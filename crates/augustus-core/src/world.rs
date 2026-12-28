@@ -21,11 +21,14 @@ mod espionage;
 mod estates;
 mod faith;
 pub use church::*;
+pub mod abandon_ideas;
 mod government;
 pub mod great_powers;
 mod hre;
 mod ideas;
 pub mod identity;
+#[cfg(test)]
+mod modifier_consumption;
 mod papacy;
 mod reformation;
 pub mod rivalry;
@@ -36,7 +39,7 @@ pub use trade::ProvincePowerInputs;
 mod tradition;
 pub use ideas::{
     Idea, IdeaEffect, IdeaError, IdeaGroup, IdeaGroupProgress, IdeaQuote, IdeaRules,
-    NationalIdeaRules,
+    NationalIdeaRules, NationalIdeaSelector,
 };
 mod colonies;
 mod institutions;
@@ -226,6 +229,7 @@ pub struct World {
     pub(crate) rebels: Shared<crate::RebelState>,
     rebel_rules: Shared<crate::RebelRules>,
     pub(crate) script_catalog: std::sync::Arc<crate::script::ScriptCatalog>,
+    pub(crate) formation_hooks: crate::script::exec::FormationHooks,
     pub(crate) script_index: std::sync::Arc<crate::script::ScriptIndex>,
     pub(crate) script_state: Shared<crate::script::ScriptState>,
     court: Shared<court::CourtSyncSnapshot>,
@@ -276,6 +280,8 @@ pub struct World {
     pub(crate) hre_rules: Shared<crate::HreRules>,
     pub(crate) rivalry: Shared<rivalry::State>,
     identity: Shared<identity::IdentityHistory>,
+    lineage: Shared<identity::IdentitySyncSnapshot>,
+    identity_events: Vec<identity::WorldEvent>,
     pub(crate) great_powers: Shared<great_powers::GreatPowersState>,
     pub(crate) revolution: Shared<revolution::RevolutionState>,
     church: Shared<ChurchState>,
@@ -298,6 +304,7 @@ pub struct World {
 
     pub(crate) institutions: Shared<crate::InstitutionState>,
     institution_rules: Shared<crate::InstitutionRules>,
+    idea_selector: Option<std::sync::Arc<dyn NationalIdeaSelector>>,
     idea_rules: Shared<IdeaRules>,
     technology_rules: Shared<crate::TechnologyRules>,
     military: MilitaryState,
@@ -613,6 +620,8 @@ impl World {
             hre: Default::default(),
             rivalry: Default::default(),
             identity: Default::default(),
+            lineage: Default::default(),
+            identity_events: Vec::new(),
             great_powers: Default::default(),
             revolution: Default::default(),
             church: Default::default(),
@@ -636,6 +645,7 @@ impl World {
 
             institutions: Default::default(),
             institution_rules: Default::default(),
+            idea_selector: None,
             idea_rules: Shared::default(),
             technology_rules: Shared::default(),
             military: MilitaryState::default(),
@@ -652,6 +662,7 @@ impl World {
             ai_trace_enabled: false,
             river_edges: Shared::default(),
             land_routes: land_routes.into(),
+            formation_hooks: Default::default(),
             script_regions: Shared::default(),
             script_geography: Shared::default(),
             province_regions: Shared::default(),

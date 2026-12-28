@@ -18,7 +18,7 @@ pub(crate) struct LandConditions {
     pub(super) devastation: BTreeMap<u32, Money>,
     // 存在即为直属州。相同地区内各国进度独立，零进度也要保留。
     #[serde(deserialize_with = "deserialize_states")]
-    states: BTreeMap<String, BTreeMap<String, Money>>,
+    pub(super) states: BTreeMap<String, BTreeMap<String, Money>>,
     #[serde(deserialize_with = "RandomStream::deserialize_complete")]
     rng: RandomStream,
     // 私有旧账覆盖范围，仅供查询鉴权，不写入来源明细或影子世界。
@@ -177,6 +177,44 @@ impl World {
         }
         let rules = &self.script_catalog.land_rules;
         let coverage = self.recompute_blockades(|id| self.fleet_siege(id));
+        // National contributions are shared by all provinces of an owner.
+        let mut national = BTreeMap::new();
+        let local: BTreeMap<_, _> = self
+            .active_provinces
+            .iter()
+            .filter_map(|&id| {
+                if self.provinces[&id].kind != ProvinceKind::Land {
+                    return None;
+                }
+                let p = &self.provinces[&id];
+                let mut flat = |key| {
+                    let owner = p
+                        .owner
+                        .as_deref()
+                        .map(|tag| {
+                            *national
+                                .entry((tag, key))
+                                .or_insert_with(|| self.country_flat(tag, key))
+                        })
+                        .unwrap_or_default();
+                    owner
+                        + self
+                            .add_province_modifiers(
+                                id,
+                                p,
+                                key,
+                                crate::ModifierAccumulator::new(key),
+                                || self.intolerance_tax(id),
+                            )
+                            .finish()
+                            .flat_total
+                };
+                let devastation = flat(crate::ModifierKey::LocalMonthlyDevastation);
+                let prosperity = flat(crate::ModifierKey::LocalProsperityGrowth);
+                (!devastation.is_zero() || !prosperity.is_zero())
+                    .then_some((id, (devastation, prosperity)))
+            })
+            .collect();
         let LandConditions {
             devastation,
             states,
@@ -191,7 +229,12 @@ impl World {
             let occupied = p.owner.is_some() && p.controller.is_some() && p.owner != p.controller;
             let siege = p.siege.is_some() || p.occupation.is_some();
             let blockade = coverage.get(&id).copied().unwrap_or_default();
-            if !occupied && !siege && blockade.is_zero() && !devastation.contains_key(&id) {
+            if !local.contains_key(&id)
+                && !occupied
+                && !siege
+                && blockade.is_zero()
+                && !devastation.contains_key(&id)
+            {
                 continue;
             }
             let mut delta = match (&p.owner, &p.controller) {
@@ -205,8 +248,9 @@ impl World {
             if siege {
                 delta += rules.siege_monthly.unwrap_or_default() * Money::from(12);
             }
+            delta += local.get(&id).copied().unwrap_or_default().0 * Money::from(12);
             delta += blockade * Money::from(3);
-            if !blockade.is_zero() || devastation.contains_key(&id) {
+            if !blockade.is_zero() || local.contains_key(&id) || devastation.contains_key(&id) {
                 self.change_log.province(
                     crate::DirtyDomains::BLOCKADES | crate::DirtyDomains::PROVINCE_ECO,
                     id,
@@ -246,7 +290,14 @@ impl World {
                 } else {
                     None
                 };
-                if let Some(delta) = change {
+                let growth: Money = self.script_regions[area]
+                    .1
+                    .iter()
+                    .filter(|id| self.provinces[id].owner.as_ref() == Some(tag))
+                    .filter_map(|id| local.get(id).map(|m| m.1))
+                    .sum();
+                let delta = change.unwrap_or_default() + growth;
+                if !delta.is_zero() {
                     *progress = (*progress + delta).clamp(Money::ZERO, Money::from(100));
                 }
             }

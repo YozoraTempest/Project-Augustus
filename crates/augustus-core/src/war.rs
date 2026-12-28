@@ -682,3 +682,33 @@ impl WarActionError {
         }
     }
 }
+
+impl WarState {
+    pub(crate) fn migrate(&mut self, m: &crate::identity::Move) {
+        for war in self.active.values_mut() {
+            m.tag(&mut war.attacker);
+            m.tag(&mut war.defender);
+            for side in [&mut war.attackers, &mut war.defenders] {
+                m.account(side);
+                for v in side.values_mut() {
+                    m.opt(&mut v.overlord)
+                }
+            }
+            for score in &mut war.battles {
+                m.tag(&mut score.loser);
+                m.set(&mut score.participants)
+            }
+        }
+        self.reindex();
+        self.truces.retain(|t| !t.countries.contains(&m.new.tag));
+        for t in self.truces.iter_mut() {
+            for c in &mut t.countries {
+                m.tag(c)
+            }
+            t.countries.sort();
+            if let Some(o) = &mut t.trade {
+                m.tag(&mut o.recipient)
+            }
+        }
+    }
+}

@@ -21,10 +21,6 @@ impl World {
             .contains(&slot)
             .then(|| self.french_revolution_missions(tag))
     }
-    pub(crate) fn swap_non_generic_missions(&mut self, tag: &str) {
-        // Mission slots and dependencies are derived from effective potential.
-        self.change_log.country(D::MISSIONS, tag);
-    }
     pub fn has_revolutionary_ideas(&self, tag: &str) -> bool {
         self.revolution
             .history

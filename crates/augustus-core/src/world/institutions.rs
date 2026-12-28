@@ -425,6 +425,12 @@ impl World {
                 .permille_total
         })
         .sum();
+        let rate = rate
+            + if p.culture.is_some() && p.culture == self.country(tag).unwrap().primary_culture {
+                self.country_rate(tag, ModifierKey::DevelopmentCostInPrimaryCulture)
+            } else {
+                0
+            };
         let cost = i128::from(self.institution_rules.development_cost)
             * i128::from(
                 (1000 + rate + penalty + self.country_rate(tag, ModifierKey::AllPowerCost))

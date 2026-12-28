@@ -43,11 +43,19 @@ pub struct ScheduledEvent {
     pub event_targets: BTreeMap<String, ScopeTarget>,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct PriceChange {
+    pub delta: crate::Money,
+    pub expires_on: Option<GameDate>,
+}
+
 /// 以国家标签排序的脚本状态，与军团表共用增删行和快照分离机制。
 pub type CountryRows<T> = crate::world::rows::PagedRows<String, T>;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ScriptState {
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub price_changes: BTreeMap<String, BTreeMap<String, PriceChange>>,
     #[serde(default, skip_serializing_if = "CountryRows::is_empty")]
     pub country_variables: CountryRows<BTreeMap<String, i64>>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
@@ -121,6 +129,7 @@ impl ScriptState {
         let n = match op {
             Set => b,
             Change => a + b,
+            Subtract => a - b,
             Multiply => a * b / 1000,
             Divide if b == 0 => return,
             Divide => a * 1000 / b,
@@ -176,6 +185,7 @@ impl ScriptState {
 impl Default for ScriptState {
     fn default() -> Self {
         Self {
+            price_changes: Default::default(),
             country_variables: Default::default(),
             province_variables: Default::default(),
             global_event_targets: Default::default(),

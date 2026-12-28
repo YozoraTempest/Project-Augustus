@@ -13,6 +13,10 @@ pub struct PublicCourt {
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(crate) struct DynastyRows {
+    pub(super) identity_generations: Map<String, u64>,
+    pub(super) identity_links: Map<String, (String, u64)>,
+    pub(super) idea_version: Map<String, u64>,
+    pub(super) formation_version: Map<String, u64>,
     marriages: Map<String, Vec<String>>,
     throne_claims: Map<String, Vec<String>>,
     public_courts: Map<String, PublicCourt>,

@@ -404,6 +404,13 @@ impl World {
     }
 }
 
+impl CourtSyncSnapshot {
+    pub(super) fn migrate(&mut self, m: &crate::identity::Move) {
+        m.account(&mut self.households);
+        m.opt(&mut self.transition);
+    }
+}
+
 #[cfg(test)]
 #[path = "../../../tests/unit/world/court.rs"]
 mod tests;

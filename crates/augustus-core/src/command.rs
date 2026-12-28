@@ -227,6 +227,10 @@ pub enum Command {
         country: String,
         group: String,
     },
+    AbandonIdeaGroup {
+        country: String,
+        expected: Box<crate::AbandonQuote>,
+    },
     BuyIdea {
         country: String,
         group: String,
@@ -897,6 +901,7 @@ impl Command {
             | Self::TriggerCustomGui { country, .. }
             | Self::SelectLandUnit { country, .. }
             | Self::SelectIdeaGroup { country, .. }
+            | Self::AbandonIdeaGroup { country, .. }
             | Self::BuyIdea { country, .. }
             | Self::UnlockAgeAbility { country, .. }
             | Self::StartGoldenAge { country }
@@ -1104,6 +1109,8 @@ impl From<crate::great_powers::influence_debt::ActionError> for CommandError {
 }
 #[derive(Debug, thiserror::Error, PartialEq, Eq)]
 pub enum CommandError {
+    #[error("country identity changed, request a new quote")]
+    IdentityChanged,
     #[error("rivalry.unavailable")]
     Rivalry,
     #[error("great_power.{0:?}")]
@@ -1232,6 +1239,7 @@ impl CommandError {
             Self::Defender(_) => "faith.defender",
             Self::TradeCompany(_) => "trade.company",
             Self::Construction(error) => error.error_code(),
+            Self::IdentityChanged => "country.identity_changed",
             Self::Rivalry => "rivalry.unavailable",
             Self::GreatPower(_) => "great_power.unavailable",
             Self::Revolution(_) => "revolution.unavailable",
@@ -1511,6 +1519,24 @@ impl World {
                     sink,
                 );
                 Ok(CommandOutcome::IdeaGroupSelected { group })
+            }
+            Command::AbandonIdeaGroup { country, expected } => {
+                let (quote, after, mut events) =
+                    self.plan_abandon_idea_group(&country, &expected.group, date, humans)?;
+                if quote != *expected {
+                    return Err(crate::IdeaError::AbandonChanged.into());
+                }
+                *self = after;
+                if let Some(sink) = sink {
+                    for event in events.drain() {
+                        sink.push(event.date, event.kind);
+                    }
+                }
+                self.change_log.country(
+                    D::MODIFIERS | D::POLICIES | D::MONARCH_PWR | D::MILITARY,
+                    &country,
+                );
+                Ok(CommandOutcome::Applied)
             }
             Command::BuyIdea {
                 country,

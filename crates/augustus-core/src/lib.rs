@@ -99,6 +99,9 @@ pub use religion::{
 };
 pub mod revolution_types;
 pub use crate::world::{great_powers, identity, mercenaries, revolution, rivalry};
+pub use identity::{
+    CountryLineage, IdentityError, IdentityMigrationResult, IdentitySyncSnapshot, WorldEvent,
+};
 mod save;
 mod simulation;
 mod timed_task;
@@ -194,6 +197,7 @@ pub use war::{
     WarActionError, WarConclusion, WarError, WarLosses, WarParticipant, WarRole, WarSide,
     WarStatus,
 };
+pub use world::abandon_ideas::AbandonQuote;
 pub use world::advisors::{AdvisorQuote, AdvisorRules, AdvisorType, HistoricalAdvisor};
 pub use world::prosperity::administration::maintenance::{
     AreaMaintenance, ProvinceMaintenance, StateMaintenanceBreakdown, StateMaintenanceRules,
@@ -232,7 +236,7 @@ pub use world::{
 };
 pub use world::{
     Idea, IdeaEffect, IdeaError, IdeaGroup, IdeaGroupProgress, IdeaQuote, IdeaRules,
-    NationalIdeaRules,
+    NationalIdeaRules, NationalIdeaSelector,
 };
 pub use world::{MultiSeatFog, SeatViewKind, SeatVisibility, SightDelta, sync};
 pub use world::{

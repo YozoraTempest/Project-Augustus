@@ -204,7 +204,7 @@ fn extension_decoder_accepts_canonical_groups_only() {
         ("empty section", &[0, 0]),
         ("unknown G8 bit", &[1, 8, 32, 0, 0, 0, 1, 42, 0]),
         ("unknown G9 bit", &[1, 9, 8, 0, 0, 0, 1, 42, 0]),
-        ("unknown group", &[1, 10, 4, 0, 0, 0, 1, 42, 0]),
+        ("unknown group", &[1, 11, 4, 0, 0, 0, 1, 42, 0]),
         ("zero mask", &[1, 2, 0, 0, 0, 0, 0]),
         ("unassigned bit", &[1, 2, 8, 0, 0, 0, 1, 42, 0]),
         ("oversized payload", &[1, 2, 4, 0, 0, 0, 127, 42, 0]),
@@ -1095,4 +1095,56 @@ fn m7c_both_marriage_endpoints_must_be_known() {
             .apply_authoritative_baseline(game.state(), &hidden)
             .is_err()
     );
+}
+
+#[test]
+fn m7d_g10_wire_mask_private_versions_and_revocation() {
+    let dict = dictionary();
+    let mut d = delta();
+    let e = d.extensions_mut();
+    e.identity_generations.insert("FRA".into(), Some(2));
+    e.identity_links
+        .insert("ENG".into(), Some(("FRA".into(), 2)));
+    e.idea_version.insert("FRA".into(), Some(1));
+    e.formation_version = e.idea_version.clone();
+    let offset = raw(&dict, &delta()).len() - 1;
+    let bytes = raw(&dict, &d);
+    assert_eq!(&bytes[offset..offset + 6], &[1, 10, 15, 0, 0, 0]);
+    assert_eq!(
+        decode_delta(&dict, &encode_delta(&dict, &d).unwrap()).unwrap(),
+        d
+    );
+    for (index, value) in [(offset + 1, 11), (offset + 2, 31)] {
+        let mut corrupt = bytes.clone();
+        corrupt[index] = value;
+        assert!(
+            decode_delta(&dict, &codec::compress(&corrupt, codec::MAX_FRAME).unwrap()).is_err()
+        );
+    }
+    let mut obs = d.clone();
+    obs.target = SeatSyncTarget::Observer {
+        focus: Some("FRA".into()),
+    };
+    assert!(encode_delta(&dict, &obs).is_err());
+    obs.extensions_mut().idea_version.clear();
+    assert!(encode_delta(&dict, &obs).is_err());
+    obs.extensions_mut().formation_version.clear();
+    assert!(encode_delta(&dict, &obs).is_ok());
+    let mut pending = CoalescedDelta {
+        server_tick: 1,
+        clock: ClockState {
+            paused: true,
+            speed: 1,
+        },
+        delta: d,
+    };
+    let mut revoke = delta();
+    let e = revoke.extensions_mut();
+    e.identity_generations.insert("FRA".into(), None);
+    e.identity_links.insert("ENG".into(), None);
+    e.idea_version.insert("FRA".into(), Some(2));
+    pending.merge(revoke);
+    let e = pending.delta.extensions().unwrap();
+    assert!(e.identity_generations.is_empty() && e.identity_links.is_empty());
+    assert_eq!(e.idea_version["FRA"], Some(2));
 }

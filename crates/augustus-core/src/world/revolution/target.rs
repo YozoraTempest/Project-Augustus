@@ -201,6 +201,14 @@ impl RevolutionTarget {
     }
 }
 
+impl RevolutionTarget {
+    pub(in crate::world) fn migrate(&mut self, m: &crate::identity::Move) {
+        if let Some(i) = &mut self.holder {
+            m.instance(i)
+        }
+    }
+}
+
 #[cfg(test)]
 #[path = "../../../tests/unit/world/revolution/target/f06_target.rs"]
 mod f06_target;

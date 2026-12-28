@@ -216,11 +216,13 @@ impl World {
         }
         let model = self.ship_model(tag, kind).ok_or(E::Technology)?;
         let available = country.finances.treasury();
-        if available < model.cost {
-            return Err(E::Funds {
-                cost: model.cost,
-                available,
-            });
+        let cost = model.cost
+            * Money::new(
+                self.country_factor(tag, crate::ModifierKey::GlobalShipCost),
+                3,
+            );
+        if available < cost {
+            return Err(E::Funds { cost, available });
         }
         let (available, _) = self.sailors(tag);
         if available < model.sailors {
@@ -235,13 +237,19 @@ impl World {
             .last()
             .map(|order| order.task.completes_on);
         let days = u32::try_from(
-            (Money::from(model.days) * (Money::ONE + self.blockade_recruit_time(port))).ceil(),
+            (Money::from(model.days)
+                * (Money::new(
+                    self.country_factor(tag, crate::ModifierKey::GlobalShipRecruitSpeed),
+                    3,
+                ) + self.blockade_recruit_time(port))
+                .max(Money::new(1, 3)))
+            .ceil(),
         )
         .map_err(|_| E::Limit)?;
         let task = TimedTask::append(date, tail, days).ok_or(E::Limit)?;
         Ok(ShipQuote {
             model: model.id.clone(),
-            cost: model.cost,
+            cost,
             sailors: model.sailors,
             task,
         })
@@ -648,6 +656,10 @@ impl World {
             * self.military_rules.naval_forcelimit_extra_cost_factor
             / Money::from(limit);
         upkeep
+            * Money::new(
+                self.country_factor(tag, crate::ModifierKey::NavalMaintenanceModifier),
+                3,
+            )
             * (Money::ONE + excess)
             * (Money::ONE + self.naval_rules.tech_maintenance * Money::from(tech))
     }

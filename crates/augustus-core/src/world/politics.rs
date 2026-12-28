@@ -774,6 +774,17 @@ impl World {
             .province(id)
             .filter(|province| province.kind == ProvinceKind::Land)?;
         let mut modifiers = ModifierAccumulator::new(ModifierKey::LocalUnrest);
+        let unrest = self.script_state.variable(
+            &crate::script::ScopeTarget::Province(id),
+            "augustus_local_unrest",
+        );
+        if unrest != 0 {
+            modifiers.push(ModifierEntry {
+                scope: ModifierScope::Province,
+                source: ModifierSource::BaseRule,
+                value: ModifierValue::Flat(Money::new(unrest, 3)),
+            });
+        }
         for (source, amount) in [
             (
                 ModifierSource::Separatism,

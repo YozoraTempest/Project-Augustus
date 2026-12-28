@@ -673,6 +673,19 @@ impl World {
         Ok(())
     }
 
+    pub(super) fn script_war(
+        &mut self,
+        attacker: &str,
+        defender: &str,
+        cb: CasusBelli,
+        date: GameDate,
+        sink: Option<&mut EventSink>,
+    ) -> Result<(), WarActionError> {
+        self.check_declaration(attacker, defender, Some(date))?;
+        let plan = self.plan_war([attacker, defender], cb, &[], date, false)?;
+        self.start_war([attacker, defender], plan, date, sink);
+        Ok(())
+    }
     fn can_declare_independence(&self, attacker: &str, defender: &str) -> bool {
         self.diplomacy_rules.independence_cost_milli.is_some()
             && self.owned_land_provinces(attacker).next().is_some()

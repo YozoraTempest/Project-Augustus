@@ -339,7 +339,12 @@ impl super::World {
             (w + dev * u64::from(self.unity_weight(id, tag)), t + dev)
         });
         let base = weighted.checked_div(total).unwrap_or(1_000);
-        Some((base as i64 + i64::from(faith.unity_permille)).clamp(0, 1_000) as u32)
+        Some(
+            (base as i64
+                + i64::from(faith.unity_permille)
+                + self.country_rate(tag, crate::ModifierKey::ReligiousUnity))
+            .clamp(0, 1_000) as u32,
+        )
     }
 
     pub(super) fn missionary_capacity(&self, tag: &str) -> Option<u32> {
@@ -348,6 +353,10 @@ impl super::World {
             self.religion_rules
                 .base_missionaries
                 .saturating_add(bonus)
+                .saturating_add(
+                    i32::try_from(self.country_flat(tag, crate::ModifierKey::Missionaries))
+                        .unwrap_or_default(),
+                )
                 .max(0) as u32,
         )
     }

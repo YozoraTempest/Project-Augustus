@@ -1156,6 +1156,7 @@ impl World {
         {
             return false;
         }
+        let lost = self.provinces[&id].controller.clone();
         emit(sink, date, || EventKind::SiegeCompleted {
             province: id,
             occupier: next.clone(),
@@ -1171,6 +1172,23 @@ impl World {
                 Branch::Army,
                 i64::from(level) * MICRO_PER_POINT / 4,
                 TraditionSource::Fort(id),
+                date,
+            );
+        }
+        if side.lead != crate::REBEL_TAG
+            && let Some(lost) = lost
+        {
+            use crate::script::{OnAction, ScopeTarget::*};
+            self.scoped_hook(
+                OnAction::SiegeWonCountry,
+                Country(side.lead.into()),
+                Province(id),
+                date,
+            );
+            self.scoped_hook(
+                OnAction::SiegeWonProvince,
+                Province(id),
+                Country(lost),
                 date,
             );
         }

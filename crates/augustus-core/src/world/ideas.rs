@@ -12,6 +12,7 @@ use crate::{
 #[derive(Debug, Clone, Default)]
 pub struct IdeaRules {
     pub cost: u32,
+    pub refund_rate: Option<crate::Money>,
     pub groups: BTreeMap<String, IdeaGroup>,
     pub national: BTreeMap<String, NationalIdeaRules>,
 }
@@ -49,6 +50,9 @@ pub struct IdeaEffect {
 pub struct IdeaGroupProgress {
     pub group: String,
     pub purchased: usize,
+    /// Old saves have no receipts. Only the missing prefix uses the standard price.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub paid: Vec<u32>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -60,6 +64,10 @@ pub struct IdeaQuote {
 
 #[derive(Debug, thiserror::Error, PartialEq, Eq)]
 pub enum IdeaError {
+    #[error("Art of War is disabled")]
+    AbandonDisabled,
+    #[error("idea abandonment quote changed")]
+    AbandonChanged,
     #[error("unknown country")]
     UnknownCountry,
     #[error("idea group is unavailable")]
@@ -83,6 +91,8 @@ pub enum IdeaError {
 impl IdeaError {
     pub fn error_code(&self) -> &'static str {
         match self {
+            Self::AbandonDisabled => "art_of_war_disabled",
+            Self::AbandonChanged => "abandon_quote_changed",
             Self::UnknownCountry => "unknown_country",
             Self::UnknownGroup => "idea_group_unavailable",
             Self::DuplicateGroup => "duplicate_idea_group",
@@ -107,14 +117,63 @@ impl World {
         &self.idea_rules
     }
 
+    pub fn with_national_idea_selector(
+        mut self,
+        selector: impl NationalIdeaSelector + 'static,
+    ) -> Self {
+        self.idea_selector = Some(std::sync::Arc::new(selector));
+        self.modifier_keys.sources.take();
+        self
+    }
+    pub(super) fn national_definition(&self, id: &str) -> Option<&NationalIdeaRules> {
+        self.idea_selector
+            .as_ref()
+            .and_then(|s| s.definitions().get(id))
+            .or_else(|| self.idea_rules.national.values().find(|n| n.id == id))
+    }
     pub fn effective_national_ideas(&self, tag: &str) -> Option<&NationalIdeaRules> {
-        self.idea_rules
-            .national
-            .get(if self.has_revolutionary_ideas(tag) {
-                "FRA_ideas_2"
-            } else {
-                tag
-            })
+        if self.has_revolutionary_ideas(tag) {
+            return self.idea_rules.national.get("FRA_ideas_2");
+        }
+        if let Some(id) = self
+            .country_identity(tag)
+            .and_then(|c| c.definition_id.as_deref())
+        {
+            return self.national_definition(id);
+        }
+        self.idea_rules.national.get(tag)
+    }
+    pub fn swap_free_idea_group(&mut self, tag: &str) {
+        use crate::DirtyDomains as D;
+        if !self.owned_land.contains_key(tag) {
+            return;
+        }
+        if self.french_idea_event(tag, "ideagroups.1") {
+            let _ = self.choose_revolution_ideas(tag, true);
+            return;
+        }
+        let Some(id) = self
+            .idea_selector
+            .as_ref()
+            .and_then(|s| s.select(self, tag))
+            .or_else(|| self.idea_rules.national.get(tag).map(|n| n.id.as_str()))
+            .map(str::to_owned)
+        else {
+            return;
+        };
+        let instance = self.country_instance(tag);
+        self.revolution.history.ideas.remove(&instance);
+        self.lineage
+            .countries
+            .entry(tag.into())
+            .or_default()
+            .definition_id = Some(id);
+        self.modifier_keys.sources.take();
+        self.clamp_country_army_morale(tag);
+        self.change_log.country(
+            D::IDENTITY | D::MODIFIERS | D::SCRIPT | D::POLICIES | D::MILITARY | D::TRADE,
+            tag,
+        );
     }
     pub fn national_idea_progress(&self, tag: &str) -> Option<(usize, bool)> {
         let country = self.country(tag)?;
@@ -144,6 +203,7 @@ impl World {
             .push(IdeaGroupProgress {
                 group,
                 purchased: 0,
+                paid: Vec::new(),
             });
         Ok(())
     }
@@ -206,12 +266,13 @@ impl World {
                 required: quote.cost,
                 available: quote.available,
             })?;
-        country
+        let slot = country
             .idea_groups
             .iter_mut()
             .find(|slot| slot.group == group)
-            .unwrap()
-            .purchased += 1;
+            .unwrap();
+        slot.purchased += 1;
+        slot.paid.push(quote.cost);
         if self.country_morale_milli(tag) < morale_before {
             self.clamp_country_army_morale(tag);
         }
@@ -282,4 +343,10 @@ impl NationalIdeaRules {
         let unlocked = (purchased / 3).min(self.ideas.len());
         (unlocked, unlocked > 0 && unlocked == self.ideas.len())
     }
+}
+
+/// Content adapter for evaluating free group triggers in declaration order.
+pub trait NationalIdeaSelector: std::fmt::Debug + Send + Sync {
+    fn definitions(&self) -> &BTreeMap<String, NationalIdeaRules>;
+    fn select(&self, world: &World, tag: &str) -> Option<&str>;
 }

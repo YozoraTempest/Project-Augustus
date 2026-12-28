@@ -878,15 +878,23 @@ fn real_eu4_v13_save_migrates_restores_and_continues_without_history_replay() {
         .unwrap();
     assert_eq!(
         fp_v13.diff_domains(&fp_current),
-        ["countries"],
-        "migration must only drop legacy-unavailable private faith state"
+        [
+            "countries",
+            "court",
+            "diplomacy",
+            "military",
+            "naval",
+            "revolutionary_guard",
+            "traditions"
+        ],
+        "v13 predates faith balances, historical offices, succession, leader traits and force accounts"
     );
     assert_eq!(
         augustus_core::lockstep::content_fingerprint(&restored.world).unwrap(),
         augustus_core::lockstep::content_fingerprint(&current_restored.world).unwrap()
     );
 
-    // 重存为当前格式后再次恢复一致；跨月续跑与旧档迁移世界只差私有信仰行。
+    // 迁移后另存并继续跨月，结果应与直接从同一旧档续跑一致。
     let resaved_bytes = SaveCodec::encode_json(&SaveEnvelope {
         rules_selection: Default::default(),
         schema_version: SAVE_SCHEMA_VERSION,
@@ -908,7 +916,7 @@ fn real_eu4_v13_save_migrates_restores_and_continues_without_history_replay() {
         fp_v13
     );
     let mut continued_legacy = restored;
-    let mut continued_current = current_restored;
+    let mut continued_current = resaved;
     let mut legacy_sim = continued_legacy.simulation;
     let mut current_sim = continued_current.simulation;
     legacy_sim.advance_days(&mut continued_legacy.world, 31, None);
@@ -919,10 +927,7 @@ fn real_eu4_v13_save_migrates_restores_and_continues_without_history_replay() {
     let current_after = host
         .fingerprint(&continued_current.world, &current_sim)
         .unwrap();
-    assert_eq!(
-        legacy_after.diff_domains(&current_after),
-        ["countries", "military"]
-    );
+    assert_eq!(legacy_after, current_after);
     assert!(
         continued_legacy
             .world

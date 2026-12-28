@@ -19,11 +19,28 @@ use std::{
 };
 
 impl World {
+    pub fn with_script_colonial_regions(mut self, names: &BTreeMap<u32, String>) -> Self {
+        for (&id, name) in names {
+            if self.is_active_land(id) {
+                self.script_regions
+                    .entry(name.clone())
+                    .or_insert_with(|| (GeoKind::ColonialRegion, Vec::new()))
+                    .1
+                    .push(id);
+            }
+        }
+        self
+    }
     pub fn script_region_names(&self) -> BTreeMap<String, GeoKind> {
         self.script_regions
             .iter()
             .map(|(name, (kind, _))| (name.clone(), *kind))
             .collect()
+    }
+    pub(crate) fn has_script_region(&self, kind: GeoKind, name: &str) -> bool {
+        self.script_regions
+            .get(name)
+            .is_some_and(|(k, _)| *k == kind)
     }
     pub(crate) fn region_provinces(&self, kind: GeoKind, name: &str) -> &[u32] {
         self.script_regions
@@ -104,6 +121,15 @@ impl World {
         &self.script_catalog
     }
 
+    pub fn script_country_name(&self, tag: &str) -> Option<&str> {
+        self.country(tag)?.override_name.as_deref()
+    }
+    pub fn script_country_color(&self, tag: &str) -> Option<[u8; 3]> {
+        self.country(tag)?.override_color
+    }
+    pub fn script_province_name(&self, id: u32) -> Option<&str> {
+        self.province_name_override(id)
+    }
     pub fn script_state(&self) -> &ScriptState {
         &self.script_state
     }
@@ -210,6 +236,18 @@ impl World {
         mut sink: Option<&mut EventSink>,
     ) {
         self.expire_court_modifiers(date);
+        let mut expired_price = false;
+        self.script_state.price_changes.retain(|_, modifiers| {
+            modifiers.retain(|_, change| {
+                let expired = change.expires_on.is_some_and(|until| until <= date);
+                expired_price |= expired;
+                !expired
+            });
+            !modifiers.is_empty()
+        });
+        if expired_price {
+            self.change_log.mark(D::SCRIPT | D::TRADE | D::PROVINCE_ECO);
+        }
         let mut changes = Vec::new();
         let expired = |v: &mut Vec<TimedModifier>| {
             let old = v.len();
@@ -321,6 +359,250 @@ impl World {
         use EffectStmt::*;
         let state = &mut self.script_state;
         match e {
+            AddCasusBelli { target, cb, months } => {
+                let tag = c.current.country().ok_or(ScriptError::InvalidScope)?;
+                let Some(ScopeTarget::Country(other)) = c.resolve(self, target) else {
+                    return Err(ScriptError::InvalidScope);
+                };
+                if tag == other || *months == 0 {
+                    return Err(ScriptError::Unavailable);
+                }
+                let until = date
+                    .checked_add_months(*months)
+                    .ok_or(ScriptError::InvalidDate)?;
+                let pair = (tag.to_owned(), other.clone());
+                match cb {
+                    crate::CasusBelli::Insult => {
+                        self.diplomacy.insult_cbs.insert(pair, until);
+                    }
+                    crate::CasusBelli::RestoreUnion => {
+                        self.diplomacy.succession.restoration.insert(pair, until);
+                    }
+                    _ => return Err(ScriptError::Unavailable),
+                }
+                for t in [tag, &other] {
+                    self.change_log.country(D::DIPLOMACY | D::SUCCESSION, t);
+                }
+            }
+            DeclareWarWithCb(target, cb) => {
+                let tag = c.current.country().ok_or(ScriptError::InvalidScope)?;
+                let Some(ScopeTarget::Country(other)) = c.resolve(self, target) else {
+                    return Err(ScriptError::InvalidScope);
+                };
+                self.script_war(tag, &other, *cb, date, sink.as_deref_mut())
+                    .map_err(|_| ScriptError::Unavailable)?;
+            }
+            AddHistoricalFriend(r) => {
+                let tag = c.current.country().ok_or(ScriptError::InvalidScope)?;
+                let Some(ScopeTarget::Country(other)) = c.resolve(self, r) else {
+                    return Err(ScriptError::InvalidScope);
+                };
+                self.diplomacy.add_historical_friend(tag, &other);
+                self.change_log.country(D::DIPLOMACY, tag);
+            }
+            AddDevastation(delta) => {
+                let id = c.current.province().ok_or(ScriptError::InvalidScope)?;
+                let units = self
+                    .province_devastation(id)
+                    .and_then(|v| v.checked_add(*delta))
+                    .ok_or(ScriptError::Unavailable)?
+                    .clamp(Money::ZERO, Money::from(100))
+                    * Money::from(12);
+                if units == Money::ZERO {
+                    self.land_conditions.devastation.remove(&id);
+                } else {
+                    self.land_conditions.devastation.insert(id, units);
+                }
+                self.change_log
+                    .province(D::CELESTIAL | D::PROVINCE_ECO | D::MODIFIERS, id, None);
+            }
+            ChangePrice {
+                good,
+                key,
+                delta,
+                days,
+            } => {
+                let expires_on = if *days < 0 {
+                    None
+                } else {
+                    Some(
+                        date.checked_add_days(*days as u32)
+                            .ok_or(ScriptError::InvalidDate)?,
+                    )
+                };
+                state.price_changes.entry(good.clone()).or_default().insert(
+                    key.clone(),
+                    PriceChange {
+                        delta: *delta,
+                        expires_on,
+                    },
+                );
+                self.change_log.mark(D::SCRIPT | D::TRADE | D::PROVINCE_ECO);
+            }
+            AddUnrest(amount) => {
+                let id = c.current.province().ok_or(ScriptError::InvalidScope)?;
+                state.update_variable(
+                    &c.current,
+                    "augustus_local_unrest",
+                    VariableOp::Change,
+                    &VariableOperand::Literal(*amount),
+                );
+                self.change_log
+                    .province(D::SCRIPT | D::REBELS | D::MODIFIERS, id, None);
+            }
+            ChangeSkill(..) | SetCourtCulture(..) => {
+                if !self
+                    .script_court_change(c.current.country().ok_or(ScriptError::InvalidScope)?, e)
+                {
+                    return Err(ScriptError::Unavailable);
+                }
+            }
+            DefineAdvisor {
+                kind,
+                skill,
+                name,
+                location,
+                discounted,
+            } => {
+                let tag = c.current.country().ok_or(ScriptError::InvalidScope)?;
+                let location = location
+                    .or_else(|| self.country(tag)?.capital)
+                    .ok_or(ScriptError::InvalidScope)?;
+                let record = crate::HistoricalAdvisor {
+                    culture: String::new(),
+                    religion: String::new(),
+                    age_at_start: None,
+                    kind: kind.clone(),
+                    skill: *skill,
+                    name: name.clone().unwrap_or_else(|| kind.clone()),
+                    location,
+                    discounted: *discounted,
+                    from: date,
+                    until: date
+                        .checked_add_months(360)
+                        .ok_or(ScriptError::InvalidDate)?,
+                };
+                if !self.define_script_advisor(tag, record) {
+                    return Err(ScriptError::Unavailable);
+                }
+            }
+            RemoveAdvisor(kind) => {
+                let tag = c.current.country().ok_or(ScriptError::InvalidScope)?;
+                let advisor = self
+                    .advisor_quotes(tag, date)
+                    .ok_or(ScriptError::Unavailable)?
+                    .into_iter()
+                    .find(|q| q.employed && q.kind == *kind)
+                    .ok_or(ScriptError::Unavailable)?;
+                self.change_advisor(tag, date, advisor, false)
+                    .map_err(|_| ScriptError::Unavailable)?;
+            }
+            AddAcceptedCultureOrDipPower(culture, reward) => {
+                let tag = c.current.country().ok_or(ScriptError::InvalidScope)?;
+                let country = self.country(tag).ok_or(ScriptError::Unavailable)?;
+                if country.primary_culture.as_ref() != Some(culture)
+                    && !country.accepted_cultures.contains(culture)
+                    && country.accepted_cultures.len() < self.max_accepted_cultures(tag)
+                {
+                    self.script_change(c, &AddAcceptedCulture(culture.clone()), date, None)?;
+                } else if *reward {
+                    self.script_country_change(tag, &AddDipPower(100), date);
+                }
+            }
+            AddInflation(amount) => {
+                let tag = c.current.country().ok_or(ScriptError::InvalidScope)?;
+                let finances = &mut self
+                    .country_mut(tag)
+                    .ok_or(ScriptError::Unavailable)?
+                    .finances;
+                finances.inflation = (finances.inflation + *amount).max(Money::ZERO);
+                self.change_log.country(D::TREASURY | D::SCRIPT, tag);
+            }
+            AddRepublicanTradition(delta) | AddDevotion(delta) | AddHordeUnity(delta) => {
+                let tag = c.current.country().ok_or(ScriptError::InvalidScope)?;
+                let (index, key) = match e {
+                    AddRepublicanTradition(_) => (0, ModifierKey::YearlyRepublicanTradition),
+                    AddDevotion(_) => (1, ModifierKey::YearlyDevotion),
+                    _ => (2, ModifierKey::YearlyHordeUnity),
+                };
+                let (_, balance) = self
+                    .active_government_balance(tag)
+                    .filter(|(k, _)| *k == key)
+                    .ok_or(ScriptError::Unavailable)?;
+                self.country_mut(tag)
+                    .ok_or(ScriptError::Unavailable)?
+                    .government_balances
+                    .get_or_insert([(100000, 0); 3])[index]
+                    .0 = balance.saturating_add_signed(*delta).min(100000);
+                self.change_log
+                    .country(D::GOVERNMENT | D::SCRIPT | D::MODIFIERS, tag);
+            }
+            ChangeProvinceName(name) => {
+                let id = c.current.province().ok_or(ScriptError::InvalidScope)?;
+                self.change_province_name(id, name)
+                    .map_err(|_| ScriptError::Unavailable)?;
+            }
+            ChangeTechnologyGroup(group) | ChangeUnitType(group) => {
+                self.script_military_group(
+                    c.current.country().ok_or(ScriptError::InvalidScope)?,
+                    group,
+                    matches!(e, ChangeUnitType(_)),
+                )
+                .ok_or(ScriptError::Unavailable)?;
+            }
+            RenameCapital(value) => {
+                let tag = c.current.country().ok_or(ScriptError::InvalidScope)?;
+                self.rename_capital(tag, value)
+                    .map_err(|_| ScriptError::InvalidScope)?;
+            }
+            ChangeTradeGoods(value) => {
+                let id = c
+                    .current
+                    .geographic_province(self)
+                    .ok_or(ScriptError::InvalidScope)?;
+                let p = self
+                    .provinces
+                    .get_mut(&id)
+                    .ok_or(ScriptError::InvalidScope)?;
+                p.trade_good = Some(value.clone());
+                let owner = p.owner.clone();
+                self.change_log.province(
+                    D::PROVINCE_ECO | D::TRADE | D::SCRIPT,
+                    id,
+                    owner.as_deref(),
+                );
+            }
+            RemoveAcceptedCulture(culture) => {
+                let tag = c.current.country().ok_or(ScriptError::InvalidScope)?;
+                self.country_mut(tag)
+                    .ok_or(ScriptError::Unavailable)?
+                    .accepted_cultures
+                    .remove(culture);
+                self.change_log
+                    .country(D::GOVERNMENT | D::SCRIPT | D::MODIFIERS, tag);
+            }
+            FreeVassal(r) => {
+                let t = c.current.country().ok_or(ScriptError::InvalidScope)?;
+                let Some(ScopeTarget::Country(subject)) = c.resolve(self, r) else {
+                    return Err(ScriptError::InvalidScope);
+                };
+                if self.script_subject_overlord(&subject) != Some(t) {
+                    return Err(ScriptError::Unavailable);
+                }
+                self.script_change(
+                    &ScopeContext::country(&subject),
+                    &GrantIndependence,
+                    date,
+                    sink.as_deref_mut(),
+                )?;
+            }
+            DismantleHre => {
+                let tag = c.current.country().ok_or(ScriptError::InvalidScope)?;
+                if !self.hre.dissolved {
+                    self.dissolve_empire();
+                    self.court_hook(OnAction::HreDismantled, tag, date);
+                }
+            }
             ChangeCountryColor(_) | CopyCountryColor(_) | RestoreCountryColor => {
                 let tag = c.current.country().ok_or(ScriptError::InvalidScope)?;
                 let color = match e {
@@ -340,33 +622,18 @@ impl World {
                     RestoreCountryColor => None,
                     _ => unreachable!(),
                 };
-                let country = self.country_mut(tag).ok_or(ScriptError::InvalidScope)?;
-                if country.override_color != color {
-                    country.override_color = color;
-                    self.change_log
-                        .country(D::SCRIPT | D::DYNAMIC_COUNTRIES | D::MAP_CONTROL, tag);
-                    self.change_log
-                        .map_control_provinces
-                        .extend(self.owned_land.get(tag).into_iter().flatten());
-                    self.change_log
-                        .map_control_provinces
-                        .extend(self.extra_territory.get(tag).into_iter().flatten());
-                    self.control_changed = true;
-                }
+                self.set_country_color(tag, color)
+                    .map_err(|_| ScriptError::InvalidScope)?;
             }
             OverrideCountryName(_) | RestoreCountryName => {
                 let tag = c.current.country().ok_or(ScriptError::InvalidScope)?;
-                let country = self.country_mut(tag).ok_or(ScriptError::InvalidScope)?;
-                let name = match e {
-                    OverrideCountryName(key) => Some(key.as_str()),
-                    RestoreCountryName => None,
-                    _ => unreachable!(),
+                let name = if let OverrideCountryName(key) = e {
+                    Some(key.as_str())
+                } else {
+                    None
                 };
-                if country.override_name.as_deref() != name {
-                    country.override_name = name.map(str::to_owned);
-                    self.change_log
-                        .country(D::SCRIPT | D::DYNAMIC_COUNTRIES, tag);
-                }
+                self.set_country_name(tag, name)
+                    .map_err(|_| ScriptError::InvalidScope)?;
             }
             UnlockDiplomaticAction(id) => {
                 let actor = c.current.country().ok_or(ScriptError::InvalidScope)?;
@@ -571,6 +838,7 @@ impl World {
                     if self.script_subject_overlord(subject) != Some(overlord.as_str()) {
                         return Ok(());
                     }
+                    self.mark_colonial_independence(subject);
                     self.diplomacy.subjects.remove(subject);
                     self.diplomacy.tributary_overlords.remove(subject);
                     self.diplomacy.annexations.remove(subject);

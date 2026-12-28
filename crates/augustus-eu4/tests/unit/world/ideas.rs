@@ -48,9 +48,9 @@ fn preview_and_opening_follow_the_same_dated_idea_override() {
         let preview = ideas
             .national(&countries["ENG"], &history, &cultures)
             .unwrap();
-        let (assigned, rules, issues) = ideas.assign(&countries, &history, &cultures);
+        let (assigned, rules, issues, _) = ideas.assign(&countries, &history, &cultures);
         assert_eq!(preview.id, expected);
-        assert_eq!(assigned.get("ENG"), Some(preview));
+        assert_eq!(assigned.get(expected), Some(preview));
         assert_eq!(rules.national["ENG"].id, expected);
         assert!(issues.is_empty());
     }

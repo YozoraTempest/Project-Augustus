@@ -1485,7 +1485,13 @@ impl World {
                     PhaseKind::Fire => "fire_damage_received",
                     PhaseKind::Shock => "shock_damage_received",
                 }),
-                attacker_dealt: attack(match phase {
+                attacker_dealt: self.country_rate(
+                    tag,
+                    match phase {
+                        PhaseKind::Fire => crate::ModifierKey::FireDamage,
+                        PhaseKind::Shock => crate::ModifierKey::ShockDamage,
+                    },
+                ) + attack(match phase {
                     PhaseKind::Fire => "fire_damage",
                     PhaseKind::Shock => "shock_damage",
                 }),

@@ -25,7 +25,7 @@ mod military;
 mod natives;
 mod naval;
 mod navigation;
-mod opinions;
+pub(crate) mod opinions;
 mod peace_rules;
 mod politics;
 mod preview;
@@ -824,7 +824,9 @@ impl OpeningWorld {
         let mut script_diagnostics = vec![];
         let (mut macros, definitions) =
             crate::script::load_macros_and_institutions(stack, &mut script_diagnostics);
-        macros.geography = region_names(&script_geography_table);
+        macros
+            .geography
+            .extend(region_names(&script_geography_table));
         let dlcs = crate::script::enabled_dlcs(stack, &mut script_diagnostics);
         let (mut catalog, diplomatic_alerts) = if scripts {
             crate::script::compile_with_macros(stack, &macros, defines, &mut script_diagnostics)
@@ -918,7 +920,7 @@ impl OpeningWorld {
             &catalog.government_rules,
             &mut script_diagnostics,
         );
-        let (national_ideas, idea_rules, policy_slot_issues) =
+        let (national_ideas, idea_rules, policy_slot_issues, idea_selector) =
             geography.sources.inputs.ideas.assign(
                 &countries.states,
                 &country_history,
@@ -1225,6 +1227,7 @@ impl OpeningWorld {
         .with_trade_company_rules(company_rules)
         .with_technology_rules(technology_rules)
         .with_idea_rules(idea_rules)
+        .with_national_idea_selector(idea_selector)
         .with_religion_rules(religions.rules)
         .with_culture_groups(geography.province_view.cultures.clone())
         .with_construction_rules(construction_rules)
@@ -1239,6 +1242,7 @@ impl OpeningWorld {
         .with_historical_wars(wars, truces)
         .with_province_regions(map.regions.province_regions())
         .with_script_geography(script_geography_table)
+        .with_script_colonial_regions(&geography.province_view.colonial_regions)
         .with_visibility_geography(
             map.contacts().iter().copied(),
             histories.discoveries,
@@ -1710,7 +1714,12 @@ impl OpeningWorld {
     }
 
     pub fn national_idea_group(&self, tag: &str) -> Option<&str> {
-        self.national_ideas.get(tag).map(|ideas| ideas.id.as_str())
+        self.state
+            .effective_national_ideas(tag)
+            .map(|ideas| ideas.id.as_str())
+    }
+    fn national_pack(&self, tag: &str) -> Option<&ideas::NationalIdeas> {
+        self.national_ideas.get(self.national_idea_group(tag)?)
     }
 
     pub fn national_idea_effect_lines(&self, tag: &str) -> Vec<Vec<String>> {
@@ -1726,7 +1735,7 @@ impl OpeningWorld {
 
     /// 按理念顺序返回修正名称、带单位的数值和利弊方向（1、0、-1）。
     pub fn national_idea_effects(&self, tag: &str) -> Vec<Vec<NationalIdeaEffect>> {
-        let Some(group) = self.national_ideas.get(tag) else {
+        let Some(group) = self.national_pack(tag) else {
             return Vec::new();
         };
         self.idea_effects(group)
@@ -1762,15 +1771,13 @@ impl OpeningWorld {
     }
 
     pub fn national_idea_icons(&self, tag: &str) -> Vec<&str> {
-        self.national_ideas
-            .get(tag)
+        self.national_pack(tag)
             .map(|ideas| ideas.ideas.iter().map(|idea| idea.icon.as_str()).collect())
             .unwrap_or_default()
     }
 
     pub fn national_idea_ids(&self, tag: &str) -> Vec<&str> {
-        self.national_ideas
-            .get(tag)
+        self.national_pack(tag)
             .map(|ideas| ideas.ideas.iter().map(|idea| idea.id.as_str()).collect())
             .unwrap_or_default()
     }
@@ -1926,6 +1933,12 @@ impl OpeningWorld {
 
     /// 根据当前拥有者查询省名；无专名时使用该省的本地化名称。
     pub fn province_name(&self, id: u32) -> String {
+        if let Some(name) = self.state.script_province_name(id) {
+            return self.loaded_text(name).unwrap_or(name).to_owned();
+        }
+        if let Some(name) = self.state.province_name_override(id) {
+            return name.to_owned();
+        }
         self.state
             .province_owner(id)
             .and_then(|owner| self.geography.province_view.name(owner, id))

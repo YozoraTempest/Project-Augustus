@@ -623,3 +623,20 @@ pub fn resolve_monarch_death_succession(
     *w = next;
     Ok(p)
 }
+
+impl SuccessionWar {
+    pub(in crate::world) fn migrate(&mut self, m: &crate::identity::Move) {
+        for (t, g) in [&mut self.claimant, &mut self.defender, &mut self.junior]
+            .into_iter()
+            .zip(&mut self.generations)
+        {
+            if t == &m.old.tag && *g == m.old.generation {
+                m.tag(t);
+                *g = m.new.generation
+            }
+        }
+        for (tag, _) in &mut self.original_claims {
+            m.tag(tag)
+        }
+    }
+}

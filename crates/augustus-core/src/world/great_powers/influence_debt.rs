@@ -372,6 +372,31 @@ impl Influences {
     }
 }
 
+impl Influences {
+    pub(super) fn migrate(&mut self, m: &crate::identity::Move) {
+        fn pairs<T>(
+            map: &mut BTreeMap<(CountryInstance, CountryInstance), T>,
+            m: &crate::identity::Move,
+        ) {
+            *map = std::mem::take(map)
+                .into_iter()
+                .map(|((mut a, mut b), v)| {
+                    m.instance(&mut a);
+                    m.instance(&mut b);
+                    ((a, b), v)
+                })
+                .collect()
+        }
+        pairs(&mut self.trust, m);
+        pairs(&mut self.forced_break, m);
+        pairs(&mut self.active, m);
+        for q in self.active.values_mut() {
+            m.instance(&mut q.mission.actor);
+            m.instance(&mut q.mission.target)
+        }
+    }
+}
+
 #[cfg(test)]
 #[path = "../../../tests/unit/world/great_powers/influence_debt_examples.rs"]
 pub(super) mod examples;

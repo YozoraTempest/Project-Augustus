@@ -41,7 +41,7 @@ impl World {
             .min_by_key(|c| (Reverse(hre::elector_vote_score(self, t, c).0), *c))
             .cloned()
     }
-    fn dissolve_empire(&mut self) {
+    pub(crate) fn dissolve_empire(&mut self) {
         self.hre = crate::HreState {
             dissolved: true,
             ..Default::default()
@@ -204,6 +204,7 @@ impl World {
             DismantleHre { .. } => {
                 hre::can_dismantle_hre(self, t)?;
                 self.dissolve_empire();
+                self.court_hook(crate::script::OnAction::HreDismantled, t, date);
                 emit(sink, date, || EventKind::HreDismantled {
                     dismantler: t.into(),
                 });

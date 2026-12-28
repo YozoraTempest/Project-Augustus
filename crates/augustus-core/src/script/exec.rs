@@ -13,8 +13,12 @@ use crate::{
 use crate::{InteractionExpectation, InteractionPaymentExpectation};
 use std::collections::{BTreeMap, BTreeSet};
 
+#[path = "formations.rs"]
+mod formations;
 #[path = "hooks.rs"]
 pub mod hooks;
+pub use formations::FormationHooks;
+use formations::formation_action;
 
 pub const MAX_EFFECT_STEPS: usize = 4096;
 const PULSE_DAYS: i32 = 20;
@@ -49,7 +53,9 @@ fn effect_trees_have_cross_country_faith_batch(effects: &[EffectStmt]) -> bool {
             }
             Random { body, .. } => body.iter().any(walk),
             RandomList(items) => items.iter().any(|(_, body)| body.iter().any(walk)),
-            GeoEffect { body, .. }
+            While { body, .. }
+            | Iterate { body, .. }
+            | GeoEffect { body, .. }
             | EveryProvince { body, .. }
             | EveryOwnedProvince { body, .. }
             | RandomOwnedProvince { body, .. }
@@ -77,6 +83,8 @@ fn linear_faith_effect(effect: &EffectStmt) -> bool {
         If { .. }
         | Random { .. }
         | RandomList(_)
+        | While { .. }
+        | Iterate { .. }
         | GeoEffect { .. }
         | EveryProvince { .. }
         | EveryOwnedProvince { .. }
@@ -203,6 +211,9 @@ impl<'a> FaithPreflightSim<'a> {
                     Some(target) => {
                         let mut child = c.enter(target).ok_or(ScriptError::StepLimit)?;
                         self.simulate(&mut child, body, depth + 1)?;
+                        c.current = child.prev.ok_or(ScriptError::InvalidScope)?;
+                        c.root = child.root;
+                        c.from = child.from;
                         c.event_targets = child.event_targets;
                     }
                     None if body.iter().any(EffectStmt::references_faith_lexeme) => {
@@ -270,6 +281,8 @@ fn faith_preflight_effects(
         mechanic_endpoint_stack: Vec::new(),
         preflight_mode: true,
         faith_strict: true,
+        migrations: Vec::new(),
+        formation_strict: false,
         policy_strict: false,
         released_liberty: BTreeMap::new(),
     };
@@ -377,6 +390,8 @@ fn policy_preflight_effects(
         mechanic_endpoint_stack: Vec::new(),
         preflight_mode: true,
         faith_strict: false,
+        migrations: Vec::new(),
+        formation_strict: false,
         policy_strict: true,
         released_liberty: BTreeMap::new(),
     };
@@ -478,6 +493,14 @@ impl Evaluator<'_> {
                     )
                     .is_ok());
         }
+        if executable && formation_action(&d.effect) {
+            executable = self
+                .world
+                .stage_country_action(self.date, self.humans, |r| {
+                    r.run(&mut ScopeContext::country(t), &d.effect, 0)
+                })
+                .is_ok();
+        }
         (visible, executable)
     }
 
@@ -493,6 +516,19 @@ impl Evaluator<'_> {
             return legal;
         }
         let c = p.context();
+        let formation_ok = |o: &EventOptionDef| {
+            if !formation_action(&o.effect) && !formation_action(&def.after) {
+                return true;
+            }
+            self.world
+                .stage_country_action(self.date, self.humans, |runner| {
+                    runner.formation_strict = true;
+                    let mut scope = c.clone();
+                    runner.run(&mut scope, &o.effect, 0)?;
+                    runner.run(&mut scope, &def.after, 0)
+                })
+                .is_ok()
+        };
         let faith_relevant = def.references_faith_lexeme();
         let policy_relevant = def.references_domestic_lexeme::<true>();
         if faith_relevant || policy_relevant {
@@ -536,7 +572,9 @@ impl Evaluator<'_> {
                 {
                     continue;
                 }
-                legal.push(i);
+                if formation_ok(option) {
+                    legal.push(i);
+                }
             }
             return legal;
         }
@@ -547,7 +585,8 @@ impl Evaluator<'_> {
             .filter_map(|(i, o)| {
                 (self.eval_bool(&c, &o.trigger)
                     && after_ok
-                    && government_tree_preflight(catalog, &o.effect).is_ok())
+                    && government_tree_preflight(catalog, &o.effect).is_ok()
+                    && formation_ok(o))
                 .then_some(i)
             })
             .collect()
@@ -624,6 +663,8 @@ fn effect_has_government_write(effect: &EffectStmt) -> bool {
                 || effects_have_government_write(otherwise)
         }
         Random { body, .. }
+        | While { body, .. }
+        | Iterate { body, .. }
         | GeoEffect { body, .. }
         | EveryProvince { body, .. }
         | EveryOwnedProvince { body, .. }
@@ -731,7 +772,9 @@ fn preflight_effect(catalog: &ScriptCatalog, effect: &EffectStmt) -> Result {
             }
             Ok(())
         }
-        GeoEffect { limit, body, .. }
+        While { limit, body }
+        | Iterate { limit, body, .. }
+        | GeoEffect { limit, body, .. }
         | EveryProvince { limit, body }
         | EveryOwnedProvince { limit, body }
         | RandomOwnedProvince { limit, body }
@@ -812,6 +855,8 @@ pub(crate) fn interaction_effects_preflight(
                 }
             }
             EffectStmt::Random { body, .. }
+            | EffectStmt::While { body, .. }
+            | EffectStmt::Iterate { body, .. }
             | EffectStmt::GeoEffect { body, .. }
             | EffectStmt::EveryProvince { body, .. }
             | EffectStmt::EveryOwnedProvince { body, .. }
@@ -970,6 +1015,8 @@ struct Runner<'a> {
     mechanic_endpoint_stack: Vec<(String, String, String, PowerEdge)>,
     preflight_mode: bool,
     faith_strict: bool,
+    migrations: Vec<(String, String)>,
+    formation_strict: bool,
     policy_strict: bool,
     // 跨嵌套作用域保留同一效果链中先独立、再建属的国家意愿。
     released_liberty: BTreeMap<String, u8>,
@@ -1828,7 +1875,12 @@ impl Runner<'_> {
         depth: u8,
     ) -> Result {
         let mut child = c.enter(target).ok_or(ScriptError::StepLimit)?;
+        let start = self.migrations.len();
         self.run(&mut child, body, depth + 1)?;
+        // A nested change may also affect an ancestor's PREV, absent from the child.
+        for (old, new) in &self.migrations[start..] {
+            c.follow_country(old, new);
+        }
         c.event_targets = child.event_targets;
         Ok(())
     }
@@ -1881,11 +1933,54 @@ impl Runner<'_> {
             policy_preflight_effects(self.world, &catalog, self.date, self.humans, c, &[body])?;
         }
         let strict_government = effects_have_government_write(body);
+        let inherited_strict = self.formation_strict;
+        self.formation_strict |= formation_action(body);
         let strict_faith = faith_relevant;
         let strict_policy = policy_relevant;
         for (pos, stmt) in body.iter().enumerate() {
             self.step()?;
             match stmt {
+                ChangeTag(_)
+                | Inherit(_)
+                | SwapFreeIdeaGroup
+                | SwapNonGenericMissions
+                | SetGovernmentRank(_)
+                | CompleteMission(_)
+                | ReverseOpinion { .. } => self.formation_effect(c, stmt)?,
+                Presentation(_) => {}
+                Release(r) => {
+                    let t = c.current.country().ok_or(ScriptError::InvalidScope)?;
+                    let Some(ScopeTarget::Country(new)) = c.resolve(self.world, r) else {
+                        return Err(ScriptError::InvalidScope);
+                    };
+                    if new == t || self.world.owned_land_provinces(&new).next().is_some() {
+                        return Err(ScriptError::Unavailable);
+                    }
+                    let ids: Vec<_> = self
+                        .world
+                        .owned_land_provinces(t)
+                        .filter(|id| {
+                            self.world
+                                .province(*id)
+                                .is_some_and(|p| p.cores.contains(&new))
+                        })
+                        .collect();
+                    if ids.is_empty() {
+                        return Err(ScriptError::Unavailable);
+                    }
+                    for id in ids {
+                        self.step()?;
+                        self.world.transfer_script_province(
+                            id,
+                            &new,
+                            true,
+                            self.date,
+                            self.sink.as_deref_mut(),
+                        );
+                        self.after_transfer(id, Some(t), depth)?;
+                    }
+                    self.clear_script_caches();
+                }
                 MonarchPowerCost(kind, cost) => {
                     let tag = c.current.country().ok_or(ScriptError::InvalidScope)?;
                     let pool = &mut self
@@ -2438,7 +2533,24 @@ impl Runner<'_> {
                         );
                     }
                 }
+                AddModifier { id, .. }
+                    if self.formation_strict
+                        && !self.world.script_catalog.modifiers.contains_key(id) =>
+                {
+                    return Err(ScriptError::Unavailable);
+                }
+                AddOpinion { who, .. }
+                    if self.formation_strict
+                        && !matches!(c.resolve(self.world, who), Some(ScopeTarget::Country(_))) =>
+                {
+                    return Err(ScriptError::InvalidScope);
+                }
                 ScriptDescription(_) | PreviewEffects(_) => {}
+                Unsupported | UnsupportedNamed(_) | UnsupportedGovernment(_)
+                    if self.formation_strict =>
+                {
+                    return Err(ScriptError::Unavailable);
+                }
                 Unsupported => {
                     if strict_faith {
                         return Err(crate::FaithBlock::UnsupportedEffect.into());
@@ -2450,6 +2562,8 @@ impl Runner<'_> {
                 Scope(r, body) => {
                     if let Some(t) = c.resolve(self.world, r) {
                         self.run_in_scope(c, t, body, depth)?
+                    } else if self.formation_strict && !body.is_empty() {
+                        return Err(ScriptError::InvalidScope);
                     } else if strict_faith && body.iter().any(EffectStmt::references_faith_lexeme) {
                         return Err(crate::FaithBlock::InvalidScope.into());
                     } else if strict_policy
@@ -2482,6 +2596,9 @@ impl Runner<'_> {
                             }
                             TriBool::Unknown if strict_policy => {
                                 return Err(ScriptError::Policy(crate::PolicyBlock::Unknown));
+                            }
+                            TriBool::Unknown if self.formation_strict => {
+                                return Err(ScriptError::Unavailable);
                             }
                             TriBool::Unknown => {}
                         }
@@ -2535,7 +2652,19 @@ impl Runner<'_> {
                     self.world.script_state.global_event_targets.remove(name);
                     self.world.change_log.mark(D::SCRIPT);
                 }
+                While { limit, body } => {
+                    for step in 0..=256 {
+                        self.step()?;
+                        match self.eval().eval_tri(c, limit) {
+                            TriBool::False => break,
+                            TriBool::Unknown => return Err(ScriptError::Unavailable),
+                            TriBool::True if step == 256 => return Err(ScriptError::StepLimit),
+                            TriBool::True => self.run(c, body, depth + 1)?,
+                        }
+                    }
+                }
                 EveryProvince { limit, body }
+                | Iterate { limit, body, .. }
                 | GeoEffect { limit, body, .. }
                 | EveryOwnedProvince { limit, body }
                 | RandomOwnedProvince { limit, body }
@@ -2548,8 +2677,48 @@ impl Runner<'_> {
                 | RelatedCountries { limit, body, .. } => {
                     let w = &*self.world;
                     let candidates: Vec<_> = match stmt {
+                        Iterate { selection, .. } => {
+                            use Selection::*;
+                            match selection {
+                                EveryCore => {
+                                    let t = c.current.country().ok_or(ScriptError::InvalidScope)?;
+                                    w.active_land()
+                                        .filter(|&id| {
+                                            w.province(id).is_some_and(|p| p.cores.contains(t))
+                                        })
+                                        .map(ScopeTarget::Province)
+                                        .collect()
+                                }
+                                RandomNeighborProvince => neighbor_provinces(
+                                    w,
+                                    c.current.province().ok_or(ScriptError::InvalidScope)?,
+                                )
+                                .map(ScopeTarget::Province)
+                                .collect(),
+                                RandomSubject => subject_countries(
+                                    w,
+                                    c.current.country().ok_or(ScriptError::InvalidScope)?,
+                                )
+                                .collect(),
+                                RandomNeighborCountry => neighbor_countries(
+                                    w,
+                                    c.current.country().ok_or(ScriptError::InvalidScope)?,
+                                )
+                                .collect(),
+                                EveryKnown | RandomKnown => known_tags(
+                                    w,
+                                    c.current.country().ok_or(ScriptError::InvalidScope)?,
+                                )
+                                .cloned()
+                                .map(ScopeTarget::Country)
+                                .collect(),
+                            }
+                        }
                         EveryProvince { .. } => {
                             w.active_land().map(ScopeTarget::Province).collect()
+                        }
+                        GeoEffect { kind, name, .. } if !w.has_script_region(*kind, name) => {
+                            return Err(ScriptError::InvalidScope);
                         }
                         GeoEffect { kind, name, .. } => w
                             .region_provinces(*kind, name)
@@ -2617,6 +2786,9 @@ impl Runner<'_> {
                             TriBool::Unknown if strict_policy => {
                                 return Err(ScriptError::Policy(crate::PolicyBlock::Unknown));
                             }
+                            TriBool::Unknown if self.formation_strict => {
+                                return Err(ScriptError::Unavailable);
+                            }
                             TriBool::Unknown => {}
                         }
                     }
@@ -2624,6 +2796,13 @@ impl Runner<'_> {
                         stmt,
                         RandomOwnedProvince { .. }
                             | RandomCountry { .. }
+                            | Iterate {
+                                selection: Selection::RandomKnown
+                                    | Selection::RandomNeighborCountry
+                                    | Selection::RandomNeighborProvince
+                                    | Selection::RandomSubject,
+                                ..
+                            }
                             | RelatedCountries {
                                 kind: RelatedCountryKind::RandomSubject,
                                 ..
@@ -2651,6 +2830,9 @@ impl Runner<'_> {
                         .get(id)
                         .is_none_or(|d| d.kind != *kind)
                     {
+                        if self.formation_strict {
+                            return Err(ScriptError::UnknownEvent);
+                        }
                         continue;
                     }
                     let Some(tag) = c.current.owner(self.world).map(str::to_owned) else {
@@ -2839,11 +3021,6 @@ impl Runner<'_> {
                 InvalidFaithEffect(_) => {
                     return Err(crate::FaithBlock::InvalidValue.into());
                 }
-                UnsupportedNamed(key) if key == "swap_non_generic_missions" => {
-                    let tag = c.current.country().ok_or(ScriptError::InvalidScope)?;
-                    self.world.swap_non_generic_missions(tag);
-                    self.clear_script_caches();
-                }
                 UnsupportedNamed(_) => {
                     if strict_faith {
                         return Err(crate::FaithBlock::UnsupportedEffect.into());
@@ -2868,6 +3045,7 @@ impl Runner<'_> {
                 }
             }
         }
+        self.formation_strict = inherited_strict;
         Ok(())
     }
 
@@ -2928,7 +3106,10 @@ impl Runner<'_> {
             }
         }
         government_tree_preflight(&catalog, &d.effect)?;
-        self.run_effects(&mut ScopeContext::country(t), &d.effect, 0, trade)?;
+        let mut scope = ScopeContext::country(t);
+        self.run_effects(&mut scope, &d.effect, 0, trade)?;
+        let t = scope.root.country().ok_or(ScriptError::InvalidScope)?;
+        self.world.record_enacted_decision(t, &d.id);
         self.world.change_log.country(D::SCRIPT, t);
         self.emit(EventKind::DecisionEnacted {
             country: t.into(),
@@ -3079,12 +3260,18 @@ impl Runner<'_> {
             c.event_targets
                 .insert("second_province".into(), ScopeTarget::Province(second));
         }
+        let tag = c
+            .root
+            .owner(self.world)
+            .ok_or(ScriptError::InvalidScope)?
+            .to_owned();
+        let tag = tag.as_str();
         let p = PendingEvent {
             instance_id,
             event_id: d.id.clone(),
             target_country: tag.into(),
             target_province: province,
-            from_country: from.map(str::to_owned),
+            from_country: from.and_then(|_| c.from.country().map(str::to_owned)),
             event_targets: c.event_targets.clone(),
             triggered_on: self.date,
             auto_resolve_on,
@@ -3184,6 +3371,8 @@ impl Runner<'_> {
         if policy_relevant {
             self.policy_strict = true;
         }
+        self.formation_strict |=
+            formation_action(&d.options[index].effect) || formation_action(&d.after);
         if !self.world.company_event_choice(p, index)
             && !self
                 .world
@@ -3193,9 +3382,14 @@ impl Runner<'_> {
             self.run(&mut c, &d.options[index].effect, 0)?;
         }
         self.run(&mut c, &d.after, 0)?;
-        self.world.change_log.country(D::SCRIPT, &p.target_country);
+        let actor = c
+            .root
+            .owner(self.world)
+            .unwrap_or(&p.target_country)
+            .to_owned();
+        self.world.change_log.country(D::SCRIPT, &actor);
         self.emit(EventKind::EventOptionResolved {
-            country: p.target_country.clone(),
+            country: actor,
             event_id: p.event_id.clone(),
             instance_id: p.instance_id,
             option_index: index,
@@ -3633,7 +3827,7 @@ impl Runner<'_> {
             *ledger = TradeLedger::default();
             return false;
         };
-        next.record_enacted_decision(tag, &d.id);
+
         trade
             .ledger
             .transaction_committed(&next, trade.revision, tag, &d.effect);
@@ -3766,12 +3960,50 @@ impl Runner<'_> {
                 }
             }
         }
-        if self.date.day() == 1 && self.date.month() == 1 && self.date.year() % 2 == 0 {
-            for hook in [OnAction::BiYearlyPulse, OnAction::BiYearlyPulse4] {
+        if self.date.day() == 1 && self.date.month() == 1 {
+            for (period, hook) in [
+                (2, OnAction::BiYearlyPulse),
+                (2, OnAction::BiYearlyPulse2),
+                (2, OnAction::BiYearlyPulse3),
+                (2, OnAction::BiYearlyPulse4),
+                (2, OnAction::BiYearlyPulse5),
+                (3, OnAction::ThriYearlyPulse),
+                (3, OnAction::ThriYearlyPulse2),
+                (3, OnAction::ThriYearlyPulse3),
+                (3, OnAction::ThriYearlyPulse4),
+                (4, OnAction::FourYearPulse2),
+                (4, OnAction::FourYearPulse4),
+                (5, OnAction::FiveYearPulse),
+                (5, OnAction::FiveYearPulse2),
+                (5, OnAction::FiveYearPulse3),
+                (5, OnAction::FiveYearPulse4),
+                (1, OnAction::ColonialPulse),
+                (1, OnAction::OverextensionPulse),
+            ] {
+                if self.date.year() % period != 0 {
+                    continue;
+                }
                 if self.world.has_hook(hook) {
                     let tags: Vec<_> = self.world.landed_country_tags().cloned().collect();
                     for tag in tags {
-                        if let Err(e) = self.dispatch(hook, ScopeContext::country(&tag), 0) {
+                        if hook == OnAction::ColonialPulse
+                            && !self
+                                .world
+                                .colonies()
+                                .active_colonies
+                                .values()
+                                .any(|colony| colony.owner == tag)
+                        {
+                            continue;
+                        }
+                        if hook == OnAction::OverextensionPulse
+                            && self.world.country_overextension_permille(&tag).unwrap_or(0) <= 1000
+                        {
+                            continue;
+                        }
+                        if let Err(e) =
+                            self.attempt_daily(|r| r.dispatch(hook, ScopeContext::country(&tag), 0))
+                        {
                             self.world.push_policy_diagnostic(
                                 &tag,
                                 self.date,
@@ -3866,6 +4098,8 @@ impl World {
             mechanic_endpoint_stack: Vec::new(),
             preflight_mode: false,
             faith_strict: false,
+            migrations: Vec::new(),
+            formation_strict: false,
             policy_strict: false,
             released_liberty: BTreeMap::new(),
         }
@@ -3892,6 +4126,8 @@ impl World {
             mechanic_endpoint_stack: Vec::new(),
             preflight_mode: false,
             faith_strict: false,
+            migrations: Vec::new(),
+            formation_strict: false,
             policy_strict: false,
             released_liberty: BTreeMap::new(),
         }
@@ -4064,6 +4300,8 @@ impl World {
             mechanic_endpoint_stack: Vec::new(),
             preflight_mode: false,
             faith_strict: false,
+            migrations: Vec::new(),
+            formation_strict: false,
             policy_strict: false,
             released_liberty: BTreeMap::new(),
         }
@@ -4091,6 +4329,8 @@ impl World {
             mechanic_endpoint_stack: Vec::new(),
             preflight_mode: false,
             faith_strict: false,
+            migrations: Vec::new(),
+            formation_strict: false,
             policy_strict: false,
             released_liberty: BTreeMap::new(),
         }
@@ -4120,6 +4360,8 @@ impl World {
             mechanic_endpoint_stack: Vec::new(),
             preflight_mode: false,
             faith_strict: false,
+            migrations: Vec::new(),
+            formation_strict: false,
             policy_strict: false,
             released_liberty: BTreeMap::new(),
         }
@@ -4151,6 +4393,8 @@ impl World {
             mechanic_endpoint_stack: Vec::new(),
             preflight_mode: false,
             faith_strict: false,
+            migrations: Vec::new(),
+            formation_strict: false,
             policy_strict: false,
             released_liberty: BTreeMap::new(),
         };
@@ -4262,7 +4506,6 @@ impl World {
                     .get(&decision_id)
                     .ok_or(ScriptError::UnknownDecision)?;
                 r.enact(&country, def, None)?;
-                r.world.record_enacted_decision(&country, &def.id);
             }
             Command::ResolveEventOption {
                 country,
@@ -4448,6 +4691,8 @@ impl World {
             mechanic_endpoint_stack: Vec::new(),
             preflight_mode: false,
             faith_strict: false,
+            migrations: Vec::new(),
+            formation_strict: false,
             policy_strict: false,
             released_liberty: BTreeMap::new(),
         };
@@ -4486,6 +4731,8 @@ pub(crate) fn settle_monthly_mechanic_plan_with_endpoints(
         mechanic_endpoint_stack: Vec::new(),
         preflight_mode: false,
         faith_strict: false,
+        migrations: Vec::new(),
+        formation_strict: false,
         policy_strict: false,
         released_liberty: BTreeMap::new(),
     };

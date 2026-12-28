@@ -92,6 +92,11 @@ fn merge_private(
     for tag in &next.forgotten {
         if let Some(e) = current.as_deref_mut() {
             e.public_courts.remove(tag);
+            e.identity_links
+                .retain(|a, b| b.as_ref().is_none_or(|(b, _)| a != tag && b != tag));
+            if e.identity_generations.get(tag).is_some_and(Option::is_some) {
+                e.identity_generations.remove(tag);
+            }
             for rows in [
                 &mut e.rivals,
                 &mut e.embargoes,

@@ -11,6 +11,37 @@ pub enum HookAction {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum OnAction {
+    BiYearlyPulse2,
+    BiYearlyPulse3,
+    BiYearlyPulse5,
+    ThriYearlyPulse,
+    ThriYearlyPulse2,
+    ThriYearlyPulse3,
+    ThriYearlyPulse4,
+    FourYearPulse2,
+    FourYearPulse4,
+    FiveYearPulse,
+    FiveYearPulse2,
+    FiveYearPulse3,
+    FiveYearPulse4,
+    ColonialPulse,
+    OverextensionPulse,
+    Annexed,
+    DiplomaticAnnex,
+    Integrate,
+    ColonyFinished,
+    SiegeWonCountry,
+    SiegeWonProvince,
+    ReligionChange,
+    TechTaken,
+    RoyalMarriage,
+    RoyalMarriageBroken,
+    AllianceCreated,
+    AllianceBroken,
+    RebelsBreakCountry,
+    HreDismantled,
+    DeathElection,
+    NewTermElection,
     WarWon,
     WarLost,
     SeparateWarWon,
@@ -33,6 +64,37 @@ pub enum OnAction {
 impl OnAction {
     pub fn key(self) -> &'static str {
         match self {
+            Self::BiYearlyPulse2 => "on_bi_yearly_pulse_2",
+            Self::BiYearlyPulse3 => "on_bi_yearly_pulse_3",
+            Self::BiYearlyPulse5 => "on_bi_yearly_pulse_5",
+            Self::ThriYearlyPulse => "on_thri_yearly_pulse",
+            Self::ThriYearlyPulse2 => "on_thri_yearly_pulse_2",
+            Self::ThriYearlyPulse3 => "on_thri_yearly_pulse_3",
+            Self::ThriYearlyPulse4 => "on_thri_yearly_pulse_4",
+            Self::FourYearPulse2 => "on_four_year_pulse_2",
+            Self::FourYearPulse4 => "on_four_year_pulse_4",
+            Self::FiveYearPulse => "on_five_year_pulse",
+            Self::FiveYearPulse2 => "on_five_year_pulse_2",
+            Self::FiveYearPulse3 => "on_five_year_pulse_3",
+            Self::FiveYearPulse4 => "on_five_year_pulse_4",
+            Self::ColonialPulse => "on_colonial_pulse",
+            Self::OverextensionPulse => "on_overextension_pulse",
+            Self::Annexed => "on_annexed",
+            Self::DiplomaticAnnex => "on_diplomatic_annex",
+            Self::Integrate => "on_integrate",
+            Self::ColonyFinished => "on_colony_finished",
+            Self::SiegeWonCountry => "on_siege_won_country",
+            Self::SiegeWonProvince => "on_siege_won_province",
+            Self::ReligionChange => "on_religion_change",
+            Self::TechTaken => "on_tech_taken",
+            Self::RoyalMarriage => "on_royal_marriage",
+            Self::RoyalMarriageBroken => "on_royal_marriage_broken",
+            Self::AllianceCreated => "on_alliance_created",
+            Self::AllianceBroken => "on_alliance_broken",
+            Self::RebelsBreakCountry => "on_rebels_break_country",
+            Self::HreDismantled => "on_hre_dismantled",
+            Self::DeathElection => "on_death_election",
+            Self::NewTermElection => "on_new_term_election",
             Self::WarWon => "on_war_won",
             Self::WarLost => "on_war_lost",
             Self::SeparateWarWon => "on_separate_war_won",
@@ -181,6 +243,32 @@ impl Runner<'_> {
 }
 
 impl World {
+    pub(crate) fn term_elections(&mut self, date: GameDate) {
+        if !self.has_hook(OnAction::NewTermElection) {
+            return;
+        }
+        let due: Vec<_> = self
+            .landed_country_tags()
+            .filter(|t| {
+                let Some(since) = self
+                    .officeholder(t, crate::court::Role::Ruler)
+                    .and_then(|person| person.office.since)
+                else {
+                    return false;
+                };
+                let years = date.year() - since.year();
+                years > 0
+                    && years % 4 == 0
+                    && date.month() == since.month()
+                    && date.day() == since.day()
+                    && self.has_attribute(t, "has_term_election") == Some(true)
+            })
+            .cloned()
+            .collect();
+        for t in due {
+            self.court_hook(OnAction::NewTermElection, &t, date);
+        }
+    }
     pub(crate) fn court_hook(&mut self, hook: OnAction, tag: &str, date: GameDate) {
         if !self.has_hook(hook) {
             return;
@@ -201,6 +289,29 @@ impl World {
                 e.error_code(),
                 format!("{}: {e}", hook.key()),
             ),
+        }
+    }
+    pub(crate) fn scoped_hook(
+        &mut self,
+        hook: OnAction,
+        root: ScopeTarget,
+        from: ScopeTarget,
+        date: GameDate,
+    ) {
+        if !self.has_hook(hook) {
+            return;
+        }
+        let mut c = ScopeContext::new(root);
+        c.from = from;
+        let mut runner = self.country_runner(date, None, None);
+        if let Err(err) = runner.attempt(|r| r.dispatch(hook, c.clone(), 0)) {
+            let tag = c.root.owner(runner.world).unwrap_or_default().to_owned();
+            runner.world.push_policy_diagnostic(
+                &tag,
+                date,
+                err.error_code(),
+                format!("{}: {err}", hook.key()),
+            );
         }
     }
     pub(crate) fn military_hook(

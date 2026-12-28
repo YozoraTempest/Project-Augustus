@@ -164,7 +164,15 @@ impl World {
             .trade_good
             .as_deref()
             .map_or(rules.default_trade_good_price, |good| {
-                rules.trade_good_price(good)
+                let delta: Money = self
+                    .script_state
+                    .price_changes
+                    .get(good)
+                    .into_iter()
+                    .flat_map(|m| m.values())
+                    .map(|change| change.delta)
+                    .sum();
+                rules.trade_good_price(good) * (Money::ONE + delta).max(Money::ZERO)
             });
         let base_value = quantity * price;
         let node_value = modifiers(ModifierKey::TradeValueModifier)
@@ -1216,16 +1224,37 @@ impl World {
             )
     }
 
+    fn subject_contribution(&self, owner: &str, type_id: &str, kind: ForceLimit) -> (Money, Money) {
+        let share = self
+            .diplomacy_rules
+            .subject_types
+            .get(type_id)
+            .map_or(Money::ZERO, |rule| kind.subject_share(rule));
+        if type_id != "vassal" || !matches!(kind, ForceLimit::Land) {
+            return (share, Money::ZERO);
+        }
+        let bonus = Money::new(
+            self.country_rate(owner, ModifierKey::VassalForcelimitBonus)
+                .max(-1000),
+            3,
+        );
+        let rate = if share == Money::ZERO {
+            Money::new(1, 1)
+        } else {
+            share
+        };
+        (share + rate * bonus, bonus)
+    }
     pub(super) fn force_limit(&self, tag: &str, kind: ForceLimit) -> u64 {
         let (base, factor) = self.domestic_force_limit(tag, kind);
         let subjects = self
             .force_limit_subjects()
             .filter(|&(_, owner, _)| owner == tag)
             .filter_map(|(subject, _, type_id)| {
-                let share = kind.subject_share(self.diplomacy_rules.subject_types.get(type_id)?);
-                (share != Money::ZERO).then(|| {
+                let (share, extra) = self.subject_contribution(tag, type_id, kind);
+                (share != Money::ZERO || extra != Money::ZERO).then(|| {
                     let (base, factor) = self.domestic_force_limit(subject, kind);
-                    (base * factor).max(Money::ZERO) * share
+                    (base * factor).max(Money::ZERO) * share + extra
                 })
             })
             .sum::<Money>();
@@ -1246,8 +1275,12 @@ impl World {
             .force_limit_subjects()
             .filter(|&(_, owner, _)| owners.contains(owner))
             .filter_map(|(tag, owner, type_id)| {
-                let share = kind.subject_share(self.diplomacy_rules.subject_types.get(type_id)?);
-                (share != Money::ZERO).then_some((tag, owner, share))
+                let (share, extra) = self.subject_contribution(owner, type_id, kind);
+                (share != Money::ZERO || extra != Money::ZERO).then_some((
+                    tag,
+                    owner,
+                    (share, extra),
+                ))
             })
             .collect();
         let mut needed = owners.clone();
@@ -1263,9 +1296,9 @@ impl World {
         .into_iter()
         .collect();
         let mut subjects = BTreeMap::<_, Money>::new();
-        for (tag, owner, share) in shares {
+        for (tag, owner, (share, extra)) in shares {
             let (base, factor) = domestic[tag];
-            *subjects.entry(owner).or_default() += (base * factor).max(Money::ZERO) * share;
+            *subjects.entry(owner).or_default() += (base * factor).max(Money::ZERO) * share + extra;
         }
         owners
             .into_iter()

@@ -1,6 +1,12 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
+mod domains;
+mod migration;
+mod relations;
+mod state;
 use crate::{DirtyDomains, SaveError, World};
+pub(crate) use migration::Move;
+pub use state::*;
 use std::collections::BTreeMap;
 
 /// 标签按世界索引的规范形式传入。灭国复归或重用动态标签时由分配方递增世代。
@@ -21,7 +27,11 @@ impl World {
     pub fn country_instance(&self, tag: &str) -> CountryInstance {
         CountryInstance {
             tag: tag.into(),
-            generation: self.identity.generations.get(tag).copied().unwrap_or(1),
+            generation: if self.shadow_target.is_some() {
+                self.projected_generation(tag).unwrap_or(1)
+            } else {
+                self.identity.generations.get(tag).copied().unwrap_or(1)
+            },
         }
     }
 
@@ -39,6 +49,7 @@ impl World {
                 self.terminate_companies(tag, date);
             }
             self.retire_rivalries(tag);
+            self.lineage.countries.remove(tag);
             *self.identity.generations.entry(tag.to_owned()).or_insert(1) += 1;
             self.change_log.country(DirtyDomains::IDENTITY, tag);
         }
@@ -63,6 +74,9 @@ impl World {
     }
 }
 
+#[cfg(test)]
+#[path = "tests.rs"]
+mod migration_tests;
 #[cfg(test)]
 #[path = "../../../tests/unit/world/identity.rs"]
 mod tests;

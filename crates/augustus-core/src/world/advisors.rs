@@ -16,7 +16,7 @@ pub struct AdvisorType {
     pub modifiers: BTreeMap<ModifierKey, ModifierValue>,
 }
 
-#[derive(Clone, Debug, Serialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct HistoricalAdvisor {
     pub kind: String,
     pub name: String,
@@ -71,6 +71,9 @@ struct Origin {
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Slot {
+    // Scripted candidates use descending IDs, keeping historical and generated IDs stable.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    scripted: Vec<HistoricalAdvisor>,
     hired: Option<u32>,
     #[serde(default)]
     promotions: u32,
@@ -153,6 +156,23 @@ struct Person<'a> {
     historical: Option<&'a HistoricalAdvisor>,
 }
 
+const SCRIPTED_FIRST: u32 = u32::MAX - 1;
+impl Slot {
+    fn person<'a>(&'a self, c: &'a Catalog, tag: &str, i: usize, id: u32) -> Option<Person<'a>> {
+        if id < (1 << 31) {
+            return c.person(tag, i, id);
+        }
+        let h = self
+            .scripted
+            .get(SCRIPTED_FIRST.checked_sub(id)? as usize)?;
+        Some(Person {
+            id,
+            kind: &h.kind,
+            skill: h.skill,
+            historical: Some(h),
+        })
+    }
+}
 fn years_since(from: GameDate, date: GameDate) -> u32 {
     from.days_until(date).max(0) as u32 / 365
 }
@@ -372,6 +392,28 @@ impl World {
         self
     }
 
+    pub(crate) fn define_script_advisor(&mut self, tag: &str, record: HistoricalAdvisor) -> bool {
+        let Some(c) = self.advisors.catalog.as_ref() else {
+            return false;
+        };
+        let Some(def) = c.rules.types.get(&record.kind) else {
+            return false;
+        };
+        if !(1..=c.rules.max_skill).contains(&record.skill)
+            || self.province(record.location).is_none()
+        {
+            return false;
+        }
+        let slot = &mut self
+            .advisors
+            .accounts
+            .countries
+            .entry(tag.to_owned())
+            .or_default()[index(def.power)];
+        slot.scripted.push(record);
+        self.advisor_changed(tag);
+        true
+    }
     /// 在 with_advisors 后装入年龄、任期与女性概率，返回装配后的世界。
     /// 两张名表均按男名、女名、姓氏排列，文化缺项由国别补齐。
     pub fn with_advisor_generation(
@@ -476,12 +518,32 @@ impl World {
             let mut remaining = capacity
                 .saturating_sub(u32::from(occupied))
                 .saturating_sub(slot.vacancies_in(date));
-            let hired_position = slot.hired.map(|id| c.position(tag, i, id));
+            let hired_position = slot.hired.map(|id| {
+                if id >= 1 << 31 {
+                    id
+                } else {
+                    c.position(tag, i, id)
+                }
+            });
             for position in hired_position
                 .into_iter()
-                .chain((0..u32::MAX).filter(|pos| Some(*pos) != hired_position))
+                .chain(
+                    (0..slot.scripted.len())
+                        .rev()
+                        .map(|n| SCRIPTED_FIRST - n as u32)
+                        .filter(|id| Some(*id) != hired_position),
+                )
+                .chain((0..(1 << 31)).filter(|id| Some(*id) != hired_position))
             {
-                let (id, age) = c.candidate(tag, i, position, date)?;
+                let (id, age) = if position >= 1 << 31 {
+                    let h = slot.scripted.get((SCRIPTED_FIRST - position) as usize)?;
+                    (
+                        position,
+                        h.age_at_start.unwrap_or(c.cutoff) + years_since(h.from, date),
+                    )
+                } else {
+                    c.candidate(tag, i, position, date)?
+                };
                 let employed = slot.hired == Some(id);
 
                 if !employed && remaining == 0 {
@@ -490,7 +552,7 @@ impl World {
                 if slot.retired.contains(&id) {
                     continue;
                 }
-                let Some(mut p) = c.person(tag, i, id) else {
+                let Some(mut p) = slot.person(c, tag, i, id) else {
                     break;
                 };
                 if p.historical.is_some_and(|h| date >= h.until) {
@@ -650,14 +712,34 @@ impl World {
     }
 
     pub(crate) fn expire_advisors(&mut self, date: GameDate) {
+        let mut today = self
+            .advisors
+            .catalog
+            .as_ref()
+            .and_then(|c| c.expirations.get(&date))
+            .cloned()
+            .unwrap_or_default();
+        for (tag, slots) in &self.advisors.accounts.countries {
+            for (i, slot) in slots.iter().enumerate() {
+                if let Some(id) = slot.hired
+                    && let Some(n) = SCRIPTED_FIRST.checked_sub(id)
+                    && slot
+                        .scripted
+                        .get(n as usize)
+                        .is_some_and(|h| h.until <= date)
+                {
+                    today.push((tag.clone(), i, id));
+                }
+            }
+        }
         let Some(c) = self.advisors.catalog.as_deref() else {
             return;
         };
-        let mut today = c.expirations.get(&date).cloned().unwrap_or_default();
         if (date.month(), date.day()) == (c.rules.opening.month(), c.rules.opening.day()) {
             for (tag, slots) in &self.advisors.accounts.countries {
                 for (i, s) in slots.iter().enumerate() {
                     if let Some(id) = s.hired
+                        && id < (1 << 31)
                         && c.candidate(tag, i, c.position(tag, i, id), date)
                             .is_some_and(|(next, _)| next != id)
                     {
@@ -692,7 +774,7 @@ impl World {
             .flatten()
             .enumerate()
             .filter_map(move |(i, s)| {
-                let mut p = c?.person(tag, i, s.hired?)?;
+                let mut p = s.person(c?, tag, i, s.hired?)?;
                 p.skill += s.promotions;
                 Some((i, p))
             })
@@ -768,6 +850,18 @@ impl World {
                 return Err(SaveError::InvalidScript);
             }
             for (i, s) in slots.iter().enumerate() {
+                if s.scripted.iter().any(|h| {
+                    !c.rules
+                        .types
+                        .get(&h.kind)
+                        .is_some_and(|d| index(d.power) == i)
+                        || !(1..=c.rules.max_skill).contains(&h.skill)
+                        || h.from > date
+                        || h.until <= h.from
+                        || self.province(h.location).is_none()
+                }) {
+                    return Err(SaveError::InvalidScript);
+                }
                 if s.promotions > 0
                     && (s.hired.is_none()
                         || c.promotion_months.is_none()
@@ -791,10 +885,13 @@ impl World {
                     if id == u32::MAX {
                         return Err(SaveError::InvalidScript);
                     }
-                    let p = c.person(tag, i, id).ok_or(SaveError::InvalidScript)?;
-                    let (current, _) = c
-                        .candidate(tag, i, c.position(tag, i, id), date)
-                        .ok_or(SaveError::InvalidScript)?;
+                    let p = s.person(c, tag, i, id).ok_or(SaveError::InvalidScript)?;
+                    let (current, _) = if id >= (1 << 31) {
+                        (id, 0)
+                    } else {
+                        c.candidate(tag, i, c.position(tag, i, id), date)
+                            .ok_or(SaveError::InvalidScript)?
+                    };
                     if current < id {
                         return Err(SaveError::InvalidScript);
                     }
@@ -811,5 +908,11 @@ impl World {
         }
         self.advisors.accounts = accounts.into();
         Ok(())
+    }
+}
+
+impl World {
+    pub(super) fn migrate_advisors(&mut self, m: &crate::identity::Move) {
+        m.account(&mut self.advisors.accounts.countries);
     }
 }

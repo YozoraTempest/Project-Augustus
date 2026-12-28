@@ -613,3 +613,18 @@ struct InvestmentPlan {
     recalled: Vec<(String, String)>,
     quote: InvestmentBatchQuote,
 }
+
+impl World {
+    pub(in crate::world) fn migrate_investments(&mut self, m: &crate::identity::Move) {
+        let rows = self
+            .capture_company_investments()
+            .into_iter()
+            .filter(|r| r.investor != m.new.tag)
+            .map(|mut r| {
+                m.tag(&mut r.investor);
+                r
+            })
+            .collect();
+        self.companies.investments = Investments::compile(self, rows).into();
+    }
+}

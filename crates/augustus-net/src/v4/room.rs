@@ -641,8 +641,59 @@ impl AuthorityRoom {
                 }),
             );
         }
+        let mut rebuilt = std::collections::BTreeMap::new();
+        for augustus_core::WorldEvent::IdentityChanged(edge) in self.world.take_identity_events() {
+            let (old, new) = (edge.old_instance.tag, edge.new_instance.tag);
+            // World migration has already moved exploration memory. Retire the old
+            // fog cursor before projection tries to refresh its old memory key.
+            self.fog
+                .remove_seat(&mut self.world, &SeatViewKind::Country(old.clone()));
+            if self
+                .lobby
+                .state
+                .members
+                .values()
+                .any(|m| m.country.as_ref() == Some(&old))
+            {
+                let choices = &mut self.lobby.state.scenario.countries;
+                if let Some(position) = choices.iter().position(|t| t == &old) {
+                    if choices.contains(&new) {
+                        choices.remove(position);
+                    } else {
+                        choices[position].clone_from(&new);
+                    }
+                }
+            }
+            for (&id, member) in &mut self.lobby.state.members {
+                if member.country.as_ref() == Some(&old) {
+                    member.country = Some(new.clone());
+                    rebuilt.insert(id, SeatSyncTarget::Country(new.clone()));
+                } else if let Some(stream) = self.peers.get(&id).and_then(|p| p.stream.as_ref())
+                    && matches!(rebuilt.get(&id).unwrap_or(&stream.target),SeatSyncTarget::Observer{focus:Some(t)} if t==&old)
+                {
+                    rebuilt.insert(
+                        id,
+                        SeatSyncTarget::Observer {
+                            focus: Some(new.clone()),
+                        },
+                    );
+                }
+            }
+        }
         let log = self.world.take_change_log();
         let sight = self.fog.sync(&mut self.world, &log);
+        if !rebuilt.is_empty() {
+            self.changed();
+            for (&id, target) in &rebuilt {
+                if self
+                    .peers
+                    .get(&id)
+                    .is_some_and(|p| id == HOST || p.link.is_some())
+                {
+                    self.baseline(id, target.clone(), None)?;
+                }
+            }
+        }
         let humans = self.humans();
         let humans: Vec<_> = humans.iter().map(String::as_str).collect();
         let events: Vec<_> = sink.drain().collect();
@@ -669,6 +720,7 @@ impl AuthorityRoom {
         let mut streams: Vec<_> = self
             .peers
             .iter_mut()
+            .filter(|(id, _)| !rebuilt.contains_key(*id))
             .filter_map(|(&id, p)| Some((id, p.stream.as_mut()?)))
             .collect();
         let workers = std::thread::available_parallelism()

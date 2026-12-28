@@ -68,6 +68,17 @@ impl World {
         {
             include(key, |s| s.institution = true);
         }
+        if let Some(selector) = &self.idea_selector {
+            for n in selector.definitions().values() {
+                for e in n
+                    .traditions
+                    .iter()
+                    .chain(n.ideas.iter().chain([&n.ambition]).flat_map(|i| &i.effects))
+                {
+                    include(e.key, |s| s.idea = true)
+                }
+            }
+        }
         for tier in &self.institution_rules.trade_center_tiers {
             for (key, _) in tier.province.iter().filter_map(|m| m.effect) {
                 include(key, |s| s.center_province = true);

@@ -10,7 +10,7 @@ use crate::{
 };
 
 /// 按内容层顺序加载好感声明；同 ID 的后置定义替换前一条。
-pub(super) fn load(stack: &ContentStack) -> Result<OpinionRules, Error> {
+pub(crate) fn load(stack: &ContentStack) -> Result<OpinionRules, Error> {
     let mut rules = OpinionRules::default();
     for file in ordered_files(stack, "common/opinion_modifiers", "txt", false) {
         let file = file?;

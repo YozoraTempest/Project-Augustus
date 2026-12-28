@@ -378,6 +378,22 @@ impl SessionRead<'_> {
                     ));
                 }
             }
+        } else if scope == "ideas" {
+            for slot in world
+                .country(country)
+                .into_iter()
+                .flat_map(|c| c.idea_groups())
+            {
+                let quote = world.quote_abandon_idea_group(country, &slot.group, date);
+                let args = json!({"expected":quote.as_ref().ok()});
+                actions.push(action(
+                    "abandon_idea_group",
+                    args,
+                    quote
+                        .map(|q| json!(q))
+                        .map_err(|e| Failure::new(e.error_code(), e)),
+                ));
+            }
         } else if scope == "country" {
             for def in &world.institution_rules().definitions {
                 actions.push(action(

@@ -135,7 +135,7 @@ fn policy_slot_keys_parse_only_flat_integer_cells() {
 }
 
 #[test]
-fn court_and_fervor_share_battle_modifiers_but_not_court_only_keys() {
+fn court_and_fervor_share_battle_modifiers() {
     for (key, kind) in [
         ("morale_damage", ModifierKey::MoraleDamage),
         (
@@ -151,6 +151,12 @@ fn court_and_fervor_share_battle_modifiers_but_not_court_only_keys() {
         parse_personality_modifier("shock_damage", "0.05"),
         Some((ModifierKey::ShockDamage, ModifierValue::Permille(50)))
     );
-    assert_eq!(parse_modifier_key("shock_damage"), None);
-    assert_eq!(parse_modifier_value("shock_damage", "0.05"), None);
+    assert_eq!(
+        parse_modifier_key("shock_damage"),
+        Some(ModifierKey::ShockDamage)
+    );
+    assert_eq!(
+        parse_modifier_value("shock_damage", "0.05"),
+        Some((ModifierKey::ShockDamage, ModifierValue::Permille(50)))
+    );
 }

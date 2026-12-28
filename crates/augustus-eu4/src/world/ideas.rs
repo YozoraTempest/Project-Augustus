@@ -83,6 +83,54 @@ pub(super) enum Cond {
     Unknown,
 }
 
+#[derive(Debug, Default)]
+pub(super) struct Selector {
+    definitions: BTreeMap<String, NationalIdeaRules>,
+    conditions: Vec<(Cond, String)>,
+    cultures: BTreeMap<String, String>,
+    technology: BTreeMap<String, String>,
+}
+impl augustus_core::NationalIdeaSelector for Selector {
+    fn definitions(&self) -> &BTreeMap<String, NationalIdeaRules> {
+        &self.definitions
+    }
+    fn select(&self, world: &augustus_core::World, tag: &str) -> Option<&str> {
+        let c = world.country(tag)?;
+        let empty = BTreeSet::new();
+        let reforms: Vec<_> = c
+            .government
+            .as_ref()
+            .into_iter()
+            .flat_map(|g| g.selected_reforms())
+            .map(str::to_owned)
+            .collect();
+        let subject = IdeaSubject {
+            tag,
+            culture: c.primary_culture.as_deref(),
+            culture_group: c
+                .primary_culture
+                .as_ref()
+                .and_then(|k| self.cultures.get(k))
+                .map(String::as_str),
+            religion: c.religion.as_deref(),
+            religion_group: None,
+            dynasty: c.monarch.as_ref().and_then(|p| p.dynasty.as_deref()),
+            government: c.government.as_ref().map(|g| g.kind.as_str()),
+            reforms: &reforms,
+            technology_group: self.technology.get(tag).map(String::as_str),
+            flags: world
+                .script_state()
+                .country_flags
+                .get(tag)
+                .unwrap_or(&empty),
+        };
+        self.conditions
+            .iter()
+            .find(|(cond, id)| id != "FRA_ideas_2" && matches_trigger(cond, &subject) == Some(true))
+            .map(|(_, id)| id.as_str())
+    }
+}
+
 #[derive(Debug)]
 struct IdeaGroup {
     ideas: NationalIdeas,
@@ -101,6 +149,7 @@ type LoadedIdeas = (
     BTreeMap<String, NationalIdeas>,
     IdeaRules,
     Vec<PolicySlotValueIssue>,
+    Selector,
 );
 
 /// 从内容栈读取文化组；理念和动态省名共用同一份对照表。
@@ -216,6 +265,7 @@ pub(super) fn catalog(content: &ContentRoot, defines: &crate::Defines) -> Result
         }
     }
     if !rules.groups.is_empty() {
+        rules.refund_rate = defines.money("NCountry", "ABANDON_IDEAGROUP_REFUND")?;
         rules.cost = defines.u32("NCountry", "PS_BUY_IDEA")?.unwrap_or(400);
     }
     Ok(Catalog {
@@ -290,15 +340,19 @@ impl Catalog {
         history: &CountryHistory,
         cultures: &BTreeMap<String, String>,
     ) -> LoadedIdeas {
-        let mut assigned = BTreeMap::new();
+        let mut presentation = BTreeMap::new();
         let mut rules = self.rules.clone();
-        for country in countries.values() {
-            let Some(pack) = self.national(country, history, cultures) else {
-                continue;
-            };
-            assigned.insert(country.tag().to_owned(), pack.clone());
-            rules.national.insert(
-                country.tag().to_owned(),
+        let mut selector = Selector {
+            cultures: cultures.clone(),
+            ..Default::default()
+        };
+        for group in &self.groups {
+            let pack = group.ideas.clone();
+            selector
+                .conditions
+                .push((group.trigger.clone(), pack.id.clone()));
+            selector.definitions.insert(
+                pack.id.clone(),
                 NationalIdeaRules {
                     id: pack.id.clone(),
                     traditions: pack.traditions.clone(),
@@ -311,9 +365,23 @@ impl Catalog {
                     ambition: pack.ambition.clone(),
                 },
             );
+            presentation.insert(pack.id.clone(), pack);
+        }
+        for (tag, group) in &history.groups {
+            if let Some(tech) = &group.technology_group {
+                selector.technology.insert(tag.clone(), tech.clone());
+            }
+        }
+        for country in countries.values() {
+            if let Some(pack) = self.national(country, history, cultures) {
+                rules.national.insert(
+                    country.tag().to_owned(),
+                    selector.definitions[&pack.id].clone(),
+                );
+            }
         }
         let issues = slot_value_issues(&rules, &self.raw_slot_issues);
-        (assigned, rules, issues)
+        (presentation, rules, issues, selector)
     }
 }
 

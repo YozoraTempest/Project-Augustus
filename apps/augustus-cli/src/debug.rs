@@ -178,24 +178,35 @@ impl RunningGame {
         Ok(self.status())
     }
 
+    fn follow_identity(&mut self) {
+        for augustus_core::WorldEvent::IdentityChanged(edge) in self.world.take_identity_events() {
+            if self.player.as_ref() == Some(&edge.old_instance.tag) {
+                self.player = Some(edge.new_instance.tag);
+            }
+        }
+    }
     pub fn execute(&mut self, kind: &str, args: &Map<String, Value>) -> Result<Reply> {
-        self.history.execute(
+        let result = self.history.execute(
             &mut self.world,
             &self.simulation,
             self.player.as_deref(),
             kind,
             args,
-        )
+        );
+        self.follow_identity();
+        result
     }
 
     pub fn advance(&mut self, days: u32, stop_on: &[EventType]) -> Result<Reply> {
-        self.history.advance(
+        let result = self.history.advance(
             &mut self.world,
             &mut self.simulation,
             self.player.as_deref(),
             days,
             stop_on,
-        )
+        );
+        self.follow_identity();
+        result
     }
 
     pub fn poll(

@@ -1158,6 +1158,7 @@ impl World {
             )
             .collect();
         if terms.independence {
+            self.mark_colonial_independence(recipient);
             self.diplomacy.subjects.remove(recipient);
             self.reconcile_subject_missionaries(recipient);
             self.prune_invalid_rivals();

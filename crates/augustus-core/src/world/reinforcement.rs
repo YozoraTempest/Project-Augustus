@@ -10,7 +10,7 @@ use crate::{
 };
 
 use super::World;
-use super::supply::{next_supply_date, province_at, regiment_loss};
+use super::supply::{next_supply_date, province_at, scoped_regiment_loss};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 /// 月初结算时一支军队得到的补员人数、费用以及资源短缺情况。
@@ -214,7 +214,9 @@ impl World {
         overload: Option<(u32, u32)>,
     ) -> ArmyDemand {
         let rate = self.monthly_reinforcement_men(tag, self.reinforcement_location(province, tag));
-        let speed = (1000 + self.combat_unit_rate(army.id(), "reinforce_speed")).max(0);
+        let speed = (self.country_factor(tag, crate::ModifierKey::ReinforceSpeed)
+            + self.combat_unit_rate(army.id(), "reinforce_speed"))
+        .max(0);
         let rate =
             u64::try_from((Money::from(rate) * Money::new(speed, 3)).floor()).unwrap_or_default();
         let mut has_live_regiment = false;
@@ -222,7 +224,13 @@ impl World {
         let mut regiments = Vec::new();
         for (index, regiment) in army.regiments.iter().enumerate() {
             let loss = overload.map_or(0, |(total, limit)| {
-                regiment_loss(regiment, total, limit, self.guard_modifiers(tag).attrition)
+                scoped_regiment_loss(
+                    regiment,
+                    total,
+                    limit,
+                    self.guard_modifiers(tag).attrition,
+                    self.attrition_rates(army, province),
+                )
             });
             let strength = regiment.strength.saturating_sub(loss);
             if strength == 0 {

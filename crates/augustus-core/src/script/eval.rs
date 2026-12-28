@@ -165,6 +165,9 @@ impl TriggerExpr {
             | AnyTradeNodeMemberProvince(x)
             | AnyCountryActiveInNode(x)
             | AnyOwnedProvince(x)
+            | AnyKnownCountry(x)
+            | AnyAlly(x)
+            | AnyProvince(x)
             | AnyNeighborCountry(x)
             | AnyFriendlyCoastBorderProvince(x)
             | AnyNeighborProvince(x)
@@ -217,7 +220,7 @@ impl ScopeTarget {
         }
     }
 
-    pub(super) fn geographic_province(&self, w: &World) -> Option<u32> {
+    pub(crate) fn geographic_province(&self, w: &World) -> Option<u32> {
         Target::from(self).geographic_province(w)
     }
 
@@ -266,6 +269,15 @@ impl ScopeContext {
     pub fn resolve(&self, w: &World, r: &ScopeRef) -> Option<ScopeTarget> {
         View::new(self).resolve(w, r).and_then(Target::owned)
     }
+}
+
+pub(super) fn known_tags<'a>(w: &'a World, tag: &'a str) -> impl Iterator<Item = &'a String> {
+    let visible = w.visibility_for(Some(tag));
+    w.landed_country_tags().filter(move |other| {
+        other.as_str() != tag
+            && w.owned_land_provinces(other)
+                .any(|id| visible.get(id as usize).is_some_and(|v| *v > 0))
+    })
 }
 
 pub(super) fn active_countries(w: &World) -> impl Iterator<Item = ScopeTarget> + '_ {
@@ -688,6 +700,9 @@ impl<'a> Evaluator<'a> {
                 } else {
                     name.as_str()
                 };
+                if !self.world.has_script_region(*kind, name) {
+                    return TriBool::Unknown;
+                }
                 combine(
                     self.world
                         .region_provinces(*kind, name)
@@ -733,6 +748,27 @@ impl<'a> Evaluator<'a> {
                     .electors
                     .iter()
                     .map(|t| nested(Target::Country(t), x)),
+                false,
+            ),
+            AnyKnownCountry(x) => c.current.country().map_or(TriBool::Unknown, |t| {
+                combine(
+                    known_tags(self.world, t).map(|other| nested(Target::Country(other), x)),
+                    false,
+                )
+            }),
+            AnyAlly(x) => c.current.country().map_or(TriBool::Unknown, |t| {
+                combine(
+                    self.world
+                        .landed_country_tags()
+                        .filter(|other| self.world.diplomacy().allied(t, other))
+                        .map(|other| nested(Target::Country(other), x)),
+                    false,
+                )
+            }),
+            AnyProvince(x) => combine(
+                self.world
+                    .active_land()
+                    .map(|id| nested(Target::Province(id), x)),
                 false,
             ),
             AnyCountry(x) | AllCountry(x) => combine(
@@ -1327,6 +1363,81 @@ impl<'a> Evaluator<'a> {
             }
             TagScope(reference) => tag? == other(reference)?,
             Tag(t) => tag? == t,
+            WasTag(old) => w.was_tag(tag?, old),
+            EndGameTagsBlocked => !s.global_flags.contains("augustus_allow_end_game_tags"),
+            HasCustomIdeas => s.has_country_flag(tag?, "augustus_custom_ideas"),
+            FormerColonialNation => w.is_former_colonial_nation(tag?),
+            AdvisorSkill(kind, level) => w
+                .advisor_quotes(tag?, self.date)?
+                .iter()
+                .any(|q| q.employed && q.kind == *kind && q.skill >= *level),
+            Advisor(kind, employed) => w
+                .advisor_quotes(tag?, self.date)?
+                .iter()
+                .any(|q| q.kind == *kind && (!employed || q.employed)),
+            HasEstateInfluenceModifier(estate, modifier) => w
+                .estates()
+                .countries
+                .get(tag?)?
+                .slots
+                .get(estate)
+                .is_some_and(|slot| {
+                    slot.influence_modifiers
+                        .iter()
+                        .any(|m| m.desc_key == *modifier && m.expires_on > self.date)
+                }),
+            ConsortCulture(value) => {
+                w.officeholder(tag?, crate::court::Role::Consort)?
+                    .office
+                    .flags
+                    .iter()
+                    .find_map(|key| key.strip_prefix("augustus_culture_"))?
+                    == value
+            }
+            IsOverseas => {
+                let owner = province()?.owner.as_deref()?;
+                let capital = w.country(owner)?.capital?;
+                let continent = |id| w.script_geography.get(&id)?.continent.as_deref();
+                continent(capital)? != continent(id?)? && !w.land_connected_to_capital(owner, id?)
+            }
+            InDeficit => country()?.finances.last_settlement()?.balance() < crate::Money::ZERO,
+            HasAgeAbility(key) => w
+                .ages()
+                .countries
+                .get(tag?)
+                .is_some_and(|s| s.abilities.contains(key)),
+            HasConsortRegency => {
+                w.has_regency(tag?)
+                    && w.person_id(tag?, crate::court::Role::Consort)
+                        .and_then(|id| w.person(id))
+                        .is_some_and(|p| p.office.regent)
+            }
+            DominantReligionName(key) => {
+                let mut totals = std::collections::BTreeMap::new();
+                for p in w.owned_land_provinces(tag?).filter_map(|id| w.province(id)) {
+                    if let Some(faith) = p.religion.as_deref() {
+                        *totals.entry(faith).or_insert(0u64) +=
+                            p.development.total().unwrap_or_default();
+                    }
+                }
+                let wanted = if key.eq_ignore_ascii_case("root") {
+                    w.country(c.origin.root.country()?)?.religion.as_deref()?
+                } else {
+                    key
+                };
+                totals.into_iter().max_by_key(|(_, n)| *n)?.0 == wanted
+            }
+            WasPlayer => {
+                self.humans.is_some() && !self.is_ai(tag?)
+                    || s.has_country_flag(tag?, "augustus_was_player")
+            }
+            HasConsort => w.person_id(tag?, crate::court::Role::Consort).is_some(),
+            HasRuler => w.person_id(tag?, crate::court::Role::Ruler).is_some(),
+            IdeaGroupLevel(group, n) => w
+                .country(tag?)?
+                .idea_groups()
+                .iter()
+                .any(|g| g.group == *group && g.purchased >= *n),
             Exists(r) => c.resolve(w, r).is_some_and(|t| {
                 t.country()
                     .is_none_or(|a| w.owned_land_provinces(a).next().is_some())
@@ -1443,7 +1554,7 @@ impl<'a> Evaluator<'a> {
                 Target::Country(t) => w.institutions.embraced(t, key),
             },
             IsInstitutionEnabled(key) => w.institutions.origins.contains_key(key),
-            TechnologyGroup(x) => w.institution_rules().technology_groups.get(tag?)? == x,
+            TechnologyGroup(x) => w.active_technology_group(tag?)? == x,
             Government(x) => {
                 if w.has_government_content() {
                     let t = tag?;
@@ -1530,6 +1641,18 @@ impl<'a> Evaluator<'a> {
                     }
                 }
             }
+            WarLeader(r, attacker) => {
+                let target = other(r)?;
+                let side = if *attacker {
+                    crate::WarSide::Attacker
+                } else {
+                    crate::WarSide::Defender
+                };
+                w.wars_of(tag?).any(|war| war.leader(side) == target)
+            }
+            IndependenceWar => w
+                .wars_of(tag?)
+                .any(|war| matches!(war.casus_belli(), crate::CasusBelli::ColonialIndependence)),
             IsSubject => subject_overlord(w, tag?).is_some(),
             IsOverseasSubject => {
                 let Some(overlord) = subject_overlord(w, country()?.tag()) else {
@@ -1929,6 +2052,17 @@ impl<'a> Evaluator<'a> {
             }
             Corruption => i64::try_from(w.corruption(t?)? * Money::from(1_000_000)).ok()?,
             Prestige => a()?.prestige_milli.into(),
+            Inflation => i64::try_from(a()?.finances.inflation * crate::Money::from(1000)).ok()?,
+            RepublicanTradition | Devotion => {
+                let expected = if matches!(m, RepublicanTradition) {
+                    crate::ModifierKey::YearlyRepublicanTradition
+                } else {
+                    crate::ModifierKey::YearlyDevotion
+                };
+                w.active_government_balance(t?)
+                    .filter(|(key, _)| *key == expected)
+                    .map_or(0, |(_, v)| i64::from(v))
+            }
             ArmyTradition => w.traditions(t?)?.army.balance_micro,
             NavyTradition => w.traditions(t?)?.navy.balance_micro,
             ArmyProfessionalism => {

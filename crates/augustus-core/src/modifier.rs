@@ -197,6 +197,27 @@ pub enum ModifierKey {
     TradeValueModifier,
     MinLocalAutonomy,
     TradeCompanyInvestmentCost,
+    MovementSpeed,
+    LandAttrition,
+    ReinforceSpeed,
+    FireDamage,
+    CavalryCost,
+    InfantryCost,
+    GlobalRegimentCost,
+    NavalMaintenanceModifier,
+    GlobalShipCost,
+    GlobalShipRecruitSpeed,
+    RecoverNavyMoraleSpeed,
+    SunkShipMoraleHitRecieved,
+    VassalForcelimitBonus,
+    HostileAttrition,
+    ReligiousUnity,
+    Missionaries,
+    ChurchLoyaltyModifier,
+    NoblesLoyaltyModifier,
+    LocalProsperityGrowth,
+    LocalMonthlyDevastation,
+    DevelopmentCostInPrimaryCulture,
     SpyOffence,
     GlobalSpyDefence,
     SpyActionCostModifier,
@@ -245,7 +266,17 @@ impl ModifierKey {
         use ModifierKey::*;
         matches!(
             self,
-            WarTaxesCostModifier
+            LandAttrition
+                | InfantryCost
+                | CavalryCost
+                | GlobalRegimentCost
+                | NavalMaintenanceModifier
+                | GlobalShipCost
+                | GlobalShipRecruitSpeed
+                | SunkShipMoraleHitRecieved
+                | LocalMonthlyDevastation
+                | DevelopmentCostInPrimaryCulture
+                | WarTaxesCostModifier
                 | WarscoreCostVsOtherReligion
                 | YearlyCorruption
                 | AdvisorCost

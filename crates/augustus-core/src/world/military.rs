@@ -145,21 +145,33 @@ impl World {
         self.recruitment_queue(province).first()
     }
 
-    /// 当前省份的招募费用和本单工期。国家修正尚无来源，只计已建成建筑和税收发展度。
+    /// 当前省份的招募费用和本单工期。按当前所有者、兵种与建筑报价。
     pub fn recruitment_terms(&self, province: u32, kind: UnitKind) -> (Money, u32) {
-        let (cost_modifier, time_modifier) = self.recruitment_modifiers(province);
+        let country = self
+            .province(province)
+            .and_then(|p| p.owner.as_deref())
+            .unwrap_or_default();
+        let (cost_modifier, time_modifier) = self.recruitment_modifiers(country, kind, province);
         (
             self.military_rules.modified_cost(kind, cost_modifier),
             self.military_rules.modified_days(kind, time_modifier),
         )
     }
 
-    fn recruitment_modifiers(&self, province: u32) -> (Money, Money) {
+    fn recruitment_modifiers(&self, tag: &str, kind: UnitKind, province: u32) -> (Money, Money) {
         let delay = self.blockade_recruit_time(province);
         let Some(province) = self.province(province) else {
             return (Money::ZERO, Money::ZERO);
         };
-        let mut cost = Money::ZERO;
+        let unit = match kind {
+            UnitKind::Infantry => self.country_rate(tag, crate::ModifierKey::InfantryCost),
+            UnitKind::Cavalry => self.country_rate(tag, crate::ModifierKey::CavalryCost),
+            UnitKind::Artillery => 0,
+        };
+        let mut cost = Money::new(
+            unit + self.country_rate(tag, crate::ModifierKey::GlobalRegimentCost),
+            3,
+        );
         let mut time = Money::ZERO;
         for building in &province.buildings {
             let definition = &self.buildings[building];
@@ -192,7 +204,7 @@ impl World {
         let manpower = self.regiment_manpower(tag, kind, class);
         let cost = self
             .regiment_cost(kind, class)
-            .recruitment(self.recruitment_modifiers(province).0, manpower);
+            .recruitment(self.recruitment_modifiers(tag, kind, province).0, manpower);
         (cost.gold, cost.manpower)
     }
 
@@ -232,7 +244,7 @@ impl World {
         } else {
             None
         };
-        let (modifier, time) = self.recruitment_modifiers(province);
+        let (modifier, time) = self.recruitment_modifiers(country, kind, province);
         let days = self.military_rules.modified_days(kind, time);
         let manpower = self.regiment_manpower(country, kind, class);
         let cost = self

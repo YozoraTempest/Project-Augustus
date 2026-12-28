@@ -459,6 +459,9 @@ impl World {
                 && !self.diplomacy.subject_group_contains(overlord, &subject)
             {
                 self.diplomacy.subjects.get_mut(&subject).unwrap().overlord = overlord.to_owned();
+                if self.diplomacy.senior_union_with(overlord, &subject) {
+                    self.bind_shared_monarch(overlord, &subject);
+                }
                 self.sync_shared_sight(overlord, &subject);
                 self.change_log
                     .country(D::DIPLOMACY | D::MODIFIERS, overlord);
@@ -656,6 +659,12 @@ impl World {
             let naval = &mut *self.naval;
             let fleet = naval.fleets.get_mut(&id).expect("known fleet");
             fleet.country = overlord.to_owned();
+            if let Some(id) = fleet.admiral
+                && let Some(leader) = self.military.generals.get_mut(&id)
+                && leader.country == subject
+            {
+                leader.country = overlord.to_owned();
+            }
             let conflict = match &fleet.mission {
                 Some(FleetMission::ProtectTrade { node_id }) => {
                     !protected_nodes.insert(node_id.clone())
@@ -800,6 +809,24 @@ impl World {
             }
         }
         self.change_log.country(domains, overlord);
+        self.military_hook(
+            crate::script::OnAction::Annexed,
+            overlord,
+            Some(subject),
+            date,
+        );
+        if cause != AbsorptionCause::Inheritance {
+            self.military_hook(
+                if cause == AbsorptionCause::Integration {
+                    crate::script::OnAction::Integrate
+                } else {
+                    crate::script::OnAction::DiplomaticAnnex
+                },
+                overlord,
+                Some(subject),
+                date,
+            );
+        }
         self.change_log.country(domains, subject);
         if cause == AbsorptionCause::Inheritance {
             return;

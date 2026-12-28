@@ -1334,3 +1334,17 @@ impl World {
         }
     }
 }
+
+impl World {
+    pub(super) fn migrate_visibility(&mut self, m: &crate::identity::Move) {
+        let v = &mut self.visibility;
+        m.opt(&mut v.player);
+        m.set(&mut v.sight_providers);
+        m.account(&mut v.memory);
+        v.invalidate_territory();
+        if v.beneficiaries.is_some() {
+            self.rebuild_lockstep_beneficiaries()
+        }
+        self.refresh_player_visibility()
+    }
+}

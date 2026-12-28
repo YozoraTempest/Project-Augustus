@@ -22,12 +22,10 @@ pub fn policy_definition_executable(def: &crate::PolicyDef) -> bool {
 pub const KNOWN_UNSUPPORTED_FAITH_EFFECTS: &[&str] = &[
     "add_active_fervor",
     "add_cardinal",
-    "add_devotion",
     "add_harmonization_progress",
     "add_harmonized_religion",
     "add_isolationism",
     "add_patriarch_authority",
-    "add_republican_tradition",
     "add_scaled_republican_tradition",
     "change_cult",
     "change_personal_deity",
@@ -68,6 +66,7 @@ pub enum ScopeKind {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ScopeRef {
+    This,
     Emperor,
     Root,
     From,
@@ -118,6 +117,7 @@ pub enum VariableOperand {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum VariableOp {
+    Subtract,
     Set,
     Change,
     Multiply,
@@ -205,6 +205,9 @@ pub enum Metric {
     Corruption,
     Prestige,
     Legitimacy,
+    Inflation,
+    RepublicanTradition,
+    Devotion,
     CelestialReformCount,
     ImperialMandate,
     Meritocracy,
@@ -412,6 +415,9 @@ pub enum TriggerExpr {
     AnyOwnedProvince(Box<Self>),
     AllOwnedProvince(Box<Self>),
     AnyCountry(Box<Self>),
+    AnyKnownCountry(Box<Self>),
+    AnyAlly(Box<Self>),
+    AnyProvince(Box<Self>),
     AllCountry(Box<Self>),
     AnyNeighborCountry(Box<Self>),
     AllNeighborCountry(Box<Self>),
@@ -429,6 +435,23 @@ pub enum TriggerExpr {
     HasSpawnedRebels(String),
     HasRebelFaction(String),
     Tag(String),
+    WasTag(String),
+    EndGameTagsBlocked,
+    HasCustomIdeas,
+    FormerColonialNation,
+    WasPlayer,
+    HasConsortRegency,
+    HasAgeAbility(String),
+    AdvisorSkill(String, u32),
+    InDeficit,
+    IsOverseas,
+    ConsortCulture(String),
+    HasEstateInfluenceModifier(String, String),
+    Advisor(String, bool),
+    DominantReligionName(String),
+    HasConsort,
+    HasRuler,
+    IdeaGroupLevel(String, usize),
     TagScope(ScopeRef),
     Exists(ScopeRef),
     Ai,
@@ -473,6 +496,8 @@ pub enum TriggerExpr {
     InCapitalArea,
     HasPort,
     IsSea,
+    WarLeader(ScopeRef, bool),
+    IndependenceWar,
     IsAtWar,
     WarWith(ScopeRef),
     HasDlc(String),
@@ -704,6 +729,61 @@ pub enum EffectStmt {
         body: Vec<Self>,
     },
     RandomList(Vec<(WeightSpec, Vec<Self>)>),
+    While {
+        limit: TriggerExpr,
+        body: Vec<Self>,
+    },
+    Iterate {
+        selection: Selection,
+        limit: TriggerExpr,
+        body: Vec<Self>,
+    },
+    ChangeTag(String),
+    Inherit(ScopeRef),
+    AddCasusBelli {
+        target: ScopeRef,
+        cb: crate::CasusBelli,
+        months: u32,
+    },
+    DeclareWarWithCb(ScopeRef, crate::CasusBelli),
+    AddHistoricalFriend(ScopeRef),
+    ChangeSkill(crate::MonarchPowerKind, i32),
+    SetCourtCulture(crate::court::Role, String),
+    AddAcceptedCultureOrDipPower(String, bool),
+    AddDevastation(crate::Money),
+    ChangePrice {
+        good: String,
+        key: String,
+        delta: crate::Money,
+        days: i32,
+    },
+    AddUnrest(i64),
+    DefineAdvisor {
+        kind: String,
+        skill: u32,
+        name: Option<String>,
+        location: Option<u32>,
+        discounted: bool,
+    },
+    RemoveAdvisor(String),
+    FreeVassal(ScopeRef),
+    Release(ScopeRef),
+    DismantleHre,
+    AddInflation(crate::Money),
+    AddRepublicanTradition(i32),
+    AddDevotion(i32),
+    AddHordeUnity(i32),
+    RemoveAcceptedCulture(String),
+    ChangeTechnologyGroup(String),
+    ChangeUnitType(String),
+    ChangeTradeGoods(String),
+    RenameCapital(String),
+    ChangeProvinceName(String),
+    SetGovernmentRank(u8),
+    SwapNonGenericMissions,
+    SwapFreeIdeaGroup,
+    CompleteMission(String),
+    Presentation(String),
     GeoEffect {
         kind: GeoKind,
         name: String,
@@ -852,6 +932,11 @@ pub enum EffectStmt {
     ChangeReligionScoped(ScopeRef),
     ChangePrimaryCulture(String),
     AddAcceptedCulture(String),
+    ReverseOpinion {
+        who: ScopeRef,
+        value_milli: i32,
+        yearly_decay_milli: u32,
+    },
     AddOpinion {
         who: ScopeRef,
         value_milli: i32,
@@ -969,7 +1054,9 @@ impl EffectStmt {
                     effect.unsupported_writes(out);
                 }
             }
-            GeoEffect { limit, body, .. }
+            While { limit, body }
+            | Iterate { limit, body, .. }
+            | GeoEffect { limit, body, .. }
             | EveryProvince { limit, body }
             | EveryOwnedProvince { limit, body }
             | RandomOwnedProvince { limit, body }
@@ -1030,7 +1117,9 @@ impl EffectStmt {
                         .references_domestic_lexeme::<INCLUDE_PARLIAMENT>()
                 }) || any_body(body)
             }),
-            GeoEffect { limit, body, .. }
+            While { limit, body }
+            | Iterate { limit, body, .. }
+            | GeoEffect { limit, body, .. }
             | EveryProvince { limit, body }
             | EveryOwnedProvince { limit, body }
             | RandomOwnedProvince { limit, body }
@@ -1082,6 +1171,8 @@ impl EffectStmt {
                 }
             }
             Random { body, .. }
+            | While { body, .. }
+            | Iterate { body, .. }
             | GeoEffect { body, .. }
             | EveryProvince { body, .. }
             | EveryOwnedProvince { body, .. }
@@ -1136,6 +1227,8 @@ impl EffectStmt {
                 }
             }
             Random { body, .. }
+            | While { body, .. }
+            | Iterate { body, .. }
             | GeoEffect { body, .. }
             | EveryProvince { body, .. }
             | EveryOwnedProvince { body, .. }
@@ -1165,6 +1258,52 @@ impl EffectStmt {
             AddCuriaTreasury(_) => push(out, "add_curia_treasury"),
             AddPowerProjection(..) => push(out, "add_power_projection"),
             AddMercantilism(_) => push(out, "add_mercantilism"),
+            AddCasusBelli { .. } => push(out, "add_casus_belli"),
+            DeclareWarWithCb(..) => push(out, "declare_war_with_cb"),
+            AddHistoricalFriend(_) => push(out, "add_historical_friend"),
+            ChangeSkill(power, _) => push(
+                out,
+                match power {
+                    crate::MonarchPowerKind::Adm => "change_adm",
+                    crate::MonarchPowerKind::Dip => "change_dip",
+                    crate::MonarchPowerKind::Mil => "change_mil",
+                },
+            ),
+            SetCourtCulture(role, _) => push(
+                out,
+                match role {
+                    crate::court::Role::Ruler => "set_ruler_culture",
+                    crate::court::Role::Heir => "set_heir_culture",
+                    crate::court::Role::Consort => "set_consort_culture",
+                },
+            ),
+            AddAcceptedCultureOrDipPower(..) => push(out, "add_accepted_culture_or_dip_power"),
+            AddDevastation(_) => push(out, "add_devastation"),
+            ChangePrice { .. } => push(out, "change_price"),
+            AddUnrest(_) => push(out, "add_unrest"),
+            DefineAdvisor { .. } => push(out, "define_advisor"),
+            RemoveAdvisor(_) => push(out, "remove_advisor"),
+            FreeVassal(_) => push(out, "free_vassal"),
+            Release(_) => push(out, "release"),
+            DismantleHre => push(out, "dismantle_hre"),
+            AddInflation(_) => push(out, "add_inflation"),
+            AddRepublicanTradition(_) => push(out, "add_republican_tradition"),
+            AddDevotion(_) => push(out, "add_devotion"),
+            AddHordeUnity(_) => push(out, "add_horde_unity"),
+            RemoveAcceptedCulture(_) => push(out, "remove_accepted_culture"),
+            ChangeTechnologyGroup(_) => push(out, "change_technology_group"),
+            ChangeUnitType(_) => push(out, "change_unit_type"),
+            ChangeTradeGoods(_) => push(out, "change_trade_goods"),
+            RenameCapital(_) => push(out, "rename_capital"),
+            ChangeTag(_) => push(out, "change_tag"),
+            Inherit(_) => push(out, "inherit"),
+            SetGovernmentRank(_) => push(out, "set_government_rank"),
+            SwapNonGenericMissions => push(out, "swap_non_generic_missions"),
+            SwapFreeIdeaGroup => push(out, "swap_free_idea_group"),
+            CompleteMission(_) => push(out, "complete_mission"),
+            ChangeProvinceName(_) => push(out, "change_province_name"),
+            Presentation(_) => {}
+            ReverseOpinion { .. } => push(out, "reverse_add_opinion"),
             SetCapital(_) => push(out, "set_capital"),
             SetTradeCenter(_) => push(out, "center_of_trade"),
             AddTradeCenterLevel(_) => push(out, "add_center_of_trade_level"),
@@ -1361,6 +1500,8 @@ impl EffectStmt {
                 .chain(otherwise.iter())
                 .find_map(EffectStmt::undeclared_cost_key),
             Random { body, .. }
+            | While { body, .. }
+            | Iterate { body, .. }
             | GeoEffect { body, .. }
             | EveryProvince { body, .. }
             | EveryOwnedProvince { body, .. }
@@ -1437,6 +1578,8 @@ impl EffectStmt {
                 }
             }
             Random { body, .. }
+            | While { body, .. }
+            | Iterate { body, .. }
             | GeoEffect { body, .. }
             | EveryProvince { body, .. }
             | EveryOwnedProvince { body, .. }
@@ -1477,6 +1620,8 @@ impl EffectStmt {
                 .chain(otherwise.iter())
                 .find_map(Self::faith_deduction_key),
             Random { body, .. }
+            | While { body, .. }
+            | Iterate { body, .. }
             | GeoEffect { body, .. }
             | EveryProvince { body, .. }
             | EveryOwnedProvince { body, .. }
@@ -1519,6 +1664,8 @@ impl EffectStmt {
                 }) || otherwise.iter().any(Self::references_faith_lexeme)
             }
             Random { body, .. }
+            | While { body, .. }
+            | Iterate { body, .. }
             | GeoEffect { body, .. }
             | EveryProvince { body, .. }
             | EveryOwnedProvince { body, .. }
@@ -1577,6 +1724,9 @@ impl TriggerExpr {
             | AllOwnedProvince(inner)
             | AnyCountry(inner)
             | AllCountry(inner)
+            | AnyKnownCountry(inner)
+            | AnyAlly(inner)
+            | AnyProvince(inner)
             | AnyNeighborCountry(inner)
             | AllNeighborCountry(inner)
             | AnyNeighborProvince(inner)
@@ -1642,6 +1792,9 @@ impl TriggerExpr {
             | AllOwnedProvince(inner)
             | AnyCountry(inner)
             | AllCountry(inner)
+            | AnyKnownCountry(inner)
+            | AnyAlly(inner)
+            | AnyProvince(inner)
             | AnyNeighborCountry(inner)
             | AllNeighborCountry(inner)
             | AnyNeighborProvince(inner)
@@ -1700,6 +1853,9 @@ impl TriggerExpr {
             | AllOwnedProvince(inner)
             | AnyCountry(inner)
             | AllCountry(inner)
+            | AnyKnownCountry(inner)
+            | AnyAlly(inner)
+            | AnyProvince(inner)
             | AnyNeighborCountry(inner)
             | AllNeighborCountry(inner)
             | AnyNeighborProvince(inner)
@@ -1758,6 +1914,9 @@ impl TriggerExpr {
             | AllOwnedProvince(inner)
             | AnyCountry(inner)
             | AllCountry(inner)
+            | AnyKnownCountry(inner)
+            | AnyAlly(inner)
+            | AnyProvince(inner)
             | AnyNeighborCountry(inner)
             | AllNeighborCountry(inner)
             | AnyNeighborProvince(inner)
@@ -2078,11 +2237,22 @@ pub struct ScriptCatalog {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+pub enum Selection {
+    EveryCore,
+    EveryKnown,
+    RandomKnown,
+    RandomNeighborCountry,
+    RandomNeighborProvince,
+    RandomSubject,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 pub enum GeoKind {
     Area,
     Region,
     Superregion,
     Continent,
+    ColonialRegion,
 }
 
 /// 脚本对象静态支持性缺口的稳定分类。
@@ -2335,15 +2505,28 @@ impl CustomGuiScriptAudit {
 
 /// 仅从语法常量推断触发条件；不做任何世界态求值。
 pub fn static_trigger_value(trigger: &TriggerExpr) -> Option<bool> {
+    catalog_trigger_value(trigger, None)
+}
+
+// Only a known DLC with an explicit selection is constant for the mounted rules.
+fn catalog_trigger_value(trigger: &TriggerExpr, catalog: Option<&ScriptCatalog>) -> Option<bool> {
     use TriggerExpr::*;
     match trigger {
+        HasDlc(id) => {
+            let catalog = catalog?;
+            if catalog.enabled_dlcs.contains(id) {
+                Some(true)
+            } else {
+                catalog.known_dlcs.contains(id).then_some(false)
+            }
+        }
         Always(value) => Some(*value),
-        Not(inner) => static_trigger_value(inner).map(|value| !value),
-        ScriptDescription(_, inner) | HiddenTrigger(inner) => static_trigger_value(inner),
+        Not(inner) => catalog_trigger_value(inner, catalog).map(|value| !value),
+        ScriptDescription(_, inner) | HiddenTrigger(inner) => catalog_trigger_value(inner, catalog),
         And(terms) => {
             let mut value = Some(true);
             for term in terms {
-                match static_trigger_value(term) {
+                match catalog_trigger_value(term, catalog) {
                     Some(false) => return Some(false),
                     Some(true) => {}
                     None => value = None,
@@ -2354,7 +2537,7 @@ pub fn static_trigger_value(trigger: &TriggerExpr) -> Option<bool> {
         Or(terms) => {
             let mut value = Some(false);
             for term in terms {
-                match static_trigger_value(term) {
+                match catalog_trigger_value(term, catalog) {
                     Some(true) => return Some(true),
                     Some(false) => {}
                     None => value = None,
@@ -2600,6 +2783,9 @@ impl<'a> ScriptAuditor<'a> {
             | AllOwnedProvince(inner)
             | AnyCountry(inner)
             | AllCountry(inner)
+            | AnyKnownCountry(inner)
+            | AnyAlly(inner)
+            | AnyProvince(inner)
             | AnyNeighborCountry(inner)
             | AllNeighborCountry(inner)
             | AnyNeighborProvince(inner)
@@ -2869,13 +3055,17 @@ impl<'a> ScriptAuditor<'a> {
                 for (index, (limit, body)) in branches.iter().enumerate() {
                     let branch_path = format!("{path}.if[{index}]");
                     self.check_trigger(limit, section, &format!("{branch_path}.limit"), depth + 1);
-                    if static_trigger_value(limit) != Some(false) {
+                    let available = catalog_trigger_value(limit, Some(self.catalog));
+                    if available != Some(false) {
                         self.check_effects(
                             body,
                             section,
                             &format!("{branch_path}.body"),
                             depth + 1,
                         );
+                    }
+                    if available == Some(true) {
+                        return;
                     }
                 }
                 self.check_effects(otherwise, section, &format!("{path}.else"), depth + 1);
@@ -2901,7 +3091,9 @@ impl<'a> ScriptAuditor<'a> {
                     );
                 }
             }
-            GeoEffect { limit, body, .. }
+            While { limit, body }
+            | Iterate { limit, body, .. }
+            | GeoEffect { limit, body, .. }
             | EveryProvince { limit, body }
             | EveryOwnedProvince { limit, body }
             | RandomOwnedProvince { limit, body }
@@ -2943,15 +3135,7 @@ impl<'a> ScriptAuditor<'a> {
                     return;
                 };
                 if matches!(effect, RemoveModifier(_)) {
-                    if !def.unsupported_keys.is_empty() {
-                        self.gap(
-                            ScriptSupportCode::ModifierCoverage,
-                            section,
-                            path,
-                            Some(id),
-                            Some(format!("{id}:{}", def.unsupported_keys.join(","))),
-                        );
-                    }
+                    // Removal only needs a resolved modifier ID, never its numeric effects.
                 } else if !def.invalid_keys.is_empty() {
                     self.gap(
                         ScriptSupportCode::InvalidModifier,

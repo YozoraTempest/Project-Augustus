@@ -248,14 +248,15 @@ impl FrameState {
     ) -> Result<FrameOutcome, FrameError> {
         self.validate(frame, simulation)?;
         let date = simulation.clock().date();
-        let command_humans = self
-            .seats
-            .values()
-            .filter(|s| s.peer.is_some())
-            .map(|s| s.country.as_str())
-            .collect::<Vec<_>>();
+        let mut cursor = world.identity_events().len();
         let mut receipts = Vec::with_capacity(frame.commands.len());
         for input in &frame.commands {
+            let command_humans = self
+                .seats
+                .values()
+                .filter(|s| s.peer.is_some())
+                .map(|s| s.country.as_str())
+                .collect::<Vec<_>>();
             let moving = match input.command {
                 Command::MoveArmy { army_id, .. } | Command::AppendArmyWaypoint { army_id, .. } => {
                     Some(army_id)
@@ -269,20 +270,25 @@ impl FrameState {
                     .and_then(|army| army.movement.as_ref())
             }
             let before = moving.and_then(|id| movement(world, id)).cloned();
-            let result = world
-                .execute_order(
-                    input.command.clone(),
-                    date,
-                    sink.as_deref_mut(),
-                    self.ai_enabled.then_some(&command_humans),
-                    None,
-                    // 禁用 AI 只改变脚本判定，和约仍由实际在席的对手确认。
-                    &command_humans,
-                )
-                .map(|outcome| {
-                    let moved = moving.is_some_and(|id| before.as_ref() != movement(world, id));
-                    (outcome, moved)
-                });
+            let result = if self.seats[&input.seat].country != input.command.actor_country() {
+                Err(CommandError::IdentityChanged)
+            } else {
+                world
+                    .execute_order(
+                        input.command.clone(),
+                        date,
+                        sink.as_deref_mut(),
+                        self.ai_enabled.then_some(&command_humans),
+                        None,
+                        // 禁用 AI 只改变脚本判定，和约仍由实际在席的对手确认。
+                        &command_humans,
+                    )
+                    .map(|outcome| {
+                        let moved = moving.is_some_and(|id| before.as_ref() != movement(world, id));
+                        (outcome, moved)
+                    })
+            };
+            self.follow_identities(world, &mut cursor);
             self.water.insert(input.seat, input.sequence);
             receipts.push(CommandReceipt {
                 seat: input.seat,
@@ -314,6 +320,7 @@ impl FrameState {
         } else {
             0
         };
+        self.follow_identities(world, &mut cursor);
         self.last_frame = frame.number;
         Ok(FrameOutcome {
             frame: frame.number,
@@ -322,6 +329,19 @@ impl FrameState {
         })
     }
 
+    fn follow_identities(&mut self, world: &World, cursor: &mut usize) {
+        let events = world.identity_events();
+        for crate::WorldEvent::IdentityChanged(edge) in &events[*cursor..] {
+            for seat in self
+                .seats
+                .values_mut()
+                .filter(|s| s.country == edge.old_instance.tag)
+            {
+                seat.country.clone_from(&edge.new_instance.tag);
+            }
+        }
+        *cursor = events.len();
+    }
     fn checkpoint(&self, world: &World, simulation: &Simulation) -> Result<Checkpoint, FrameError> {
         ensure_replayable(world)?;
         let clock = simulation.clock();

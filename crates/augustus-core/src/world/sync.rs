@@ -563,6 +563,10 @@ pub struct DeltaExtensions {
     pub reformation_progress: Rows<u32, (u32, u32)>,
     pub church_version: Rows<String, u64>,
     pub interaction_version: Rows<String, u64>,
+    pub identity_generations: Rows<String, u64>,
+    pub identity_links: Rows<String, (String, u64)>,
+    pub idea_version: Rows<String, u64>,
+    pub formation_version: Rows<String, u64>,
 
     pub revolution_version: Option<u64>,
     pub revolution_target: Rows<String, u64>,
@@ -640,6 +644,7 @@ pub struct SeatSnapshot {
     human: bool,
     revolution: SeatRevolution,
     dynasties: dynasties::SeatDynasties,
+    identities: identities::SeatIdentities,
     forces: forces::SeatForces,
     competition: competition::SeatCompetition,
     great_powers: SeatGreatPowers,
@@ -659,6 +664,7 @@ pub struct SeatSnapshot {
 
 mod administration;
 mod dynasties;
+mod identities;
 pub(crate) use dynasties::DynastyRows;
 pub use dynasties::PublicCourt;
 mod forces;
@@ -1003,7 +1009,15 @@ impl View<'_> {
         t.province_modifiers = filtered(&s.province_modifiers, |id, m| {
             !m.hidden && self.explored(*id)
         });
-        t.global_event_targets = s.global_event_targets.clone();
+        t.global_event_targets = s
+            .global_event_targets
+            .iter()
+            .filter(|(_, target)| match target {
+                ScopeTarget::Country(tag) => self.known(tag),
+                ScopeTarget::Province(id) => self.explored(*id),
+            })
+            .map(|(name, target)| (name.clone(), target.clone()))
+            .collect();
         t
     }
 
@@ -1029,7 +1043,7 @@ impl View<'_> {
         let pending_events = s
             .pending_events
             .iter()
-            .filter(|p| self.own(&p.target_country))
+            .filter(|p| controller == Some(p.target_country.as_str()))
             .map(|p| {
                 let legal_option_mask = eval
                     .legal_options(p)
@@ -1132,8 +1146,7 @@ impl View<'_> {
                 .own
                 .and_then(|tag| s.country_variables.get(tag))
                 .cloned(),
-            enacted_decisions: self
-                .own
+            enacted_decisions: controller
                 .and_then(|tag| s.enacted_decisions.get(tag))
                 .cloned(),
             own_government_history: self.private(&w.government_history),
@@ -1469,6 +1482,7 @@ impl World {
             human: false,
             revolution: Default::default(),
             dynasties: Default::default(),
+            identities: Default::default(),
             forces: Default::default(),
             competition: Default::default(),
             great_powers: Default::default(),
@@ -1665,7 +1679,15 @@ impl World {
                 }
                 s.countries.insert(tag.clone(), stored);
             }
-            if let Some(fields) = public {
+            if let Some(mut fields) = public {
+                // Only the controlling seat needs the receipts for refund quotes.
+                if controller != Some(tag.as_str())
+                    && let Some(groups) = &mut fields.idea_groups
+                {
+                    for group in groups {
+                        group.paid.clear();
+                    }
+                }
                 countries.insert(tag.clone(), fields);
             }
         }
@@ -1737,6 +1759,7 @@ impl World {
             .project(self, &view, frame.humans, s.limited, &mut patch);
         s.competition.project(self, &view, frame.humans, &mut patch);
         s.dynasties.project(self, &view, &mut patch);
+        s.identities.project(self, &view, &mut patch);
         s.forces
             .project(self, &view, frame.humans, &tables, &mut patch);
         s.tables = tables;
@@ -2152,7 +2175,9 @@ impl AuthoritativeDelta {
             }
         }
         if self.extensions().is_some_and(|e| {
-            !self.valid_dynasties(w, &states, e, |t| {
+            !self.valid_identities(e, |t| {
+                registered(t) && known(t) && !self.forgotten.contains(t)
+            }) || !self.valid_dynasties(w, &states, e, |t| {
                 registered(t) && known(t) && !self.forgotten.contains(t)
             }) || !e.valid_competition(w, &states, |t| {
                 registered(t) && known(t) && !self.forgotten.contains(t)
@@ -2238,6 +2263,20 @@ impl AuthoritativeDelta {
                     return Err(InvalidPatch);
                 }
             }
+        }
+        if self.target.observer()
+            && (self
+                .lists
+                .pending_events
+                .as_ref()
+                .is_some_and(|events| !events.is_empty())
+                || self
+                    .lists
+                    .enacted_decisions
+                    .as_ref()
+                    .is_some_and(Option::is_some))
+        {
+            return Err(InvalidPatch);
         }
         if own.is_none() {
             let lists = &self.lists;
@@ -2850,6 +2889,9 @@ impl World {
         fresh.court = Default::default();
         fresh.church = Default::default();
         fresh.shadow_dynasties = Default::default();
+        fresh.lineage = Default::default();
+        fresh.identity = Default::default();
+        fresh.identity_events.clear();
         fresh.shadow_forces = Default::default();
         fresh.shadow_competition = Default::default();
         fresh.rivalry.accounts.clear();
@@ -3310,6 +3352,7 @@ impl World {
         self.apply_competition(p);
         self.apply_forces(p);
         self.apply_dynasties(p);
+        self.apply_identities(p);
     }
 
     fn commit_lists(&mut self, tag: Option<&str>, lists: &ListPatch) {

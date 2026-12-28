@@ -120,15 +120,21 @@ impl World {
         };
         continent(id).is_some()
             && continent(id) == continent(cap)
-            && bfs(
-                &id,
-                |&p| {
-                    self.direct_land_neighbors(p)
-                        .filter(|n| self.provinces[n].owner.as_deref() == Some(tag))
-                },
-                |&p| p == cap,
-            )
-            .is_some()
+            && self.land_connected_to_capital(tag, id)
+    }
+    pub(crate) fn land_connected_to_capital(&self, tag: &str, id: u32) -> bool {
+        let Some(cap) = self.countries[tag].capital else {
+            return false;
+        };
+        bfs(
+            &id,
+            |&p| {
+                self.direct_land_neighbors(p)
+                    .filter(|n| self.provinces[n].owner.as_deref() == Some(tag))
+            },
+            |&p| p == cap,
+        )
+        .is_some()
     }
     // Province zero is the virtual origin shared by all owned core ports.
     pub(super) fn colonial_seas(&self, tag: &str) -> BTreeMap<u32, u32> {

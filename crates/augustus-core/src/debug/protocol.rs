@@ -736,6 +736,21 @@ impl SessionRead<'_> {
             }
             "colonies" => Ok(report::colonies(world, &tag()?)),
             "missions" => Ok(json!(eval.mission_tree(&tag()?))),
+            "was_tag" | "ideas" => {
+                let actor = self.player()?;
+                if tag()? != actor {
+                    return Err(args.invalid("tag"));
+                }
+                if kind == "was_tag" {
+                    let old = args.identifier("old_tag")?;
+                    return Ok(
+                        json!({"tag":actor,"old_tag":old,"was_tag":world.was_tag(actor,&old)}),
+                    );
+                }
+                Ok(
+                    json!({"national":world.effective_national_ideas(actor).map(|n|&n.id),"progress":world.national_idea_progress(actor),"groups":world.country(actor).map(|c|c.idea_groups())}),
+                )
+            }
             "decisions" => Ok(report::decisions(eval, &tag()?)),
             "pending_events" => Ok(report::pending_events(eval, &tag()?)),
             "rebels" => {

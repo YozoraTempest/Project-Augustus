@@ -3,6 +3,7 @@ extends Control
 
 signal close_requested
 
+const StockDialog := preload("res://scenes/save/stock_dialog.gd")
 const SOURCE := "interface/countryideasview.gui"
 const ROOT := "countryideasview"
 const PREFIX := "countryideaview_"
@@ -238,9 +239,13 @@ func _bind_group(group: Dictionary, choice: bool) -> void:
 	var bonus := view.get_control_in(row, "ideas_bonus_icon")
 	_hint(bonus, bonus_text, purchased == total)
 	_progress(view.get_control_in(row, "idea_progress"), purchased, total, bonus_text)
-	var abandon := view.get_control_in(row, "abandon_idea_button")
+	var abandon := view.get_control_in(row, "abandon_idea_button") as BaseButton
 	if abandon != null:
-		abandon.hide()
+		abandon.visible = not choice and (group.has("abandon") or group.has("abandon_error"))
+		abandon.disabled = _pending or not group.has("abandon")
+		if abandon.visible:
+			abandon.tooltip_text = _abandon_text(group) if group.has("abandon") else str(group.abandon_error)
+			view.bind_button_in_any(row, ["abandon_idea_button"], _confirm_abandon.bind(group))
 	var power := GameText.label(group.branch.to_upper() + "_POWER")
 	if choice:
 		var control := view.get_control_in(row, "ideagroup_background") as BaseButton
@@ -407,6 +412,28 @@ func _select(group: String) -> void:
 	await _dispatch("select_idea_group", {"group": group})
 
 
+func _abandon_text(group: Dictionary) -> String:
+	var q: Dictionary = JSON.parse_string(group.abandon)
+	var lines := PackedStringArray([tr("AUG_ABANDON_IDEAS") % [_text(group.id), int(q.refund), GameText.label(group.branch.to_upper() + "_POWER")]])
+	for index in q.lost.size():
+		lines.append("− " + _text(q.lost[index]) + " " + ", ".join(_effect_lines(group.ideas[index].effects)))
+	if q.bonus:
+		lines.append("− " + ", ".join(_effect_lines(group.bonus)))
+	for policy: String in q.policies:
+		lines.append("− " + _text(policy))
+	if q.national_before != null:
+		lines.append(_text(_data.get("national", "")) + " %d → %d" % [int(q.national_before[0]), int(q.national_after[0])])
+		if q.national_before[1] and not q.national_after[1]:
+			lines.append("− " + ", ".join(_effect_lines(_data.get("ambition", []))))
+	if q.standard_count > 0:
+		lines.append(tr("AUG_ABANDON_STANDARD") % int(q.standard_count))
+	return "\n".join(lines)
+
+
+func _confirm_abandon(group: Dictionary) -> void:
+	StockDialog.open(self, _text(group.id), _abandon_text(group), _dispatch.bind("abandon_idea_group", {"expected": group.abandon}))
+
+
 func _buy(group_id: String, idea_id: String) -> void:
 	for group: Dictionary in _data.get("selected", []):
 		if group.id == group_id and group.available != null and group.available >= group.cost:
@@ -440,6 +467,8 @@ func _receipt_text() -> String:
 	if outcome.has("idea"):
 		return tr("AUG_IDEA_PURCHASED").format({"idea": _text(outcome.idea), "points": outcome.paid,
 			"power": GameText.label(outcome.branch.to_upper() + "_POWER")})
+	if not outcome.has("group"):
+		return ""
 	return GameText.label("IDEAGROUP_LOG").replace("$TYPE$", _text(outcome.group))
 
 
@@ -485,6 +514,10 @@ func _bind_fallback(groups: Array, choices: Array, national: Array) -> void:
 			else:
 				rows.append({"id": group.id, "text": label, "enabled": false,
 					"hint": "\n".join(_effect_lines(group.bonus))})
+			if group.has("abandon") or group.has("abandon_error"):
+				rows.append({"id": "abandon_" + group.id, "text": tr("AUG_ABANDON_GROUP") % _text(group.id),
+					"action": _confirm_abandon.bind(group), "enabled": not _pending and group.has("abandon"),
+					"hint": _abandon_text(group) if group.has("abandon") else str(group.abandon_error)})
 		if not choices.is_empty():
 			rows.append({"id": "select", "text": GameText.label("CV_IDEAS_GROUP_UNLOCK"), "action": _show_picker.bind(true), "enabled": true})
 	view.bind_keyed_list("fallback_actions", "idea_action", rows, "id", _bind_fallback_row)

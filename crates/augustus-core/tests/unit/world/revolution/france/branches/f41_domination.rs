@@ -64,6 +64,7 @@ fn junior_france_can_accept_new_ideas_without_opening_target_missions_or_losing_
         .unwrap()
         .idea_groups
         .push(IdeaGroupProgress {
+            paid: vec![400; 3],
             group: "trade".into(),
             purchased: 3,
         });

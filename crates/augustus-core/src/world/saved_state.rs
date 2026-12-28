@@ -37,7 +37,14 @@ impl World {
         };
         let mut instances = BTreeSet::new();
         let mut sequences = BTreeSet::new();
-        if s.global_flag_dates
+        if s.price_changes.iter().any(|(good, changes)| {
+            good.is_empty()
+                || changes.is_empty()
+                || changes.iter().any(|(key, change)| {
+                    key.is_empty() || change.expires_on.is_some_and(|until| until < date)
+                })
+        }) || s
+            .global_flag_dates
             .iter()
             .any(|(key, d)| *d > date || !s.global_flags.contains(key))
             || s.country_flag_dates.iter().any(|(tag, dates)| {
@@ -767,6 +774,8 @@ impl World {
             trading_policies,
             trade_propagation,
             identity,
+            lineage,
+            legacy_ideas,
             trade_centers,
             rivalry,
             great_powers,
@@ -787,6 +796,17 @@ impl World {
             diplomacy,
             institutions,
         } = restore;
+        if legacy_ideas {
+            for c in &mut countries {
+                for slot in &mut c.idea_groups {
+                    if let Some(group) = self.idea_rules.groups.get(&slot.group)
+                        && slot.purchased <= group.ideas.len()
+                    {
+                        slot.paid.resize(slot.purchased, self.idea_rules.cost);
+                    }
+                }
+            }
+        }
         let pools: BTreeMap<_, _> = countries
             .iter()
             .map(|country| (country.tag(), country.monarch_power.cap))
@@ -860,7 +880,8 @@ impl World {
             let mut groups = BTreeSet::new();
             if country.idea_groups().len() > slots
                 || country.idea_groups().iter().any(|slot| {
-                    !groups.insert(&slot.group)
+                    slot.paid.len() != slot.purchased
+                        || !groups.insert(&slot.group)
                         || self
                             .idea_rules
                             .groups
@@ -1069,6 +1090,8 @@ impl World {
             restored.refresh_great_project_garrison(id);
         }
         restored.idea_rules = self.idea_rules.clone();
+        restored.idea_selector = self.idea_selector.clone();
+        restored.formation_hooks = self.formation_hooks;
         restored.modifier_keys.sources.take();
         if script.missions.completed.iter().any(|(tag, ids)| {
             tag == crate::REBEL_TAG
@@ -1170,6 +1193,12 @@ impl World {
         }
         // The great-power restore validates the generations before rebuilding its scoreboard.
         restored.restore_great_powers(date, great_powers)?;
+        if lineage.history.last().is_some_and(|edge| edge.date > date) {
+            return Err(SaveError::InvalidDomain("game.lineage".into()));
+        }
+        restored
+            .restore_identity_lineage(lineage)
+            .map_err(|_| SaveError::InvalidDomain("game.lineage".into()))?;
         restored.rivalry.rules = self.rivalry.rules.clone();
         restored.restore_rivalry(rivalry)?;
         restored.revolution = self.revolution.clone();

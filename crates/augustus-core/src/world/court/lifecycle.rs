@@ -45,6 +45,47 @@ impl World {
             .map(|(t, _)| t.clone())
             .collect()
     }
+    pub(crate) fn script_court_change(&mut self, tag: &str, e: &crate::script::EffectStmt) -> bool {
+        use crate::script::EffectStmt::*;
+        let role = if let SetCourtCulture(role, _) = e {
+            *role
+        } else {
+            Role::Ruler
+        };
+        let Some(id) = self.person_id(tag, role) else {
+            return false;
+        };
+        let person = self.court.people.get_mut(&id).unwrap();
+        match e {
+            ChangeSkill(power, delta) => {
+                let skill = match power {
+                    crate::MonarchPowerKind::Adm => &mut person.profile.adm,
+                    crate::MonarchPowerKind::Dip => &mut person.profile.dip,
+                    crate::MonarchPowerKind::Mil => &mut person.profile.mil,
+                };
+                *skill = skill.saturating_add_signed(*delta).min(6);
+            }
+            SetCourtCulture(_, culture) => {
+                person
+                    .office
+                    .flags
+                    .retain(|k| !k.starts_with("augustus_culture_"));
+                person
+                    .office
+                    .flags
+                    .insert(format!("augustus_culture_{culture}"));
+            }
+            _ => return false,
+        }
+        for t in self.holders(id) {
+            for role in Role::ALL {
+                if self.person_id(&t, role) == Some(id) {
+                    self.project(&t, role);
+                }
+            }
+        }
+        true
+    }
     pub(super) fn mark_person(&mut self, id: PersonId) {
         for t in self.holders(id) {
             self.mark_court(&t)
@@ -165,6 +206,9 @@ impl World {
                 new_ruler: new_name.clone(),
             });
             self.on_ruler_changed(t, date);
+            if self.government(t).is_some_and(|g| g.kind == "republic") {
+                self.court_hook(OnAction::DeathElection, t, date);
+            }
             self.on_ruler_changed_faith(t, date, super::super::FaithRulerChange::NaturalDeath);
             self.reconcile_faith_focus_gates(t, date, None, sink.as_deref_mut());
             self.lift_excommunication(t, date, sink.as_deref_mut());

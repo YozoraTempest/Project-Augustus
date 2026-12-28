@@ -858,6 +858,7 @@ impl World {
         target.field("monarch_rng", &self.monarch_rng)?;
         target.field("enabled_religions", &self.enabled_religions)?;
         target.field("identity", self.capture_identity())?;
+        target.field("lineage", &*self.lineage)?;
         target.field("trade_centers", self.capture_trade_centers_and_ports())?;
         if !self.rivalry.accounts.is_empty() {
             target.field("rivalry", self.capture_rivalry())?;

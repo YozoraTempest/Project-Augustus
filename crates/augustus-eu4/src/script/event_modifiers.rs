@@ -9,6 +9,31 @@ use augustus_core::{
 pub(crate) fn parse_modifier_key(key: &str) -> Option<ModifierKey> {
     use ModifierKey::*;
     Some(match key {
+        "movement_speed" => MovementSpeed,
+        "land_attrition" => LandAttrition,
+        "reinforce_speed" => ReinforceSpeed,
+        "shock_damage" => ShockDamage,
+        "fire_damage" => FireDamage,
+        "ship_durability" => ShipDurability,
+        "cavalry_cost" => CavalryCost,
+        "infantry_cost" => InfantryCost,
+        "global_regiment_cost" => GlobalRegimentCost,
+        "naval_maintenance_modifier" => NavalMaintenanceModifier,
+        "global_ship_cost" => GlobalShipCost,
+        "global_ship_recruit_speed" => GlobalShipRecruitSpeed,
+        "recover_navy_morale_speed" => RecoverNavyMoraleSpeed,
+        "sunk_ship_morale_hit_recieved" => SunkShipMoraleHitRecieved,
+        "vassal_forcelimit_bonus" => VassalForcelimitBonus,
+        "hostile_attrition" => HostileAttrition,
+        "religious_unity" => ReligiousUnity,
+        "spy_offence" => SpyOffence,
+        "global_spy_defence" => GlobalSpyDefence,
+        "missionaries" => Missionaries,
+        "church_loyalty_modifier" => ChurchLoyaltyModifier,
+        "nobles_loyalty_modifier" => NoblesLoyaltyModifier,
+        "local_prosperity_growth" => LocalProsperityGrowth,
+        "local_monthly_devastation" => LocalMonthlyDevastation,
+        "development_cost_in_primary_culture" => DevelopmentCostInPrimaryCulture,
         "imperial_authority" => ImperialAuthority,
         "imperial_authority_value" => ImperialAuthorityValue,
         "papal_influence" => PapalInfluence,
@@ -99,8 +124,6 @@ pub(crate) fn parse_modifier_key(key: &str) -> Option<ModifierKey> {
         "trade_company_investment_cost" => TradeCompanyInvestmentCost,
         "trade_range" => TradeRange,
         "envoy_travel_time" => EnvoyTravelTime,
-        "spy_offence" => SpyOffence,
-        "global_spy_defence" => GlobalSpyDefence,
         "spy_action_cost_modifier" => SpyActionCostModifier,
         "rebel_support_efficiency" => RebelSupportEfficiency,
         "fabricate_claims_cost" => FabricateClaimsCost,
@@ -286,7 +309,8 @@ fn modifier_value(kind: ModifierKey, key: &str, raw: &str) -> Option<(ModifierKe
     if is_policy_slot_key(kind)
         || matches!(
             kind,
-            AllowedNumOfBuildings
+            Missionaries
+                | AllowedNumOfBuildings
                 | NumOfParliamentIssues
                 | ArtilleryLevelsAvailableVsFort
                 | GlobalSailors
@@ -298,7 +322,10 @@ fn modifier_value(kind: ModifierKey, key: &str, raw: &str) -> Option<(ModifierKe
         return Some((kind, ModifierValue::Flat(amount)));
     }
     let value = match kind {
-        GoverningCapacity
+        HostileAttrition
+        | LocalMonthlyDevastation
+        | LocalProsperityGrowth
+        | GoverningCapacity
         | MinLocalAutonomy
         | LocalGoverningCostIncrease
         | Colonists

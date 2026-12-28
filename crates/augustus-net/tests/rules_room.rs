@@ -443,3 +443,97 @@ fn real_release_administration_rules_room_and_clean_save() {
         assert_eq!(resumed.world().capture_traditions(), w.capture_traditions());
     }
 }
+
+#[test]
+fn m7d_formation_updates_remote_seat_before_baseline_and_rejoin() {
+    use augustus_core::sync::SeatSyncTarget;
+    let dir = installation();
+    let root = dir.path();
+    std::fs::write(
+        root.join("common/country_tags/99_formation.txt"),
+        "GBR = \"countries/Ember.txt\"",
+    )
+    .unwrap();
+    std::fs::write(
+        root.join("history/countries/GBR - Union.txt"),
+        "primary_culture = english",
+    )
+    .unwrap();
+    std::fs::create_dir_all(root.join("decisions")).unwrap();
+    std::fs::write(root.join("decisions/union.txt"),"country_decisions = { union_decision = { potential = { tag = ENG } allow = { always = yes } effect = { change_tag = GBR } } }").unwrap();
+    let opening = augustus_eu4::world::OpeningWorld::load(root).unwrap();
+    let world = opening.state();
+    let scenario = Scenario {
+        source: Source::History,
+        date: opening.start_date(),
+        bookmark: None,
+        ai: false,
+        content_hint: String::new(),
+        scenario_rev: 1,
+        content: content_fingerprint(world).unwrap(),
+        countries: vec!["FRA".into(), "ENG".into()],
+    };
+    let lobby = Lobby::new(scenario, Default::default(), "Host".into(), "Island".into()).unwrap();
+    let mut room = AuthorityRoom::new(
+        lobby,
+        world,
+        None,
+        RoomOptions {
+            password: Some("orchid".into()),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    for action in [Action::SelectCountry("FRA".into()), Action::Ready(true)] {
+        room.local(Message::LobbyAction {
+            rev: room.lobby.state.rev,
+            action,
+        })
+        .unwrap();
+    }
+    let mut client = join(&mut room, world);
+    for action in [Action::SelectCountry("ENG".into()), Action::Ready(true)] {
+        client.action(action).unwrap();
+        poll(&mut room, &mut client, |p| p.room_changed);
+    }
+    room.start().unwrap();
+    poll(&mut room, &mut client, |p| p.baselines == 1);
+    let peer = client.peer.unwrap();
+    let seat = room.lobby.state.members[&peer].seat;
+    client
+        .send_command(Command::EnactDecision {
+            country: "ENG".into(),
+            decision_id: "union_decision".into(),
+        })
+        .unwrap();
+    poll(&mut room, &mut client, |p| p.baselines == 1);
+    let target = Some(SeatSyncTarget::Country("GBR".into()));
+    assert_eq!(client.target, target);
+    let member = &client.state.as_ref().unwrap().lobby.members[&peer];
+    assert_eq!(member.seat, seat);
+    assert_eq!(member.country.as_deref(), Some("GBR"));
+    assert!(room.world().was_tag("GBR", "ENG"));
+    let current = room.world().country_instance("GBR");
+    assert_eq!(client.shadow().unwrap().country_instance("GBR"), current);
+    let (token, seq) = (client.token.unwrap(), client.last_event_seq);
+    client.finish();
+    wait(&mut room, |r| {
+        (r.lobby.state.members[&peer].status == Status::Lost).then_some(())
+    });
+    let resume = link(&mut room);
+    ShadowClient::request_rules(&resume, RulesAccess::Resume(token)).unwrap();
+    let required = wait(&mut room, |_| ShadowClient::poll_rules(&resume).unwrap());
+    let mut back = ShadowClient::with_rules(
+        world.clone(),
+        resume,
+        required,
+        &room.lobby.state.scenario.rules().unwrap(),
+    )
+    .unwrap();
+    back.resume(token, seq).unwrap();
+    poll(&mut room, &mut back, |p| p.baselines == 1);
+    assert_eq!(back.peer, Some(peer));
+    assert_eq!(back.target, target);
+    assert_eq!(back.shadow().unwrap().country_instance("GBR"), current);
+    assert_eq!(room.lobby.state.members[&peer].seat, seat);
+}

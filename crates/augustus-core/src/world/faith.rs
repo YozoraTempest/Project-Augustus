@@ -1513,6 +1513,7 @@ impl World {
         self.reconcile_trading_policies(date);
         self.invalidate_government_mechanic_scope(tag);
         self.country_religion_changed(tag);
+        self.court_hook(crate::script::OnAction::ReligionChange, tag, date);
         self.change_log.country(domains, tag);
         self.clamp_country_army_morale(tag);
         for focus_id in old_state.active_foci {
@@ -3234,6 +3235,21 @@ impl fmt::Display for FaithHistoryIssue {
             }
             FaithHistoryIssueCode::IneligibleCountry => {
                 formatter.write_str("faith state not installed because country is not eligible")
+            }
+        }
+    }
+}
+
+impl World {
+    pub(super) fn migrate_defender(&mut self, m: &crate::identity::Move) {
+        for term in &mut self
+            .country_mut(&m.new.tag)
+            .unwrap()
+            .faith_resources
+            .defender_terms
+        {
+            if term.lost_on.is_none() {
+                m.tag(&mut term.holder)
             }
         }
     }
