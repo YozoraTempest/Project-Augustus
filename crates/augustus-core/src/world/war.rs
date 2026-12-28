@@ -548,6 +548,19 @@ impl World {
         Ok(())
     }
 
+    pub(super) fn script_war(
+        &mut self,
+        attacker: &str,
+        defender: &str,
+        cb: CasusBelli,
+        date: GameDate,
+        sink: Option<&mut EventSink>,
+    ) -> Result<(), WarActionError> {
+        self.check_declaration(attacker, defender, Some(date))?;
+        let plan = self.plan_war([attacker, defender], cb, &[], date, false)?;
+        self.start_war([attacker, defender], plan, date, sink);
+        Ok(())
+    }
     pub fn declare_war(
         &mut self,
         attacker: &str,

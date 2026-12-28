@@ -138,11 +138,71 @@ impl World {
     }
 
     fn military_at_technology(&self, tag: &str, level: u32) -> Option<&CountryMilitary> {
-        self.technology_rules
+        let base = self
+            .technology_rules
             .military
             .get(tag)?
             .get(level as usize)?
-            .as_ref()
+            .as_ref()?;
+        if let Some(active) = self.country_military(tag)
+            && active.unit_group != base.unit_group
+        {
+            return self.group_at_level(&active.unit_group, level);
+        }
+        Some(base)
+    }
+
+    fn group_at_level(&self, group: &str, level: u32) -> Option<&CountryMilitary> {
+        self.technology_rules
+            .military
+            .values()
+            .filter_map(|levels| levels.get(level as usize)?.as_ref())
+            .find(|m| m.unit_group == group)
+    }
+
+    pub(crate) fn active_technology_group(&self, tag: &str) -> Option<&str> {
+        self.country_military(tag)
+            .map(|m| m.technology_group.as_str())
+            .or_else(|| {
+                self.institution_rules()
+                    .technology_groups
+                    .get(tag)
+                    .map(String::as_str)
+            })
+    }
+
+    pub(super) fn script_military_group(
+        &mut self,
+        tag: &str,
+        group: &str,
+        units: bool,
+    ) -> Option<()> {
+        let previous = self.country_military(tag)?;
+        let next = if units {
+            let mut m = self.group_at_level(group, previous.level)?.clone();
+            m.technology_group.clone_from(&previous.technology_group);
+            m
+        } else {
+            if !self
+                .institution_rules()
+                .technology_groups
+                .values()
+                .any(|g| g == group)
+            {
+                return None;
+            }
+            let mut m = previous.clone();
+            m.technology_group = group.into();
+            m
+        };
+        self.country_mut(tag)?.military = Some(next);
+        self.change_log.country(
+            crate::DirtyDomains::MILITARY
+                | crate::DirtyDomains::INSTITUTIONS
+                | crate::DirtyDomains::SCRIPT,
+            tag,
+        );
+        Some(())
     }
 
     pub fn technology_cost_keys(branch: MonarchPowerKind) -> [ModifierKey; 2] {
@@ -288,6 +348,7 @@ impl World {
             })?;
         self.apply_technology_level(tag, branch, level);
         self.rescore_great_power(tag, date);
+        self.court_hook(crate::script::OnAction::TechTaken, tag, date);
         Ok(())
     }
 
@@ -314,6 +375,7 @@ impl World {
             .flatten();
         let military = military.map(|mut next| {
             if let Some(previous) = self.country_military(tag) {
+                next.technology_group.clone_from(&previous.technology_group);
                 for kind in crate::UnitKind::ALL {
                     let name = previous.unit_name(kind);
                     if let Some(model) = self

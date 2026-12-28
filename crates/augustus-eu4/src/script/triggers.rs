@@ -67,6 +67,9 @@ fn metric(f: &Field) -> Option<(Metric, i64)> {
         "navy_size" => (NavySize, 1),
         "stability" => (Stability, 1),
         "prestige" => (Prestige, 1000),
+        "inflation" => (Inflation, 1000),
+        "republican_tradition" => (RepublicanTradition, 1000),
+        "devotion" => (Devotion, 1000),
         "legitimacy" => (Legitimacy, 1000),
         "empire_of_china_num_reforms_passed" => (CelestialReformCount, 1),
         "imperial_mandate" => (ImperialMandate, 1000),
@@ -415,7 +418,7 @@ impl Compiler<'_> {
         }
         terms
     }
-    fn trigger(&mut self, f: &Field) -> Option<T> {
+    pub(super) fn trigger(&mut self, f: &Field) -> Option<T> {
         let k = f.key.as_str();
         if k != "has_unlocked_church_aspect"
             && let Some(def) = self.macros.triggers.get(k)
@@ -649,7 +652,10 @@ impl Compiler<'_> {
             "NOT" | "not" => T::Not(Box::new(self.conditions(f, &[], true))),
             "has_trader" => T::HasTrader(scope(v?)?),
             "is_node_in_trade_company_region" => boolean(T::IsNodeInTradeCompanyRegion)?,
-            "dominant_religion" => T::DominantReligion(scope(v?)?),
+            "dominant_religion" => scope(v?).map_or_else(
+                || T::DominantReligionName(v.unwrap().into()),
+                T::DominantReligion,
+            ),
             "trading_policy_in_node" | "trading_policy_or_upgraded_policy_in_node" => {
                 T::TradingPolicyInNode {
                     node: scope(f.text("node")?)?,
@@ -667,6 +673,9 @@ impl Compiler<'_> {
             "all_trade_node_member_province" => {
                 T::AllTradeNodeMemberProvince(Box::new(self.conditions(f, &[], false)))
             }
+            "any_known_country" => T::AnyKnownCountry(Box::new(self.conditions(f, &[], false))),
+            "any_ally" => T::AnyAlly(Box::new(self.conditions(f, &[], false))),
+            "any_province" => T::AnyProvince(Box::new(self.conditions(f, &[], false))),
             "any_country" => T::AnyCountry(Box::new(self.conditions(f, &[], false))),
             "all_country" => T::AllCountry(Box::new(self.conditions(f, &[], false))),
             "any_neighbor_country" => {
@@ -688,7 +697,6 @@ impl Compiler<'_> {
             | "is_force_converted"
             | "is_tutorial_active"
             | "is_playing_custom_nation"
-            | "is_former_colonial_nation"
             | "is_random_new_world" => {
                 let yes = match v? {
                     "yes" | "true" => true,
@@ -900,6 +908,14 @@ impl Compiler<'_> {
             "is_free_or_tributary_trigger" => boolean(T::Not(Box::new(T::IsSubject)))?,
             "uses_doom" => boolean(T::Religion("nahuatl".into()))?,
             "is_subject" => boolean(T::IsSubject)?,
+            "is_in_war" if f.fields.len() == 1 => match f.fields[0].key.as_str() {
+                "attacker_leader" => T::WarLeader(scope(f.text("attacker_leader")?)?, true),
+                "defender_leader" => T::WarLeader(scope(f.text("defender_leader")?)?, false),
+                "casus_belli" if f.text("casus_belli") == Some("cb_independence_war") => {
+                    T::IndependenceWar
+                }
+                _ => return None,
+            },
             "is_at_war" => boolean(T::IsAtWar)?,
             "is_bankrupt" => boolean(T::IsBankrupt)?,
             "is_capital" => boolean(T::IsCapital)?,
@@ -944,7 +960,36 @@ impl Compiler<'_> {
                 all: f.text("type") == Some("all"),
                 body: Box::new(self.conditions(f, &["type"], false)),
             },
-            "was_tag" | "tag" => T::Tag(v?.into()),
+            "was_tag" => T::WasTag(v?.into()),
+            "tag" => T::Tag(v?.into()),
+            "end_game_tags_blocked" => boolean(T::EndGameTagsBlocked)?,
+            "is_former_colonial_nation" => boolean(T::FormerColonialNation)?,
+            "has_custom_ideas" => boolean(T::HasCustomIdeas)?,
+            "is_tribal" => boolean(T::Government("tribal".into()))?,
+            "advisor" | "employed_advisor" | "advisor_exists" => {
+                T::Advisor(v?.into(), k != "advisor_exists")
+            }
+            "consort_culture" => T::ConsortCulture(v?.into()),
+            "has_estate_influence_modifier" => {
+                T::HasEstateInfluenceModifier(f.text("estate")?.into(), f.text("modifier")?.into())
+            }
+            "has_consort_regency" => boolean(T::HasConsortRegency)?,
+            "primitives" if !self.macros.primitive_groups.is_empty() => boolean(T::Or(
+                self.macros
+                    .primitive_groups
+                    .iter()
+                    .cloned()
+                    .map(T::TechnologyGroup)
+                    .collect(),
+            ))?,
+            "is_overseas" => boolean(T::IsOverseas)?,
+            "is_in_deficit" => boolean(T::InDeficit)?,
+            "has_age_ability" => T::HasAgeAbility(v?.into()),
+            "was_player" => boolean(T::WasPlayer)?,
+            "has_consort" => boolean(T::HasConsort)?,
+            "has_ruler" => boolean(T::HasRuler)?,
+            _ if self.macros.advisor_types.contains(k) => T::AdvisorSkill(k.into(), f.number(1)?),
+            _ if self.macros.idea_groups.contains(k) => T::IdeaGroupLevel(k.into(), f.number(1)?),
             "had_country_flag" => {
                 T::HadCountryFlag(f.text("flag")?.into(), f.get("days")?.number(1)?)
             }

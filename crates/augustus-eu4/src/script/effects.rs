@@ -101,11 +101,7 @@ fn religion_effect(f: &Field) -> Option<E> {
 fn government_companion_key(key: &str) -> bool {
     matches!(
         key,
-        "lose_reforms"
-            | "adopt_reform_progress"
-            | "set_government_rank"
-            | "add_government_power"
-            | "set_government_power"
+        "lose_reforms" | "adopt_reform_progress" | "add_government_power" | "set_government_power"
     ) || key.starts_with("add_government_power")
         || key.ends_with("_government_power")
 }
@@ -124,13 +120,29 @@ impl Compiler<'_> {
                     c.invalid(x);
                     return vec![E::UnsupportedNamed(x.key.clone())];
                 }
+                // A scripted effect may expand to an if, with its continuation in the caller.
+                if matches!(x.key.as_str(), "else" | "else_if")
+                    && let Some(E::If {
+                        branches,
+                        otherwise,
+                    }) = result.last_mut()
+                    && otherwise.is_empty()
+                {
+                    if x.key == "else_if" {
+                        branches.push((c.limit(x), c.effects(x, &["limit"])));
+                    } else {
+                        *otherwise = c.effects(x, &[]);
+                    }
+                    return vec![];
+                }
                 if x.key == "if" {
-                    let mut branches = vec![(c.limit(x), c.effects(x, &["limit"]))];
+                    let mut branches = vec![(c.limit(x), c.effects(x, &["limit", "else"]))];
                     while let Some(other) = fields.next_if(|y| y.key == "else_if") {
-                        branches.push((c.limit(other), c.effects(other, &["limit"])));
+                        branches.push((c.limit(other), c.effects(other, &["limit", "else"])));
                     }
                     let otherwise = fields
                         .next_if(|y| y.key == "else")
+                        .or_else(|| x.get("else"))
                         .map_or_else(Vec::new, |y| c.effects(y, &[]));
                     return vec![E::If {
                         branches,
@@ -138,7 +150,9 @@ impl Compiler<'_> {
                     }];
                 }
                 if let Some(def) = c.macros.effects.get(&x.key)
-                    && x.key != "unlock_church_aspect"
+                    // Mission preview buttons have no simulation state. Expanding the
+                    // complete UI macro here exhausts the parent effect's node budget.
+                    && !matches!(x.key.as_str(),"unlock_church_aspect"|"update_mission_previews")
                     && !(x.key == "add_stability_or_adm_power" && x.number::<i32>(1).is_some())
                 {
                     return c
@@ -187,6 +201,150 @@ impl Compiler<'_> {
         };
         let days = |key| f.get(key).map_or(Some(0), |x| x.number(1));
         Some(match k {
+            "trigger_switch" => {
+                let key = f.text("on_trigger")?;
+                let mut branches = Vec::new();
+                for arm in &f.fields {
+                    if matches!(arm.key.as_str(), "on_trigger" | "fallback") {
+                        continue;
+                    }
+                    let mut test = f.get("on_trigger")?.clone();
+                    test.key = key.into();
+                    test.value = Some(arm.key.clone());
+                    branches.push((self.trigger(&test)?, self.effects(arm, &[])));
+                }
+                E::If {
+                    branches,
+                    otherwise: f
+                        .get("fallback")
+                        .map_or_else(Vec::new, |x| self.effects(x, &[])),
+                }
+            }
+            "while" => E::While {
+                limit: self.limit(f),
+                body: self.effects(f, &["limit"]),
+            },
+            "every_core_province"
+            | "every_known_country"
+            | "random_known_country"
+            | "random_neighbor_country"
+            | "random_neighbor_province"
+            | "random_subject_country" => {
+                use augustus_core::script::Selection::*;
+                E::Iterate {
+                    selection: match k {
+                        "every_core_province" => EveryCore,
+                        "every_known_country" => EveryKnown,
+                        "random_known_country" => RandomKnown,
+                        "random_neighbor_country" => RandomNeighborCountry,
+                        "random_neighbor_province" => RandomNeighborProvince,
+                        _ => RandomSubject,
+                    },
+                    limit: self.condition(f, "limit"),
+                    body: self.effects(f, &["limit"]),
+                }
+            }
+            "change_tag"
+                if matches!(scope(v?)?, augustus_core::script::ScopeRef::CountryTag(_)) =>
+            {
+                E::ChangeTag(v?.into())
+            }
+            "inherit" => E::Inherit(scope(v?)?),
+            "set_government_rank" => {
+                E::SetGovernmentRank(f.number::<u8>(1).filter(|r| (1..=3).contains(r))?)
+            }
+            "swap_non_generic_missions" if flag()? => E::SwapNonGenericMissions,
+            "swap_free_idea_group" if flag()? => E::SwapFreeIdeaGroup,
+            "complete_mission" => E::CompleteMission(v?.into()),
+            "override_country_name" => E::OverrideCountryName(v?.into()),
+            "change_province_name" => E::ChangeProvinceName(v?.into()),
+            "change_country_color" => {
+                let [r, g, b] = f.get("color").unwrap_or(f).items.as_slice() else {
+                    return None;
+                };
+                E::ChangeCountryColor([r.parse().ok()?, g.parse().ok()?, b.parse().ok()?])
+            }
+            "restore_country_name" if flag()? => E::RestoreCountryName,
+            "restore_country_color" if flag()? => E::RestoreCountryColor,
+            "goto" | "update_mission_previews" | "hide_ambient_object" | "show_ambient_object" => {
+                E::Presentation(k.into())
+            }
+            "change_adm" => E::ChangeSkill(augustus_core::MonarchPowerKind::Adm, f.number(1)?),
+            "change_dip" => E::ChangeSkill(augustus_core::MonarchPowerKind::Dip, f.number(1)?),
+            "change_mil" => E::ChangeSkill(augustus_core::MonarchPowerKind::Mil, f.number(1)?),
+            "set_ruler_culture" => E::SetCourtCulture(augustus_core::court::Role::Ruler, v?.into()),
+            "set_heir_culture" => E::SetCourtCulture(augustus_core::court::Role::Heir, v?.into()),
+            "set_consort_culture" => {
+                E::SetCourtCulture(augustus_core::court::Role::Consort, v?.into())
+            }
+            "remove_claim" => E::RemoveClaim(scope(v?)?),
+            "add_casus_belli" | "declare_war_with_cb" => {
+                use augustus_core::CasusBelli::*;
+                let cb = match f.text("type").or_else(|| f.text("casus_belli"))? {
+                    "cb_insult" => Insult,
+                    "cb_restore_personal_union" => RestoreUnion,
+                    "cb_independence_war" if k == "declare_war_with_cb" => ColonialIndependence,
+                    "cb_trade_war" if k == "declare_war_with_cb" => TradeWar,
+                    "cb_claim_throne" if k == "declare_war_with_cb" => ClaimThrone,
+                    _ => return None,
+                };
+                if k == "add_casus_belli" {
+                    E::AddCasusBelli {
+                        target: scope(f.text("target")?)?,
+                        cb,
+                        months: f.get("months")?.number(1)?,
+                    }
+                } else {
+                    E::DeclareWarWithCb(scope(f.text("who")?)?, cb)
+                }
+            }
+            "add_historical_friend" => E::AddHistoricalFriend(scope(v?)?),
+            "add_accepted_culture_or_dip_power" => {
+                E::AddAcceptedCultureOrDipPower(f.text("culture")?.into(), f.yes("dip_reward"))
+            }
+            "dismantle_empire_of_china" if flag()? => {
+                E::SetGlobalFlag("empire_of_china_dismantled".into())
+            }
+            "add_corruption" => E::AddCorruption(v?.parse().ok()?),
+            "add_devastation" => E::AddDevastation(v?.parse().ok()?),
+            "change_price" => E::ChangePrice {
+                good: f.text("trade_goods")?.into(),
+                key: f.text("key")?.into(),
+                delta: f.text("value")?.parse().ok()?,
+                days: f.get("duration")?.number::<i32>(1).filter(|d| *d >= -1)?,
+            },
+            "add_unrest" => E::AddUnrest(f.number(1000)?),
+            "define_advisor" => E::DefineAdvisor {
+                kind: f.text("type")?.into(),
+                skill: f.get("skill").map_or(Some(1), |s| s.number(1))?,
+                name: f.text("name").map(str::to_owned),
+                location: match f.text("location") {
+                    None | Some("capital" | "capital_scope") => None,
+                    Some(id) => Some(id.parse().ok()?),
+                },
+                discounted: f.yes("discount"),
+            },
+            "remove_advisor" => E::RemoveAdvisor(v?.into()),
+            "add_inflation" => E::AddInflation(v?.parse().ok()?),
+            "add_army_tradition" => E::AddArmyTradition(f.number(1_000_000)?),
+            "add_navy_tradition" => E::AddNavyTradition(f.number(1_000_000)?),
+            "add_republican_tradition" => E::AddRepublicanTradition(f.number(1000)?),
+            "add_devotion" => E::AddDevotion(f.number(1000)?),
+            "add_horde_unity" => E::AddHordeUnity(f.number(1000)?),
+            "grant_independence" if flag()? => E::GrantIndependence,
+            "free_vassal" => E::FreeVassal(scope(v?)?),
+            "release" => E::Release(scope(v?)?),
+            "dismantle_hre" if flag()? => E::DismantleHre,
+            "remove_accepted_culture" => E::RemoveAcceptedCulture(v?.into()),
+            "change_technology_group" => E::ChangeTechnologyGroup(v?.into()),
+            "change_unit_type" => E::ChangeUnitType(v?.into()),
+            "change_trade_goods" => E::ChangeTradeGoods(v?.into()),
+            "rename_capital" => E::RenameCapital(v?.into()),
+            "vassalize" => E::CreateVassal(scope(v?)?),
+            "create_union" => E::CreateSubject {
+                kind: augustus_core::SubjectKind::PersonalUnion,
+                target: scope(v?)?,
+            },
             "add_estate_loyalty" => E::AddEstateLoyalty {
                 estate: f.text("estate")?.into(),
                 value_milli: f.get("loyalty")?.number(1000)?,
@@ -362,10 +520,12 @@ impl Compiler<'_> {
                 f.text("name")?.into(),
                 f.get("duration").map_or(Some(-1), |n| n.number(1))?,
             ),
-            "define_ruler" | "define_heir" if f.value.is_none() => {
+            "define_ruler" | "define_heir" | "define_consort" if f.value.is_none() => {
                 use augustus_core::court::{Definition, Role};
                 E::DefinePerson(
-                    if k == "define_heir" {
+                    if k == "define_consort" {
+                        Role::Consort
+                    } else if k == "define_heir" {
                         Role::Heir
                     } else {
                         Role::Ruler
@@ -404,7 +564,9 @@ impl Compiler<'_> {
             }
             "add_revolutionary_zeal" => E::AddRevolutionaryZeal(f.number(1000)?),
             "kill_ruler" if v == Some("yes") => E::KillRuler,
-            "kill_heir" if v == Some("yes") => E::KillHeir,
+            "kill_heir" if v == Some("yes") || (!f.non_object && f.fields.is_empty()) => {
+                E::KillHeir
+            }
             "set_global_flag" => E::SetGlobalFlag(v?.into()),
             "clr_global_flag" => E::ClrGlobalFlag(v?.into()),
             "set_province_flag" => E::SetProvinceFlag(v?.into()),
@@ -569,7 +731,8 @@ impl Compiler<'_> {
             "add_stability" => E::AddStability(f.number(1)?),
             "add_prestige" => E::AddPrestige(f.number(1000)?),
             "add_legitimacy" => E::AddLegitimacy(f.number(1000)?),
-            "set_variable" | "change_variable" | "multiply_variable" | "divide_variable" => {
+            "set_variable" | "change_variable" | "subtract_variable" | "multiply_variable"
+            | "divide_variable" => {
                 use augustus_core::script::VariableOp::*;
                 let (name, value, op) = f.variable()?;
                 if op != jomini::text::Operator::Equal {
@@ -580,6 +743,7 @@ impl Compiler<'_> {
                     match k {
                         "set_variable" => Set,
                         "change_variable" => Change,
+                        "subtract_variable" => Subtract,
                         "multiply_variable" => Multiply,
                         _ => Divide,
                     },
@@ -598,11 +762,33 @@ impl Compiler<'_> {
             "add_core" => E::AddCore(scope(v?)?),
             "remove_core" => E::RemoveCore(scope(v?)?),
             "cede_province" => E::CedeProvince(scope(v?)?),
-            "add_opinion" => E::AddOpinion {
-                who: scope(f.text("who")?)?,
-                value_milli: f.get("value")?.number(1000)?,
-                yearly_decay_milli: f.get("yearly_decay").map_or(Some(0), |x| x.number(1000))?,
-            },
+            "add_opinion" | "reverse_add_opinion" => {
+                let def = match f.text("modifier") {
+                    Some(id) => self.macros.opinions.get(id)?,
+                    None => f,
+                };
+                let who = scope(f.text("who")?)?;
+                let value_milli = def
+                    .get("opinion")
+                    .or_else(|| def.get("value"))?
+                    .number(1000)?;
+                let yearly_decay_milli = def
+                    .get("yearly_decay")
+                    .map_or(Some(0), |x| x.number::<i32>(1000).map(i32::unsigned_abs))?;
+                if k == "add_opinion" {
+                    E::AddOpinion {
+                        who,
+                        value_milli,
+                        yearly_decay_milli,
+                    }
+                } else {
+                    E::ReverseOpinion {
+                        who,
+                        value_milli,
+                        yearly_decay_milli,
+                    }
+                }
+            }
             "add_country_modifier"
             | "add_province_modifier"
             | "add_permanent_province_modifier" => E::AddModifier {
@@ -634,7 +820,7 @@ impl Compiler<'_> {
                 kind: self.macros.geography[k],
                 name: k.into(),
                 limit: self.condition(f, "limit"),
-                body: self.effects(f, &["limit"]),
+                body: self.effects(f, &["limit", "type"]),
             },
             _ if v.is_none() && scope(k).is_some() => E::Scope(scope(k)?, self.effects(f, &[])),
             k if augustus_core::script::is_known_unsupported_faith_effect(k) => {

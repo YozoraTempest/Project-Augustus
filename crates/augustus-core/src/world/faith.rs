@@ -1470,6 +1470,7 @@ impl World {
         self.reconcile_trading_policies(date);
         self.invalidate_government_mechanic_scope(tag);
         self.country_religion_changed(tag);
+        self.court_hook(crate::script::OnAction::ReligionChange, tag, date);
         self.change_log.country(domains, tag);
         self.clamp_country_army_morale(tag);
         for focus_id in old_state.active_foci {

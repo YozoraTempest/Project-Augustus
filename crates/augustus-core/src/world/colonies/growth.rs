@@ -124,6 +124,12 @@ impl World {
         p.cores.insert(owner.clone());
         p.local_autonomy_milli = autonomy;
         self.colony_changed(&owner, id);
+        self.scoped_hook(
+            crate::script::OnAction::ColonyFinished,
+            crate::script::ScopeTarget::Province(id),
+            crate::script::ScopeTarget::Country(owner.clone()),
+            date,
+        );
         self.check_and_form_colonial_nation(&owner, date, sink);
     }
     pub fn native_population(&self, id: u32) -> u32 {

@@ -239,9 +239,17 @@ impl World {
                 c.stability = (c.stability + s).clamp(-3, 3);
             }
             let state = &mut self.diplomacy.succession;
+            let proposer = m.proposer.clone();
             state.ended.insert(k, (m, reason, date));
             state.claims.remove(&(a.into(), b.into()));
             state.claims.remove(&(b.into(), a.into()));
+            let accepter = if proposer == a { b } else { a };
+            self.military_hook(
+                crate::script::OnAction::RoyalMarriageBroken,
+                &proposer,
+                Some(accepter),
+                date,
+            );
             for t in [a, b] {
                 self.change_log
                     .country(D::SUCCESSION | D::DIPLOMACY | D::MODIFIERS | D::HRE, t);
@@ -289,6 +297,7 @@ impl World {
             A::RoyalMarriage => {
                 self.diplomacy.add_historical_marriage(a, b, date);
                 self.initialize_marriages();
+                self.military_hook(crate::script::OnAction::RoyalMarriage, a, Some(b), date);
                 for (home, foreign) in [(a, b), (b, a)] {
                     if self.country(home).is_some_and(|c| c.consort.is_none())
                         && self.monarch_rng.next_bounded(100)

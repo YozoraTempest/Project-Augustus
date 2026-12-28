@@ -663,6 +663,24 @@ impl World {
             }
         }
         self.change_log.country(domains, overlord);
+        self.military_hook(
+            crate::script::OnAction::Annexed,
+            overlord,
+            Some(subject),
+            date,
+        );
+        if cause != AbsorptionCause::Inheritance {
+            self.military_hook(
+                if cause == AbsorptionCause::Integration {
+                    crate::script::OnAction::Integrate
+                } else {
+                    crate::script::OnAction::DiplomaticAnnex
+                },
+                overlord,
+                Some(subject),
+                date,
+            );
+        }
         if cause == AbsorptionCause::Inheritance {
             self.change_log.country(domains, subject);
             return;

@@ -123,6 +123,7 @@ impl<'a> View<'a> {
         use ScopeRef::*;
         let t = match r {
             Emperor => Target::Country(w.hre.emperor.as_deref()?),
+            This => self.current,
             Root => (&self.origin.root).into(),
             From => self.from,
             Prev => self.prev?,
