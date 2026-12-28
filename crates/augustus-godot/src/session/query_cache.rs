@@ -61,7 +61,7 @@ pub(super) struct QueryCache {
 
 fn is_mandate(req: &QueryRequest) -> bool {
     matches!(req, QueryRequest::MandateDeclaration { .. })
-        || matches!(req, QueryRequest::PeaceQuote { terms, .. } if terms.take_mandate || !terms.covert.is_empty())
+        || matches!(req, QueryRequest::PeaceQuote { terms, .. } if terms.take_mandate || terms.form_union || !terms.covert.is_empty())
 }
 
 fn is_parliament(req: &QueryRequest) -> bool {
@@ -89,6 +89,9 @@ pub(super) fn invalidation_domain(req: &QueryRequest) -> DirtyDomains {
         }
         QueryRequest::Celestial => {
             DirtyDomains::CELESTIAL | DirtyDomains::GOVERNMENT | DirtyDomains::MONARCH_PWR
+        }
+        QueryRequest::Succession { .. } => {
+            DirtyDomains::COURT | DirtyDomains::SUCCESSION | DirtyDomains::DIPLOMACY
         }
         QueryRequest::TributaryInbox => DirtyDomains::DIPLOMACY,
         QueryRequest::RivalPicker { .. }
@@ -149,7 +152,8 @@ pub(super) fn invalidation_domain(req: &QueryRequest) -> DirtyDomains {
                 | DirtyDomains::SCRIPT
         }
         QueryRequest::FaithResources => {
-            DirtyDomains::FAITH
+            DirtyDomains::COURT
+                | DirtyDomains::FAITH
                 | DirtyDomains::MODIFIERS
                 | DirtyDomains::SCRIPT
                 | DirtyDomains::GOVERNMENT
@@ -247,7 +251,7 @@ pub(super) fn invalidation_domain(req: &QueryRequest) -> DirtyDomains {
                 | DirtyDomains::MILITARY
                 | DirtyDomains::DIPLOMACY
         }
-        _ => DirtyDomains::DIPLOMACY,
+        _ => DirtyDomains::DIPLOMACY | DirtyDomains::SUCCESSION | DirtyDomains::COURT,
     }
 }
 
@@ -347,6 +351,7 @@ impl QueryCache {
                         || matches!(
                             req,
                             QueryRequest::Advisors
+                                | QueryRequest::Succession { .. }
                                 | QueryRequest::TributaryInbox
                                 | QueryRequest::DiplomacyTarget { .. }
                                 | QueryRequest::RivalPicker { .. }

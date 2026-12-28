@@ -32,6 +32,7 @@ fn stability_costs(cb: CasusBelli, breaks_truce: bool) -> impl Iterator<Item = (
 }
 
 pub struct DeclarationPreview {
+    marriage_penalty: i8,
     pub war: War,
     pub attacker_allies: Vec<(String, bool)>,
     pub defender_refusals: Vec<String>,
@@ -43,6 +44,7 @@ pub struct DeclarationPreview {
 enum TickingGoal<'a> {
     Province(u32),
     Capital(&'a str),
+    SuccessionCapital(u32),
     Superiority,
     Blockade,
 }
@@ -50,7 +52,10 @@ enum TickingGoal<'a> {
 impl DeclarationPreview {
     /// 列出宣战稳定惩罚的原始扣点与本地化键；有多项原因时按停战、无战争理由的顺序返回。
     pub fn stability_costs(&self) -> impl Iterator<Item = (i8, &'static str)> {
-        stability_costs(self.war.casus_belli(), self.cost.breaks_truce)
+        stability_costs(self.war.casus_belli(), self.cost.breaks_truce).chain(
+            (self.marriage_penalty > 0)
+                .then_some((self.marriage_penalty, "STABHIT_FROM_ROYAL_MARRIAGE")),
+        )
     }
 }
 
@@ -227,7 +232,10 @@ impl World {
             }
             CasusBelli::Covert(Goal::BlockadePorts) => Some(TickingGoal::Blockade),
             CasusBelli::ColonialIndependence => Some(TickingGoal::Capital(war.attacker())),
-            CasusBelli::Revolution(RevolutionCb::Crush)
+            CasusBelli::Succession => Some(TickingGoal::SuccessionCapital(war.id())),
+            CasusBelli::ClaimThrone
+            | CasusBelli::RestoreUnion
+            | CasusBelli::Revolution(RevolutionCb::Crush)
             | CasusBelli::TakeMandate { .. }
             | CasusBelli::HumiliateRival
             | CasusBelli::Covert(_) => Some(TickingGoal::Capital(war.defender())),
@@ -239,6 +247,11 @@ impl World {
         let id = match goal {
             TickingGoal::Province(id) => id,
             TickingGoal::Capital(tag) => self.country(tag)?.capital?,
+            // 读档时先恢复战争，后恢复继承争议；只在计分时查询联统对象。
+            TickingGoal::SuccessionCapital(id) => {
+                let dispute = self.diplomacy.succession.wars.get(&id)?;
+                self.country(&dispute.junior)?.capital?
+            }
             _ => return None,
         };
         (self.province(id)?.kind == ProvinceKind::Land).then_some(id)
@@ -548,6 +561,19 @@ impl World {
                 result.push(CasusBelli::Revolution(cb));
             }
         }
+        if self.throne_claim(attacker, defender) {
+            result.push(CasusBelli::ClaimThrone);
+        }
+        if self
+            .diplomacy
+            .succession
+            .restoration
+            .get(&(attacker.into(), defender.into()))
+            .is_some_and(|d| date < *d)
+            && self.dynastic_independent(defender)
+        {
+            result.push(CasusBelli::RestoreUnion);
+        }
         result.push(CasusBelli::NoCb);
         // 夺位必须显式指定，不能改变未指定理由时的默认选择。
         if self.celestial_emperor() == Some(defender) {
@@ -849,6 +875,22 @@ impl World {
         if !available.contains(&cb) {
             return Err(WarActionError::UnavailableCasusBelli);
         }
+        self.plan_war(
+            [attacker, defender],
+            cb,
+            call_allies,
+            date,
+            allow_truce_break,
+        )
+    }
+    fn plan_war(
+        &self,
+        [attacker, defender]: [&str; 2],
+        cb: CasusBelli,
+        call_allies: &[String],
+        date: GameDate,
+        allow_truce_break: bool,
+    ) -> Result<DeclarationPreview, WarActionError> {
         let id = self.war_state.next_id;
         let mut war = War::new(id, attacker, defender, date, cb);
         for side in [WarSide::Attacker, WarSide::Defender] {
@@ -970,7 +1012,13 @@ impl World {
                 (ally.to_owned(), accepted)
             })
             .collect();
+        let marriage_penalty = if self.diplomacy.married(attacker, defender) {
+            -self.marriage_cost(crate::MarriageEnd::War).1
+        } else {
+            0
+        };
         let nominal: i8 = stability_costs(cb, breaks_truce)
+            .chain([(marriage_penalty, "STABHIT_FROM_ROYAL_MARRIAGE")])
             .map(|(points, _)| points)
             .sum();
         let country = self.country(attacker).unwrap();
@@ -994,6 +1042,7 @@ impl World {
                 .sum()
         });
         Ok(DeclarationPreview {
+            marriage_penalty,
             war,
             attacker_allies,
             defender_refusals: refusals,
@@ -1002,6 +1051,26 @@ impl World {
         })
     }
 
+    pub(super) fn succession_declaration(
+        &self,
+        a: &str,
+        b: &str,
+        date: GameDate,
+    ) -> Result<DeclarationPreview, crate::DiplomacyError> {
+        self.declaration_error(a, b, date)
+            .map_err(|_| crate::DiplomacyError::InvalidDynasticAction)?;
+        self.plan_war([a, b], CasusBelli::Succession, &[], date, false)
+            .map_err(|_| crate::DiplomacyError::InvalidDynasticAction)
+    }
+    pub(super) fn start_succession_war(
+        &mut self,
+        a: &str,
+        b: &str,
+        date: GameDate,
+    ) -> Result<u32, crate::DiplomacyError> {
+        let plan = self.succession_declaration(a, b, date)?;
+        Ok(self.start_war([a, b], plan, date, None))
+    }
     fn start_war(
         &mut self,
         [attacker, defender]: [&str; 2],
@@ -1014,6 +1083,7 @@ impl World {
             defender_refusals,
             ..
         } = plan;
+        self.end_marriage(attacker, defender, crate::MarriageEnd::War, date);
         let id = war.id();
         let independence = war.casus_belli() == CasusBelli::ColonialIndependence;
         self.war_state.insert(war);

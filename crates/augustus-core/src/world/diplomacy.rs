@@ -15,6 +15,7 @@ use crate::{DirtyDomains as D, GameDate, Money, World};
 mod action_scripts;
 mod annexation;
 mod liberty;
+mod marriage;
 mod offers;
 mod opinions;
 mod rivals;
@@ -22,8 +23,12 @@ mod scripted_actions;
 mod scripted_score;
 mod subject_permissions;
 mod subject_upgrades;
+mod succession;
 mod tributaries;
+pub use annexation::AbsorptionCause;
+pub use marriage::*;
 pub use scripted_actions::ScriptedActionQuote;
+pub use succession::*;
 use tributaries::TributaryPlan;
 
 /// 按属国登记（该国规则计入的军力、宗主军力），含舰上陆军。
@@ -59,6 +64,9 @@ impl World {
         self.diplomacy = diplomacy.into();
         self.reindex_subject_upgrade_ties();
         self.reindex_opinion_expiry();
+        // Bind union rulers before marriages capture each partner's monarch.
+        self.unite_courts();
+        self.initialize_marriages();
         self.prune_landless_tributaries();
         if let Some(date) = self.modifier_date {
             self.refresh_great_powers(date);
@@ -491,6 +499,7 @@ impl World {
             action,
             A::RoyalMarriage
                 | A::BreakRoyalMarriage
+                | A::BreakMarriage
                 | A::Guarantee
                 | A::RevokeGuarantee
                 | A::OfferMilitaryAccess
@@ -597,16 +606,15 @@ impl World {
                 return Err(E::SubjectRestricted);
             }
             A::RoyalMarriage
-                if [actor, target].into_iter().any(|tag| {
-                    self.government_flag_with_humans(tag, "royal_marriage", date, humans)
-                        == Some(false)
-                }) =>
+                if self.has_government_content()
+                    && [actor, target].into_iter().any(|tag| {
+                        self.government_flag_with_humans(tag, "royal_marriage", date, humans)
+                            != Some(true)
+                    }) =>
             {
                 return Err(E::MarriageGovernment);
             }
-            A::BreakRoyalMarriage if !self.diplomacy.married(actor, target) => {
-                return Err(E::NotMarried);
-            }
+            a if a.is_dynastic() => self.check_dynastic(actor, target, a, date)?,
             A::Guarantee if self.at_war(actor, target) => return Err(E::AtWar),
             A::Guarantee
                 if self.subject_tie(actor).is_some() || self.subject_tie(target).is_some() =>
@@ -650,7 +658,7 @@ impl World {
             }
             _ => {}
         }
-        let dispatch = if dispatched {
+        let dispatch = if dispatched || action.succession_response() {
             None
         } else {
             let slot = if let Some(slot) = annexation_slot {
@@ -705,6 +713,15 @@ impl World {
             actor_country.religion.is_some() && actor_country.religion == target_country.religion;
         let at_war = self.at_war(actor, target);
         match action {
+            A::RoyalMarriage => {
+                add(F::Base, if allied { 25 } else { -10 });
+                add(F::Opinion, opinion / 2000);
+                if !allied
+                    && self.diplomacy.used_relation_slots(target) >= self.relation_slots(target)
+                {
+                    add(F::ExistingAlliances, -50);
+                }
+            }
             A::OfferAlliance => {
                 let target_alliances = self
                     .diplomacy
@@ -716,6 +733,10 @@ impl World {
                 add(F::Opinion, opinion / 2_000);
                 add(F::SameReligion, if same_religion { 10 } else { 0 });
                 add(F::ExistingAlliances, -10 * target_alliances);
+                let trust = self.diplomacy.throne_trust_delta(target, actor);
+                if trust != 0 {
+                    add(F::Opinion, trust);
+                }
                 add(
                     F::TargetAtWar,
                     if self.wars_of(target).next().is_some() {
@@ -745,7 +766,7 @@ impl World {
                 );
                 add(F::AtWar, if at_war { -1_000 } else { 0 });
             }
-            A::RoyalMarriage | A::OfferMilitaryAccess => {
+            A::OfferMilitaryAccess => {
                 add(F::Base, 1);
                 add(F::Opinion, opinion / 2_000);
             }
@@ -823,6 +844,22 @@ impl World {
         }
         self.change_log.country(D::DIPLOMACY, actor);
         let domains = match action {
+            A::RoyalMarriage
+            | A::BreakMarriage
+            | A::BreakRoyalMarriage
+            | A::ClaimThrone
+            | A::AcceptSuccession
+            | A::DeclineSuccession => {
+                let domains =
+                    self.commit_dynastic(actor, target, action, date, sink.as_deref_mut())?;
+                if !action.succession_response() {
+                    emit(sink, date, || EventKind::DynastyChanged {
+                        actor: actor.to_owned(),
+                        target: target.to_owned(),
+                    });
+                }
+                domains
+            }
             A::BreakTributary | A::OfferTributary | A::AskForTributary => {
                 let pending = matches!(tribute, Some(TributaryPlan::Pending(_)));
                 self.commit_tributary(
@@ -881,37 +918,6 @@ impl World {
                     actor: actor.to_owned(),
                     target: target.to_owned(),
                 });
-                D::MONARCH_PWR
-            }
-            A::RoyalMarriage => {
-                self.diplomacy.add_royal_marriage(actor, target);
-                D::MONARCH_PWR
-            }
-            A::BreakRoyalMarriage => {
-                self.diplomacy
-                    .royal_marriages
-                    .remove(&alliance_key(actor, target));
-                self.add_named_opinion(target, actor, "break_marriage", date, date, None);
-                let prestige = self.diplomacy_rules.break_marriage_prestige_milli;
-                let stability = self.diplomacy_rules.break_marriage_stability;
-                let curia_controller = self.papacy.controller.as_deref() == Some(actor);
-                let country = self.country_mut(actor).expect("known actor");
-                country.add_prestige_milli(prestige);
-                let from = country.stability;
-                if !curia_controller {
-                    country.stability = from.saturating_add(stability).clamp(-3, 3);
-                }
-                let to = country.stability;
-                if from != to {
-                    emit(sink, date, || EventKind::StabilityChanged {
-                        country: actor.to_owned(),
-                        from,
-                        to,
-                    });
-                }
-                self.clamp_country_army_morale(actor);
-                self.change_log
-                    .country(D::MODIFIERS | D::MILITARY | D::SCRIPT | D::TREASURY, actor);
                 D::MONARCH_PWR
             }
             A::Guarantee => {
@@ -1230,6 +1236,7 @@ impl World {
         date: GameDate,
         mut sink: Option<&mut EventSink>,
     ) {
+        self.expire_succession(date);
         self.tick_capital_goals();
         self.settle_monthly_espionage(date);
         if date.month() == 1 {
@@ -1383,3 +1390,7 @@ impl World {
 #[cfg(test)]
 #[path = "../../tests/unit/world/diplomacy.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "../../tests/unit/world/diplomacy/succession.rs"]
+mod succession_tests;

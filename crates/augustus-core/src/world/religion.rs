@@ -278,7 +278,12 @@ impl super::World {
         Some(if kind == 0 {
             tolerance
         } else {
-            tolerance.min(Money::from(3))
+            let cap = if kind == 1 {
+                self.country_flat(owner, ToleranceOfHereticsCapacity)
+            } else {
+                Money::ZERO
+            };
+            tolerance.min(Money::from(3) + cap)
         })
     }
 
@@ -581,7 +586,10 @@ impl super::World {
         if province.controller != province.owner {
             return Err(E::Occupied);
         }
-        if province.conversion.is_some() || self.propagation_reserved(id) {
+        if province.conversion.is_some()
+            || self.propagation_reserved(id)
+            || self.center_reserved(id)
+        {
             return Err(E::AlreadyAssigned);
         }
         let (_, _, kind) = self.faith_pair(tag, id).ok_or(E::UnknownFaith)?;
@@ -722,7 +730,7 @@ impl super::World {
                         .finances
                         .spend(cost);
                 }
-                self.finish_conversion(id, &country, &target, date);
+                self.finish_conversion(id, Some(&country), &target, date);
                 self.clear_conversion(id, &country);
             }
         }
@@ -743,13 +751,20 @@ impl super::World {
         }
     }
 
-    fn finish_conversion(&mut self, id: u32, actor: &str, target: &str, date: GameDate) {
+    pub(super) fn finish_conversion(
+        &mut self,
+        id: u32,
+        actor: Option<&str>,
+        target: &str,
+        date: GameDate,
+    ) {
         let province = self.provinces.get_mut(&id).unwrap();
         let owner = province.owner.clone();
         let changed = province.religion.as_deref() != Some(target);
         let development = province.development.total().unwrap_or(0);
         province.religion = Some(target.into());
         if changed
+            && let Some(actor) = actor
             && (owner.as_deref() == Some(actor) || province.conversion.is_some())
             && self.countries[actor].religion.as_deref() == Some(target)
         {
@@ -811,7 +826,7 @@ impl super::World {
             .get(node)
     }
 
-    fn propagation_reserved(&self, id: u32) -> bool {
+    pub(super) fn propagation_reserved(&self, id: u32) -> bool {
         self.script_catalog.faith_rules.propagate_religion.is_some()
             && self.trade_graph.province_node(id).is_some_and(|node| {
                 self.propagation_states().any(|(_, state)| {
@@ -893,6 +908,7 @@ impl super::World {
                 || local == faith
                 || !self.religion_rules.faiths.contains_key(local)
                 || p.conversion.is_some()
+                || self.center_reserved(id)
             {
                 return None;
             }
@@ -1148,7 +1164,7 @@ impl super::World {
                 continue;
             }
             next.release_propagation_target(&tag, &node);
-            next.finish_conversion(id, &tag, &order.religion, date);
+            next.finish_conversion(id, Some(&tag), &order.religion, date);
             *self = next;
         }
     }

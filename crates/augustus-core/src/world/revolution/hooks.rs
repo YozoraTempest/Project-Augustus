@@ -83,12 +83,12 @@ impl World {
                         Departure::Death,
                     );
                 }
-                let country = self.countries.get_mut(tag).unwrap();
-                if ruler {
-                    country.monarch = None;
+                let role = if ruler {
+                    crate::court::Role::Ruler
                 } else {
-                    country.heir = None;
-                }
+                    crate::court::Role::Heir
+                };
+                self.dismiss_person(tag, role, date);
             }
             E::AddRevolutionaryZeal(amount) => {
                 self.add_revolutionary_zeal(tag, MilliPoints(*amount))

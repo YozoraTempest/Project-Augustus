@@ -4811,7 +4811,7 @@ fervor_stability = {
 fervor_war = {
     cost = 8
     trigger = {}
-    effect = { land_morale = 0.1 naval_morale = 0.1 morale_damage = 0.05 }
+    effect = { land_morale = 0.1 naval_morale = 0.1 unknown_fervor_effect = -0.05 }
 }
 fervor_closed = {
     cost = 3
@@ -5005,7 +5005,7 @@ fn faith_resources_query_projects_authoritative_state_and_isolates_seats() {
     assert_eq!(war.expected, None);
     assert!(war.gaps.iter().any(|gap| {
         gap.code == FaithSupportGapCode::UnsupportedEffect
-            && gap.key.as_deref() == Some("morale_damage")
+            && gap.key.as_deref() == Some("unknown_fervor_effect")
     }));
     let bad_trigger = view
         .focuses
@@ -10283,4 +10283,53 @@ fn f28_france_guard_mcp_shares_thirteen_tools_and_rejects_unauthorized_actions()
     }
     let rejected=client.call("execute_command",json!({"kind":"set_army_drill","args":{"army_id":999999,"enabled":true,"expected":{"started_on":null}}}));
     assert_eq!(rejected["ok"], false, "{rejected}");
+}
+
+#[test]
+fn m7c_mcp_court_succession_and_faith_share_thirteen_tools() {
+    let mut client = McpClient::spawn();
+    initialize_mcp_client(&mut client, "m7c");
+    assert_eq!(
+        client.request("tools/list", json!({}))["tools"]
+            .as_array()
+            .unwrap()
+            .len(),
+        13
+    );
+    let start = client.call(
+        "session_start",
+        json!({"mode":"headless","game_dir":ROOT,"country":"FRA"}),
+    );
+    assert_eq!(start["ok"], true, "{start}");
+    for (kind, key) in [
+        ("court", "ruler"),
+        ("succession", "outcome"),
+        ("faith_resources", "country"),
+        ("war_taxes", "monthly_mil"),
+    ] {
+        let reply = client.call("query_state", json!({"kind":kind,"args":{}}));
+        assert_eq!(reply["ok"], true, "{reply}");
+        assert!(reply["data"].get(key).is_some(), "{reply}");
+    }
+    let rows = client.call("legal_actions", json!({"scope":"diplomacy:ENG","args":{}}));
+    let actions = rows["data"]["actions"].as_array().unwrap();
+    for kind in [
+        "royal_marriage",
+        "break_marriage",
+        "claim_throne",
+        "accept_succession",
+        "decline_succession",
+    ] {
+        assert!(actions.iter().any(|a| a["kind"] == kind), "{rows}");
+        let reply = client.call(
+            "execute_command",
+            json!({"kind":kind,"args":{"target":"XXX"}}),
+        );
+        assert_eq!(reply["ok"], false, "{reply}");
+    }
+    let reply = client.call(
+        "execute_command",
+        json!({"kind":"change_church_aspect","args":{"action":{"Unlock":"x"},"revision":0}}),
+    );
+    assert_eq!(reply["ok"], false, "{reply}");
 }

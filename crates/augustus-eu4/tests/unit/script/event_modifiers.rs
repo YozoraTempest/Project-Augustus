@@ -133,3 +133,24 @@ fn policy_slot_keys_parse_only_flat_integer_cells() {
         Some((ModifierKey::PossiblePolicy, ModifierValue::Flat(Money::ONE)))
     );
 }
+
+#[test]
+fn court_and_fervor_share_battle_modifiers_but_not_court_only_keys() {
+    for (key, kind) in [
+        ("morale_damage", ModifierKey::MoraleDamage),
+        (
+            "army_tradition_from_battle",
+            ModifierKey::ArmyTraditionFromBattle,
+        ),
+    ] {
+        let expected = Some((kind, ModifierValue::Permille(50)));
+        assert_eq!(parse_personality_modifier(key, "0.05"), expected);
+        assert_eq!(parse_modifier_value(key, "0.05"), expected);
+    }
+    assert_eq!(
+        parse_personality_modifier("shock_damage", "0.05"),
+        Some((ModifierKey::ShockDamage, ModifierValue::Permille(50)))
+    );
+    assert_eq!(parse_modifier_key("shock_damage"), None);
+    assert_eq!(parse_modifier_value("shock_damage", "0.05"), None);
+}

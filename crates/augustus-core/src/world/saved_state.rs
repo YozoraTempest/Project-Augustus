@@ -180,7 +180,7 @@ impl World {
                 return Err(SaveError::InvalidWar);
             }
         }
-        for (left, right) in diplomacy.alliances.iter().chain(&diplomacy.royal_marriages) {
+        for (left, right) in &diplomacy.alliances {
             if left >= right || !countries(left) || !countries(right) {
                 return Err(SaveError::InvalidWar);
             }
@@ -758,6 +758,9 @@ impl World {
         restore: crate::save::WorldRestore,
     ) -> Result<Self, SaveError> {
         let crate::save::WorldRestore {
+            court,
+            church,
+            legacy_court,
             administration,
             companies,
             company_investments,
@@ -1017,7 +1020,15 @@ impl World {
             .rules
             .map_or_else(|| self.diplomacy_rules.clone(), Into::into);
         restored.diplomacy_rules.covert = self.diplomacy_rules.covert.clone();
-        restored.restore_diplomacy(diplomacy.state, date)?;
+        let mut ties = diplomacy.state;
+        let succession = std::mem::take(&mut ties.succession);
+        restored.restore_diplomacy(ties, date)?;
+        if legacy_court {
+            restored.diplomacy_rules.succession = self.diplomacy_rules.succession.clone();
+            restored.migrate_court(date);
+        } else if !restored.saved_court_consistent(&court, date) || !restored.restore_court(court) {
+            return Err(SaveError::InvalidDomain("game.court".into()));
+        }
         for &id in restored.conversions.iter() {
             let province = &restored.provinces[&id];
             let project = province.conversion.as_ref().unwrap();
@@ -1141,6 +1152,9 @@ impl World {
         restored.restore_estates(script.estates, script.legacy_estates)?;
         restored.rebels = rebels.into();
         restored.restore_wars(wars, date)?;
+        restored
+            .restore_marriages_and_succession(succession)
+            .map_err(|_| SaveError::InvalidDomain("game.diplomacy.succession".into()))?;
         restored.restore_exploration(exploration)?;
         restored
             .restore_espionage(espionage, date)
@@ -1217,6 +1231,13 @@ impl World {
         restored
             .restore_trade_propagation(trade_propagation, date)
             .map_err(SaveError::InvalidDomain)?;
+        if legacy_court {
+            restored.update_reformation(date, false);
+        } else {
+            restored
+                .restore_church_power_and_reformation(church, date)
+                .map_err(|_| SaveError::InvalidDomain("game.church".into()))?;
+        }
         if legacy_trade {
             restored.reconcile_trading_policies(date);
         } else {
@@ -1240,6 +1261,8 @@ impl World {
                 }
             }
         }
+        // Rebuilding projections does not constitute a simulation tick.
+        restored.change_log = Default::default();
         Ok(restored)
     }
 

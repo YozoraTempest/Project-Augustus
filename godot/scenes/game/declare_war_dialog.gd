@@ -15,7 +15,7 @@ const StockDialog := preload("res://scenes/save/stock_dialog.gd")
 const GOAL := SHEET + "_wargoalentry"
 const FRIEND := SHEET + "_allyentry"
 const ENEMY := SHEET + "_enemyentry"
-const GOAL_KEYS := {"no_cb": "nocasusbelli", "conquest": "cb_conquest",
+const GOAL_KEYS := {"cb_claim_throne": "cb_claim_throne", "cb_restore_personal_union": "cb_restore_personal_union","no_cb": "nocasusbelli", "conquest": "cb_conquest",
 	"reconquest": "cb_core", "coalition": "cb_super_badboy", "insult": "cb_insult"}
 const OMIT := ["colonial_war_button", "colonial_war_text", "chance_string", "incomplete_enemy_forces_info_icon"]
 

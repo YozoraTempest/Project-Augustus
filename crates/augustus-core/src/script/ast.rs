@@ -22,8 +22,6 @@ pub fn policy_definition_executable(def: &crate::PolicyDef) -> bool {
 pub const KNOWN_UNSUPPORTED_FAITH_EFFECTS: &[&str] = &[
     "add_active_fervor",
     "add_cardinal",
-    "add_church_aspect",
-    "add_church_power",
     "add_devotion",
     "add_harmonization_progress",
     "add_harmonized_religion",
@@ -37,13 +35,11 @@ pub const KNOWN_UNSUPPORTED_FAITH_EFFECTS: &[&str] = &[
     "clear_previous_primary_cults",
     "remove_active_fervor",
     "remove_cardinal",
-    "remove_church_aspect",
     "select_primary_cult",
     "set_hre_heretic_religion",
     "set_hre_religion",
     "set_personal_deity",
     "set_religious_school",
-    "unlock_church_aspect",
     "update_fervor_effects",
 ];
 
@@ -59,6 +55,7 @@ pub const fn faith_effect_key(kind: FaithResourceKind) -> &'static str {
         FaithResourceKind::Karma => "add_karma",
         FaithResourceKind::Harmony => "add_harmony",
         FaithResourceKind::Fervor => "add_fervor",
+        FaithResourceKind::ChurchPower => "add_church_power",
     }
 }
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
@@ -161,6 +158,8 @@ pub enum Metric {
     NumOfAgeRewards,
     ArmySizePercentage,
     NavySizePercentage,
+    NumOfMissionaries,
+    NumOfPorts,
     NumOfColonists,
     NumOfGenerals,
     TariffValue,
@@ -213,6 +212,7 @@ pub enum Metric {
     AdmPower,
     DipPower,
     MilPower,
+    CourtMetric(crate::court::Role, u8),
     Adm,
     Dip,
     Mil,
@@ -288,6 +288,10 @@ pub enum TriggerExpr {
     CelestialReformPassed(String),
     IsEmperorOfChina,
     UsesMeritocracy,
+    DefenderOfFaith,
+    ReligiousBorder,
+    HasKnownCountry,
+    MonarchLeader,
     HasOwnerCulture,
     HasOwnerAcceptedCulture,
     ProvinceIsOrAcceptsCulture,
@@ -344,6 +348,8 @@ pub enum TriggerExpr {
     UsesFaithResource(FaithResourceKind),
     /// 当前国家活跃热忱焦点集合的成员判断。
     HasActiveFervor(FervorSelector),
+    HasAspect(String, bool),
+    AspectCount(usize),
     /// 当前省份是否存在于教廷宗教改革中心表。
     IsReformationCenter,
     AllStateProvince(Box<Self>),
@@ -427,6 +433,15 @@ pub enum TriggerExpr {
     Exists(ScopeRef),
     Ai,
     HadCountryFlag(String, u32),
+    HasPersonality(crate::court::Role, String),
+    AncestorPersonality(String),
+    HasRulerFlag(String),
+    HasRulerModifier(String),
+    HasRegency,
+    HasHeir,
+    Dynasty(String),
+    FemaleRuler,
+    PapacyActive,
     HasCountryFlag(String),
     HasProvinceFlag(String),
     HasGlobalFlag(String),
@@ -465,8 +480,6 @@ pub enum TriggerExpr {
     IsInDeficit,
     IsPrimitive,
     IsMigratoryTribe,
-    HasHeir,
-    Dynasty(String),
     SameDynasty(ScopeRef),
     HasIdeaGroup(String),
     /// 当前国家是否有已启用且可执行的国家政策（仅国家作用域有定义）。
@@ -746,6 +759,10 @@ pub enum EffectStmt {
     RestoreCountryColor,
     OverrideCountryName(String),
     RestoreCountryName,
+    ChangePersonality(crate::court::Role, String, bool),
+    RulerFlag(String, bool),
+    RulerModifier(String, i32),
+    DefinePerson(crate::court::Role, Box<crate::court::Definition>),
     SetCountryFlag(String),
     UnlockDiplomaticAction(String),
     ClrCountryFlag(String),
@@ -825,6 +842,7 @@ pub enum EffectStmt {
     AddCore(ScopeRef),
     RemoveCore(ScopeRef),
     /// 按 Adjust 顺序增减当前国家的信仰资源，单位百万分之一。
+    ChurchAspect(crate::world::AspectChange),
     AddFaithResource {
         kind: FaithResourceKind,
         delta_micro: i64,
@@ -1189,6 +1207,34 @@ impl EffectStmt {
             RestoreCountryColor => push(out, "restore_country_color"),
             OverrideCountryName(_) => push(out, "override_country_name"),
             RestoreCountryName => push(out, "restore_country_name"),
+            ChangePersonality(role, _, add) => push(
+                out,
+                match (role, add) {
+                    (crate::court::Role::Ruler, true) => "add_ruler_personality",
+                    (crate::court::Role::Heir, true) => "add_heir_personality",
+                    (crate::court::Role::Consort, true) => "add_consort_personality",
+                    (crate::court::Role::Ruler, false) => "remove_ruler_personality",
+                    (crate::court::Role::Heir, false) => "remove_heir_personality",
+                    (crate::court::Role::Consort, false) => "remove_consort_personality",
+                },
+            ),
+            RulerFlag(_, set) => push(
+                out,
+                if *set {
+                    "set_ruler_flag"
+                } else {
+                    "clr_ruler_flag"
+                },
+            ),
+            RulerModifier(..) => push(out, "add_ruler_modifier"),
+            DefinePerson(role, _) => push(
+                out,
+                if *role == crate::court::Role::Heir {
+                    "define_heir"
+                } else {
+                    "define_ruler"
+                },
+            ),
             SetCountryFlag(_) => push(out, "set_country_flag"),
             UnlockDiplomaticAction(_) => push(out, "unlock_diplomatic_action"),
             ClrCountryFlag(_) => push(out, "clr_country_flag"),
@@ -1263,6 +1309,7 @@ impl EffectStmt {
             RemoveCore(_) => push(out, "remove_core"),
             ChangeReligion(_) => push(out, "change_religion"),
             ChangeReligionScoped(_) => push(out, "change_religion"),
+            ChurchAspect(action) => push(out, action.key()),
             AddFaithResource { kind, .. } => push(out, faith_effect_key(*kind)),
             ChangePrimaryCulture(_) => push(out, "change_primary_culture"),
             AddAcceptedCulture(_) => push(out, "add_accepted_culture"),
@@ -1456,7 +1503,8 @@ impl EffectStmt {
     pub fn references_faith_lexeme(&self) -> bool {
         use EffectStmt::*;
         match self {
-            AddFaithResource { .. }
+            ChurchAspect(_)
+            | AddFaithResource { .. }
             | ChangeReligion(_)
             | ChangeReligionScoped(_)
             | InvalidFaithEffect(_) => true,
@@ -1499,7 +1547,8 @@ impl TriggerExpr {
     pub fn references_faith_lexeme(&self) -> bool {
         use TriggerExpr::*;
         match self {
-            UsesFaithResource(_) | HasActiveFervor(_) | IsReformationCenter => true,
+            HasAspect(..) | AspectCount(_) | UsesFaithResource(_) | HasActiveFervor(_)
+            | IsReformationCenter => true,
             Compare(Metric::FaithResource(_), ..) => true,
             And(terms) | Or(terms) => terms.iter().any(Self::references_faith_lexeme),
             FirstMatch(arms) => arms
@@ -1977,6 +2026,8 @@ pub struct ScriptCatalog {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub lose_great_power: Vec<EffectStmt>,
     #[serde(default)]
+    pub ruler_personalities: crate::court::Personalities,
+    #[serde(default)]
     pub leader_traits: crate::leaders::LeaderTraits,
     pub enabled_dlcs: BTreeSet<String>,
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
@@ -2099,6 +2150,7 @@ pub struct ScriptSupportGap {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum FaithWriteRef {
+    Aspect(crate::AspectChange),
     Adjust {
         kind: FaithResourceKind,
         delta_micro: i64,
@@ -2778,6 +2830,9 @@ impl<'a> ScriptAuditor<'a> {
                 self.faith_writes.push(FaithWriteRef::Invalid(key.clone()));
                 self.push_unsupported_effect(key);
             }
+            ChurchAspect(action) => self
+                .faith_writes
+                .push(FaithWriteRef::Aspect(action.clone())),
             AddFaithResource { kind, delta_micro } => {
                 self.faith_writes.push(FaithWriteRef::Adjust {
                     kind: *kind,

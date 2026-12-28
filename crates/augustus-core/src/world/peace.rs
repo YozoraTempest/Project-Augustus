@@ -469,6 +469,7 @@ impl World {
             revolution,
             covert,
             take_mandate,
+            form_union,
             independence,
             offer,
             provinces,
@@ -480,6 +481,25 @@ impl World {
         let score = self.treaty_score(scope, offerer, target);
         let war = &self.war_state.active[&scope.war_id];
         let (recipient, payer) = tribute_parties(offerer, target, offer);
+        let union_target = self.union_treaty_target(war.id(), recipient, payer);
+        if (form_union
+            && (scope.separate.is_some()
+                || union_target.is_none()
+                || independence
+                || take_mandate
+                || rivalry.is_some()
+                || revolution.is_some()
+                || !covert.is_empty()))
+            || (!form_union
+                && matches!(
+                    war.casus_belli(),
+                    CasusBelli::ClaimThrone | CasusBelli::RestoreUnion | CasusBelli::Succession
+                )
+                && war.attacker() == recipient
+                && !provinces.is_empty())
+        {
+            return Err(PeaceError::StaleTreaty);
+        }
         let rival_cost = self.rival_price(war, recipient, payer, terms, date)?;
         let special = self.price_covert_terms(
             war,
@@ -525,6 +545,17 @@ impl World {
             .country_loan_size(payer)
             .ok_or(PeaceError::UnknownCountry)?
             * Money::from(ducats_loans);
+        let union_cost = if form_union {
+            let succession = &self.diplomacy_rules.succession;
+            let factor = if war.casus_belli() == CasusBelli::ClaimThrone {
+                succession.claim_cost_permille
+            } else {
+                succession.restore_cost_permille
+            };
+            scale_cost(succession.union_cost, factor)
+        } else {
+            0
+        };
         let independence_cost = if independence {
             i64::from(
                 self.diplomacy_rules
@@ -544,6 +575,7 @@ impl World {
                 extensions.special.cost_milli,
                 mandate.map_or(0, |rules| rules.cost_milli),
                 independence_cost,
+                union_cost,
             ])
             .chain(special.rows.iter().map(|row| row.1))
             .fold(0, i64::saturating_add);
@@ -553,6 +585,7 @@ impl World {
         let white_peace = rivalry.is_none()
             && revolution.is_none()
             && covert.is_empty()
+            && !form_union
             && !take_mandate
             && !independence
             && provinces.is_empty()
@@ -922,6 +955,7 @@ impl World {
                         covert: terms.covert.to_vec(),
                         independence: terms.independence,
                         take_mandate: terms.take_mandate,
+                        form_union: terms.form_union,
                         offer: terms.offer,
                         provinces: terms.provinces.to_vec(),
                         ducats_loans: terms.ducats_loans,
@@ -1027,7 +1061,8 @@ impl World {
         clock: (GameDate, Option<&[&str]>),
         sink: Option<&mut EventSink>,
     ) -> Result<(), TreatyError> {
-        if terms.special_terms.is_empty()
+        if !terms.form_union
+            && terms.special_terms.is_empty()
             && terms.covert.is_empty()
             && terms.revolution.is_none()
             && ![
@@ -1104,6 +1139,10 @@ impl World {
                 .map_err(|_| PeaceError::DateOutOfRange)?;
         }
         let war_id = scope.war_id;
+        let union = terms
+            .form_union
+            .then(|| self.union_treaty_target(war_id, recipient, payer))
+            .flatten();
         let conclusion = (sink.is_some() && scope.separate.is_none()).then(|| {
             Box::new(self.war_state.active[&war_id].conclude(recipient, quote.cost_milli))
         });
@@ -1204,6 +1243,15 @@ impl World {
         }
         for (observer, &increase) in &quote.ae_impacts {
             self.apply_aggressive_expansion(observer, recipient, increase);
+        }
+        if scope.separate.is_none() {
+            self.diplomacy.succession.wars.remove(&war_id);
+            if let Some(junior) = union {
+                if self.diplomacy_rules.succession.quit_wars {
+                    self.quit_union_wars(&junior, date)?;
+                }
+                self.form_union(recipient, &junior, date);
+            }
         }
         // A separate treaty settles only its signing pair. The remaining war stays active.
         if !quote.white_peace {
@@ -1457,6 +1505,24 @@ impl World {
         }
     }
 
+    pub fn war_taxes_monthly_cost(&self, tag: &str) -> Option<i64> {
+        self.country(tag)?;
+        let rules = self.economy_rules();
+        let amount = i64::from(rules.war_taxes_monthly_mil)
+            * self.country_factor(tag, crate::ModifierKey::WarTaxesCostModifier)
+            / 1000;
+        Some(amount.max(i64::from(rules.war_taxes_min_mil)))
+    }
+
+    pub(super) fn religious_warscore_factor(&self, offerer: &str, target: &str) -> i64 {
+        let religion = |tag: &str| self.country(tag).and_then(|c| c.religion.as_deref());
+        if matches!((religion(offerer),religion(target)),(Some(a),Some(b)) if a!=b) {
+            self.country_factor(offerer, crate::ModifierKey::WarscoreCostVsOtherReligion)
+        } else {
+            1000
+        }
+    }
+
     fn demand_costs(
         &self,
         war: &War,
@@ -1470,6 +1536,7 @@ impl World {
         let rules = &self.diplomacy_rules.peace;
         let payer_factor = i64::from(self.territorial_peace_factor(war, target));
         let admin_factor = self.admin_cost_factor(offerer);
+        let religious_factor = self.religious_warscore_factor(offerer, target);
         for &id in provinces {
             let province = self
                 .province(id)
@@ -1506,6 +1573,7 @@ impl World {
                 cost_milli = scale_cost(cost_milli, i64::from(factor));
             }
             cost_milli = scale_cost(cost_milli, admin_factor);
+            cost_milli = scale_cost(cost_milli, religious_factor);
             demands.push(ProvinceCost {
                 province: id,
                 development,
@@ -1847,6 +1915,34 @@ impl World {
         }
     }
 
+    pub(super) fn quit_union_wars(
+        &mut self,
+        junior: &str,
+        date: GameDate,
+    ) -> Result<(), PeaceError> {
+        let wars = self.wars_of(junior).map(|war| war.id()).collect::<Vec<_>>();
+        for war_id in wars {
+            let w = &self.war_state.active[&war_id];
+            let side = w.side_of(junior).unwrap();
+            let separate = (w.leader(side) != junior).then_some(side);
+            let other = w.leader(side.opposite()).to_owned();
+            let until = date
+                .checked_add_months(60)
+                .ok_or(PeaceError::DateOutOfRange)?;
+            self.apply_peace(
+                PeaceScope { war_id, separate },
+                (junior, &other),
+                BTreeMap::new(),
+                (date, None),
+                until,
+                None,
+            )?;
+            if separate.is_none() {
+                self.diplomacy.succession.wars.remove(&war_id);
+            }
+        }
+        Ok(())
+    }
     fn apply_peace(
         &mut self,
         scope: PeaceScope,

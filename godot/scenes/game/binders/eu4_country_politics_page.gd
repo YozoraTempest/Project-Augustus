@@ -13,6 +13,7 @@ const Powers := preload("res://scenes/game/binders/eu4_government_powers.gd")
 const Religion := preload("res://scenes/game/binders/eu4_religion_subview.gd")
 const Layout := preload("res://scenes/game/binders/eu4_diplomatic_layout.gd")
 const Revolution := preload("res://scenes/game/binders/eu4_revolution.gd")
+const Interactions := preload("res://scenes/game/binders/eu4_interactions.gd")
 const SOURCE := {
 	"government": "interface/countrygovernmentview.gui",
 	"stability": "interface/countrystabilityview.gui",
@@ -129,6 +130,10 @@ func setup(directory: String, origin: Vector2, source: Dictionary = {}) -> void:
 		view.set_tooltip_ref("stability_boost", "country.boost_stability", player)
 		view.bind_button("stability_boost", _boost_stability)
 		visibility_changed.connect(_administration.dismiss)
+	if _page != "stability":
+		var interactions := Interactions.new()
+		add_child(interactions)
+		interactions.setup(view, _page == "government", _background if _original else null)
 	GameSession.ui_refresh.register(self, [self, view.root], _matches_commit, _refresh)
 
 
@@ -155,6 +160,12 @@ func _mount_original(directory: String, source: Dictionary, root_name: String, o
 			keep.append_array(Modifiers.slots(window.children))
 		elif _page == "religion":
 			keep.append_array(Religion.slots())
+			var specific := Layout.child(window, "protestant_specific_window")
+			if not specific.is_empty():
+				var label := Layout.child(specific, "church_power_label")
+				if not label.is_empty():
+					specific.children = [label]
+					keep.append("protestant_specific_window")
 		window.children = window.children.filter(func(child: Dictionary) -> bool: return child.name in keep or UiBuilder.contains_scripted(child))
 	_markers = UiBuilder.direct_markers(source.roots)
 	var mounted := source.duplicate()

@@ -41,6 +41,9 @@ pub(crate) const MAX_WAR_EXHAUSTION_MILLI: u16 = 20_000;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Country {
+    /// History input consumed when entering the world.
+    #[serde(skip)]
+    pub opening_court: std::collections::BTreeMap<crate::court::Role, crate::court::Appointment>,
     // 标识不可在创建后修改，保持 World 索引与省份归属引用一致。
     tag: String,
     #[serde(default)]
@@ -177,6 +180,7 @@ impl Country {
             adm_tech: None,
             dip_tech: None,
             mil_tech: None,
+            opening_court: Default::default(),
             monarch: None,
             heir: None,
             consort: None,

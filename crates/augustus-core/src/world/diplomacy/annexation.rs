@@ -11,6 +11,12 @@ use crate::{
     DirtyDomains as D, FleetMission, GameDate, ModifierKey, Money, SubjectRelation, World,
 };
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum AbsorptionCause {
+    Annexation,
+    Integration,
+    Inheritance,
+}
 impl World {
     /// 返回该属国可吞并或整合所需的年限；不允许时返回 `None`。
     pub fn annexation_subject_years(&self, tie: &SubjectRelation) -> Option<u16> {
@@ -21,8 +27,32 @@ impl World {
             None if tie.script_type_id() == SubjectKind::Vassal.script_id() => {
                 Some(rules.min_subject_years)
             }
+            None if tie.script_type_id() == SubjectKind::PersonalUnion.script_id()
+                && rules.succession.integrable =>
+            {
+                Some(rules.succession.integration_years)
+            }
             _ => None,
         }
+    }
+
+    pub fn absorb_country_provinces(
+        &mut self,
+        overlord: &str,
+        subject: &str,
+        cause: AbsorptionCause,
+        date: GameDate,
+    ) -> Result<(), E> {
+        if overlord == subject
+            || self.owned_land_provinces(overlord).next().is_none()
+            || self.owned_land_provinces(subject).next().is_none()
+            || self.wars_of(subject).next().is_some()
+            || self.diplomacy.subject_group_contains(overlord, subject)
+        {
+            return Err(E::SubjectNotAnnexable);
+        }
+        self.try_absorb_country(overlord, subject, cause, 0, date, None)
+            .map_err(E::ScriptEffect)
     }
 
     /// 验证发起吞并的全部前置条件（不考虑外交官槽位）。
@@ -47,6 +77,11 @@ impl World {
             return Err(E::SubjectNotAnnexable);
         }
         let rules = &*self.diplomacy_rules;
+        if relation.script_type_id() == SubjectKind::PersonalUnion.script_id()
+            && relation.established_on.is_none()
+        {
+            return Err(E::SubjectTooYoung);
+        }
         let old_enough = relation.established_on.is_none_or(|since| {
             since
                 .checked_add_months(u32::from(min_years) * 12)
@@ -190,7 +225,12 @@ impl World {
             .is_some_and(|group| self.culture_group_of(right_culture) == Some(group))
     }
 
-    fn release_annexing_diplomat(&mut self, overlord: &str, subject: &str, date: GameDate) {
+    pub(super) fn release_annexing_diplomat(
+        &mut self,
+        overlord: &str,
+        subject: &str,
+        date: GameDate,
+    ) {
         let Some(index) = self
             .diplomacy
             .diplomat_pool(overlord)
@@ -328,21 +368,16 @@ impl World {
         date: GameDate,
         sink: Option<&mut EventSink>,
     ) {
-        let mut candidate = self.clone();
-        let mut events = sink.is_some().then(EventSink::for_commit);
-        if let Some(country) = candidate.country_mut(overlord) {
-            country.monarch_power.dip -= spend;
-        }
-        let ids = self.owned_land.get(subject).cloned().unwrap_or_default();
-        if candidate
-            .clear_absorbed_subject_upgrades(|tag| tag == subject, date, events.as_mut())
-            .and_then(|()| {
-                candidate.complete_annexation(overlord, subject, date, events.as_mut());
-                for id in ids {
-                    candidate.owner_changed(id, Some(subject), date, None, events.as_mut())?;
-                }
-                Ok(())
-            })
+        let cause = if self.subject_rules(subject).map_or_else(
+            || self.diplomacy.senior_union_with(overlord, subject),
+            |rules| !rules.can_be_annexed && rules.can_be_integrated,
+        ) {
+            AbsorptionCause::Integration
+        } else {
+            AbsorptionCause::Annexation
+        };
+        if self
+            .try_absorb_country(overlord, subject, cause, spend, date, sink)
             .is_err()
         {
             if let Some(progress) = self.diplomacy.annexations.get_mut(subject) {
@@ -350,7 +385,27 @@ impl World {
             }
             self.change_log.country(D::DIPLOMACY, overlord);
             self.change_log.country(D::DIPLOMACY, subject);
-            return;
+        }
+    }
+
+    fn try_absorb_country(
+        &mut self,
+        overlord: &str,
+        subject: &str,
+        cause: AbsorptionCause,
+        spend: u32,
+        date: GameDate,
+        sink: Option<&mut EventSink>,
+    ) -> Result<(), ScriptError> {
+        let mut candidate = self.clone();
+        let mut events = sink.is_some().then(EventSink::for_commit);
+        if let Some(country) = candidate.country_mut(overlord) {
+            country.monarch_power.dip -= spend;
+        }
+        candidate.clear_absorbed_subject_upgrades(|tag| tag == subject, date, events.as_mut())?;
+        candidate.absorb_country(overlord, subject, cause, date, events.as_mut());
+        for id in self.owned_land_provinces(subject) {
+            candidate.owner_changed(id, Some(subject), date, None, events.as_mut())?;
         }
         *self = candidate;
         if let (Some(sink), Some(mut events)) = (sink, events) {
@@ -358,6 +413,7 @@ impl World {
                 sink.push(event.date, event.kind);
             }
         }
+        Ok(())
     }
 
     /// Runs removal hooks on the candidate world before either end of an absorbed tie changes.
@@ -427,14 +483,17 @@ impl World {
         self.reindex_subject_upgrade_ties();
     }
 
-    fn complete_annexation(
+    fn absorb_country(
         &mut self,
         overlord: &str,
         subject: &str,
+        cause: AbsorptionCause,
         date: GameDate,
         mut sink: Option<&mut EventSink>,
     ) {
-        if !self.diplomacy.annexations.contains_key(subject) {
+        if cause != AbsorptionCause::Inheritance
+            && !self.diplomacy.annexations.contains_key(subject)
+        {
             self.release_annexing_diplomat(overlord, subject, date);
             self.change_log.country(D::MONARCH_PWR, overlord);
             return;
@@ -445,6 +504,20 @@ impl World {
         self.diplomacy.annexations.remove(subject);
         self.release_annexing_diplomat(overlord, subject, date);
         self.absorb_subject_relations(overlord, |tag| tag == subject, date, sink.as_deref_mut());
+        if cause != AbsorptionCause::Annexation {
+            // Carry the balance and debts together. Loan IDs are local to the new debtor.
+            let source = &mut self.country_mut(subject).unwrap().finances;
+            let balance = source.treasury();
+            source.spend(balance);
+            let loans = std::mem::take(&mut source.loans);
+            let dest = &mut self.country_mut(overlord).unwrap().finances;
+            dest.refund(balance);
+            for mut loan in loans {
+                loan.id = dest.next_loan_id;
+                dest.next_loan_id += 1;
+                dest.loans.push(loan);
+            }
+        }
         let domains = D::DIPLOMACY
             | D::MAP_CONTROL
             | D::MILITARY
@@ -507,7 +580,9 @@ impl World {
             province.coring = None;
             province.autonomy_changed_until = None;
             province.autonomy_action = None;
-            province.local_autonomy_milli = province.local_autonomy_milli.max(autonomy);
+            if cause == AbsorptionCause::Annexation {
+                province.local_autonomy_milli = province.local_autonomy_milli.max(autonomy);
+            }
             self.sync_province_fort(id);
             self.change_log.province(domains, id, Some(overlord));
             self.change_log.map_control_provinces.insert(id);
@@ -625,12 +700,31 @@ impl World {
                 )
             })
             .collect();
+        let partners: Vec<_> = self
+            .diplomacy
+            .succession
+            .marriages
+            .keys()
+            .filter_map(|(a, b)| {
+                if a == subject {
+                    Some(b.clone())
+                } else if b == subject {
+                    Some(a.clone())
+                } else {
+                    None
+                }
+            })
+            .collect();
+        for b in partners {
+            self.end_marriage(subject, &b, crate::MarriageEnd::Absorbed, date);
+        }
         let diplomacy = &mut *self.diplomacy;
         diplomacy
-            .alliances
-            .retain(|(left, right)| left != subject && right != subject);
+            .succession
+            .restoration
+            .retain(|(a, b), _| a != subject && b != subject);
         diplomacy
-            .royal_marriages
+            .alliances
             .retain(|(left, right)| left != subject && right != subject);
         diplomacy
             .guarantees
@@ -693,16 +787,23 @@ impl World {
             self.change_log.country(D::DIPLOMACY, &owner);
         }
         self.sync_shared_sight(overlord, subject);
-        if let Some(country) = self.country_mut(overlord) {
-            country.add_prestige_milli(prestige);
-        }
-        if let Some(until) = date.checked_add_months(u32::from(penalty_years).saturating_mul(12)) {
-            self.diplomacy
-                .annexed_subject_penalties
-                .insert(overlord.to_owned(), until);
+        if cause == AbsorptionCause::Annexation {
+            if let Some(country) = self.country_mut(overlord) {
+                country.add_prestige_milli(prestige);
+            }
+            if let Some(until) =
+                date.checked_add_months(u32::from(penalty_years).saturating_mul(12))
+            {
+                self.diplomacy
+                    .annexed_subject_penalties
+                    .insert(overlord.to_owned(), until);
+            }
         }
         self.change_log.country(domains, overlord);
         self.change_log.country(domains, subject);
+        if cause == AbsorptionCause::Inheritance {
+            return;
+        }
         emit(sink, date, || EventKind::AnnexationCompleted {
             overlord: overlord.to_owned(),
             subject: subject.to_owned(),

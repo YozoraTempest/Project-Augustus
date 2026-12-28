@@ -168,6 +168,46 @@ impl<'de> Visitor<'de> for Check<'_> {
                 "data" => "data".to_owned(),
                 _ => format!("{parent}.{key}"),
             };
+            if self.version < 24
+                && (parent == "game"
+                    || parent.starts_with("game.countries")
+                    || matches!(
+                        parent,
+                        "game.diplomacy" | "game.diplomacy_rules" | "game.papacy"
+                    ))
+                && matches!(
+                    field,
+                    "court"
+                        | "court_people"
+                        | "people"
+                        | "person_id"
+                        | "opening_court"
+                        | "personalities"
+                        | "heir_traits"
+                        | "consort_traits"
+                        | "court_persons"
+                        | "households"
+                        | "ruler_traits"
+                        | "traits"
+                        | "succession"
+                        | "marriages"
+                        | "throne_claims"
+                        | "pending_succession"
+                        | "succession_disputes"
+                        | "weak_heirs"
+                        | "succession_wars"
+                        | "church"
+                        | "church_state"
+                        | "church_power"
+                        | "ChurchPower"
+                        | "church_aspects"
+                        | "reformation_progress"
+                        | "reformation_targets"
+                        | "center_progress"
+                )
+            {
+                return Err(de::Error::custom(format!("legacy save contains {path}")));
+            }
             if self.version < 23
                 && (parent == "game"
                     || parent.starts_with("game.military")
@@ -355,6 +395,7 @@ impl<'de> Visitor<'de> for Check<'_> {
         }
         if current {
             let required: &[&str] = match parent {
+                "game.diplomacy" if self.version >= 24 => &["succession"],
                 "game" if self.version >= REVOLUTION_SCHEMA_VERSION => &[
                     "administration",
                     "trade_companies",

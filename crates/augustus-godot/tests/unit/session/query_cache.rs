@@ -59,6 +59,11 @@ fn empty_mechanics_response() -> QueryResponse {
 
 fn empty_faith_response() -> QueryResponse {
     QueryResponse::FaithResources(Box::new(FaithResourcesView {
+        unity_permille: None,
+        missionaries: None,
+        tolerance: Default::default(),
+        conversions: vec![],
+        aspects: vec![],
         country: "FRA".into(),
         as_of: GameDate::new(1444, 11, 11).unwrap(),
         religion: Some("fervor_faith".into()),

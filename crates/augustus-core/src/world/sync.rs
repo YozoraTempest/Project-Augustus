@@ -457,7 +457,6 @@ pub struct SpySlots {
 #[derive(Default, Clone)]
 struct Lists {
     alliances: Set<Pair>,
-    royal_marriages: Set<Pair>,
     guarantees: Set<Pair>,
     military_access: Set<Pair>,
     historical_friends: Set<Pair>,
@@ -497,7 +496,6 @@ fields!(
     ListPatch,
     Lists,
     alliances: Set<Pair>,
-    royal_marriages: Set<Pair>,
     guarantees: Set<Pair>,
     military_access: Set<Pair>,
     historical_friends: Set<Pair>,
@@ -557,6 +555,15 @@ pub enum VisibleCoreLevel {
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct DeltaExtensions {
+    pub marriages: Rows<String, Vec<String>>,
+    pub throne_claims: Rows<String, Vec<String>>,
+    pub public_courts: Rows<String, PublicCourt>,
+    pub court_version: Rows<String, u64>,
+    pub succession_version: Rows<String, u64>,
+    pub reformation_progress: Rows<u32, (u32, u32)>,
+    pub church_version: Rows<String, u64>,
+    pub interaction_version: Rows<String, u64>,
+
     pub revolution_version: Option<u64>,
     pub revolution_target: Rows<String, u64>,
     pub authority: Rows<String, AuthorityView>,
@@ -632,6 +639,7 @@ pub struct AuthoritativeBaseline {
 pub struct SeatSnapshot {
     human: bool,
     revolution: SeatRevolution,
+    dynasties: dynasties::SeatDynasties,
     forces: forces::SeatForces,
     competition: competition::SeatCompetition,
     great_powers: SeatGreatPowers,
@@ -650,6 +658,9 @@ pub struct SeatSnapshot {
 }
 
 mod administration;
+mod dynasties;
+pub(crate) use dynasties::DynastyRows;
+pub use dynasties::PublicCourt;
 mod forces;
 pub(crate) use forces::ForceView;
 mod competition;
@@ -1080,7 +1091,6 @@ impl View<'_> {
                 .and_then(|tag| w.estates.countries.get(tag))
                 .cloned(),
             alliances: public(&d.alliances),
-            royal_marriages: public(&d.royal_marriages),
             guarantees: public(&d.guarantees),
             military_access: public(&d.military_access),
             historical_friends: public(&d.historical_friends),
@@ -1264,8 +1274,12 @@ impl View<'_> {
     fn event(&self, e: &SimulationEvent) -> bool {
         use EventKind::*;
         match &e.kind {
-            ForcesChanged { country } => self.human && self.own(country),
-            RivalryChanged { actor, target } => self.known(actor) && self.known(target),
+            ChurchChanged { country } | ForcesChanged { country } => {
+                self.human && self.own(country)
+            }
+            DynastyChanged { actor, target } | RivalryChanged { actor, target } => {
+                self.known(actor) && self.known(target)
+            }
             AllianceFormed { actor, target } | AllianceBroken { actor, target } => {
                 self.pair(actor, target)
             }
@@ -1454,6 +1468,7 @@ impl World {
         let mut snapshot = SeatSnapshot {
             human: false,
             revolution: Default::default(),
+            dynasties: Default::default(),
             forces: Default::default(),
             competition: Default::default(),
             great_powers: Default::default(),
@@ -1611,6 +1626,20 @@ impl World {
                     && let Some(row) = &mut private
                 {
                     row.finances = None;
+                    if row
+                        .faith_resources
+                        .as_ref()
+                        .and_then(FaithResourceState::balance)
+                        .is_some_and(|b| b.kind() == FaithResourceKind::ChurchPower)
+                    {
+                        row.faith_resources = if old.is_none()
+                            || old.is_some_and(|prev| prev.religion != c.religion)
+                        {
+                            Some(FaithResourceState::default())
+                        } else {
+                            None
+                        };
+                    }
                     row.merchant_journeys = None;
                     row.government_balances = None;
                     row.automatic_missionaries = None;
@@ -1707,6 +1736,7 @@ impl World {
         s.great_powers
             .project(self, &view, frame.humans, s.limited, &mut patch);
         s.competition.project(self, &view, frame.humans, &mut patch);
+        s.dynasties.project(self, &view, &mut patch);
         s.forces
             .project(self, &view, frame.humans, &tables, &mut patch);
         s.tables = tables;
@@ -1725,7 +1755,8 @@ pub struct InvalidPatch;
 fn own_scoped_event_country(kind: &EventKind) -> Option<&str> {
     use EventKind::*;
     match kind {
-        ForcesChanged { country }
+        ChurchChanged { country }
+        | ForcesChanged { country }
         | PapalActionUsed { country, .. }
         | CrownLandInteractionUsed { country, .. }
         | EstateAgendaStarted { country, .. }
@@ -2121,7 +2152,9 @@ impl AuthoritativeDelta {
             }
         }
         if self.extensions().is_some_and(|e| {
-            !e.valid_competition(w, &states, |t| {
+            !self.valid_dynasties(w, &states, e, |t| {
+                registered(t) && known(t) && !self.forgotten.contains(t)
+            }) || !e.valid_competition(w, &states, |t| {
                 registered(t) && known(t) && !self.forgotten.contains(t)
             }) || e
                 .great_powers
@@ -2340,6 +2373,13 @@ impl AuthoritativeDelta {
                 .own
                 .as_ref()
                 .and_then(|own| own.faith_resources.as_ref());
+            if observer
+                && own_faith
+                    .and_then(FaithResourceState::balance)
+                    .is_some_and(|b| b.kind() == FaithResourceKind::ChurchPower)
+            {
+                return Err(InvalidPatch);
+            }
             let previous_religion = w.country(tag).and_then(|country| country.religion.clone());
             let candidate_religion = match self
                 .countries
@@ -2436,10 +2476,16 @@ impl AuthoritativeDelta {
             }
         }
         for event in &self.events {
-            if observer && matches!(event.kind, EventKind::ForcesChanged { .. }) {
+            if observer
+                && matches!(
+                    event.kind,
+                    EventKind::ChurchChanged { .. } | EventKind::ForcesChanged { .. }
+                )
+            {
                 return Err(InvalidPatch);
             }
-            if let EventKind::RivalryChanged { actor, target } = &event.kind
+            if let EventKind::DynastyChanged { actor, target }
+            | EventKind::RivalryChanged { actor, target } = &event.kind
                 && (!known(actor)
                     || !known(target)
                     || !registered(actor)
@@ -2801,6 +2847,9 @@ impl World {
         fresh.shadow_administration = Default::default();
         fresh.shadow_revolution = Default::default();
         fresh.revolution.history = Default::default();
+        fresh.court = Default::default();
+        fresh.church = Default::default();
+        fresh.shadow_dynasties = Default::default();
         fresh.shadow_forces = Default::default();
         fresh.shadow_competition = Default::default();
         fresh.rivalry.accounts.clear();
@@ -3189,7 +3238,6 @@ impl World {
         }
         for (update, previous) in [
             (&p.lists.alliances, &self.diplomacy.alliances),
-            (&p.lists.royal_marriages, &self.diplomacy.royal_marriages),
             (&p.lists.guarantees, &self.diplomacy.guarantees),
             (&p.lists.military_access, &self.diplomacy.military_access),
         ] {
@@ -3261,6 +3309,7 @@ impl World {
         self.apply_great_powers(p);
         self.apply_competition(p);
         self.apply_forces(p);
+        self.apply_dynasties(p);
     }
 
     fn commit_lists(&mut self, tag: Option<&str>, lists: &ListPatch) {
@@ -3274,7 +3323,6 @@ impl World {
         }
         replace!(own_annexations, self.diplomacy.annexations, DIPLOMACY);
         replace!(alliances, self.diplomacy.alliances, DIPLOMACY);
-        replace!(royal_marriages, self.diplomacy.royal_marriages, DIPLOMACY);
         replace!(guarantees, self.diplomacy.guarantees, DIPLOMACY);
         replace!(military_access, self.diplomacy.military_access, DIPLOMACY);
         replace!(

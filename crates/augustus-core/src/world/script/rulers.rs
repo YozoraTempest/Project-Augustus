@@ -4,7 +4,10 @@ use super::{
     D, EventSink, GameDate, RulerDefinition, ScopeContext, ScopeRef, ScopeTarget, ScriptError,
     World,
 };
-use crate::{Country, CourtPerson};
+use crate::{
+    Country, CourtPerson,
+    court::{Appointment, Role},
+};
 
 fn source<'a>(
     world: &'a World,
@@ -34,12 +37,10 @@ impl World {
             return Err(ScriptError::Unavailable);
         }
         let heir = self
-            .country_mut(&donor)
-            .unwrap()
-            .heir
-            .take()
+            .person_id(&donor, Role::Heir)
             .ok_or(ScriptError::Unavailable)?;
-        self.country_mut(target).unwrap().heir = Some(heir);
+        self.bind_person(&donor, Role::Heir, None);
+        self.bind_person(target, Role::Heir, Some(heir));
         self.expire_leaders(date);
         for tag in [donor.as_str(), target] {
             self.change_log
@@ -153,8 +154,18 @@ impl World {
             culture: Some(culture.to_owned()),
             religion,
         };
-        self.country_mut(tag).unwrap().monarch = Some(ruler);
+        self.appoint(
+            tag,
+            Role::Ruler,
+            ruler,
+            Appointment {
+                since: Some(date),
+                ..Default::default()
+            },
+        );
         self.monarch_rng = rng;
+        self.award_personalities(tag, Role::Ruler, date);
+        self.unite_courts();
         self.on_ruler_changed(tag, date);
         self.on_ruler_changed_faith(tag, date, crate::world::FaithRulerChange::Usurpation);
         self.reconcile_faith_focus_gates(tag, date, None, sink.as_deref_mut());

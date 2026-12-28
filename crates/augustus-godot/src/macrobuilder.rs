@@ -45,6 +45,7 @@ fn diplomacy_categories(actions: &[(&str, &str, DiplomaticAction)]) -> VarDictio
             | OfferMilitaryAccess
             | RevokeMilitaryAccess => &mut alliances,
             RoyalMarriage | BreakRoyalMarriage => &mut dynastic,
+            BreakMarriage | ClaimThrone | AcceptSuccession | DeclineSuccession => continue,
             DemandVassalization | ReleaseSubject | StartAnnexation | CancelAnnexation
             | Guarantee | RevokeGuarantee | OfferTributary | AskForTributary | BreakTributary => {
                 &mut influence

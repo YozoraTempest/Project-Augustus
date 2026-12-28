@@ -48,6 +48,7 @@ pub(crate) fn parse_modifier_key(key: &str) -> Option<ModifierKey> {
         "years_of_nationalism" => YearsOfNationalism,
         "harsh_treatment_cost" => HarshTreatmentCost,
         "local_unrest" => LocalUnrest,
+        "heir_chance" => HeirChance,
         "global_unrest" => GlobalUnrest,
         "interest" | "interest_rate" => InterestRate,
         "state_maintenance_modifier" => StateMaintenanceModifier,
@@ -76,7 +77,6 @@ pub(crate) fn parse_modifier_key(key: &str) -> Option<ModifierKey> {
         "infantry_power" => InfantryPower,
         "cavalry_power" => CavalryPower,
         "cav_to_inf_ratio" => CavToInfRatio,
-        "heir_chance" => HeirChance,
         "unjustified_demands" => UnjustifiedDemands,
         "missionary_maintenance_cost" => MissionaryMaintenanceCost,
         "artillery_power" => ArtilleryPower,
@@ -176,6 +176,16 @@ pub(crate) fn parse_modifier_key(key: &str) -> Option<ModifierKey> {
         "monthly_karma" => MonthlyKarma,
         "yearly_harmony" => YearlyHarmony,
         "monthly_fervor_increase" => MonthlyFervorIncrease,
+        "church_power_modifier" => ChurchPowerModifier,
+        "same_religion_advisor_cost" => SameReligionAdvisorCost,
+        "same_culture_advisor_cost" => SameCultureAdvisorCost,
+        "tolerance_of_heretics_capacity" => ToleranceOfHereticsCapacity,
+        "manpower_in_true_faith_provinces" => ManpowerInTrueFaithProvinces,
+        "morale_damage" => MoraleDamage,
+        "army_tradition_from_battle" => ArmyTraditionFromBattle,
+        "institution_spread_from_true_faith" => InstitutionSpreadFromTrueFaith,
+        "warscore_cost_vs_other_religion" => WarscoreCostVsOtherReligion,
+        "war_taxes_cost_modifier" => WarTaxesCostModifier,
         "possible_policy" => PossiblePolicy,
         "possible_adm_policy" => PossibleAdmPolicy,
         "possible_dip_policy" => PossibleDipPolicy,
@@ -235,8 +245,35 @@ fn income_micro(amount: Money) -> Option<Money> {
 }
 
 pub(crate) fn parse_modifier_value(key: &str, raw: &str) -> Option<(ModifierKey, ModifierValue)> {
+    modifier_value(parse_modifier_key(key)?, key, raw)
+}
+
+// A court entry can expose a national modifier before every other source supports
+// it. Keep these keys out of the shared capability check used by fervor focuses.
+pub(super) fn parse_personality_modifier(
+    key: &str,
+    raw: &str,
+) -> Option<(ModifierKey, ModifierValue)> {
     use ModifierKey::*;
-    let kind = parse_modifier_key(key)?;
+    let kind = match key {
+        "army_tradition_decay" => ArmyTraditionDecay,
+        "available_province_loot" => AvailableProvinceLoot,
+        "leader_land_manuever" => LeaderLandManeuver,
+        "leader_land_shock" => LeaderLandShock,
+        "leader_naval_shock" => LeaderNavalShock,
+        "merc_maintenance_modifier" => MercMaintenanceModifier,
+        "monthly_blood" => MonthlyBlood,
+        "raze_power_gain" => RazePowerGain,
+        "ship_durability" => ShipDurability,
+        "shock_damage" => ShockDamage,
+        "unrest_catholic_provinces" => UnrestCatholicProvinces,
+        _ => parse_modifier_key(key)?,
+    };
+    modifier_value(kind, key, raw)
+}
+
+fn modifier_value(kind: ModifierKey, key: &str, raw: &str) -> Option<(ModifierKey, ModifierValue)> {
+    use ModifierKey::*;
     if kind.is_boolean() {
         let value = match raw {
             "yes" => Money::ONE,
@@ -278,6 +315,11 @@ pub(crate) fn parse_modifier_value(key: &str, raw: &str) -> Option<(ModifierKey,
         | FreeLeaderPool
         | Merchants
         | LocalUnrest
+        | LeaderLandManeuver
+        | LeaderLandShock
+        | LeaderNavalShock
+        | MonthlyBlood
+        | UnrestCatholicProvinces
         | GlobalUnrest
         | MonthlyAutonomyChange
         | LandForcelimitFlat
@@ -316,6 +358,7 @@ pub(crate) fn parse_modifier_value(key: &str, raw: &str) -> Option<(ModifierKey,
         | MonthlyReformProgressBuilding
         | ToleranceHeathen
         | ToleranceOfHeathensCapacity
+        | ToleranceOfHereticsCapacity
         | MonthlyPiety
         | MonthlyKarma
         | YearlyHarmony

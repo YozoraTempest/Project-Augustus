@@ -511,6 +511,11 @@ pub enum Command {
         offer_id: u64,
         accept: bool,
     },
+    DynasticAction {
+        actor: String,
+        target: String,
+        action: DiplomaticAction,
+    },
     DiplomaticMission {
         actor: String,
         target: String,
@@ -662,6 +667,11 @@ pub enum Command {
         proposer: String,
         expected: Box<crate::CovertPeaceOrder>,
     },
+    DemandUnion {
+        war_id: u32,
+        proposer: String,
+        target: String,
+    },
     DemandMandate {
         war_id: u32,
         proposer: String,
@@ -720,6 +730,11 @@ pub enum Command {
         mechanic_id: String,
         interaction_id: String,
         expected: InteractionExpectation,
+    },
+    ChangeChurchAspect {
+        country: String,
+        action: crate::AspectChange,
+        revision: u64,
     },
     SetFervorFocus {
         country: String,
@@ -1005,6 +1020,7 @@ impl Command {
             | Self::RespondDiplomaticOffer { actor, .. }
             | Self::UpgradeSubject { actor, .. }
             | Self::RespondPeace { actor, .. }
+            | Self::DynasticAction { actor, .. }
             | Self::OfferAlliance { actor, .. }
             | Self::BreakAlliance { actor, .. }
             | Self::RequestMilitaryAccess { actor, .. }
@@ -1024,6 +1040,7 @@ impl Command {
             Self::ConcludeRivalryPeace { proposer, .. }
             | Self::ConcludeRevolutionPeace { proposer, .. }
             | Self::ConcludeCovertPeace { proposer, .. }
+            | Self::DemandUnion { proposer, .. }
             | Self::DemandMandate { proposer, .. }
             | Self::DemandIndependence { proposer, .. }
             | Self::NegotiatePeace { proposer, .. }
@@ -1033,6 +1050,7 @@ impl Command {
             Self::EnactGovernmentReform { country, .. }
             | Self::UpgradeGovernmentRank { country, .. }
             | Self::UseGovernmentInteraction { country, .. }
+            | Self::ChangeChurchAspect { country, .. }
             | Self::SetFervorFocus { country, .. }
             | Self::StartParliamentDebate { country, .. }
             | Self::ConcedeParliamentSeat { country, .. }
@@ -1468,6 +1486,7 @@ impl World {
             | Command::EnactGovernmentReform { .. }
             | Command::UpgradeGovernmentRank { .. }
             | Command::UseGovernmentInteraction { .. }
+            | Command::ChangeChurchAspect { .. }
             | Command::SetFervorFocus { .. }
             | Command::StartParliamentDebate { .. }
             | Command::ConcedeParliamentSeat { .. }
@@ -2214,6 +2233,24 @@ impl World {
                 }
                 Ok(CommandOutcome::Applied)
             }
+            Command::DynasticAction {
+                actor,
+                target,
+                action,
+            } => {
+                if !action.is_dynastic() {
+                    return Err(DiplomacyError::InvalidDynasticAction.into());
+                }
+                self.issue_diplomatic_action(
+                    (&actor, &target),
+                    action,
+                    date,
+                    humans,
+                    players,
+                    sink,
+                )?;
+                Ok(CommandOutcome::Applied)
+            }
             Command::OfferAlliance { actor, target } => {
                 self.issue_diplomatic_action(
                     (&actor, &target),
@@ -2544,6 +2581,26 @@ impl World {
                 self.sign_covert_peace(&proposer, &expected, date, humans, players, sink)?;
                 Ok(CommandOutcome::Applied)
             }
+            Command::DemandUnion {
+                war_id,
+                proposer,
+                target,
+            } => self
+                .make_peace_observed(
+                    Some(war_id),
+                    (&proposer, &target),
+                    players,
+                    crate::PeaceTerms {
+                        covert: &[],
+                        form_union: true,
+                        ..Default::default()
+                    },
+                    (date, humans),
+                    sink,
+                )
+                .map(|_| CommandOutcome::Applied)
+                .map_err(CommandError::from),
+
             Command::DemandMandate {
                 war_id,
                 proposer,
@@ -2598,6 +2655,7 @@ impl World {
                         revolution: None,
                         covert: &[],
                         independence: false,
+                        form_union: false,
                         take_mandate: false,
                         offer,
                         provinces: &provinces,
@@ -2628,6 +2686,7 @@ impl World {
                         revolution: None,
                         covert: &[],
                         independence: false,
+                        form_union: false,
                         take_mandate: false,
                         offer: false,
                         provinces: &provinces,

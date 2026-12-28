@@ -1431,6 +1431,13 @@ impl OpeningWorld {
                     message: format!("seat_in_parliament {id}: {reason}"),
                 });
         }
+        if scripts {
+            for tag in &landed {
+                for role in augustus_core::court::Role::ALL {
+                    opening.state.award_personalities(tag, role, opening_date);
+                }
+            }
+        }
         opening.state.seed_opening_reserves(&landed);
         if scripts {
             history::decisions::install(

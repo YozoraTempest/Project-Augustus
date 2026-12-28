@@ -50,21 +50,21 @@ flowchart LR
 
 | 核心接口 | 变体数 | 用途 |
 | --- | ---: | --- |
-| [ModifierKey](../crates/augustus-core/src/modifier.rs) | 149 | 规则可以读取的修正键 |
-| [ModifierSource](../crates/augustus-core/src/modifier.rs) | 65 | 区分修正来源，便于叠加和撤销 |
-| [Command](../crates/augustus-core/src/command.rs) | 147 | 提交玩家和 AI 的操作 |
-| [QueryRequest](../crates/augustus-core/src/query.rs) | 35 | 按权限查询页面、详情和报价 |
-| [EventKind](../crates/augustus-core/src/events.rs) | 63 | 描述已经发生的模拟事件 |
+| [ModifierKey](../crates/augustus-core/src/modifier.rs) | 208 | 规则可以读取的修正键 |
+| [ModifierSource](../crates/augustus-core/src/modifier.rs) | 70 | 区分修正来源，便于叠加和撤销 |
+| [Command](../crates/augustus-core/src/command.rs) | 175 | 提交玩家和 AI 的操作 |
+| [QueryRequest](../crates/augustus-core/src/query.rs) | 41 | 按权限查询页面、详情和报价 |
+| [EventKind](../crates/augustus-core/src/events.rs) | 67 | 描述已经发生的模拟事件 |
 
 表中按 Rust 枚举的顶层变体计数。例如多个隐蔽行动共用一个命令，原版的脚本事件也远多于模拟事件种类。
 
-[存档格式 21](../crates/augustus-core/src/save.rs)支持从 v1 逐版迁移。恢复时先装配开局内容，再恢复持久数据和跨日任务。旧档缺失的历史按迁移规则处理，不能把现行开局奖励重新发给旧局。联机开房只接受当前格式、规则匹配且未受调试污染的存档。当前协议 21、规则 20、随机算法 1，网络使用 TCP v4。
+[存档格式 24](../crates/augustus-core/src/save.rs)支持从 v1 逐版迁移。恢复时先装配开局内容，再恢复持久数据和跨日任务。旧档缺失的历史按迁移规则处理，不能把现行开局奖励重新发给旧局。联机开房只接受当前格式、规则匹配且未受调试污染的存档。当前协议 25、规则 24、随机算法 1，网络使用 TCP v4。
 
 ### 3.3 从提交到刷新
 
-[DirtyDomains](../crates/augustus-core/src/dirty.rs) 用位 0–30 标记 31 类变化，末四位依次为天朝、革命、贸易公司和列强。变化标记决定哪些读数需要更新，事件则供消息、回执和自动化消费。标记本身不授予读取权限。
+[DirtyDomains](../crates/augustus-core/src/dirty.rs) 用位 0–37 标记 38 类变化，末两位为宫廷和继承。变化标记决定哪些读数需要更新，事件则供消息、回执和自动化消费。标记本身不授予读取权限。
 
-[权威增量](../crates/augustus-core/src/world/sync.rs)在服务端按席位生成。`ListPatch` 的 32 位已用满，保留现有 `u32` 布局。省份补丁位 22、23 分别表示公司成员和革命状态。`AuthoritativeDelta` 用五组扩展传递公司与节点政策、行政、传统与情报、革命与训练、列强数据。分组、清除和重连规则见[模拟与联机框架](模拟与联机框架.md)。
+[权威增量](../crates/augustus-core/src/world/sync.rs)在服务端按席位生成。`ListPatch` 用 64 位标记列表变化，包括独立保障和本国间谍席位。省份补丁位 22、23、24 分别表示公司成员、革命状态和伟大工程。`AuthoritativeDelta` 用九组扩展传递公司与节点政策、行政、传统与情报、革命与训练、列强、竞争、军事、宫廷与继承、信仰与交互数据。分组、清除和重连规则见[模拟与联机框架](模拟与联机框架.md)。
 
 ### 3.4 Godot 桥接与窗口
 

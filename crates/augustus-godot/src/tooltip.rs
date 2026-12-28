@@ -296,6 +296,9 @@ impl<'a> Text<'a> {
 pub(crate) fn modifier_key(key: ModifierKey) -> Option<&'static str> {
     use ModifierKey::*;
     Some(match key {
+        ChurchPowerModifier => "MODIFIER_CHURCH_POWER",
+        SameReligionAdvisorCost => "MODIFIER_SAME_RELIGION_ADVISOR_COST",
+        ToleranceOfHereticsCapacity => "MODIFIER_TOLERANCE_OF_HERETICS_CAPACITY",
         BuildCost => "MODIFIER_BUILD_COST",
         BuildTime => "MODIFIER_BUILD_TIME",
         GoodsProducedModifier => "MODIFIER_GLOBAL_TRADE_GOODS_SIZE_MODIFIER",

@@ -41,6 +41,10 @@ pub(super) fn load(content: &ContentRoot, defines: &crate::Defines) -> Result<Ec
     };
     let threshold = defines.money("NEconomy", "TRADE_PROPAGATE_THRESHOLD")?;
     let mut rules = EconomyRules {
+        war_taxes_monthly_mil: defines.u32("NCountry", "PS_RAISE_WAR_TAXES")?.unwrap_or(2),
+        war_taxes_min_mil: defines
+            .u32("NCountry", "PS_WAR_TAXES_LIMIT_MIN")?
+            .unwrap_or(0),
         merchant_speed_milli: super::diplomacy::envoy_speed(defines, "NEconomy", "MERCHANT_SPEED")?,
         inflation_per_loan: economy("INFLATION_FROM_LOAN")?,
         trade_propagate_divider: if threshold.is_some() {

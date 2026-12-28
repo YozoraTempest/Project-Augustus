@@ -5,6 +5,7 @@ use crate::encoding::{Eu4Tape, Utf8OrWindows1252};
 mod action_declarations;
 pub(crate) mod ages;
 pub(crate) mod celestial;
+mod church_aspects;
 mod compiler;
 pub mod covert_actions;
 mod custom_gui;
@@ -30,6 +31,7 @@ pub(crate) mod personalities;
 pub(crate) mod policies;
 pub mod revolution;
 pub(crate) mod rivalry;
+mod ruler_personalities;
 #[cfg(test)]
 #[path = "../../tests/unit/script.rs"]
 mod tests;
@@ -96,6 +98,7 @@ pub(crate) fn compile_with_macros(
     let mut alerts = DiplomaticAlerts::default();
     let mut catalog = ScriptCatalog {
         monarch_skill_bounds: effects::monarch_skill_bounds(defines, diagnostics),
+        ruler_personalities: ruler_personalities::compile(stack, macros, defines, diagnostics),
         leader_traits: personalities::compile(stack, macros, defines, diagnostics),
         mercenaries: mercenaries::compile(stack, macros, defines, diagnostics),
         ..Default::default()
@@ -249,7 +252,7 @@ fn collect_effect_modifier_names(
     use augustus_core::script::EffectStmt::*;
     for effect in effects {
         match effect {
-            AddModifier { id, .. } | RemoveModifier(id) => {
+            AddModifier { id, .. } | RemoveModifier(id) | RulerModifier(id, _) => {
                 out.insert(id.clone());
             }
             Scope(_, body) => collect_effect_modifier_names(body, out),

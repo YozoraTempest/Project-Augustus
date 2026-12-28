@@ -8,22 +8,26 @@ mod ai;
 mod canonical;
 pub mod capital;
 mod celestial;
+mod church;
 mod combat;
 mod construction;
 pub(crate) mod corruption;
 mod decrees;
 mod diplomacy;
+pub use diplomacy::*;
 mod disasters;
 mod economy;
 mod espionage;
 mod estates;
 mod faith;
+pub use church::*;
 mod government;
 pub mod great_powers;
 mod hre;
 mod ideas;
 pub mod identity;
 mod papacy;
+mod reformation;
 pub mod rivalry;
 mod trade;
 pub(crate) use trade::TradeLedger;
@@ -45,6 +49,7 @@ mod military;
 mod missions;
 mod unit_selection;
 pub use unit_selection::UnitSelectionError;
+pub mod court;
 mod culture;
 mod movement;
 mod naval;
@@ -223,6 +228,7 @@ pub struct World {
     pub(crate) script_catalog: std::sync::Arc<crate::script::ScriptCatalog>,
     pub(crate) script_index: std::sync::Arc<crate::script::ScriptIndex>,
     pub(crate) script_state: Shared<crate::script::ScriptState>,
+    court: Shared<court::CourtSyncSnapshot>,
     countries: SnapshotTable<String, Country>,
     pub(crate) domestic_roster: Shared<std::sync::OnceLock<[Vec<String>; 27]>>,
     provinces: ProvinceTable,
@@ -272,6 +278,7 @@ pub struct World {
     identity: Shared<identity::IdentityHistory>,
     pub(crate) great_powers: Shared<great_powers::GreatPowersState>,
     pub(crate) revolution: Shared<revolution::RevolutionState>,
+    church: Shared<ChurchState>,
     pub(crate) papacy: Shared<crate::PapacyState>,
     pub(crate) papacy_rules: Shared<crate::PapacyRules>,
     pub(crate) monarch_rng: augustus_engine::rng::RandomStream,
@@ -321,6 +328,7 @@ pub struct World {
     // Texture refreshes and change-log readers consume the same change independently.
     control_changed: bool,
     pub(crate) shadow_revolution: sync::SeatRevolution,
+    shadow_dynasties: Box<sync::DynastyRows>,
     shadow_forces: Box<sync::ForceView>,
     shadow_competition: Box<sync::PublicCompetition>,
     pub(crate) shadow_great_powers: sync::SeatGreatPowers,
@@ -556,6 +564,7 @@ impl World {
             script_state: Default::default(),
             rebels: Default::default(),
             rebel_rules: Default::default(),
+            court: Default::default(),
             countries: registry.into(),
             domestic_roster: Default::default(),
             provinces: provinces.into(),
@@ -606,6 +615,7 @@ impl World {
             identity: Default::default(),
             great_powers: Default::default(),
             revolution: Default::default(),
+            church: Default::default(),
             papacy: Default::default(),
             hre_rules: Default::default(),
             papacy_rules: Default::default(),
@@ -651,12 +661,17 @@ impl World {
             visibility: visibility::FogOfWar::default(),
             control_changed: false,
             shadow_revolution: Default::default(),
+            shadow_dynasties: Default::default(),
             shadow_forces: Default::default(),
             shadow_competition: Default::default(),
             shadow_great_powers: Default::default(),
             shadow_administration: Default::default(),
             shadow_target: None,
         };
+        for tag in world.country_tags().cloned().collect::<Vec<_>>() {
+            world.import_household(&tag);
+        }
+        world.change_log = Default::default();
         world.reindex_owned_land();
         world.reset_capital_autonomies();
         world.initialize_manpower()?;
@@ -974,6 +989,7 @@ impl World {
         country.manpower = Some(crate::ManpowerPool::full(self.manpower_capacity(&tag)));
         country.monarch_power.cap = self.politics_rules.power_cap;
         self.countries.insert(tag.clone(), country);
+        self.import_household(&tag);
         self.domestic_roster = Default::default();
         self.change_log
             .country(crate::DirtyDomains::DYNAMIC_COUNTRIES, &tag);
@@ -1120,6 +1136,22 @@ impl World {
         }
         if key == ModifierKey::LocalManpowerModifier {
             self.collect_culture_modifier(id, key, &mut modifiers);
+        }
+        if matches!(
+            key,
+            ModifierKey::LocalManpowerModifier | ModifierKey::LocalInstitutionSpread
+        ) && let Some(tag) = &province.owner
+            && province.religion.is_some()
+            && self
+                .country(tag)
+                .is_some_and(|c| c.religion == province.religion)
+        {
+            let conditional = if key == ModifierKey::LocalManpowerModifier {
+                ModifierKey::ManpowerInTrueFaithProvinces
+            } else {
+                ModifierKey::InstitutionSpreadFromTrueFaith
+            };
+            self.collect_timed_country_modifiers(tag, conditional, &mut modifiers);
         }
         if key == ModifierKey::LocalTaxModifier {
             let culture = self.culture_tax(id);

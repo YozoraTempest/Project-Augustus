@@ -23,6 +23,11 @@ fn resource_kind_and_switch_serialize_with_stable_snake_case_names() {
         (FaithResourceKind::Karma, "karma", "uses_karma"),
         (FaithResourceKind::Harmony, "harmony", "uses_harmony"),
         (FaithResourceKind::Fervor, "fervor", "fervor"),
+        (
+            FaithResourceKind::ChurchPower,
+            "church_power",
+            "uses_church_power",
+        ),
     ] {
         let value = serde_json::to_value(kind).unwrap();
         assert_eq!(value, serde_json::Value::String(name.to_owned()));

@@ -100,11 +100,13 @@ impl SessionEvents {
         let actor = current_player(player)?;
         let command = command_args::decode(kind, args, actor)?;
         let vis = world.visibility_for(Some(actor));
-        if !command.rivalry_targets_visible(|t| {
-            world
-                .owned_land_provinces(t)
-                .any(|id| vis.get(id as usize).is_some_and(|v| *v > 0))
-        }) || !world.commerce_order_visible(actor, &vis, simulation.clock().date(), &command)
+        if matches!(&command,crate::Command::DynasticAction{target,..} if !world.owned_land_provinces(target).any(|id|vis.get(id as usize).is_some_and(|v|*v>0)))
+            || !command.rivalry_targets_visible(|t| {
+                world
+                    .owned_land_provinces(t)
+                    .any(|id| vis.get(id as usize).is_some_and(|v| *v > 0))
+            })
+            || !world.commerce_order_visible(actor, &vis, simulation.clock().date(), &command)
             || !command.administration_targets_visible(|id| {
                 vis.get(id as usize).is_some_and(|&v| v > 0)
                     && world
@@ -542,6 +544,15 @@ impl SessionRead<'_> {
             "battles": battles, "neighbors": neighbors, "uncored_provinces": uncored, "recent_event_counts": event_counts, "hints": hints})
     }
 
+    fn known_country(&self, tag: &str) -> Result<bool> {
+        let actor = self.player()?;
+        let states = self.world.visibility_for(Some(actor));
+        Ok(actor == tag
+            || self
+                .world
+                .owned_land_provinces(tag)
+                .any(|id| states.get(id as usize).is_some_and(|v| *v > 0)))
+    }
     pub fn query(&self, kind: &str, values: &Map<String, Value>) -> Result {
         let world = &self.world;
         let date = self.simulation.clock().date();
@@ -552,6 +563,51 @@ impl SessionRead<'_> {
         };
         let eval = crate::script::Evaluator::new(world, date, Some(self.player.as_slice()));
         match kind {
+            "court" | "succession" => {
+                use crate::{SuccessionOutcome as O, court::Role};
+                let t = tag()?;
+                if !self.known_country(&t)? {
+                    return Err(args.invalid("tag"));
+                }
+                let actor = self.player()?;
+                let role = |role| {
+                    world.officeholder(&t, role).map(|p| {
+                        let mut row = json!({"id":world.person_id(&t,role),"profile":p.profile()});
+                        if role == Role::Ruler || actor == t {
+                            row["traits"] = json!(p.office.traits.keys().collect::<Vec<_>>());
+                        }
+                        if actor == t {
+                            row["office"] = json!(p.office);
+                        }
+                        row
+                    })
+                };
+                if kind == "court" {
+                    return Ok(
+                        json!({"ruler":role(Role::Ruler),"heir":role(Role::Heir),"consort":role(Role::Consort),"regency":world.has_regency(&t)}),
+                    );
+                }
+                let plan = world.succession_plan(&world.succession_actor(&t, &[actor]), date);
+                let (result, source) = match plan.outcome {
+                    O::Union(s) => ("union", Some(s)),
+                    O::Inherited(s) => ("inherited", Some(s)),
+                    O::ForeignDynasty(s) => ("foreign_dynasty", Some(s)),
+                    O::Heir => ("heir", None),
+                    O::Regency => ("regency", None),
+                    O::LocalNoble => ("local_noble", None),
+                    O::Election => ("election", None),
+                    O::Break => ("break", None),
+                    O::Continue => ("continue", None),
+                };
+                let known = |s: &String| self.known_country(s).unwrap_or(false);
+                let challenge = world
+                    .succession_challenge(actor, date)
+                    .filter(|x| known(&x.defender) && known(&x.junior))
+                    .map(|x| json!({"defender":x.defender,"junior":x.junior,"expires":x.expires}));
+                Ok(
+                    json!({"outcome":result,"source":source.filter(known),"challenge":challenge,"married":world.diplomacy().married(actor,&t),"claim":world.throne_claim(actor,&t)}),
+                )
+            }
             "mercenaries" | "admirals" => {
                 let mut result = self.legal(kind, values)?;
                 if kind == "admirals" {
@@ -737,6 +793,7 @@ impl SessionRead<'_> {
                 );
                 serde_json::to_value(view).map_err(|error| Failure::new("query.serialize", error))
             }
+            "war_taxes" => Ok(json!({"monthly_mil":world.war_taxes_monthly_cost(self.player()?)})),
             "faith_resources" => {
                 if let Some(key) = values.keys().next() {
                     return Err(Failure::new(

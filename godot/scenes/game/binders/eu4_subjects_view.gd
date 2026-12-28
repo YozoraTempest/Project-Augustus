@@ -27,7 +27,7 @@ const SORT := {
 }
 const DIRTY := (
 	AugustusSession.DIRTY_PROVINCE_ECO | AugustusSession.DIRTY_MILITARY |
-	AugustusSession.DIRTY_DIPLOMACY | AugustusSession.DIRTY_MODIFIERS |
+	AugustusSession.DIRTY_COURT | AugustusSession.DIRTY_SUCCESSION | AugustusSession.DIRTY_DIPLOMACY | AugustusSession.DIRTY_MODIFIERS |
 	AugustusSession.DIRTY_MAP_CONTROL | AugustusSession.DIRTY_DYNAMIC_COUNTRIES |
 	AugustusSession.DIRTY_COLONIES | AugustusSession.DIRTY_TREASURY | AugustusSession.DIRTY_TRADE_COMPANIES
 )

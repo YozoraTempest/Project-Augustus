@@ -28,6 +28,7 @@ pub const MAX_FRAME: usize = 64 << 20;
 
 #[derive(Default)]
 struct DictionaryDomains {
+    personalities: BTreeSet<String>,
     operation_ids: BTreeSet<u64>,
     extensions: ExtensionCatalog,
     countries: BTreeSet<String>,
@@ -72,6 +73,7 @@ impl WireDictionary {
         let mut extra = BTreeSet::new();
         let script = w.script_catalog();
         extra.extend(script.leader_traits.entries.keys());
+        extra.extend(script.ruler_personalities.entries.keys());
         extra.extend(script.mercenaries.templates.keys());
         extra.extend(w.building_definitions().keys());
         extra.extend(w.idea_rules().groups.keys());
@@ -170,6 +172,7 @@ impl WireDictionary {
             .map(|(i, s)| (s.clone(), i as u16))
             .collect();
         let parliament = DictionaryDomains {
+            personalities: script.ruler_personalities.entries.keys().cloned().collect(),
             operation_ids: BTreeSet::new(),
             extensions,
             countries: w.country_tags().chain(&reserved).cloned().collect(),
@@ -511,6 +514,7 @@ fn faith_balance_tag(kind: FaithResourceKind) -> u8 {
         FaithResourceKind::Karma => 2,
         FaithResourceKind::Harmony => 3,
         FaithResourceKind::Fervor => 4,
+        FaithResourceKind::ChurchPower => 5,
     }
 }
 
@@ -538,7 +542,7 @@ impl Record for FaithResourceState {
         let revision = r.var()?;
         let balance = match r.byte()? {
             0 => None,
-            tag @ 1..=4 => {
+            tag @ 1..=5 => {
                 let kind = FaithResourceKind::ALL[(tag as usize) - 1];
                 Some(FaithBalance::new(kind, read_signed(r)?))
             }
@@ -1693,7 +1697,6 @@ fields!(ListPatch, u64,
     29 => country_flag_dates,
     30 => own_government_history,
     31 => celestial_state,
-    32 => royal_marriages,
     33 => guarantees,
     34 => own_spy_slots
 );

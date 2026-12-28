@@ -37,6 +37,7 @@ const TAB_TITLES := {
 	"tab_religion": "HEADER_RELIGION", "tab_military": "HEADER_MILITARY",
 	"tab_subjects": "HEADER_SUBJECTS", "tab_estates": "HEADER_ESTATES",
 }
+const PERSONALITY := "countrycourtview_personalityitem"
 const PRUNED_COURT := ["monarch_heir_claim",
 	"monarch_heir_crown_icon", "monarch_queen_crown_icon", "support_heir_button"]
 const ADVISOR_SLOTS := ["advisor_name", "advisor_button", "advisor_sack", "advisor_cost", "advisor_promote",
@@ -89,7 +90,7 @@ func setup(directory: String, diplomacy_page: Control = null, war_sheet: Control
 	Layout.shift(court, -art_origin)
 	Layout.shift(country, -art_origin)
 	court.children = court.children.filter(func(item: Dictionary) -> bool:
-		return UiBuilder.contains_scripted(item) or (item.kind != "list" or item.name == "abilities_listbox") and item.name not in PRUNED_COURT)
+		return UiBuilder.contains_scripted(item) or (item.kind != "list" or item.name == "abilities_listbox" or item.name.ends_with("_personality_list")) and item.name not in PRUNED_COURT)
 	for item: Dictionary in court.children:
 		_prepare_text(item)
 	for kind: String in POWERS:
@@ -104,7 +105,7 @@ func setup(directory: String, diplomacy_page: Control = null, war_sheet: Control
 		list_spec.children.append(row)
 	document.roots = [court, country]
 	var templates := {}
-	for template: String in [Advisors.ENTRY, Advisors.MODIFIER]:
+	for template: String in [Advisors.ENTRY, Advisors.MODIFIER, PERSONALITY]:
 		if document.templates.has(template):
 			templates[template] = document.templates[template]
 	document.templates = templates
@@ -124,6 +125,13 @@ func setup(directory: String, diplomacy_page: Control = null, war_sheet: Control
 	_ui.size = size
 	_motion_source = _view.get_control("countrycourtview")
 	_pages.court = _motion_source
+	var personality := _ui.top_level_template(PERSONALITY)
+	if personality != null:
+		personality.custom_minimum_size = personality.size
+		for prefix: String in ["monarch_ruler", "monarch_heir", "monarch_queen"]:
+			var box := _view.get_control(prefix + "_personality_list") as BoxContainer
+			if box != null:
+				box.sort_children.connect(UiListController.fit_template_overlap.bind(box, null))
 	background.resized.connect(func() -> void:
 		if active_page == "court":
 			_resize_to(_motion_source))
@@ -220,7 +228,7 @@ func setup(directory: String, diplomacy_page: Control = null, war_sheet: Control
 
 
 func _matches_commit(change: Dictionary) -> bool:
-	return change.get("date_changed", false) or (int(change.get("domains", 0)) & ~AugustusSession.DIRTY_CLOCK) != 0
+	return change.get("date_changed", false) or (int(change.get("domains", 0)) & (AugustusSession.DIRTY_COURT | AugustusSession.DIRTY_SUCCESSION | AugustusSession.DIRTY_MODIFIERS | AugustusSession.DIRTY_TREASURY | AugustusSession.DIRTY_MONARCH_PWR | AugustusSession.DIRTY_FAITH | AugustusSession.DIRTY_GOVERNMENT_MECHANICS | AugustusSession.DIRTY_DIPLOMACY)) != 0
 
 
 func _notification(what: int) -> void:
@@ -279,7 +287,48 @@ func install_fallback_decisions(actions: Control) -> void:
 	var builder := UiBuilder.new()
 	builder.flow_layout = true
 	var button := builder.build_node(UiSpec.button("tab_decisions", {"text": tr("AUG_DECISIONS")}), actions) as Button
-	button.pressed.connect(func() -> void: visible = not visible)
+	_ui = UiRuntime.new()
+	add_child(_ui)
+	_ui.open_spec(UiSpec.document("court", [UiSpec.panel("court_panel", {"gap": 12}, [
+		UiSpec.text("ruler"), UiSpec.text("heir"), UiSpec.text("consort"),
+		UiSpec.button("close_court", {"text": tr("AUG_SCRIPT_CLOSE")}),
+	])]))
+	_view = _ui.view
+	_view.bind_button("close_court", hide)
+	_ui.hide()
+	_ui.watch_refresh(self, _ui, _matches_commit, _refresh_fallback)
+	var court_button := builder.build_node(UiSpec.button("tab_court", {"text": _text("CATEGORY_COURT")}), actions) as Button
+	court_button.pressed.connect(func() -> void:
+		if visible and _ui.visible:
+			hide()
+			return
+		page.hide()
+		show()
+		_ui.show()
+		_refresh_fallback())
+	button.pressed.connect(func() -> void:
+		if visible and page.visible:
+			hide()
+			return
+		_ui.hide()
+		page.show()
+		show())
+
+
+func _refresh_fallback(_change: Dictionary = {}) -> void:
+	if not _ui.is_visible_in_tree() or not GameSession.is_started():
+		return
+	var data: Dictionary = GameSession.session.call("get_court_view")
+	for role: String in ["ruler", "heir", "consort"]:
+		var person: Dictionary = data.get(role, {})
+		var names := PackedStringArray()
+		for item: Dictionary in person.get("personalities", []):
+			names.append(_text(item.key))
+		var text := "—" if person.is_empty() else "%s %s   %d / %d / %d" % [person.name, person.dynasty, person.adm, person.dip, person.mil]
+		_view.set_text(role, "%s   %s\n%s" % [_text(role), text, ", ".join(names)])
+		_show_personalities(role, person.get("personalities", []), role)
+	_ui.size = _view.get_control("court_panel").get_combined_minimum_size()
+	_ui.set_anchors_and_offsets_preset(Control.PRESET_CENTER, Control.PRESET_MODE_KEEP_SIZE)
 
 
 func _install_page(page: String, content: Control, directory: String) -> void:
@@ -442,6 +491,7 @@ func _present(court: Dictionary) -> void:
 
 
 func _show_person(prefix: String, gender: String, title: String, age: String, person: Dictionary, empty_text: String) -> void:
+	_show_personalities("monarch_ruler" if prefix == "monarch" else prefix, person.get("personalities", []), title)
 	var present := not person.is_empty()
 	var full_name := (str(person.get("name", "")) + " " + str(person.get("dynasty", ""))).strip_edges()
 	_view.set_text(title, full_name if present else empty_text)
@@ -454,6 +504,34 @@ func _show_person(prefix: String, gender: String, title: String, age: String, pe
 		var skill: Variant = person.get(kind)
 		_view.set_visible("%s_%s_icon" % [prefix, kind], present and skill != null)
 		_view.set_text("%s_%s_value" % [prefix, kind], str(skill) if present and skill != null else "")
+
+
+func _show_personalities(prefix: String, traits: Array, title: String) -> void:
+	var tips := PackedStringArray()
+	for trait_row: Dictionary in traits:
+		var lines := PackedStringArray([_text(trait_row.key), str(trait_row.acquired)])
+		for group: String in ["modifiers", "ai"]:
+			var values: Dictionary = trait_row.get(group, {})
+			for key: String in values:
+				lines.append(("AI · " if group == "ai" else "") + _text(key) + "  " + str(values[key]))
+		tips.append("\n".join(lines))
+	_view.set_tooltip(title, "\n\n".join(tips))
+	var slot := prefix + "_personality_list"
+	if _view.has_control(slot) and _ui.top_level_template(PERSONALITY) != null:
+		_view.bind_keyed_list(slot, PERSONALITY, range(traits.size()), "", _bind_personality.bind(traits, tips))
+
+
+func _bind_personality(row: Control, index: int, _fresh: bool, traits: Array, tips: PackedStringArray) -> void:
+	var icon := _view.get_control_in(row, "personality_icon") as TextureRect
+	if icon == null:
+		return
+	GameSession.ui_tooltip_manager.set_text_tooltip(icon, tips[index])
+	var sprite := GameSession.assets.resolve_eu4_sprite("GFX_" + str(traits[index].key))
+	if not sprite.has("absolute_path"):
+		sprite = GameSession.assets.resolve_eu4_sprite("GFX_ancestor_" + str(traits[index].key))
+	if not sprite.has("absolute_path"):
+		sprite = GameSession.assets.resolve_eu4_sprite("GFX_idea_unknown")
+	icon.texture = _ui.font_cache.texture_from_path(str(sprite.get("absolute_path", "")))
 
 
 func _install_meter(kind: String) -> void:

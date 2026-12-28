@@ -426,7 +426,15 @@ fn emperor_benefits_survive_reload_with_busy_diplomats_and_end_on_extinction() {
         opening_date: date,
         game: SavedGame::capture(&w, &sim, "FRA"),
     });
+    for section in ["diplomacy", "diplomacy_rules"] {
+        save["game"][section]
+            .as_object_mut()
+            .unwrap()
+            .remove("succession");
+    }
     for key in [
+        "court",
+        "church",
         "identity",
         "rivalry",
         "trade_centers",

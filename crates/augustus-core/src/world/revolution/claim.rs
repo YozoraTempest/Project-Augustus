@@ -173,7 +173,7 @@ impl World {
                     super::france::exile::ExileRole::HeirOfFrance,
                     super::france::people::Departure::Execution,
                 );
-            next.countries.get_mut(tag).unwrap().heir = None;
+            next.bind_person(tag, crate::court::Role::Heir, None);
             if next.is_revolution_target(tag) {
                 let change = next.revolution.history.target.change(
                     old.as_ref(),

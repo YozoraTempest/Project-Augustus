@@ -335,7 +335,12 @@ fn apply_country_files<'a>(
         let tape = script::parse(file)?;
         let country_flags = country_flags(file, &tape, at)?;
         let mut seats = Vec::new();
-        let (mut ruler, mut heir, mut consort) = (None, None, None);
+        use augustus_core::court::Role;
+        let (mut ruler, mut heir, mut consort): (
+            Option<HistoricalCourtPerson>,
+            Option<HistoricalCourtPerson>,
+            Option<HistoricalCourtPerson>,
+        ) = (None, None, None);
         let dated = script::dated_blocks(file, &tape)?;
         for (day, block) in std::iter::once((None, tape.eu4_reader()))
             .chain(dated.into_iter().map(|(day, block)| (Some(day), block)))
@@ -398,6 +403,38 @@ fn apply_country_files<'a>(
                         &mut presentation.government_reforms,
                         &mut global_ops,
                     )?;
+                    continue;
+                }
+                let slot = match name.as_ref() {
+                    "add_ruler_personality"
+                    | "set_ruler_flag"
+                    | "clr_ruler_flag"
+                    | "remove_ruler_personality" => ruler.as_mut(),
+                    "add_heir_personality" | "remove_heir_personality" => heir.as_mut(),
+                    "add_consort_personality" | "remove_consort_personality" => consort.as_mut(),
+                    _ => None,
+                };
+                if let Some(entry) = slot
+                    && let Ok(key) = text_value(file, &value, &name)
+                {
+                    match name.as_ref() {
+                        "set_ruler_flag" => {
+                            entry.office.flags.insert(key);
+                        }
+                        "clr_ruler_flag" => {
+                            entry.office.flags.remove(&key);
+                        }
+                        k if k.starts_with("remove_") => {
+                            entry.office.traits.remove(&key);
+                        }
+                        _ => {
+                            entry
+                                .office
+                                .traits
+                                .entry(key)
+                                .or_insert(day.and_then(game_day).unwrap_or(opening_date));
+                        }
+                    }
                     continue;
                 }
                 if matches!(
@@ -619,6 +656,22 @@ fn apply_country_files<'a>(
                 );
             }
         }
+        for (role, entry) in [
+            (Role::Ruler, &ruler),
+            (Role::Heir, &heir),
+            (Role::Consort, &consort),
+        ] {
+            if let Some(entry) = entry {
+                let mut office = entry.office.clone();
+                office.regent = role == Role::Ruler
+                    && (presentation.ruler_regent
+                        || entry
+                            .person
+                            .age_at(opening_date)
+                            .is_some_and(|age| age < 15));
+                country.opening_court.insert(role, office);
+            }
+        }
         country.monarch = ruler.map(|r| r.person);
         country.heir = active_at(heir, at);
         country.consort = active_at(consort, at);
@@ -667,6 +720,7 @@ fn apply_country_files<'a>(
             target.religion = country.religion;
             target.secondary_religion = country.secondary_religion;
             target.religious_school = country.religious_school;
+            target.opening_court = country.opening_court;
             target.monarch = country.monarch;
             target.heir = country.heir;
             target.consort = country.consort;
@@ -2401,7 +2455,11 @@ fn advisor_types(
     Ok(types)
 }
 
+fn game_day(d: Date) -> Option<GameDate> {
+    GameDate::new(d.year(), d.month(), d.day())
+}
 struct HistoricalCourtPerson {
+    office: augustus_core::court::Appointment,
     person: CourtPerson,
     monarch_name: Option<String>,
     death_date: Option<Date>,
@@ -2441,6 +2499,7 @@ fn apply_court_person(
         .map_err(|error| Error::invalid(&file.path, error.to_string()))?;
     let mut dynasty = None;
     let mut name = None;
+    let mut claim = None;
     let mut monarch_name = None;
     let mut culture = None;
     let mut religion = None;
@@ -2455,8 +2514,8 @@ fn apply_court_person(
         let field = key.read_str();
         let kind = field.to_ascii_lowercase();
         match kind.as_str() {
-            "name" | "dynasty" | "adm" | "dip" | "mil" | "monarch_name" | "birth_date"
-            | "death_date" | "female" | "regent" | "culture" | "religion" => {
+            "claim" | "name" | "dynasty" | "adm" | "dip" | "mil" | "monarch_name"
+            | "birth_date" | "death_date" | "female" | "regent" | "culture" | "religion" => {
                 script::equal(file, operator, &field)?;
             }
             _ => continue,
@@ -2464,6 +2523,7 @@ fn apply_court_person(
         match kind.as_str() {
             "dynasty" => dynasty = Some(text_value(file, &value, "dynasty")?),
             "name" => name = Some(text_value(file, &value, "name")?),
+            "claim" => claim = whole(file, &value, "claim").ok(),
             "monarch_name" => monarch_name = Some(text_value(file, &value, "monarch_name")?),
             "culture" => culture = Some(text_value(file, &value, "culture")?),
             "religion" => religion = Some(text_value(file, &value, "religion")?),
@@ -2495,6 +2555,11 @@ fn apply_court_person(
     }
     if let Some(name) = name {
         *slot = Some(HistoricalCourtPerson {
+            office: augustus_core::court::Appointment {
+                since: day.and_then(game_day),
+                claim,
+                ..Default::default()
+            },
             person: CourtPerson {
                 name,
                 adm: adm.ok_or_else(|| Error::invalid(&file.path, "person is missing adm"))?,

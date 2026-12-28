@@ -539,6 +539,11 @@ impl SessionRead<'_> {
         {
             use DiplomaticAction as A;
             for (kind, diplomatic_action) in [
+                ("royal_marriage", A::RoyalMarriage),
+                ("break_marriage", A::BreakMarriage),
+                ("claim_throne", A::ClaimThrone),
+                ("accept_succession", A::AcceptSuccession),
+                ("decline_succession", A::DeclineSuccession),
                 ("offer_alliance", A::OfferAlliance),
                 ("break_alliance", A::BreakAlliance),
                 ("request_military_access", A::RequestMilitaryAccess),
@@ -552,7 +557,16 @@ impl SessionRead<'_> {
                 ("send_insult", A::SendInsult),
                 ("send_scornful_insult", A::SendScornfulInsult),
             ] {
-                let quote = world.quote_diplomatic_action(country, target, diplomatic_action, date);
+                if diplomatic_action.is_dynastic() && !self.known_country(target)? {
+                    continue;
+                }
+                let quote = world.quote_diplomatic_action_with_seats(
+                    country,
+                    target,
+                    diplomatic_action,
+                    date,
+                    Some(&[country]),
+                );
                 let result = if quote.allowed {
                     Ok(Value::Null)
                 } else {
@@ -884,6 +898,17 @@ impl SessionRead<'_> {
             let humans = [country];
             let view =
                 crate::query::build_faith_resources(world, country, date, Some(&humans), false);
+            if filter.is_none() {
+                for row in &view.aspects {
+                    let mut entry = action(
+                        "change_church_aspect",
+                        json!({"action":row.action,"revision":view.revision}),
+                        Ok(json!(row)),
+                    );
+                    entry["available"] = json!(row.block.is_none() && view.can_submit);
+                    actions.push(entry);
+                }
+            }
             let selected: Vec<&str> = match filter.as_deref() {
                 Some(id) => view
                     .focuses

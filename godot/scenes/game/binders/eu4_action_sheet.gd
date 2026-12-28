@@ -16,9 +16,10 @@ const UiValue := preload("res://ui/runtime/ui_value.gd")
 const SEND_SCRIPTED := "send_scripted_action"
 const REPLIES := ["respond_tributary", "respond_peace", "respond_diplomatic_offer"]
 const QUOTED_ACTIONS := ["offer_tributary", "ask_for_tributary", "break_tributary", SEND_SCRIPTED] + REPLIES
-const BOND_ACTIONS := ["royal_marriage", "break_royal_marriage", "guarantee", "revoke_guarantee",
+const BOND_ACTIONS := ["royal_marriage", "break_marriage", "break_royal_marriage", "guarantee", "revoke_guarantee",
 	"offer_military_access", "revoke_military_access"]
 const DESCRIPTION := {
+	"break_marriage": "BREAKMARNEWDESC", "claim_throne": "CLAIMDESC",
 	"offer_alliance": "ALLIANCENEWDESC", "break_alliance": "BREAKALLIANCENEWDESC",
 	"royal_marriage": "MARNEWDESC", "break_royal_marriage": "BREAKMARNEWDESC",
 	"guarantee": "GUARANTNEWDESC", "revoke_guarantee": "REVOKEGUARANTNEWDESC",
@@ -140,7 +141,8 @@ func _matches_quote(change: Dictionary) -> bool:
 	if _action == "respond_peace":
 		return change.get("reset", false) or (int(change.get("domains", 0)) & AugustusSession.DIRTY_DIPLOMACY) != 0
 	return _action in QUOTED_ACTIONS or change.get("reset", false) or (int(change.get("domains", 0)) \
-		& (AugustusSession.DIRTY_DIPLOMACY | AugustusSession.DIRTY_MAP_CONTROL | AugustusSession.DIRTY_MODIFIERS)) != 0
+		& (AugustusSession.DIRTY_DIPLOMACY | AugustusSession.DIRTY_MAP_CONTROL | AugustusSession.DIRTY_MODIFIERS \
+			| AugustusSession.DIRTY_COURT | AugustusSession.DIRTY_SUCCESSION)) != 0
 
 
 func _on_commit(_change: Dictionary) -> void:

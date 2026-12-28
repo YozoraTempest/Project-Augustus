@@ -147,6 +147,7 @@ fn index(power: MonarchPowerKind) -> usize {
 }
 
 struct Person<'a> {
+    id: u32,
     kind: &'a str,
     skill: u32,
     historical: Option<&'a HistoricalAdvisor>,
@@ -163,6 +164,10 @@ impl Catalog {
         tag.bytes().fold(date * 3 + i as u64, |n, b| {
             n.wrapping_mul(256) + u64::from(b)
         })
+    }
+
+    fn origin_rng(&self, tag: &str, i: usize, id: u32) -> RandomStream {
+        RandomStream::seeded(self.seed(tag, i) ^ u64::from(id).rotate_left(17))
     }
 
     fn history(&self, tag: &str, i: usize) -> &[HistoricalAdvisor] {
@@ -207,6 +212,7 @@ impl Catalog {
         let records = self.history(tag, i);
         if let Some(h) = records.get(id as usize) {
             return Some(Person {
+                id,
                 kind: &h.kind,
                 skill: h.skill,
                 historical: Some(h),
@@ -229,6 +235,7 @@ impl Catalog {
                 + 1
         };
         Some(Person {
+            id,
             kind: &types[(start + ordinal) % types.len()],
             skill,
             historical: None,
@@ -397,11 +404,44 @@ impl World {
         self
     }
 
-    fn advisor_factor(&self, tag: &str) -> Money {
-        Money::new(
-            self.country_factor(tag, ModifierKey::AdvisorCost).max(100),
-            3,
+    fn advisor_origin<'a>(
+        &'a self,
+        tag: &str,
+        p: &Person<'a>,
+        rng: &mut RandomStream,
+    ) -> (u32, &'a str, &'a str, bool) {
+        if let Some(h) = p.historical {
+            return (h.location, &h.culture, &h.religion, false);
+        }
+        if let Some(origins) = self.advisors.catalog.as_ref().unwrap().origins.get(tag) {
+            let origin = &origins[rng.next_bounded(origins.len() as u64) as usize];
+            return (
+                origin.location,
+                &origin.culture,
+                &origin.religion,
+                origin.primary,
+            );
+        }
+        let location = self.owned_land_provinces(tag).next().unwrap();
+        let province = &self.provinces[&location];
+        (
+            location,
+            province.culture.as_deref().unwrap_or_default(),
+            province.religion.as_deref().unwrap_or_default(),
+            province.culture == self.countries[tag].primary_culture,
         )
+    }
+
+    fn advisor_factor(&self, tag: &str, culture: &str, religion: &str) -> Money {
+        let mut rate = self.country_factor(tag, ModifierKey::AdvisorCost);
+        let country = &self.countries[tag];
+        if !religion.is_empty() && country.religion.as_deref() == Some(religion) {
+            rate += self.country_factor(tag, ModifierKey::SameReligionAdvisorCost) - 1000;
+        }
+        if !culture.is_empty() && country.primary_culture.as_deref() == Some(culture) {
+            rate += self.country_factor(tag, ModifierKey::SameCultureAdvisorCost) - 1000;
+        }
+        Money::new(rate.max(100), 3)
     }
 
     pub(crate) fn advisor_quotes(&self, tag: &str, date: GameDate) -> Option<Vec<AdvisorQuote>> {
@@ -418,7 +458,6 @@ impl World {
                 .trunc(),
         )
         .ok()?;
-        let factor = self.advisor_factor(tag);
         let country = self.country(tag)?;
         let cash = country.finances.treasury();
         let dlcs = &self.script_catalog.enabled_dlcs;
@@ -460,46 +499,18 @@ impl World {
                 if employed {
                     p.skill += slot.promotions;
                 }
+                let mut rng = c.origin_rng(tag, i, id);
+                let (location, culture, religion, primary) = self.advisor_origin(tag, &p, &mut rng);
+                let factor = self.advisor_factor(tag, culture, religion);
                 let monthly = c.monthly(&p, date, factor);
                 let hiring = c.hiring(monthly, age);
-                let (name, location, culture, religion) = if let Some(h) = p.historical {
-                    (
-                        Some(h.name.clone()),
-                        h.location,
-                        h.culture.clone(),
-                        h.religion.clone(),
-                    )
+                let name = if let Some(h) = p.historical {
+                    Some(h.name.clone())
                 } else {
-                    let mut rng =
-                        RandomStream::seeded(c.seed(tag, i) ^ u64::from(id).rotate_left(17));
-                    let (location, culture, religion, primary) =
-                        if let Some(origins) = c.origins.get(tag) {
-                            let origin = &origins[rng.next_bounded(origins.len() as u64) as usize];
-                            (
-                                origin.location,
-                                origin.culture.clone(),
-                                origin.religion.clone(),
-                                origin.primary,
-                            )
-                        } else {
-                            let location = self.owned_land_provinces(tag).next()?;
-                            let province = self.province(location)?;
-                            (
-                                location,
-                                province.culture.clone().unwrap_or_default(),
-                                province.religion.clone().unwrap_or_default(),
-                                province.culture == country.primary_culture,
-                            )
-                        };
-                    (
-                        c.name(tag, &culture, primary, &mut rng),
-                        location,
-                        culture,
-                        religion,
-                    )
+                    c.name(tag, culture, primary, &mut rng)
                 };
-                let accepted_culture = country.primary_culture.as_ref() == Some(&culture)
-                    || country.accepted_cultures.contains(&culture);
+                let accepted_culture = country.primary_culture.as_deref() == Some(culture)
+                    || country.accepted_cultures.contains(culture);
                 let promotion_cost = promotion
                     .filter(|_| employed)
                     .map(|months| (monthly * months).round_dp(6));
@@ -525,8 +536,8 @@ impl World {
                     name,
                     age,
                     location,
-                    culture,
-                    religion,
+                    culture: culture.into(),
+                    religion: religion.into(),
                     modifiers: c.rules.types[p.kind].modifiers.clone(),
                     skill: p.skill,
                     monthly,
@@ -691,13 +702,15 @@ impl World {
         if !self.advisors.accounts.countries.contains_key(tag) {
             return Money::ZERO;
         }
-        let factor = self.advisor_factor(tag);
         self.staff(tag)
-            .map(|(_, p)| {
-                self.advisors.catalog.as_ref().unwrap().monthly(
+            .map(|(i, p)| {
+                let c = self.advisors.catalog.as_ref().unwrap();
+                let mut rng = c.origin_rng(tag, i, p.id);
+                let (_, culture, religion, _) = self.advisor_origin(tag, &p, &mut rng);
+                c.monthly(
                     &p,
                     self.government_eval_date(),
-                    factor,
+                    self.advisor_factor(tag, culture, religion),
                 )
             })
             .sum()

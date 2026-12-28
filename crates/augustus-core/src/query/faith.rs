@@ -41,6 +41,17 @@ pub struct FaithFocusView {
 /// 本国信仰资源完整查询结果；无目标国家参数，由席位定位授权国家。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FaithResourcesView {
+    #[serde(default)]
+    pub unity_permille: Option<u32>,
+    #[serde(default)]
+    pub missionaries: Option<(u32, u32)>,
+    #[serde(default)]
+    pub tolerance: [Option<crate::Money>; 3],
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub conversions: Vec<ConversionRow>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub aspects: Vec<AspectRow>,
+
     pub country: String,
     pub as_of: GameDate,
     /// 当前国教；无国教或未选择国家时为 `None`。
@@ -175,6 +186,41 @@ pub(crate) fn build_faith_resources(
         .faith_resources(tag)
         .map_or(0, |state| state.revision());
     let mut base = FaithResourcesView {
+        unity_permille: world.religious_unity_permille(tag),
+        missionaries: world.missionaries(tag),
+        tolerance: [
+            crate::ModifierKey::ToleranceOwn,
+            crate::ModifierKey::ToleranceHeretic,
+            crate::ModifierKey::ToleranceHeathen,
+        ]
+        .map(|key| {
+            world
+                .country_modifier_breakdown(tag, key)
+                .map(|b| b.flat_total)
+        }),
+        conversions: world
+            .owned_land_provinces(tag)
+            .filter_map(|id| {
+                let p = world.province(id)?;
+                if p.religion == world.country(tag)?.religion {
+                    return None;
+                }
+                let current = p.conversion.as_ref().filter(|c| c.country == tag);
+                let quote = current
+                    .cloned()
+                    .map(Ok)
+                    .unwrap_or_else(|| world.quote_conversion(tag, id, date));
+                Some(ConversionRow {
+                    province: id,
+                    religion: p.religion.clone()?,
+                    tolerance: world.province_tolerance(id),
+                    cost: quote.as_ref().ok().map(|c| c.paid),
+                    progress: current.map(|c| c.task.progress(date).progress_permille),
+                    block: quote.err().map(|e| e.error_code().into()),
+                })
+            })
+            .collect(),
+        aspects: vec![],
         country: tag.to_owned(),
         as_of: date,
         religion,
@@ -214,6 +260,46 @@ pub(crate) fn build_faith_resources(
             return base;
         }
     };
+    if kind == FaithResourceKind::ChurchPower && observer {
+        base.revision = 0;
+        return base;
+    }
+    if kind == FaithResourceKind::ChurchPower {
+        use crate::AspectChange::*;
+        let account = world.church_account(tag).cloned().unwrap_or_default();
+        let rules = &world.script_catalog().faith_rules.church;
+        for (id, def) in &rules.aspects {
+            if def.requires_unlock && !account.unlocked.contains(id) {
+                continue;
+            }
+            let mut push = |action, cost_micro| {
+                let block = world.quote_church_aspect(tag, &action, revision).err();
+                base.aspects.push(AspectRow {
+                    action,
+                    cost_micro,
+                    block,
+                    buff_days: def.days,
+                    modifiers: def.modifiers.clone(),
+                });
+            };
+            if account.selected.contains(id) {
+                push(Remove(id.clone()), rules.removal_micro)
+            } else {
+                if account.selected.len() < rules.slots {
+                    push(Add(id.clone()), def.cost_micro)
+                }
+                for old in &account.selected {
+                    push(
+                        Replace {
+                            old: old.clone(),
+                            new: id.clone(),
+                        },
+                        def.cost_micro + rules.removal_micro,
+                    )
+                }
+            }
+        }
+    }
     let mut gaps = resource.gaps.clone();
     let mut block = None;
     let mut status = FaithResourceStatus::Active;
@@ -280,4 +366,22 @@ impl View<'_> {
             self.viewer.observer(),
         )
     }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AspectRow {
+    pub action: crate::AspectChange,
+    pub cost_micro: i64,
+    pub block: Option<FaithBlock>,
+    pub buff_days: u32,
+    pub modifiers: Vec<(crate::ModifierKey, crate::ModifierValue)>,
+}
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ConversionRow {
+    pub province: u32,
+    pub religion: String,
+    pub tolerance: Option<crate::Money>,
+    pub cost: Option<crate::Money>,
+    pub progress: Option<u32>,
+    pub block: Option<String>,
 }

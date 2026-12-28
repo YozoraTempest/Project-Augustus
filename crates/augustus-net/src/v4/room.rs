@@ -179,7 +179,8 @@ impl AuthorityRoom {
         let t = &self.peers.get(&id)?.stream.as_ref()?.target;
         let private_orders = matches!(
             req,
-            QueryRequest::TributaryInbox
+            QueryRequest::Succession { .. }
+                | QueryRequest::TributaryInbox
                 | QueryRequest::ScriptedActions { .. }
                 | QueryRequest::RivalPicker { .. }
                 | QueryRequest::Rivalry { .. }
@@ -200,7 +201,12 @@ impl AuthorityRoom {
             || req.is_revolution()
             || req.is_administration()
             || commerce
-            || matches!(req, QueryRequest::OwnGreatPower)
+            || matches!(
+                req,
+                QueryRequest::OwnGreatPower
+                    | QueryRequest::FaithResources
+                    | QueryRequest::GovernmentMechanics
+            )
             || (matches!(t, SeatSyncTarget::Country(_))
                 && matches!(
                     req,
@@ -920,7 +926,13 @@ impl AuthorityRoom {
                             || matches!(req, QueryRequest::Commerce(_)))
                         || matches!(
                             req,
-                            QueryRequest::TradeOverview | QueryRequest::LedgerPage { .. }
+                            QueryRequest::Succession { .. }
+                                | QueryRequest::FaithResources
+                                | QueryRequest::GovernmentMechanics
+                                | QueryRequest::DiplomacyTarget { .. }
+                                | QueryRequest::MacroDiplomacy { .. }
+                                | QueryRequest::TradeOverview
+                                | QueryRequest::LedgerPage { .. }
                         )) {
                     serde_json::to_vec(&self.query(id, req).ok_or("missing_view")?)?
                 } else if let Some(f) = self.options.on_query.as_mut() {
@@ -985,6 +997,13 @@ impl AuthorityRoom {
             return false;
         }
         match command {
+            Command::DynasticAction {
+                actor: a, target, ..
+            }
+            | Command::DiplomaticMission {
+                actor: a, target, ..
+            } => a == actor && self.world.owned_land_provinces(target).any(explored),
+            Command::ChangeChurchAspect { country, .. } => country == actor,
             Command::HireMercenary { country, expected } => {
                 country == actor
                     && expected.employer == self.world.country_instance(actor)

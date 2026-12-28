@@ -153,6 +153,26 @@ fn restore(world: &World, save: Value) -> RestoredGame {
 }
 
 #[test]
+fn m7c_v1_to_v24() {
+    let w = template();
+    let old = historical(&w, 1);
+    let upgraded = restore(&w, old.clone());
+    assert!(
+        upgraded
+            .world
+            .capture_marriages_and_succession()
+            .marriages
+            .is_empty()
+    );
+    assert_eq!(
+        upgraded.world.capture_church_power_and_reformation(),
+        Default::default()
+    );
+    let mut bad = old;
+    bad["game"]["church"] = json!({});
+    assert!(SaveCodec::decode_json(&serde_json::to_vec(&bad).unwrap()).is_err());
+}
+#[test]
 fn v3_maps_speed_and_preserves_half_a_timed_day_while_paused() {
     let world = template();
     // Level five has no real-time interval. Level four exercises fractional progress.
@@ -821,6 +841,12 @@ fn v9_save_migrates_to_v10_and_restores_hre_and_papacy_deterministically() {
     }
     // Pre-v19 worlds have no historical military accounts.
     world.restore_traditions(None, sim.clock().date()).unwrap();
+    // A legacy ruler has no recorded accession. Both continuations start the
+    // anniversary clock at load time while keeping the source profile intact.
+    let mut expected_court = json!(world.capture_court());
+    expected_court["legacy_since"] = json!(sim.clock().date());
+    assert_eq!(json!(transitional.world.capture_court()), expected_court);
+    assert!(world.restore_court(serde_json::from_value(expected_court).unwrap()));
     let mut continuations = [("v9", transitional), ("v10", restore(&content, save))];
     let host = Host::local(&mut world, 1, Some("AAA")).unwrap();
     for days in [0, 365] {
@@ -2401,6 +2427,7 @@ mod government_persistence {
                     (previous_schema_without_government(progressed_save), None)
                 } else {
                     let mut old = progressed_save;
+                    v18::remove_v24_fields(&mut old);
                     if version < 22 {
                         for k in ["identity", "rivalry", "trade_centers"] {
                             old["game"].as_object_mut().unwrap().remove(k);
@@ -4022,6 +4049,7 @@ fn release_boundary_rejects_presence_in_mirrors_even_when_null_or_empty() {
         }
     }
     let mut v19 = current.clone();
+    v18::remove_v24_fields(&mut v19);
     v19["schema_version"] = json!(19);
     let new_fields = [
         "company_investments",
@@ -4103,6 +4131,7 @@ fn f15_save_and_f42_migration_reject_old_private_state_including_cargo() {
             "AAA"
         )
     });
+    v18::remove_v24_fields(&mut old);
     for key in [
         "identity",
         "rivalry",
@@ -4157,13 +4186,14 @@ fn m7_v21_inherits_generations_and_selection_but_rejects_future_fields() {
             "AAA"
         )
     });
+    v18::remove_v24_fields(&mut old);
     let decode = |v: &Value| SaveCodec::decode_json(&serde_json::to_vec(v).unwrap());
     for key in ["identity", "rivalry", "trade_centers"] {
         old["game"].as_object_mut().unwrap().remove(key);
     }
     old["game"]["great_powers"]["generations"] = json!({"AAA":4});
     let upgraded = decode(&old).unwrap();
-    assert_eq!(upgraded.schema_version, 23);
+    assert_eq!(upgraded.schema_version, 24);
     assert_eq!(upgraded.rules_selection, selection);
     assert!(upgraded.debug_tainted);
     let restored = upgraded.game.clone().restore(&w).unwrap().world;
@@ -4195,7 +4225,7 @@ fn m7_v21_inherits_generations_and_selection_but_rejects_future_fields() {
 #[test]
 fn m7_v22_regular_forces_reject_future_military_fields() {
     let w = template();
-    let old = json!(augustus_core::SaveEnvelope {
+    let mut old = json!(augustus_core::SaveEnvelope {
         schema_version: 22,
         rules_selection: Default::default(),
         module_id: "eu4".into(),
@@ -4208,9 +4238,10 @@ fn m7_v22_regular_forces_reject_future_military_fields() {
             "AAA"
         )
     });
+    v18::remove_v24_fields(&mut old);
     let decode = |v: &Value| SaveCodec::decode_json(&serde_json::to_vec(v).unwrap());
     let current = decode(&old).unwrap();
-    assert_eq!(current.schema_version, 23);
+    assert_eq!(current.schema_version, 24);
     let restored = current.game.restore(&w).unwrap().world;
     assert!(restored.capture_mercenaries().is_empty() && restored.capture_blockades().is_empty());
     assert_eq!(restored.generals(), w.generals());

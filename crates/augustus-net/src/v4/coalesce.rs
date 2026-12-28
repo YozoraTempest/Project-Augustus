@@ -91,7 +91,13 @@ fn merge_private(
     // cancels deletes for rows that never reached this seat.
     for tag in &next.forgotten {
         if let Some(e) = current.as_deref_mut() {
-            for rows in [&mut e.rivals, &mut e.embargoes] {
+            e.public_courts.remove(tag);
+            for rows in [
+                &mut e.rivals,
+                &mut e.embargoes,
+                &mut e.marriages,
+                &mut e.throne_claims,
+            ] {
                 rows.remove(tag);
                 rows.retain(|_, row| {
                     row.as_mut().is_none_or(|targets| {
@@ -141,6 +147,9 @@ fn merge_private(
             {
                 fields.port_devastation.remove(&id);
             }
+            fields
+                .reformation_progress
+                .retain(|origin, row| row.is_none_or(|(target, _)| *origin != id && target != id));
             fields.trade_centers.remove(&id);
             fields.invalidated_provinces.remove(&id);
             fields.core_levels.remove(&id);

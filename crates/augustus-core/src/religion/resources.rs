@@ -29,16 +29,24 @@ pub enum FaithResourceKind {
     Karma,
     Harmony,
     Fervor,
+    ChurchPower,
 }
 
 impl FaithResourceKind {
-    pub const ALL: [Self; 4] = [Self::Piety, Self::Karma, Self::Harmony, Self::Fervor];
+    pub const ALL: [Self; 5] = [
+        Self::Piety,
+        Self::Karma,
+        Self::Harmony,
+        Self::Fervor,
+        Self::ChurchPower,
+    ];
 
     pub const fn as_str(self) -> &'static str {
         match self {
             Self::Piety => "piety",
             Self::Karma => "karma",
             Self::Harmony => "harmony",
+            Self::ChurchPower => "church_power",
             Self::Fervor => "fervor",
         }
     }
@@ -49,6 +57,7 @@ impl FaithResourceKind {
             Self::Piety => "uses_piety",
             Self::Karma => "uses_karma",
             Self::Harmony => "uses_harmony",
+            Self::ChurchPower => "uses_church_power",
             // 原版 `00_religion.txt` 的 Reformed 声明键为 `fervor`，没有 `uses_` 前缀。
             Self::Fervor => "fervor",
         }
@@ -60,6 +69,7 @@ impl FaithResourceKind {
             Self::Piety => "monthly_piety",
             Self::Karma => "monthly_karma",
             Self::Harmony => "yearly_harmony",
+            Self::ChurchPower => "monthly_church_power",
             Self::Fervor => "monthly_fervor_increase",
         }
     }
@@ -438,6 +448,8 @@ impl Default for FervorParams {
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FaithNumericParams {
     #[serde(default)]
+    pub church_max: Option<i64>,
+    #[serde(default)]
     pub piety: PietyParams,
     #[serde(default)]
     pub karma: KarmaParams,
@@ -469,6 +481,12 @@ impl FaithNumericParams {
                 min_micro: self.harmony.min_micro,
                 max_micro: Some(self.harmony.max_micro),
                 default_micro: self.harmony.default_micro,
+                calibrated: false,
+            },
+            FaithResourceKind::ChurchPower => FaithResourceBounds {
+                min_micro: 0,
+                max_micro: self.church_max,
+                default_micro: Some(0),
                 calibrated: false,
             },
             FaithResourceKind::Fervor => FaithResourceBounds {
@@ -911,6 +929,10 @@ impl PropagationBranch {
 /// 归一化后的全部信仰资源声明。
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FaithResourceRules {
+    #[serde(default)]
+    pub church: ChurchRules,
+    #[serde(default)]
+    pub centers: BTreeMap<String, CenterRule>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub propagate_religion: Option<PropagateReligionRules>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1266,6 +1288,46 @@ pub fn merge_group_scalars(target: &mut FaithGroupDef, patch: &FaithGroupDef) {
             target.nested_blocks.push(key.clone());
         }
     }
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ChurchRules {
+    pub slots: usize,
+    pub removal_micro: i64,
+    pub rate_micro: i64,
+    pub aspects: BTreeMap<String, ChurchAspect>,
+}
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ChurchAspect {
+    pub cost_micro: i64,
+    pub requires_unlock: bool,
+    pub modifiers: Vec<(crate::ModifierKey, crate::ModifierValue)>,
+    pub buff: String,
+    pub days: u32,
+    pub ai: crate::script::WeightSpec,
+}
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CenterRule {
+    pub distance: u64,
+    pub speed_micro: i64,
+    pub base: i64,
+    pub weights: Vec<(i64, CenterCondition)>,
+}
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum CenterCondition {
+    Empty,
+    Missionary,
+    Province(u32),
+    Modifier(String),
+    Religion(String),
+    OutsideGroup(String),
+    OtherContinent,
+    Cardinals(u32),
+    OwnerReligion(String),
+    Culture,
+    EarlyCulture(u64, String, usize),
+    Edict(String),
+    PapalEmpire,
 }
 
 #[cfg(test)]

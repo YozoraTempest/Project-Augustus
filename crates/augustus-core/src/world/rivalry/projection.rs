@@ -25,6 +25,14 @@ impl Source {
 }
 impl World {
     pub fn power_projection(&self, a: &str) -> u8 {
+        if !self.diplomacy_rules.succession.power_projection
+            && self
+                .diplomacy
+                .subject(a)
+                .is_some_and(|s| s.kind == crate::SubjectKind::PersonalUnion)
+        {
+            return 0;
+        }
         if let Some(value) = self.shadow_competition.power.get(a) {
             return value.power;
         }

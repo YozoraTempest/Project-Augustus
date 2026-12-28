@@ -185,7 +185,9 @@ impl World {
                 (_, 0) => 100,
                 _ => 100 * subjects / ruler,
             };
-            Money::from(power - i128::from(opinion) / 4_000) + dev_desire.trunc()
+            let marriage = i128::from(self.diplomacy_rules.succession.liberty)
+                * i128::from(self.diplomacy.married(subject, overlord));
+            Money::from(power + marriage - i128::from(opinion) / 4_000) + dev_desire.trunc()
                 - reduction.trunc()
                 + upgrade
         };

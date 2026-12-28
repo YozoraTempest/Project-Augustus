@@ -337,6 +337,7 @@ pub struct PeaceTerms<'a> {
     pub covert: &'a [CovertTerm],
     pub independence: bool,
     pub take_mandate: bool,
+    pub form_union: bool,
     pub offer: bool,
     pub provinces: &'a [u32],
     pub ducats_loans: u32,

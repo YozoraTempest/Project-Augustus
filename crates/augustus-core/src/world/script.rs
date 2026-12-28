@@ -145,6 +145,22 @@ impl World {
         k: ModifierKey,
         out: &mut ModifierAccumulator,
     ) {
+        for (id, def) in self.ruler_traits(t) {
+            if let Some(&value) = def.modifiers.get(&k) {
+                out.push(ModifierEntry {
+                    scope: ModifierScope::Country,
+                    source: ModifierSource::TimedModifier { id: id.into() },
+                    value,
+                });
+            }
+        }
+        self.collect_timed(
+            self.officeholder(t, crate::court::Role::Ruler)
+                .map(|p| &p.modifiers),
+            ModifierScope::Country,
+            k,
+            out,
+        );
         self.collect_timed(
             self.revolutionary_ruler_modifiers(t),
             ModifierScope::Country,
@@ -193,6 +209,7 @@ impl World {
         date: GameDate,
         mut sink: Option<&mut EventSink>,
     ) {
+        self.expire_court_modifiers(date);
         let mut changes = Vec::new();
         let expired = |v: &mut Vec<TimedModifier>| {
             let old = v.len();
@@ -518,10 +535,13 @@ impl World {
                     && self.country(t).is_some()
                     && !self.diplomacy.married(t, &other)
                 {
-                    self.diplomacy.add_royal_marriage(t, &other);
+                    self.diplomacy.add_historical_marriage(t, &other, date);
+                    self.initialize_marriages();
                     for tag in [t, other.as_str()] {
-                        self.change_log
-                            .country(D::SCRIPT | D::DIPLOMACY | D::MONARCH_PWR, tag);
+                        self.change_log.country(
+                            D::SCRIPT | D::DIPLOMACY | D::MONARCH_PWR | D::SUCCESSION,
+                            tag,
+                        );
                     }
                 }
             }
@@ -770,6 +790,11 @@ impl World {
                     )
                 }
             }
+            ChurchAspect(action) => self.apply_script_aspect(
+                c.current.country().ok_or(ScriptError::InvalidScope)?,
+                action.clone(),
+                date,
+            )?,
             AddFaithResource { kind, delta_micro } => {
                 let Some(tag) = c.current.country() else {
                     return Err(ScriptError::Faith(FaithBlock::InvalidScope));

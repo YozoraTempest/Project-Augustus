@@ -50,6 +50,42 @@ trait Value: Sized {
     fn get(r: &mut Reader) -> Result<Self>;
 }
 
+impl Value for PublicCourt {
+    fn put(&self, w: &mut Writer) -> Result<()> {
+        self.ruler.put(w)?;
+        self.heir.put(w)?;
+        self.regency.put(w)?;
+        w.var(self.traits.len() as u64);
+        for key in &self.traits {
+            name(w, key, &w.dict.domains().personalities)?;
+        }
+        Ok(())
+    }
+    fn get(r: &mut Reader) -> Result<Self> {
+        let ruler = u64::get(r)?;
+        let heir = u64::get(r)?;
+        let regency = bool::get(r)?;
+        let len = var(r)?;
+        let mut traits = BTreeSet::new();
+        let domain = &r.dict.domains().personalities;
+        if len > domain.len() as u64 {
+            return Err(invalid());
+        }
+        for _ in 0..len {
+            let key = read_name(r, domain)?;
+            if traits.last().is_some_and(|k| k >= &key) {
+                return Err(invalid());
+            }
+            traits.insert(key);
+        }
+        Ok(Self {
+            ruler,
+            heir,
+            regency,
+            traits,
+        })
+    }
+}
 impl Value for AuthorityView {
     fn put(&self, w: &mut Writer) -> Result<()> {
         self.zeal.put(w)?;
@@ -626,6 +662,18 @@ registry! {
         6 => port_devastation: Rows<u32,u32>, provinces;
 
     }
+8 {
+0 => marriages:Rows<String,Vec<String>>, countries;
+1 => throne_claims:Rows<String,Vec<String>>, countries;
+2 => public_courts:Rows<String,PublicCourt>, countries;
+3 => court_version:Rows<String,u64>, countries;
+4 => succession_version:Rows<String,u64>, countries;
+}
+9 {
+0 => reformation_progress:Rows<u32,(u32,u32)>, provinces;
+1 => church_version:Rows<String,u64>, countries;
+2 => interaction_version:Rows<String,u64>, countries;
+}
 }
 
 impl SentExtensions {

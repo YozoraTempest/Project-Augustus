@@ -1098,6 +1098,31 @@ impl<'a> Evaluator<'a> {
             }
             IsEmperorOfChina => w.celestial_emperor() == Some(tag?),
             UsesMeritocracy => w.uses_meritocracy(tag?),
+            DefenderOfFaith => w.is_defender_of_faith(tag?).ok()?,
+            ReligiousBorder => {
+                let t = tag?;
+                let faith = w.country(t)?.religion.as_deref()?;
+                neighbor_tags(w, t).any(|other| {
+                    w.country(other)
+                        .and_then(|c| c.religion.as_deref())
+                        .is_some_and(|r| r != faith)
+                })
+            }
+            HasKnownCountry => {
+                let t = tag?;
+                let visible = w.visibility_for(Some(t));
+                w.landed_country_tags().any(|other| {
+                    other != t
+                        && w.owned_land_provinces(other)
+                            .any(|id| visible.get(id as usize).is_some_and(|v| *v > 0))
+                })
+            }
+            MonarchLeader => {
+                let t = tag?;
+                w.revolution_court(t).is_some_and(|court| {
+                    w.generals().keys().any(|id| court.ruler_ref(*id).is_some())
+                })
+            }
             HasOwnerCulture => w.culture_status(id?)? == crate::CultureStatus::Primary,
             HasOwnerAcceptedCulture => w.culture_status(id?)? == crate::CultureStatus::Accepted,
             ProvinceIsOrAcceptsCulture => {
@@ -1151,6 +1176,16 @@ impl<'a> Evaluator<'a> {
                 .is_some_and(|state| state.has_had_golden_age),
             IsReligionEnabled(id) => w.enabled_religions.contains(id),
             UsesFaithResource(kind) => faith_uses_authorized(w, tag?, *kind)?,
+            HasAspect(id, unlock) => w.church_account(tag?).is_some_and(|a| {
+                if *unlock {
+                    a.unlocked.contains(id)
+                } else {
+                    a.selected.contains(id)
+                }
+            }),
+            AspectCount(n) => w
+                .church_account(tag?)
+                .is_some_and(|a| a.selected.len() >= *n),
             HasActiveFervor(selector) => has_active_fervor_value(w, tag?, selector)?,
             IsReformationCenter => {
                 province()?;
@@ -1316,12 +1351,38 @@ impl<'a> Evaluator<'a> {
                         .checked_add_days(*days)
                         .is_some_and(|until| until <= self.date)
                 }),
+            HasPersonality(role, key) => w.has_personality(tag?, *role, key),
+            AncestorPersonality(key) => w.ancestor_trait(tag?, key),
+            HasRulerFlag(key) => w
+                .officeholder(tag?, crate::court::Role::Ruler)
+                .is_some_and(|p| p.office.flags.contains(key)),
+            HasRulerModifier(key) => w.has_ruler_modifier(tag?, key, self.date),
+            HasRegency => w.has_regency(tag?),
+            HasHeir => w.person_id(tag?, crate::court::Role::Heir).is_some(),
+            FemaleRuler => w.country(tag?)?.monarch.as_ref()?.female,
+            PapacyActive => !w.papacy_rules.papal_tag.is_empty(),
+            Dynasty(key) => {
+                let ruler = |t: &str| {
+                    w.officeholder(t, crate::court::Role::Ruler)?
+                        .dynasty_id
+                        .as_deref()
+                };
+                let target = match key.as_str() {
+                    "ROOT" | "root" => ruler(c.origin.root.country()?)?,
+                    "FROM" | "from" => ruler(c.from.country()?)?,
+                    t if w.country(t).is_some() => ruler(t)?,
+                    _ => key,
+                };
+                ruler(tag?).is_some_and(|d| d.eq_ignore_ascii_case(target))
+            }
             HasCountryFlag(x) => s.has_country_flag(tag?, x),
             HasProvinceFlag(x) => s.province_flags.get(&id?).is_some_and(|f| f.contains(x)),
-            HasCountryModifier(x) => s
-                .country_modifiers
-                .get(tag?)
-                .is_some_and(|v| v.iter().any(|m| m.id == *x)),
+            HasCountryModifier(x) => {
+                w.has_ruler_modifier(tag?, x, self.date)
+                    || s.country_modifiers
+                        .get(tag?)
+                        .is_some_and(|v| v.iter().any(|m| m.id == *x))
+            }
             HasTradeCompanyInvestmentInArea(investor, investment) => {
                 w.has_trade_company_investment_in_area(other(investor)?, id?, investment)
             }
@@ -1374,12 +1435,6 @@ impl<'a> Evaluator<'a> {
                     .subject(tag)
                     .is_some_and(|s| s.overlord == target && kind.is_none_or(|k| s.kind == k))
                     || (kind.is_none() && w.diplomacy().tributary_overlord(tag) == Some(target))
-            }
-            SeniorUnionWith(r) => {
-                let actor = tag?;
-                w.diplomacy().subject(other(r)?).is_some_and(|s| {
-                    s.overlord == actor && s.kind == crate::SubjectKind::PersonalUnion
-                })
             }
             OverlordOf(r) => subject_overlord(w, other(r)?) == Some(tag?),
             HasInstitution(key) => match &c.current {
@@ -1492,8 +1547,6 @@ impl<'a> Evaluator<'a> {
                     .primitive_technology_groups
                     .contains(rules.technology_groups.get(country()?.tag())?)
             }
-            HasHeir => country()?.heir.is_some(),
-            Dynasty(name) => country()?.monarch.as_ref()?.dynasty.as_ref()? == name,
             SameDynasty(r) => {
                 let left = country()?.monarch.as_ref()?.dynasty.as_ref()?;
                 let right = w.country(other(r)?)?.monarch.as_ref()?.dynasty.as_ref()?;
@@ -1595,11 +1648,12 @@ impl<'a> Evaluator<'a> {
             Capital(r) => country()?.capital == Some(pid(r)?),
             TradeEmbargoBy(r) => w.embargoes(other(r)?, tag?),
             TradeEmbargoing(r) => w.embargoes(tag?, other(r)?),
+            MarriageWith(r) => w.diplomacy().married(tag?, other(r)?),
+            SeniorUnionWith(r) => w.diplomacy().senior_union_with(tag?, other(r)?),
             AllianceWith(r) => match r {
                 ScopeRef::CountryTag(target) => w.diplomacy().allied(tag?, target),
                 _ => w.diplomacy().allied(tag?, other(r)?),
             },
-            MarriageWith(r) => w.diplomacy().married(tag?, other(r)?),
             GuaranteedBy(r) => w.diplomacy().guarantees(other(r)?, tag?),
             HasGuaranteed(r) => w.diplomacy().guarantees(country()?.tag(), other(r)?),
             HasAggressiveExpansion(target, value) => {
@@ -1838,8 +1892,9 @@ impl<'a> Evaluator<'a> {
             NumOfRoyalMarriages => {
                 let tag = t?;
                 w.diplomacy()
-                    .royal_marriages
-                    .iter()
+                    .succession
+                    .marriages
+                    .keys()
                     .filter(|(left, right)| left == tag || right == tag)
                     .count() as i64
             }
@@ -1895,6 +1950,22 @@ impl<'a> Evaluator<'a> {
             AdmPower => a()?.monarch_power.adm.into(),
             DipPower => a()?.monarch_power.dip.into(),
             MilPower => a()?.monarch_power.mil.into(),
+            NumOfPorts => w
+                .owned_land_provinces(t?)
+                .filter(|id| w.port_sea(*id).is_some())
+                .count() as i64,
+            NumOfMissionaries => w.missionaries(t?)?.0.into(),
+            CourtMetric(role, index) => {
+                let p = w.officeholder(t?, *role)?;
+                let v = p.profile();
+                match index {
+                    0 => v.adm.into(),
+                    1 => v.dip.into(),
+                    2 => v.mil.into(),
+                    3 => v.age_at(self.date)?.into(),
+                    _ => p.office.claim?.into(),
+                }
+            }
             Adm => a()?.monarch.as_ref()?.adm.into(),
             Dip => a()?.monarch.as_ref()?.dip.into(),
             Mil => a()?.monarch.as_ref()?.mil.into(),

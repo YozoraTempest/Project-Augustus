@@ -231,19 +231,22 @@ impl World {
                     .rivals_of(observer)
                     .any(|rival| diplomacy.allied(target, rival)),
         );
-        add("royal_marriage", 0, diplomacy.married(observer, target));
+        let succession = &self.diplomacy_rules().succession;
+        let marriage = if left.monarch.is_some() && right.monarch.is_some() {
+            succession.marriage_opinion
+        } else {
+            0
+        };
+        add(
+            "royal_marriage",
+            marriage,
+            diplomacy.married(observer, target),
+        );
         add("guaranteed", 0, diplomacy.guarantees(target, observer));
         add(
             "same_dynasty",
-            0,
-            observer != target
-                && left
-                    .monarch
-                    .as_ref()
-                    .zip(right.monarch.as_ref())
-                    .is_some_and(|(left, right)| {
-                        left.dynasty.is_some() && left.dynasty == right.dynasty
-                    }),
+            succession.dynasty_opinion,
+            self.same_dynasty(observer, target),
         );
         add(
             "in_war_together",

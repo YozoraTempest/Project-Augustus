@@ -2,7 +2,8 @@
 
 use super::*;
 use crate::{
-    AdvisorRules, Country, Province, ProvinceKind, world::trade::test_fixtures::military_rules,
+    AdvisorRules, Country, Province, ProvinceKind, court::Role,
+    world::trade::test_fixtures::military_rules,
 };
 
 #[test]
@@ -83,16 +84,23 @@ fn scoped_ruler_uses_source_identity_without_changing_subject_culture() {
     assert_eq!((ruler.adm, ruler.dip), (5, 1));
     assert_eq!(ruler.age_at(date), Some(41));
     let expected = ruler.clone();
-    world.country_mut("BBB").unwrap().heir = Some(expected.clone());
+    assert_eq!(
+        world.officeholder("BBB", Role::Ruler).unwrap().profile(),
+        ruler
+    );
+    let heir = world.appoint("BBB", Role::Heir, expected.clone(), Default::default());
     let transfer = EffectStmt::TransferHeir(ScopeRef::From);
     world.script_change(&root, &transfer, date, None).unwrap();
     assert_eq!(world.country("AAA").unwrap().heir.as_ref(), Some(&expected));
     assert!(world.country("BBB").unwrap().heir.is_none());
+    assert_eq!(world.person_id("AAA", Role::Heir), Some(heir));
+    assert_eq!(world.person_id("BBB", Role::Heir), None);
     assert!(world.script_change(&root, &transfer, date, None).is_err());
-    let mut founder = world.country_mut("AAA").unwrap().heir.take().unwrap();
+    let mut founder = expected.clone();
     founder.dynasty = Some("Dune".into());
-    world.country_mut("AAA").unwrap().monarch = Some(founder);
-    world.country_mut("BBB").unwrap().heir = Some(expected);
+    world.bind_person("AAA", Role::Heir, None);
+    world.appoint("AAA", Role::Ruler, founder, Default::default());
+    world.appoint("BBB", Role::Heir, expected, Default::default());
     let replacement = RulerDefinition {
         advisor_name_from: None,
         dynasty_from: Some(ScopeRef::Root),

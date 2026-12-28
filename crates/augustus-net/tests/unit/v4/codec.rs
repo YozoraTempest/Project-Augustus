@@ -498,6 +498,11 @@ fn faith_state_record_roundtrips_signed_values_kinds_and_foci() {
         ),
         (3, None, &["fervor_trade"][..]),
         (4, Some((FaithResourceKind::Fervor, -1)), &[][..]),
+        (
+            5,
+            Some((FaithResourceKind::ChurchPower, 100_000_000)),
+            &[][..],
+        ),
     ] {
         let original = faith_state(revision, balance, foci);
         let mut w = Writer::new(&dict);
@@ -539,7 +544,7 @@ fn faith_state_record_rejects_corrupt_encodings() {
     // 非法余额标签。
     let mut bad_tag = Writer::new(&dict);
     bad_tag.var(1);
-    bad_tag.bytes.push(5);
+    bad_tag.bytes.push(6);
     assert!(decode_faith_state(&dict, &bad_tag.bytes).is_err());
 
     // 重复焦点、非稳定排序、未知名称索引与超限数量。

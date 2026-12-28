@@ -90,6 +90,123 @@ pub(super) fn rules(
         1000,
         rules.autonomy_at_diplo_annex_milli,
     )?;
+    let r = &mut rules.succession;
+    script::for_file(
+        stack,
+        "common/opinion_modifiers",
+        diagnostics,
+        |_, fields, _| {
+            for item in fields {
+                let value = match item.key.as_str() {
+                    "royal_marriage" => &mut r.marriage_opinion,
+                    "same_dynasty" => &mut r.dynasty_opinion,
+                    _ => continue,
+                };
+                if let Some(points) = item.get("opinion").and_then(|f| f.number(1000)) {
+                    *value = points;
+                }
+            }
+        },
+    );
+    script::for_file(
+        stack,
+        "common/wargoal_types",
+        diagnostics,
+        |_, fields, _| {
+            for item in fields {
+                let value = match item.key.as_str() {
+                    "take_capital_throne" => &mut r.claim_cost_permille,
+                    "take_capital_personal_union" => &mut r.restore_cost_permille,
+                    _ => continue,
+                };
+                if let Some(cost) = item
+                    .get("attacker")
+                    .and_then(|f| f.get("peace_cost_factor"))
+                    .and_then(|f| f.number(1000))
+                {
+                    *value = cost;
+                }
+            }
+        },
+    );
+    script::for_file(
+        stack,
+        "common/subject_types",
+        diagnostics,
+        |_, fields, _| {
+            for item in fields.iter().filter(|f| f.key == "personal_union") {
+                for (key, value) in [
+                    ("has_overlords_ruler", &mut r.share_ruler),
+                    ("can_be_integrated", &mut r.integrable),
+                    ("can_union_break", &mut r.breakable),
+                    ("transfer_subjects_when_made", &mut r.transfer_subjects),
+                    ("should_quit_wars_on_activation", &mut r.quit_wars),
+                    ("has_power_projection", &mut r.power_projection),
+                ] {
+                    if let Some(raw) = item.text(key) {
+                        *value = raw == "yes";
+                    }
+                }
+            }
+        },
+    );
+    r.union_cost = scaled_define_or(
+        defines,
+        "NDiplomacy",
+        "PEACE_COST_UNION",
+        1000,
+        r.union_cost,
+    )?;
+    r.integration_years = scaled_define_or(
+        defines,
+        "NDiplomacy",
+        "INTEGRATE_UNION_MIN_YEARS",
+        1,
+        r.integration_years,
+    )?;
+    r.break_prestige = scaled_define_or(
+        defines,
+        "NCountry",
+        "BREAK_MARRIAGE_PRESTIGE_PENALTY",
+        1,
+        r.break_prestige,
+    )?;
+    r.break_stability = scaled_define_or(
+        defines,
+        "NCountry",
+        "BREAK_MARRIAGE_STABILITY_PENALTY",
+        1,
+        r.break_stability,
+    )?;
+    r.claim_prestige = scaled_define_or(
+        defines,
+        "NCountry",
+        "CLAIM_THRONE_PRESTIGE_PENALTY",
+        1,
+        r.claim_prestige,
+    )?;
+    r.claim_trust = scaled_define_or(
+        defines,
+        "NDiplomacy",
+        "CLAIM_THRONE_TRUST",
+        1,
+        r.claim_trust,
+    )?;
+    r.vote = scaled_define_or(defines, "NDiplomacy", "HRE_VOTE_ROYAL_MARRIAGE", 1, r.vote)?;
+    r.liberty = scaled_define_or(
+        defines,
+        "NCountry",
+        "LIBERTY_DESIRE_ROYAL_MARRIAGE",
+        1,
+        r.liberty,
+    )?;
+    r.queen_chance = scaled_define_or(
+        defines,
+        "NCountry",
+        "ROYAL_MARRIAGE_QUEEN_CHANCE",
+        1,
+        r.queen_chance,
+    )?;
     rules.min_subject_years = scaled_define_or(
         defines,
         "NDiplomacy",
@@ -357,7 +474,9 @@ pub(super) fn apply(
         match kind.as_str() {
             "military_access" => diplomacy.grant_military_access(&first, &second),
             "alliance" => diplomacy.add_alliance(&first, &second),
-            "royal_marriage" => diplomacy.add_royal_marriage(&first, &second),
+            "royal_marriage" => {
+                diplomacy.add_historical_marriage(&first, &second, super::game_date(start, &path)?)
+            }
             "guarantee" => diplomacy.add_guarantee(&first, &second),
             "historical_friend" => diplomacy.add_historical_friend(&first, &second),
             "historical_rival" => diplomacy.add_historical_rival(&first, &second),
@@ -647,3 +766,7 @@ fn date(
     Date::parse(text.as_bytes())
         .map_err(|_| Error::invalid(&file.path, format!("invalid {field}: {text}")))
 }
+
+#[cfg(test)]
+#[path = "../../tests/unit/world/diplomacy.rs"]
+mod tests;

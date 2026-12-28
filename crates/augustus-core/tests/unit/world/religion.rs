@@ -320,6 +320,47 @@ fn subject_mission_uses_sender_strength_budget_and_recall_rights_across_save() {
 }
 
 #[test]
+fn church_center_and_trade_policy_reserve_independent_targets() {
+    let date = GameDate::new(1500, 1, 6).unwrap();
+    let mut w = market()
+        .with_state_maintenance(
+            Default::default(),
+            500,
+            (1..=5).map(|id| (id, [id, 1])).collect(),
+        )
+        .unwrap();
+    let mut catalog = w.script_catalog().clone();
+    catalog.faith_rules.centers.insert(
+        "sky".into(),
+        crate::CenterRule {
+            distance: 2,
+            speed_micro: 50_000_000,
+            base: 2_000_000,
+            weights: vec![],
+        },
+    );
+    w = w.with_script_catalog(catalog);
+    w.papacy.reformation_centers.insert(1, "sky".into());
+    w.activate_trade_propagation("AAA", "bay", date, 0, 8, true)
+        .unwrap();
+    let saved = w.capture_trade_propagation();
+    let funds = w.country("AAA").unwrap().finances.treasury();
+    let trade = saved["AAA"].tasks["bay"].target.as_ref().unwrap().province;
+    w.spread_reformation(date);
+    let target = w.church.centers[&1].target.unwrap();
+    assert_ne!(target, trade);
+    assert!(
+        !w.quote_trade_propagation("AAA", "bay", date)
+            .iter()
+            .any(|(p, _)| *p == target)
+    );
+    w.spread_reformation(date.checked_add_months(1).unwrap());
+    assert_eq!(w.provinces[&target].religion.as_deref(), Some("sky"));
+    assert_eq!(w.capture_trade_propagation(), saved);
+    assert_eq!(w.country("AAA").unwrap().finances.treasury(), funds);
+}
+
+#[test]
 fn propagation_restarts_after_transfer_and_ends_on_state_religion_change() {
     let mut w = market();
     let date = GameDate::new(1500, 1, 6).unwrap();

@@ -280,6 +280,8 @@ pub struct DiplomacyRules {
     pub rivals: RivalRules,
     pub subject_types: BTreeMap<String, SubjectTypeRules>,
     pub subject_upgrades: BTreeMap<String, SubjectUpgradeRules>,
+    #[serde(default)]
+    pub succession: crate::SuccessionRules,
     #[serde(skip)]
     pub covert: crate::CovertTreatyRules,
     pub independence_cost_milli: Option<u32>,
@@ -325,6 +327,7 @@ impl Default for DiplomacyRules {
             goal_tick_milli: 400,
             high_liberty_desire: 50,
             autonomy_at_diplo_annex_milli: 60_000,
+            succession: Default::default(),
             min_subject_years: 10,
             min_union_years: 50,
             annex_prestige_milli: 5_000,
@@ -387,6 +390,8 @@ impl Ord for dyn PairRef + '_ {
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DiplomacyState {
+    #[serde(default)]
+    pub(crate) succession: crate::SuccessionSyncSnapshot,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub(crate) annexations: BTreeMap<String, AnnexationProgress>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
@@ -401,8 +406,6 @@ pub struct DiplomacyState {
         deserialize_with = "crate::unique_map::deserialize"
     )]
     pub(crate) trade_league_leaders: BTreeMap<String, String>,
-    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
-    pub(crate) royal_marriages: BTreeSet<Pair>,
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     pub(crate) guarantees: BTreeSet<Pair>,
     #[serde(
@@ -558,6 +561,13 @@ impl DiplomacyState {
             .copied()
     }
 
+    pub fn throne_trust_delta(&self, observer: &str, target: &str) -> i32 {
+        self.succession
+            .trust
+            .get(&(observer.into(), target.into()))
+            .copied()
+            .unwrap_or_default()
+    }
     pub fn allied(&self, left: &str, right: &str) -> bool {
         self.alliances
             .contains(&alliance_tags(left, right) as &dyn PairRef)
@@ -612,15 +622,16 @@ impl DiplomacyState {
 
     /// 记录两个不同国家的双向王室联姻，重复声明只记录一次。
     pub fn add_royal_marriage(&mut self, left: &str, right: &str) {
-        if left != right {
-            self.royal_marriages.insert(alliance_key(left, right));
+        if !self.married(left, right) {
+            self.add_historical_marriage(left, right, GameDate::new(1, 1, 1).unwrap());
         }
     }
 
     /// 查询两个国家间是否有王室联姻，标签顺序不影响结果。
     pub fn married(&self, left: &str, right: &str) -> bool {
-        self.royal_marriages
-            .contains(&alliance_tags(left, right) as &dyn PairRef)
+        self.succession
+            .marriages
+            .contains_key(&alliance_tags(left, right) as &dyn PairRef)
     }
 
     /// 记录一个国家对另一国独立的保障，不添加反向关系。
@@ -893,7 +904,7 @@ impl DiplomacyState {
     fn relation_partners(&self) -> impl Iterator<Item = (&str, &str)> {
         self.alliances
             .iter()
-            .chain(&self.royal_marriages)
+            .chain(self.succession.marriages.keys())
             .flat_map(|(left, right)| {
                 [
                     (left.as_str(), right.as_str()),
@@ -998,6 +1009,11 @@ pub(crate) mod pair_entries {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum DiplomaticAction {
+    RoyalMarriage,
+    BreakMarriage,
+    ClaimThrone,
+    AcceptSuccession,
+    DeclineSuccession,
     OfferAlliance,
     BreakAlliance,
     RequestMilitaryAccess,
@@ -1013,7 +1029,6 @@ pub enum DiplomaticAction {
     OfferTributary,
     AskForTributary,
     BreakTributary,
-    RoyalMarriage,
     BreakRoyalMarriage,
     Guarantee,
     RevokeGuarantee,
@@ -1058,6 +1073,8 @@ impl DiplomaticAction {
     /// Returns the scripted rules' identifier for an action backed by a declaration.
     pub fn script_id(self) -> Option<&'static str> {
         Some(match self {
+            Self::RoyalMarriage => "royal_marriage",
+            Self::BreakMarriage | Self::BreakRoyalMarriage => "break_marriage",
             Self::OfferAlliance => "allianceaction",
             Self::BreakAlliance => "break_alliance",
             Self::RequestMilitaryAccess => "milaccess",
@@ -1067,8 +1084,6 @@ impl DiplomaticAction {
             Self::StartAnnexation => "annexationaction",
             Self::OfferTributary => "tributary_state_action",
             Self::AskForTributary => "ask_for_tributary_state_action",
-            Self::RoyalMarriage => "royal_marriage",
-            Self::BreakRoyalMarriage => "break_marriage",
             Self::Guarantee => "guaranteeaction",
             Self::OfferMilitaryAccess => "offermilaccess",
             _ => return None,
@@ -1086,12 +1101,12 @@ impl DiplomaticAction {
     pub fn needs_acceptance(self) -> bool {
         matches!(
             self,
-            Self::OfferAlliance
+            Self::RoyalMarriage
+                | Self::OfferAlliance
                 | Self::RequestMilitaryAccess
                 | Self::DemandVassalization
                 | Self::OfferTributary
                 | Self::AskForTributary
-                | Self::RoyalMarriage
                 | Self::OfferMilitaryAccess
         )
     }
@@ -1127,6 +1142,8 @@ pub struct DiplomaticQuote<Code = &'static str> {
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum DiplomacyError {
+    #[error("invalid dynastic action")]
+    InvalidDynasticAction,
     #[error("diplomatic script requirements not met")]
     ScriptRequirements,
     #[error(transparent)]
@@ -1237,6 +1254,7 @@ impl DiplomacyError {
             Self::NoFreeDiplomat => "diplomacy.no_free_diplomat",
             Self::WarAction(error) => error.error_code(),
             Self::Treaty(error) => error.error_code(),
+            Self::InvalidDynasticAction => "diplomacy.invalid_dynastic_action",
             Self::UnknownCountry => "diplomacy_unknown_country",
             Self::InvalidClaimTarget => "diplomacy_invalid_claim_target",
             Self::DuplicateClaim => "diplomacy_duplicate_claim",

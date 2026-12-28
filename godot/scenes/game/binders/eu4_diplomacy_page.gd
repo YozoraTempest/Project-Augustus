@@ -109,6 +109,7 @@ const ACTION_DESCRIPTIONS := {
 	ANNEX_TITLE: "ANNEXDESC", CANCEL_ANNEX_TITLE: "CANCEL_ANNEXDESC",
 }
 const RELATIONS := {
+	"marriages": ["GFX_diplomacy_royalmarriage", "DIPIRO_RM_WITH"],
 	"wars": ["GFX_diplomacy_war", "ATWARWITH"],
 	"allies": ["GFX_diplomacy_alliances", "ALLIEDWITH"],
 	"truces": ["GFX_diplomacy_truce", "TRUCEWITH"],
@@ -402,7 +403,7 @@ func _on_world_committed(change: Dictionary) -> void:
 	var domains := int(change.get("domains", 0))
 	if change.get("reset", false):
 		_scripted_rows = []
-	if change.get("reset", false) or change.get("month_ticked", false) or domains & (DIPLOMACY | MAP_CONTROL | DYNAMIC_COUNTRIES):
+	if change.get("reset", false) or change.get("month_ticked", false) or domains & (AugustusSession.DIRTY_COURT | AugustusSession.DIRTY_SUCCESSION | DIPLOMACY | MAP_CONTROL | DYNAMIC_COUNTRIES):
 		_opinions.invalidate()
 	_refresh(REFRESH_ALL)
 	refresh_rival_picker()
@@ -514,7 +515,7 @@ func _present_heir(heir: Dictionary) -> void:
 	view.set_text("monarch_heir_name", person)
 	view.set_text("monarch_heir_info", "" if age < 0 else _format("AGE", {"AGE": age}))
 	age_label.visible = age >= 0
-	_tooltip(name_label, person if name_label.get_content_width() > name_label.size.x else "")
+	_tooltip(name_label, (person + "\n" + str(_relation.get("succession", ""))).strip_edges())
 
 
 func _present_shield(country_name: String, rank_name: String) -> void:
@@ -909,14 +910,15 @@ func _render_right() -> void:
 				shown[group] = keys
 	var actions := {}
 	if foreign and _subtab == 0:
+		if _expanded.has("dynasty"):
+			actions.RMTITLE = _choice("married", ["royal_marriage", "RMTITLE"], ["break_marriage", "BREAKRMTITLE"])
+			actions.CLAIMTITLE = _action_state("claim_throne", "CLAIMTITLE")
 		if _expanded.has("alliance"):
 			actions.ALLIANCETITLE = _choice("is_allied", ["offer_alliance", "ALLIANCETITLE"], ["break_alliance", "CANCELALIANCETITLE"])
 			actions.FORMJOINCOALITIONTITLE = _choice("coalition_member", ["join_coalition", "FORMCOALITIONTITLE"], ["leave_coalition", "LEAVE_COALITIONTITLE"])
 		if _expanded.has("relation"):
 			actions.IMPROVERELATIONTITLE = _choice("is_improving_relations", ["send_improve_relations", "IMPROVERELATIONTITLE"], ["recall_diplomat", "CANCEL_IMPROVERELATIONTITLE"])
 			actions.INSULTTITLE = _action_state("send_insult", "INSULTTITLE")
-		if _expanded.has("dynasty"):
-			actions.RMTITLE = _choice("is_married", ["royal_marriage", "RMTITLE"], ["break_royal_marriage", "BREAKRMTITLE"])
 		if _expanded.has("access"):
 			actions.MILACCTITLE = _choice("has_military_access", ["request_military_access", "MILACCTITLE"], ["cancel_military_access", "CANCELMILACCTITLE"])
 			actions.OFFERMILACCTITLE = _choice("grants_military_access", ["offer_military_access", "OFFERMILACCTITLE"], ["revoke_military_access", "REVOKEMILACCTITLE"])
@@ -1203,7 +1205,9 @@ func _annex() -> Dictionary:
 
 func _row_shown(key: String, visibility: Dictionary) -> bool:
 	if key == "RMTITLE":
-		return true
+		return _relation.get("married", false) or _relation.get("marriage_governments", false)
+	if key == "CLAIMTITLE":
+		return _relation.get("pu_eligible", false)
 	if TRIBUTARY_ACTIONS.has(key):
 		return _quotes.has(TRIBUTARY_ACTIONS[key])
 	if key == ANNEX_ROW:

@@ -49,6 +49,9 @@ var _cursor := 0
 var _day := -1
 # Private actionable rows are never copied to the log, replay or popup queue.
 var _inbox: Array[Dictionary] = []
+var _challenge: ConfirmationDialog
+var _challenge_pending := false
+var _challenge_waiting := false
 var _messages: Array[Dictionary] = []
 var _messages_by_seq: Dictionary[int, Dictionary] = {}
 var _visible_messages: Array[Dictionary] = []
@@ -263,11 +266,15 @@ func _has_new_messages(change: Dictionary) -> bool:
 
 func _matches_inbox(change: Dictionary) -> bool:
 	return _has_new_messages(change) or (not _messages.is_empty() and change.get("date_changed", false)) \
-		or (int(change.get("domains", 0)) & AugustusSession.DIRTY_DIPLOMACY) != 0
+		or (int(change.get("domains", 0)) & (AugustusSession.DIRTY_DIPLOMACY | AugustusSession.DIRTY_SUCCESSION)) != 0
 
 
 func _on_inbox_commit(change: Dictionary) -> void:
-	if _epoch < 0 or change.get("reset", false) or (int(change.get("domains", 0)) & AugustusSession.DIRTY_DIPLOMACY) != 0:
+	var domains := int(change.get("domains", 0))
+	var initial := _epoch < 0 or bool(change.get("reset", false))
+	if initial or domains & (AugustusSession.DIRTY_DIPLOMACY | AugustusSession.DIRTY_SUCCESSION):
+		_poll_succession()
+	if initial or domains & AugustusSession.DIRTY_DIPLOMACY:
 		_poll_offers()
 	var delta := {}
 	if _epoch < 0 or _has_new_messages(change):
@@ -275,6 +282,44 @@ func _on_inbox_commit(change: Dictionary) -> void:
 	if not delta.is_empty() or (not _messages.is_empty() and change.get("date_changed", false)):
 		var date := str(change.date) if change.has("date") else str(GameSession.get_clock_state().get("date", ""))
 		_update_messages(delta, date)
+
+
+func _poll_succession() -> void:
+	_challenge_waiting = false
+	if _challenge_pending or not GameSession.is_started():
+		return
+	var offer: Dictionary = GameSession.session.get_succession_challenge()
+	if is_instance_valid(_challenge):
+		if _challenge.get_meta("offer") == offer:
+			return
+		_challenge.queue_free()
+		_challenge = null
+	if offer.is_empty():
+		return
+	if _popup_blocked.is_valid() and _popup_blocked.call():
+		_challenge_waiting = true
+		set_process(true)
+		return
+	_challenge = ConfirmationDialog.new()
+	add_child(_challenge)
+	_challenge.set_meta("offer", offer)
+	_challenge.title = str(offer.name)
+	_challenge.dialog_text = "%s\n%s" % [offer.title, offer.until]
+	_challenge.ok_button_text = GameSession.assets.localise_eu4("DECLARE_WAR")
+	_challenge.cancel_button_text = GameSession.assets.localise_eu4("DECLINE")
+	_challenge.get_ok_button().disabled = not offer.allowed
+	_challenge.confirmed.connect(_answer_challenge.bind("accept_succession", offer.junior))
+	_challenge.canceled.connect(_answer_challenge.bind("decline_succession", offer.junior))
+	_challenge.popup_centered()
+
+
+func _answer_challenge(action: String, junior: String) -> void:
+	_challenge_pending = true
+	_challenge.queue_free()
+	_challenge = null
+	await GameSession.dispatch_command(action, {"target": junior})
+	_challenge_pending = false
+	_poll_succession()
 
 
 func _poll_offers() -> void:
@@ -378,12 +423,14 @@ static func _game_day(date: String) -> int:
 
 
 func _process(_delta: float) -> void:
+	if _challenge_waiting and (not _popup_blocked.is_valid() or not _popup_blocked.call()):
+		_poll_succession()
 	_paint_flashes()
 
 
 func _paint_flashes() -> void:
 	if not UiRuntime.is_window_shown(_body) or not is_visible_in_tree():
-		set_process(false)
+		set_process(_challenge_waiting)
 		return
 	var now := Time.get_ticks_msec()
 	for seq: int in _flashes.keys():
@@ -405,7 +452,7 @@ func _paint_flashes() -> void:
 		(flash.material as ShaderMaterial).set_shader_parameter("cursor", fposmod(cursor, _flash_frames))
 		button.self_modulate.a = 0.0
 		flash.show()
-	set_process(not _flashes.is_empty())
+	set_process(_challenge_waiting or not _flashes.is_empty())
 
 
 static func _stop_flash(flash: TextureRect, button: Button) -> void:
@@ -502,7 +549,7 @@ func _toggle() -> void:
 		_refresh_rows()
 	else:
 		close_filters()
-		set_process(false)
+		set_process(_challenge_waiting)
 
 
 func is_open() -> bool:

@@ -128,3 +128,29 @@ fn global_modifier_condition_preserves_key_and_comparison() {
         )
     );
 }
+
+#[test]
+fn succession_relations_compile() {
+    let tape=jomini::TextTape::from_slice(b"trigger = { marriage_with = BBB senior_union_with = FROM junior_union_with = ROOT is_lesser_in_union = no }").unwrap();
+    let fields = Field::read(tape.eu4_reader(), 0).unwrap();
+    let mut diagnostics = Vec::new();
+    let mut compiler = Compiler {
+        path: "test.txt".into(),
+        diagnostics: &mut diagnostics,
+        macros: &Macros::default(),
+        calls: Vec::new(),
+        depth: 0,
+        macro_budget: None,
+    };
+    let pu = augustus_core::SubjectKind::PersonalUnion;
+    assert_eq!(
+        compiler.conditions(&fields[0], &[], false),
+        T::And(vec![
+            T::MarriageWith(ScopeRef::CountryTag("BBB".into())),
+            T::SeniorUnionWith(ScopeRef::From),
+            T::SubjectOf(ScopeRef::Root, Some(pu)),
+            T::Not(Box::new(T::SubjectType(pu)))
+        ])
+    );
+    assert!(diagnostics.is_empty());
+}
