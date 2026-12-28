@@ -659,6 +659,12 @@ impl World {
             let naval = &mut *self.naval;
             let fleet = naval.fleets.get_mut(&id).expect("known fleet");
             fleet.country = overlord.to_owned();
+            if let Some(id) = fleet.admiral
+                && let Some(leader) = self.military.generals.get_mut(&id)
+                && leader.country == subject
+            {
+                leader.country = overlord.to_owned();
+            }
             let conflict = match &fleet.mission {
                 Some(FleetMission::ProtectTrade { node_id }) => {
                     !protected_nodes.insert(node_id.clone())

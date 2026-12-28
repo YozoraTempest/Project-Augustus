@@ -215,6 +215,11 @@ fn real_m7d_formation_chains() {
             .query("was_tag", json!({"old_tag":tag}).as_object().unwrap())
             .unwrap();
         assert_eq!(result["was_tag"], true);
+        for fleet in w.fleets().values().filter(|fleet| fleet.country == new) {
+            if let Some(admiral) = fleet.admiral {
+                assert_eq!(w.generals()[&admiral].country, new, "{id} admiral");
+            }
+        }
         if junior == Some("ARA") {
             assert!(w.diplomacy().senior_union_with("SPA", "NAP"));
             assert_eq!(w.monarch_identity("NAP"), w.monarch_identity("SPA"));

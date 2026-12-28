@@ -3,6 +3,7 @@ extends Control
 
 signal close_requested
 
+const StockDialog := preload("res://scenes/save/stock_dialog.gd")
 const SOURCE := "interface/countryideasview.gui"
 const ROOT := "countryideasview"
 const PREFIX := "countryideaview_"
