@@ -49,3 +49,33 @@ fn country_rows_save_as_a_sorted_map() {
     }
     assert_eq!(serde_json::to_vec(&rows).unwrap(), old_save);
 }
+
+#[test]
+fn pulse_rng_does_not_copy_modifiers_or_province_flags() {
+    let mut original = ScriptState::default();
+    original.province_flags.insert(1, ["port".into()].into());
+    let entry = TimedModifier {
+        id: "market".into(),
+        expires_on: None,
+        hidden: false,
+    };
+    original.province_modifiers.insert(1, vec![entry.clone()]);
+    original.country_modifiers.insert("AAA".into(), vec![entry]);
+    let mut candidate = original.clone();
+    candidate.rng.next_u64();
+    assert!(std::ptr::eq(
+        &*candidate.province_flags,
+        &*original.province_flags
+    ));
+    assert!(std::ptr::eq(
+        &*candidate.province_modifiers,
+        &*original.province_modifiers
+    ));
+    assert!(std::ptr::eq(
+        &*candidate.country_modifiers,
+        &*original.country_modifiers
+    ));
+    candidate.province_modifiers.remove(&1);
+    assert!(original.province_modifiers.contains_key(&1));
+    assert!(candidate.province_modifiers.is_empty());
+}

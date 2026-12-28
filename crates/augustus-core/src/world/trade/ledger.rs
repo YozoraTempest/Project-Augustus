@@ -11,6 +11,7 @@ use std::{
 /// 试算世界不持有账本，失败的订单和脚本事务不会留下缓存。
 #[derive(Default)]
 pub(crate) struct TradeLedger {
+    pub(super) review: Option<super::policies::PolicyReview>,
     data: OnceLock<Batch>,
 }
 
@@ -29,6 +30,7 @@ struct Account {
     goods_rate: OnceLock<ModifierAccumulator>,
     power_flat: OnceLock<ModifierAccumulator>,
     power_rate: OnceLock<ModifierAccumulator>,
+    autonomy_floor: OnceLock<ModifierAccumulator>,
     global: OnceLock<i64>,
     steering: OnceLock<i64>,
     goods_value: OnceLock<ModifierAccumulator>,
@@ -108,6 +110,7 @@ impl Batch {
             ModifierKey::GoodsProducedModifier => &account.goods_rate,
             ModifierKey::ProvinceTradePowerValue => &account.power_flat,
             ModifierKey::ProvinceTradePowerModifier => &account.power_rate,
+            ModifierKey::MinLocalAutonomy => &account.autonomy_floor,
             _ => unreachable!("not a trade province input"),
         }
         .get_or_init(read)
@@ -225,13 +228,18 @@ impl Batch {
                 )
                 .0
         });
+        (local, self.provincial_power(world, id))
+    }
+
+    fn provincial_power<'a>(&self, world: &'a World, id: &str) -> BTreeMap<&'a str, i128> {
+        let source = self.source(world, id, false);
         let by_tag = |&(actor, weight): &(usize, i128)| (world.countries.at(actor).tag(), weight);
         let mut power = source.power.iter().map(by_tag).collect();
         for target in world.propagation_sources(id) {
             let downstream = self.source(world, target, false);
             world.add_propagated_power(&mut power, downstream.power.iter().map(by_tag));
         }
-        (local, power)
+        power
     }
 
     pub(super) fn patrol_power<'a>(
@@ -653,6 +661,31 @@ impl TradeLedger {
     }
 
     /// 从已结算的节点读取本国分账。效率、主埠加成和最后一次截断均沿用实际入账规则。
+    /// 与收入批次共享省权和一跳传播输入。护航、禁运和政策倍率仍按当前状态求值。
+    pub(crate) fn node_power(&self, world: &World, id: &str) -> crate::trade::TradeNodePower {
+        let batch = self.data.get_or_init(|| Batch::new(world));
+        if batch.revision != world.change_log.revision {
+            return world.trade_node_power(id);
+        }
+        // 已有报价保存了加入商人前的节点力量，恰好只需再扣除禁运。
+        if let Some(price) = batch.nodes[world.trade_graph.position[id]].price.get() {
+            let mut power = price
+                .power
+                .iter()
+                .map(|&(i, v)| (world.countries.at(i).tag(), v))
+                .collect();
+            world.reduce_embargoes(&mut power);
+            return crate::trade::TradeNodePower::new(power);
+        }
+        let mut power = batch.provincial_power(world, id);
+        world.add_trade_patrol_power(id, world.protecting_fleets(id), None, &mut power);
+        world.apply_node_trade_power_factors_with(id, &mut power, |tag| {
+            batch.global_power(world, tag)
+        });
+        world.reduce_embargoes(&mut power);
+        crate::trade::TradeNodePower::new(power)
+    }
+
     pub(crate) fn income(&self, world: &World, tag: &str) -> Money {
         let batch = self.data.get_or_init(|| Batch::new(world));
         if batch.revision != world.change_log.revision {
@@ -764,6 +797,7 @@ fn trade_key(key: ModifierKey) -> bool {
         GoodsProducedFlat
             | GoodsProducedModifier
             | TradeValueModifier
+            | MinLocalAutonomy
             | ProvinceTradePowerValue
             | ProvinceTradePowerModifier
             | GlobalTradePower

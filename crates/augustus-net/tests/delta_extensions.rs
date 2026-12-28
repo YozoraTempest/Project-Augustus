@@ -1148,3 +1148,54 @@ fn m7d_g10_wire_mask_private_versions_and_revocation() {
     assert!(e.identity_generations.is_empty() && e.identity_links.is_empty());
     assert_eq!(e.idea_version["FRA"], Some(2));
 }
+
+#[test]
+fn slow_peer_coalesces_until_it_catches_up_then_recovers_both_send_slots() {
+    let dict = dictionary();
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let client = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+    client
+        .set_read_timeout(Some(Duration::from_secs(5)))
+        .unwrap();
+    let link = V4Link::new(listener.accept().unwrap().0, true).unwrap();
+    let clock = ClockState {
+        paused: false,
+        speed: 5,
+    };
+    let mut q = ClientSyncQueue::default();
+    let send = |q: &mut ClientSyncQueue, tick: u64| {
+        let mut d = delta();
+        d.visibility.push((tick as u32, 1));
+        assert!(!q.push(tick, clock, d, &dict, &link, None).unwrap());
+    };
+    let ack = |q: &mut ClientSyncQueue, tick| assert!(q.ack(tick, false, &dict, &link).unwrap());
+    for tick in 1..=3 {
+        send(&mut q, tick);
+    }
+    ack(&mut q, 1);
+    ack(&mut q, 2);
+    send(&mut q, 4);
+    send(&mut q, 5);
+    assert_eq!((q.in_flight(), q.queued_ticks()), (1, 2));
+    assert!(!q.ack(2, false, &dict, &link).unwrap());
+    ack(&mut q, 3);
+    for tick in [1, 2, 3, 5] {
+        let Frame::StateDelta {
+            server_tick, data, ..
+        } = Frame::read(&client).unwrap()
+        else {
+            panic!("missing delta")
+        };
+        assert_eq!(server_tick, tick);
+        if tick == 5 {
+            assert_eq!(
+                decode_delta(&dict, &data).unwrap().visibility,
+                [(4, 1), (5, 1)]
+            );
+        }
+    }
+    ack(&mut q, 5);
+    send(&mut q, 6);
+    send(&mut q, 7);
+    assert_eq!(q.in_flight(), 2);
+}

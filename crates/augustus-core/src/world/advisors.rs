@@ -149,6 +149,17 @@ fn index(power: MonarchPowerKind) -> usize {
     }
 }
 
+struct AdvisorRow<'a> {
+    catalog: &'a Catalog,
+    person: Person<'a>,
+    power: MonarchPowerKind,
+    age: u32,
+    employed: bool,
+    occupied: bool,
+    revision: u64,
+    capacity: u32,
+}
+
 struct Person<'a> {
     id: u32,
     kind: &'a str,
@@ -486,13 +497,45 @@ impl World {
         Money::new(rate.max(100), 3)
     }
 
-    pub(crate) fn advisor_quotes(&self, tag: &str, date: GameDate) -> Option<Vec<AdvisorQuote>> {
+    /// 顾问姓名可能来自本地名字池，不能用姓名是否为空区分历史人物与生成候选。
+    pub fn is_generated_advisor(&self, quote: &AdvisorQuote) -> bool {
+        quote.id < (1 << 31)
+            && self.advisors.catalog.as_deref().is_some_and(|catalog| {
+                catalog
+                    .person(&quote.country, index(quote.power), quote.id)
+                    .is_some_and(|person| person.historical.is_none())
+            })
+    }
+
+    /// Script triggers only need the roster. Prices, generated names and modifier
+    /// maps are built exclusively for a quote, after the same slot selection.
+    pub(crate) fn has_advisor(
+        &self,
+        tag: &str,
+        date: GameDate,
+        kind: &str,
+        employed: bool,
+        skill: u32,
+    ) -> Option<bool> {
+        let mut found = false;
+        self.visit_advisors(tag, date, |row| {
+            found |=
+                (!employed || row.employed) && row.person.kind == kind && row.person.skill >= skill;
+        })?;
+        Some(found)
+    }
+
+    fn visit_advisors(
+        &self,
+        tag: &str,
+        date: GameDate,
+        mut visit: impl FnMut(AdvisorRow<'_>),
+    ) -> Option<()> {
         if self.shadow_target.is_some() || !self.is_playable_country(tag) {
             return None;
         }
-        let mut out = Vec::new();
         let Some(c) = self.advisors.catalog.as_deref() else {
-            return Some(out);
+            return Some(());
         };
         let capacity = u32::try_from(
             self.country_flat(tag, ModifierKey::AdvisorPool)
@@ -500,13 +543,6 @@ impl World {
                 .trunc(),
         )
         .ok()?;
-        let country = self.country(tag)?;
-        let cash = country.finances.treasury();
-        let dlcs = &self.script_catalog.enabled_dlcs;
-        let retirement = dlcs.contains("The Cossacks");
-        let promotion = c
-            .promotion_months
-            .filter(|_| dlcs.contains("Cradle of Civilization"));
         let empty = Default::default();
         let slots = self.advisors.accounts.countries.get(tag).unwrap_or(&empty);
         for (i, power) in TECHNOLOGY_BRANCHES.into_iter().enumerate() {
@@ -561,65 +597,101 @@ impl World {
                 if employed {
                     p.skill += slot.promotions;
                 }
-                let mut rng = c.origin_rng(tag, i, id);
-                let (location, culture, religion, primary) = self.advisor_origin(tag, &p, &mut rng);
-                let factor = self.advisor_factor(tag, culture, religion);
-                let monthly = c.monthly(&p, date, factor);
-                let hiring = c.hiring(monthly, age);
-                let name = if let Some(h) = p.historical {
-                    Some(h.name.clone())
-                } else {
-                    c.name(tag, culture, primary, &mut rng)
-                };
-                let accepted_culture = country.primary_culture.as_deref() == Some(culture)
-                    || country.accepted_cultures.contains(culture);
-                let promotion_cost = promotion
-                    .filter(|_| employed)
-                    .map(|months| (monthly * months).round_dp(6));
-                let promoted_monthly = (promotion_cost.is_some() && p.skill < c.rules.max_skill)
-                    .then(|| {
-                        c.monthly(
-                            &Person {
-                                skill: p.skill + 1,
-                                ..p
-                            },
-                            date,
-                            factor,
-                        )
-                    });
-                out.push(AdvisorQuote {
-                    country: tag.to_owned(),
-                    date,
+                visit(AdvisorRow {
+                    catalog: c,
+                    person: p,
                     power,
-                    id,
+                    age,
+                    employed,
+                    occupied,
                     revision,
                     capacity,
-                    kind: p.kind.to_owned(),
-                    name,
-                    age,
-                    location,
-                    culture: culture.into(),
-                    religion: religion.into(),
-                    modifiers: c.rules.types[p.kind].modifiers.clone(),
-                    skill: p.skill,
-                    monthly,
-                    hiring,
-                    employed,
-                    can_hire: !occupied && cash >= hiring,
-                    retirement_enabled: !employed && retirement,
-                    can_retire: !employed && retirement && cash >= hiring,
-                    promotion_cost,
-                    promoted_monthly,
-                    accepted_culture,
-                    can_promote: accepted_culture
-                        && promoted_monthly.is_some()
-                        && promotion_cost.is_some_and(|cost| cash >= cost),
                 });
                 if !employed {
                     remaining -= 1;
                 }
             }
         }
+        Some(())
+    }
+
+    pub(crate) fn advisor_quotes(&self, tag: &str, date: GameDate) -> Option<Vec<AdvisorQuote>> {
+        let mut out = Vec::new();
+        let country = self.country(tag)?;
+        let cash = country.finances.treasury();
+        let dlcs = &self.script_catalog.enabled_dlcs;
+        let retirement = dlcs.contains("The Cossacks");
+        self.visit_advisors(tag, date, |row| {
+            let AdvisorRow {
+                catalog: c,
+                person: p,
+                power,
+                age,
+                employed,
+                occupied,
+                revision,
+                capacity,
+            } = row;
+            let id = p.id;
+            let i = index(power);
+            let promotion = c
+                .promotion_months
+                .filter(|_| dlcs.contains("Cradle of Civilization"));
+            let mut rng = c.origin_rng(tag, i, id);
+            let (location, culture, religion, primary) = self.advisor_origin(tag, &p, &mut rng);
+            let factor = self.advisor_factor(tag, culture, religion);
+            let monthly = c.monthly(&p, date, factor);
+            let hiring = c.hiring(monthly, age);
+            let name = if let Some(h) = p.historical {
+                Some(h.name.clone())
+            } else {
+                c.name(tag, culture, primary, &mut rng)
+            };
+            let accepted_culture = country.primary_culture.as_deref() == Some(culture)
+                || country.accepted_cultures.contains(culture);
+            let promotion_cost = promotion
+                .filter(|_| employed)
+                .map(|months| (monthly * months).round_dp(6));
+            let promoted_monthly =
+                (promotion_cost.is_some() && p.skill < c.rules.max_skill).then(|| {
+                    c.monthly(
+                        &Person {
+                            skill: p.skill + 1,
+                            ..p
+                        },
+                        date,
+                        factor,
+                    )
+                });
+            out.push(AdvisorQuote {
+                country: tag.to_owned(),
+                date,
+                power,
+                id,
+                revision,
+                capacity,
+                kind: p.kind.to_owned(),
+                name,
+                age,
+                location,
+                culture: culture.into(),
+                religion: religion.into(),
+                modifiers: c.rules.types[p.kind].modifiers.clone(),
+                skill: p.skill,
+                monthly,
+                hiring,
+                employed,
+                can_hire: !occupied && cash >= hiring,
+                retirement_enabled: !employed && retirement,
+                can_retire: !employed && retirement && cash >= hiring,
+                promotion_cost,
+                promoted_monthly,
+                accepted_culture,
+                can_promote: accepted_culture
+                    && promoted_monthly.is_some()
+                    && promotion_cost.is_some_and(|cost| cash >= cost),
+            });
+        })?;
         Some(out)
     }
 

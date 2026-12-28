@@ -22,10 +22,8 @@ impl World {
             .then(|| self.french_revolution_missions(tag))
     }
     pub fn has_revolutionary_ideas(&self, tag: &str) -> bool {
-        self.revolution
-            .history
-            .ideas
-            .contains(&self.revolution_instance(tag))
+        let ideas = &self.revolution.history.ideas;
+        !ideas.is_empty() && ideas.contains(&self.revolution_instance(tag))
     }
     pub(crate) fn french_idea_event(&self, tag: &str, id: &str) -> bool {
         id == "ideagroups.1"

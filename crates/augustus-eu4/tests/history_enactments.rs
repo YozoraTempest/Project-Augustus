@@ -161,3 +161,61 @@ fn country_history_enacts_only_due_decisions_without_click_requirements() {
     );
     assert_eq!(restored.corruption("FRA"), Some(Money::from(5)));
 }
+
+#[test]
+fn opening_decision_opinions_expire_before_day_zero_restore() {
+    let overlay = tempfile::tempdir().unwrap();
+    for (path, text) in [
+        (
+            "history/countries/FRA - Fen.txt",
+            "capital = 2 technology_group = belt
+            1444.11.11 = { decision = send_envoy }
+            1564.8.15 = { decision = renew_envoy }",
+        ),
+        (
+            "common/opinion_modifiers/envoy.txt",
+            "envoy_visit = { opinion = 75 years = 20 }",
+        ),
+        (
+            "decisions/envoy.txt",
+            "country_decisions = {
+            send_envoy = { effect = { add_opinion = { who = ENG modifier = envoy_visit } } }
+            renew_envoy = { effect = { add_opinion = { who = ENG modifier = envoy_visit } } }
+        }",
+        ),
+    ] {
+        let file = overlay.path().join(path);
+        fs::create_dir_all(file.parent().unwrap()).unwrap();
+        fs::write(file, text).unwrap();
+    }
+    let base = ContentStack::single_base(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../tests/fixtures/mini_eu4"
+    ));
+    let mut layers = base.layers().to_vec();
+    layers.push(ContentLayer {
+        id: "history-opinion".into(),
+        kind: LayerKind::Mod,
+        source: MountSource::Directory(overlay.path().into()),
+        replace_paths: vec![],
+    });
+    let stack = ContentStack::from_layers(layers);
+    for (day, expected) in [
+        ("1444.11.11", 1),
+        ("1584.8.14", 1),
+        ("1584.8.15", 0),
+        ("1618.5.23", 0),
+    ] {
+        let (opening, _) = OpeningWorld::load_requested(&stack, Some(day), None, None).unwrap();
+        let world = opening.state();
+        let game = SavedGame::capture_observing(world, &Simulation::new(opening.start_date()));
+        let restored = game.restore_with_observer(world).unwrap();
+        for state in [world, &restored.world] {
+            assert_eq!(
+                state.diplomacy().opinion_modifiers("FRA", "ENG").len(),
+                expected,
+                "{day}"
+            );
+        }
+    }
+}

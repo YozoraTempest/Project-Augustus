@@ -277,27 +277,40 @@ fn validate_month(world: &World, date: GameDate) -> Result<(), Box<dyn Error>> {
             continue;
         }
         let finances = &country.finances;
-        let settlement = finances
-            .last_settlement()
-            .filter(|settlement| settlement.settled_on == date)
-            .ok_or_else(|| format!("missing monthly settlement for {tag} on {date}"))?;
-        // Decimal has no nonfinite values. Check that monthly net income fits in the same type.
-        let net = settlement
-            .tax
-            .checked_add(settlement.production)
-            .and_then(|income| income.checked_sub(settlement.army_maintenance))
-            .and_then(|income| income.checked_sub(settlement.fort_maintenance))
-            .and_then(|income| income.checked_sub(settlement.loan_interest));
-        if net.is_none()
-            || [
-                settlement.production,
-                settlement.fort_maintenance,
-                settlement.loan_interest,
-            ]
-            .into_iter()
-            .any(|amount| amount < Money::ZERO)
+        // 殖民国在月结之后才成立，不能带入宗主的上月账单。次月起正常核对。
+        if country
+            .dynamic_meta
+            .as_ref()
+            .is_some_and(|meta| meta.founded_on == date)
         {
-            return Err(format!("invalid monthly finances for {tag} on {date}").into());
+            if finances.last_settlement().is_some() {
+                return Err(
+                    format!("unexpected pre-founding settlement for {tag} on {date}").into(),
+                );
+            }
+        } else {
+            let settlement = finances
+                .last_settlement()
+                .filter(|settlement| settlement.settled_on == date)
+                .ok_or_else(|| format!("missing monthly settlement for {tag} on {date}"))?;
+            // Decimal has no nonfinite values. Check that monthly net income fits in the same type.
+            let net = settlement
+                .tax
+                .checked_add(settlement.production)
+                .and_then(|income| income.checked_sub(settlement.army_maintenance))
+                .and_then(|income| income.checked_sub(settlement.fort_maintenance))
+                .and_then(|income| income.checked_sub(settlement.loan_interest));
+            if net.is_none()
+                || [
+                    settlement.production,
+                    settlement.fort_maintenance,
+                    settlement.loan_interest,
+                ]
+                .into_iter()
+                .any(|amount| amount < Money::ZERO)
+            {
+                return Err(format!("invalid monthly finances for {tag} on {date}").into());
+            }
         }
         if finances
             .loans()

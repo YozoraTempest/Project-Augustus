@@ -981,15 +981,13 @@ impl World {
         if manpower < 1000
             && !self.script_catalog.mercenaries.is_empty()
             && self.wars_of(country).next().is_some()
-            && let Some(province) = self.ai_company(
-                country,
-                date,
+            && let Some(province) = self.ai_company(country, date, |world| {
                 forecast
                     .get_or_init(|| {
-                        self.forecast_with_trade(country, date, self.trade_income(country))
+                        world.forecast_with_trade(country, date, world.trade_income(country))
                     })
-                    .balance(),
-            )
+                    .balance()
+            })
         {
             return RecruitChoice {
                 action: "hire_mercenary".into(),

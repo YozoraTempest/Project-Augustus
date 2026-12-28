@@ -227,6 +227,32 @@ fn listen_rules_reload_and_rejoin() {
     back.resume(token, seq).unwrap();
     poll(&mut room, &mut back, |p| p.baselines == 1);
     assert_eq!(back.peer, Some(peer));
+
+    // A second outage can reuse the immutable opening, including the prior lobby reload.
+    let token = back.token.unwrap();
+    let seq = back.last_event_seq;
+    let opening = back.into_opening();
+    wait(&mut room, |r| {
+        (r.lobby.state.members[&peer].status == Status::Lost).then_some(())
+    });
+    let resume = link(&mut room);
+    ShadowClient::request_rules(&resume, RulesAccess::Resume(token)).unwrap();
+    let required = wait(&mut room, |_| ShadowClient::poll_rules(&resume).unwrap());
+    let mut warm = opening
+        .connect(
+            resume,
+            required,
+            &room.lobby.state.scenario.rules().unwrap(),
+        )
+        .unwrap();
+    assert!(warm.shadow().is_none());
+    assert!(warm.peer.is_none());
+    assert_eq!(warm.server_tick, 0);
+    warm.resume(token, seq).unwrap();
+    poll(&mut room, &mut warm, |p| p.baselines == 1);
+    assert_eq!(warm.peer, Some(peer));
+    assert_eq!(warm.server_tick, room.tick());
+    assert!(warm.shadow().is_some());
 }
 
 #[test]

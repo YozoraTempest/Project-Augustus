@@ -182,6 +182,7 @@ impl World {
         annual: crate::revolution_types::MilliPoints,
         guard_at_full: i32,
     ) -> Self {
+        self.modifier_keys.sources.take();
         self.revolution.target_modifiers = target;
         self.revolution.zeal_modifiers = zeal;
         self.revolution.peace_zeal = annual;

@@ -2381,7 +2381,7 @@ impl World {
             tag,
             &self.estate_rules.privileges[privilege].on_granted,
         );
-        self.commit_change_log(changes);
+        self.commit_change_log(changes, Some(ledger));
         Some(events)
     }
 

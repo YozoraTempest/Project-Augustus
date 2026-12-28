@@ -94,7 +94,7 @@ impl World {
             .min();
     }
 
-    pub(super) fn expire_named_opinions(&mut self, date: GameDate) {
+    pub(in crate::world) fn expire_named_opinions(&mut self, date: GameDate) {
         if self.next_opinion_expiry.is_none_or(|next| date < next) {
             return;
         }

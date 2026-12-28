@@ -1068,7 +1068,7 @@ impl Runner<'_> {
 
     fn attempt_daily(&mut self, action: impl FnOnce(&mut Runner<'_>) -> Result) -> Result {
         let (mut next, staged, accumulated) = self.stage_daily(action)?;
-        next.commit_change_log(accumulated);
+        next.commit_change_log(accumulated, None);
         self.commit_attempt(next, staged);
         Ok(())
     }
@@ -3308,7 +3308,7 @@ impl Runner<'_> {
             if legal.is_empty() {
                 return Err(crate::FaithBlock::ConditionFailed.into());
             }
-            self.world.script_state.pending_events.push(p);
+            self.world.script_state.pending_events.push(p.into());
             return Ok(());
         }
         if policy_relevant {
@@ -3323,7 +3323,7 @@ impl Runner<'_> {
                     ),
                 );
             }
-            self.world.script_state.pending_events.push(p);
+            self.world.script_state.pending_events.push(p.into());
             return Ok(());
         }
         let context = p.context();
@@ -3346,7 +3346,7 @@ impl Runner<'_> {
             );
             return self.run(&mut c, &d.after, 0);
         }
-        self.world.script_state.pending_events.push(p);
+        self.world.script_state.pending_events.push(p.into());
         Ok(())
     }
 
@@ -3831,7 +3831,7 @@ impl Runner<'_> {
         trade
             .ledger
             .transaction_committed(&next, trade.revision, tag, &d.effect);
-        next.commit_change_log(accumulated);
+        next.commit_change_log(accumulated, Some(trade.ledger));
         self.commit_attempt(next, staged);
         true
     }
@@ -3960,6 +3960,7 @@ impl Runner<'_> {
                 }
             }
         }
+        let mut ledger = TradeLedger::default();
         if self.date.day() == 1 && self.date.month() == 1 {
             for (period, hook) in [
                 (2, OnAction::BiYearlyPulse),
@@ -4001,8 +4002,21 @@ impl Runner<'_> {
                         {
                             continue;
                         }
-                        if let Err(e) =
-                            self.attempt_daily(|r| r.dispatch(hook, ScopeContext::country(&tag), 0))
+                        ledger.sync(self.world);
+                        if let Err(e) = self
+                            .stage_daily(|r| {
+                                r.dispatch_with_ledger(
+                                    hook,
+                                    ScopeContext::country(&tag),
+                                    0,
+                                    Some(&ledger),
+                                )
+                            })
+                            .map(|(mut next, staged, accumulated)| {
+                                ledger.sync(&next);
+                                next.commit_change_log(accumulated, Some(&mut ledger));
+                                self.commit_attempt(next, staged);
+                            })
                         {
                             self.world.push_policy_diagnostic(
                                 &tag,
@@ -4022,7 +4036,7 @@ impl Runner<'_> {
         }
         let index = self.world.script_index.clone();
         let epoch = GameDate::new(1, 1, 1).unwrap();
-        let mut ledger = TradeLedger::default();
+        ledger.sync(self.world);
         if epoch.days_until(self.date) % PULSE_DAYS == 0 {
             if self.world.revolution_enabled() {
                 self.center_pulse(&catalog, &index.pulses);
@@ -4118,7 +4132,7 @@ impl World {
             humans,
             sink,
             remaining: MAX_EFFECT_STEPS,
-            income: IncomeCache::default(),
+            income: IncomeCache::per_country(),
             cache: None,
             government_removal_stack: Vec::new(),
             government_action_executed: false,

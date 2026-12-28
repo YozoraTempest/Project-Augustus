@@ -45,6 +45,8 @@ impl World {
             .golden_era_modifiers
             .iter()
             .chain(&age.absolutism_modifiers)
+            .chain(&self.revolution.zeal_modifiers)
+            .chain(&self.revolution.target_modifiers)
             .chain(
                 age.definitions
                     .iter()

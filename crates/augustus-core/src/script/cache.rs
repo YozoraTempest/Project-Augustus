@@ -21,7 +21,7 @@ pub(super) struct ScriptProjections {
 #[derive(Default)]
 pub(super) struct IncomeCache<'a> {
     per_country: bool,
-    ledger: Option<&'a crate::world::TradeLedger>,
+    pub(super) ledger: Option<&'a crate::world::TradeLedger>,
     pulse: Option<&'a ScriptProjections>,
     trade: RefCell<Option<(u64, BTreeMap<String, Money>)>>,
     income: RefCell<(u64, BTreeMap<String, Money>)>,

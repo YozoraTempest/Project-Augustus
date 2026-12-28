@@ -1187,3 +1187,23 @@ fn province_wire_merges_great_projects_without_overwriting_map_markers() {
     assert_eq!(ProvinceSyncPatch::decode(&mut r).unwrap(), patch);
     assert!(r.bytes.is_empty());
 }
+
+#[test]
+fn repeated_mechanic_rows_roundtrip_in_less_space_than_fast_deflate() {
+    let dict = test_dict();
+    let raw: Vec<_> = (1..=512)
+        .flat_map(|serial| encode_state(&dict, &state(serial)))
+        .collect();
+    let mut fast = DeflateEncoder::new(Vec::new(), Compression::fast());
+    fast.write_all(&raw).unwrap();
+    let fast = fast.finish().unwrap();
+    let encoded = compress(&raw, MAX_FRAME).unwrap();
+    assert_eq!(expand(&fast, MAX_FRAME).unwrap(), raw);
+    assert_eq!(expand(&encoded, MAX_FRAME).unwrap(), raw);
+    assert!(
+        encoded.len() < fast.len(),
+        "{} >= {}",
+        encoded.len(),
+        fast.len()
+    );
+}

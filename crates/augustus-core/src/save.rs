@@ -51,7 +51,7 @@ pub const CELESTIAL_SCHEMA_VERSION: u32 = 17;
 /// 省州状态、上次天命结算范围、腐败和已通过的中华改革首次落盘。
 pub const LAND_CONDITIONS_SCHEMA_VERSION: u32 = 18;
 
-#[derive(Debug, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SaveEnvelope {
     pub schema_version: u32,
     pub module_id: String,

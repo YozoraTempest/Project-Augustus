@@ -193,7 +193,7 @@ pub fn compress(data: &[u8], limit: usize) -> Result<Vec<u8>> {
     if data.len() > limit {
         return Err(invalid());
     }
-    let mut z = DeflateEncoder::new(Vec::new(), Compression::fast());
+    let mut z = DeflateEncoder::new(Vec::new(), Compression::default());
     z.write_all(data)?;
     let out = z.finish()?;
     if out.len() > limit {

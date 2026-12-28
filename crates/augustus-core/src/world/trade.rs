@@ -790,7 +790,18 @@ impl World {
         }
         rate.permille_total -=
             i64::try_from((self.blockade_coverage(id) * Money::from(1000)).round()).unwrap();
-        let autonomy_factor = self.autonomy_factor(id, self.autonomy_curve(id).trade_power);
+        // 明细和权重共用同一次自治下限计算，国家修正也沿用本批次的省权缓存。
+        let effective_autonomy_milli = if self.countries[owner].capital == Some(id) {
+            0
+        } else {
+            province.local_autonomy_milli.max(
+                self.autonomy_floor_with(id, province, || modifiers(ModifierKey::MinLocalAutonomy)),
+            )
+        };
+        let autonomy_factor = Self::autonomy_factor_for(
+            effective_autonomy_milli,
+            self.autonomy_curve(id).trade_power,
+        );
         let before_mercantilism =
             rate.apply((base + flat).max(Money::ZERO), Money::ZERO) * autonomy_factor;
         let mercantilism = Money::new(i64::from(self.countries[owner].mercantilism_milli), 5)
@@ -800,9 +811,7 @@ impl World {
             flat,
             local_permille: rate.permille_total,
             stored_autonomy_milli: province.local_autonomy_milli,
-            effective_autonomy_milli: self
-                .province_effective_autonomy_milli(id)
-                .unwrap_or_default(),
+            effective_autonomy_milli,
             autonomy_factor,
             before_mercantilism,
             after_mercantilism,

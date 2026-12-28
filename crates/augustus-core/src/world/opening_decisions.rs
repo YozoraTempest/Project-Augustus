@@ -34,6 +34,7 @@ impl World {
             [],
         )?
         .with_script_geography(geography);
+        preview.modifier_keys.faith.take();
         preview.script_catalog = self.script_catalog.clone();
         preview.script_index = self.script_index.clone();
         preview.culture_groups = self.culture_groups.clone();
@@ -59,6 +60,7 @@ impl World {
             }
             if applied && day.is_some() && day != day_seen {
                 self.expire_script_modifiers(date, None);
+                self.expire_named_opinions(date);
             }
             day_seen = day;
             match self.apply_opening_decision(tag, id, date) {
@@ -68,6 +70,7 @@ impl World {
         }
         if applied {
             self.expire_script_modifiers(opening, None);
+            self.expire_named_opinions(opening);
         }
         errors
     }

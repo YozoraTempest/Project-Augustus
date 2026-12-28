@@ -1000,17 +1000,7 @@ fn territory(o: &Opening) -> Result<Territory> {
         .find(|(_, a)| a.country == "ENG" && sight[a.province as usize] < 2)
         .ok_or("missing hidden English army")?
         .0;
-    let make_save = |game: Value| -> Result<SaveEnvelope> {
-        Ok(SaveEnvelope {
-            rules_selection: Default::default(),
-            schema_version: SAVE_SCHEMA_VERSION,
-            module_id: "eu4".into(),
-            content_root: String::new(),
-            opening_date: o.scenario.date,
-            debug_tainted: false,
-            game: serde_json::from_value(game)?,
-        })
-    };
+    let make_save = |game| probe_envelope(w, game, o.scenario.date);
     let mut scenario = o.scenario.clone();
     scenario.source = Source::CleanSave;
     let base = Opening {
@@ -1303,16 +1293,17 @@ fn query_rpc(s: &mut Session, request_id: u64, request: &QueryRequest) -> Result
     Ok(serde_json::from_slice(&reply.payload)?)
 }
 
-fn probe_envelope(game: Value, date: GameDate) -> Result<SaveEnvelope> {
-    Ok(SaveEnvelope {
-        rules_selection: Default::default(),
-        schema_version: SAVE_SCHEMA_VERSION,
-        module_id: "eu4".into(),
-        content_root: String::new(),
-        debug_tainted: false,
-        opening_date: date,
-        game: serde_json::from_value(game)?,
-    })
+fn probe_envelope(world: &World, game: Value, date: GameDate) -> Result<SaveEnvelope> {
+    // 规则选择只序列化在外层，需经正式解码路径写回 SavedGame。
+    let bytes = serde_json::to_vec(&json!({
+        "schema_version": SAVE_SCHEMA_VERSION,
+        "module_id": "eu4",
+        "content_root": "",
+        "opening_date": date,
+        "rules_selection": world.rules_selection(),
+        "game": game,
+    }))?;
+    Ok(augustus_core::SaveCodec::decode_json(&bytes)?)
 }
 
 fn mechanic_probe_opening(
@@ -1456,7 +1447,7 @@ fn mechanic_probe_opening(
             5,
         ),
     )?;
-    let envelope = probe_envelope(game, date)?;
+    let envelope = probe_envelope(&world, game, date)?;
     let preview = envelope
         .game
         .clone()
@@ -1481,6 +1472,10 @@ fn mechanic_probe_opening(
     let mut scenario = o.scenario.clone();
     scenario.source = Source::CleanSave;
     scenario.content = content_fingerprint(&world)?;
+    scenario.set_rules(&augustus_net::lobby::RoomRules {
+        dlcs: PROBE_DLC_IDS.map(str::to_owned).into(),
+        ..Default::default()
+    })?;
     Ok((
         Opening {
             world,
@@ -2088,7 +2083,7 @@ pub(super) fn mechanics_bandwidth(o: &Opening, game_dir: &std::path::Path) -> Re
             });
         }
     }
-    let cleared_envelope = probe_envelope(raw, date)?;
+    let cleared_envelope = probe_envelope(&opening.world, raw, date)?;
     let cleared_world = cleared_envelope
         .game
         .restore_with_observer(&opening.world)
@@ -2468,7 +2463,7 @@ fn government_probe(o: &Opening) -> Result<Value> {
         Ok(())
     };
     set_progress(&mut game, 1_000_000)?;
-    let preview_envelope = probe_envelope(game.clone(), date)?;
+    let preview_envelope = probe_envelope(opening_world, game.clone(), date)?;
     let preview = preview_envelope
         .game
         .restore_with_observer(opening_world)
@@ -2497,7 +2492,7 @@ fn government_probe(o: &Opening) -> Result<Value> {
     }
     let (reform_id, quote, cost) = candidate.ok_or("no available second tier reform for FRA")?;
     set_progress(&mut game, cost)?;
-    let final_envelope = probe_envelope(game, date)?;
+    let final_envelope = probe_envelope(opening_world, game, date)?;
     let mut scenario = o.scenario.clone();
     scenario.source = Source::CleanSave;
     let government_opening = Opening {
@@ -2821,8 +2816,10 @@ pub fn privacy(o: &Opening, game_dir: &std::path::Path) -> Result<Value> {
     }
     let government = government_probe(o)?;
     let mechanics = mechanics_probe(o, game_dir)?;
-    let faith = faith_probe(o, game_dir)?;
-    let policies = policy_probe(o, game_dir)?;
+    let pure = augustus_eu4::content::ContentStack::single_base(game_dir);
+    let (base, _, _, _) = faith_load_world(&pure, FAITH_OPENING_DATE)?;
+    let faith = faith_probe(&base, game_dir)?;
+    let policies = policy_probe(&base, game_dir)?;
     let parliament = parliament::measure(o, game_dir, true)?;
     let pass = government["pass"] == true
         && mechanics["pass"] == true
@@ -2832,6 +2829,7 @@ pub fn privacy(o: &Opening, game_dir: &std::path::Path) -> Result<Value> {
         && policies["leaks"] == 0
         && parliament["pass"] == true
         && parliament["leaks"] == 0
+        && parliament["leaked_events"] == 0
         && popup_rpc_bytes > 0
         && popup_rpc_bytes <= 65_536
         && mechanics_query_rpc_bytes > 0
@@ -2839,6 +2837,7 @@ pub fn privacy(o: &Opening, game_dir: &std::path::Path) -> Result<Value> {
     Ok(json!({
         "pass": pass, "frames":counts, "hidden_transfer":id, "ledger_pages":6,
         "dynamic_hot_bytes":dynamic_hot,"hidden_ming_fleet":true, "english_waypoints_trimmed":true, "leaks":parliament["leaks"],
+        "leaked_events": parliament["leaked_events"],
         "popup_rpc_bytes": popup_rpc_bytes,
         "mechanics_query_rpc_bytes": mechanics_query_rpc_bytes,
         "government": government,
@@ -2864,7 +2863,7 @@ fn dynamic_privacy(o: &Opening) -> Result<usize> {
         events: &[],
     };
     let mut sight = base.visibility_for(Some("FRA"));
-    let (_, mut cursor) =
+    let (observer, mut cursor) =
         base.extract_seat_baseline(SeatSyncTarget::Observer { focus: None }, &sight, frame());
     let mut patch = base.extract_seat_delta(&mut cursor, frame(), &Default::default(), None);
     let regions = &base.colony_rules().region_defs;
@@ -2958,6 +2957,19 @@ fn dynamic_privacy(o: &Opening) -> Result<usize> {
         );
     }
     let mut world = base.clone();
+    // 此处要保留 FRA 的私有账本供后续投影。观察者只能持有已任命将领，
+    // 因此从完整开局切到观察者时也要同步移除待命将领。
+    let forces = observer.initial.tables;
+    patch.tables.armies = forces.armies;
+    patch.tables.cargo = forces.cargo;
+    patch.tables.fleets = forces.fleets;
+    patch.tables.generals = forces.generals;
+    if let Some(rows) = forces.extensions {
+        patch.extensions_mut().commanders = rows.commanders;
+    }
+    for id in base.generals().keys() {
+        patch.tables.generals.entry(*id).or_insert(None);
+    }
     world
         .apply_authoritative_patch(base, &patch)
         .map_err(|_| "invalid dynamic setup")?;
@@ -3005,7 +3017,8 @@ fn dynamic_privacy(o: &Opening) -> Result<usize> {
     Ok(wire.len())
 }
 
-const FAITH_RESOURCE_RELIGIONS: [(&str, FaithResourceKind); 8] = [
+const FAITH_RESOURCE_RELIGIONS: [(&str, FaithResourceKind); 9] = [
+    ("protestant", FaithResourceKind::ChurchPower),
     ("sunni", FaithResourceKind::Piety),
     ("shiite", FaithResourceKind::Piety),
     ("ibadi", FaithResourceKind::Piety),
@@ -3173,7 +3186,7 @@ fn faith_seeded_world(base: &World, date: GameDate, seeds: &[(&str, Value)]) -> 
             .ok_or_else(|| format!("missing country {tag} in faith seed"))?;
         country["faith_resources"] = state.clone();
     }
-    let envelope = probe_envelope(game, date)?;
+    let envelope = probe_envelope(base, game, date)?;
     let restored = envelope
         .game
         .restore_with_observer(base)
@@ -5296,7 +5309,7 @@ fn faith_privacy_probe(late_world: &World, date: GameDate) -> Result<Value> {
     }))
 }
 
-fn faith_probe(o: &Opening, game_dir: &std::path::Path) -> Result<Value> {
+fn faith_probe(base_world: &World, game_dir: &std::path::Path) -> Result<Value> {
     use augustus_core::FaithResourceKind;
     use std::collections::BTreeSet;
 
@@ -5310,7 +5323,6 @@ fn faith_probe(o: &Opening, game_dir: &std::path::Path) -> Result<Value> {
             return Err(format!("faith full stack missing actual DLC layer {dlc}").into());
         }
     }
-    let base_world = &o.world;
     if !base_world.script_catalog().enabled_dlcs.is_empty() {
         return Err("faith base stack unexpectedly enabled DLC layers".into());
     }
@@ -5328,8 +5340,26 @@ fn faith_probe(o: &Opening, game_dir: &std::path::Path) -> Result<Value> {
     let rules = &full_world.script_catalog().faith_rules;
     let report = &full_world.script_catalog().faith_report;
     let declarations = faith_declaration_audit(rules, report)?;
-    if *rules != *base_rules {
-        return Err("faith rules differ between base and full DLC stacks".into());
+    // Common Sense 激活新教教会力量，其余声明必须逐项相同。
+    let mut expected = base_rules.clone();
+    let protestant = expected
+        .features
+        .get_mut("protestant")
+        .ok_or("missing protestant")?;
+    if protestant.switch_state(FaithResourceKind::ChurchPower)
+        != augustus_core::FaithSwitchState::Missing
+        || protestant.support.status != FaithSupportStatus::Deferred
+    {
+        return Err("unexpected base church power".into());
+    }
+    protestant.switches.insert(
+        FaithResourceKind::ChurchPower,
+        augustus_core::FaithSwitchState::Yes,
+    );
+    protestant.support.status = FaithSupportStatus::Supported;
+    protestant.support.gaps.clear();
+    if rules != &expected {
+        return Err("faith rules differ beyond the church power expansion".into());
     }
     let (opening_samples, opening_kinds) =
         faith_assets_samples(&full_world, opening_date, "vanilla_opening")?;
@@ -5337,7 +5367,7 @@ fn faith_probe(o: &Opening, game_dir: &std::path::Path) -> Result<Value> {
     let kinds: BTreeSet<FaithResourceKind> = opening_kinds.union(&late_kinds).copied().collect();
     if kinds.len() != FaithResourceKind::ALL.len() {
         return Err(
-            format!("faith probe did not observe all four resource kinds: {kinds:?}").into(),
+            format!("faith probe did not observe all five resource kinds: {kinds:?}").into(),
         );
     }
     let mut empty_religions = vec![];
@@ -5550,7 +5580,7 @@ fn faith_bandwidth_opening(
             .ok_or_else(|| format!("missing country {tag} for faith bandwidth"))?;
         country["faith_resources"] = state;
     }
-    let envelope = probe_envelope(game, date)?;
+    let envelope = probe_envelope(&base_world, game, date)?;
     let preview = envelope
         .game
         .clone()
@@ -5630,7 +5660,7 @@ pub(super) fn faith_bandwidth(o: &Opening, game_dir: &std::path::Path) -> Result
             country["faith_resources"] = faith_state_value(0, None, &[]);
         }
     }
-    let cleared_envelope = probe_envelope(raw, date)?;
+    let cleared_envelope = probe_envelope(&opening.world, raw, date)?;
     let cleared_world = cleared_envelope
         .game
         .restore_with_observer(&opening.world)
@@ -5993,7 +6023,7 @@ fn policy_seeded_world(
                     base.idea_rules().groups.get(*group).ok_or_else(|| {
                         format!("missing real idea group {group} for policy seed")
                     })?;
-                rows.push(json!({"group": group, "purchased": definition.ideas.len()}));
+                rows.push(json!({"group": group, "purchased": definition.ideas.len(), "paid": vec![base.idea_rules().cost; definition.ideas.len()]}));
             }
             country["idea_groups"] = Value::Array(rows);
         }
@@ -6005,8 +6035,7 @@ fn policy_seeded_world(
             country["policies"] = serde_json::to_value(state)?;
         }
     }
-    let saved: SavedGame = serde_json::from_value(game)
-        .map_err(|error| format!("policy seed decode failed: {error}"))?;
+    let saved = probe_envelope(base, game, date)?.game;
     let seed_tags: Vec<_> = seeds.iter().map(|seed| seed.tag).collect();
     let restored = saved
         .restore_with_observer(base)
@@ -6180,18 +6209,18 @@ fn policy_declaration_audit(
             3,
         ),
         ("modifier_entries", counts.modifier_entries, 387),
-        ("mapped_modifiers", counts.mapped_modifiers, 262),
-        ("unmapped_modifiers", counts.unmapped_modifiers, 125),
-        ("consumed_modifiers", consumed_modifiers, 41),
+        ("mapped_modifiers", counts.mapped_modifiers, 309),
+        ("unmapped_modifiers", counts.unmapped_modifiers, 78),
+        ("consumed_modifiers", consumed_modifiers, 95),
         (
             "distinct_unmapped_modifier_keys",
             counts.distinct_unmapped_modifier_keys,
-            84,
+            66,
         ),
         (
             "missing_consumer_modifiers",
             counts.missing_consumer_modifiers,
-            221,
+            214,
         ),
         ("invalid_modifiers", counts.invalid_modifiers, 0),
         (
@@ -6249,21 +6278,21 @@ fn policy_declaration_audit(
         classes.adm.c,
         classes.adm.p,
         classes.adm.unresolved,
-    ) != (33, 12, 19, 3, 0)
+    ) != (33, 7, 24, 3, 0)
         || (
             classes.dip.g,
             classes.dip.u,
             classes.dip.c,
             classes.dip.p,
             classes.dip.unresolved,
-        ) != (35, 10, 24, 2, 0)
+        ) != (35, 9, 25, 2, 0)
         || (
             classes.mil.g,
             classes.mil.u,
             classes.mil.c,
             classes.mil.p,
             classes.mil.unresolved,
-        ) != (28, 24, 10, 3, 0)
+        ) != (28, 16, 16, 5, 0)
     {
         return Err(format!("real policy class counts mismatch: {classes:?}").into());
     }
@@ -7286,10 +7315,18 @@ fn policy_script_probe(full_world: &World, overlay_world: &World, date: GameDate
                     && gap.key.as_deref() == Some("mandatory_service")
             })
         })
-        .count();
-    if pirates.is_supported() || pirates.dispatchable() || blocked_options != 3 {
+        .map(|option| option.index)
+        .collect::<Vec<_>>();
+    // 其余选项可派发，但三个依赖 mandatory_service 的选项必须保持不可执行。
+    if !pirates.is_supported()
+        || !pirates.dispatchable()
+        || blocked_options != [1, 2, 3]
+        || blocked_options
+            .iter()
+            .any(|&index| pirates.option_mask()[index])
+    {
         return Err(format!(
-            "real pirates.1 mandatory_service options mismatch: supported={} dispatchable={} blocked={blocked_options}",
+            "real pirates.1 mandatory_service options mismatch: supported={} dispatchable={} blocked={blocked_options:?}",
             pirates.is_supported(),
             pirates.dispatchable()
         )
@@ -7347,7 +7384,7 @@ fn policy_script_probe(full_world: &World, overlay_world: &World, date: GameDate
                 "supported": pirates.is_supported(),
                 "dispatchable": pirates.dispatchable(),
                 "option_count": pirates.options.len(),
-                "mandatory_service_blocked_options": blocked_options,
+                "mandatory_service_blocked_options": blocked_options.len(),
             },
             "debug_forced_event": {
                 "event": "mercs.6",
@@ -7391,6 +7428,9 @@ fn policy_migration_probe(late_world: &World, date: GameDate) -> Result<Value> {
     let game = legacy_value["game"]
         .as_object_mut()
         .ok_or("missing legacy game")?;
+    if let Some(script) = game.get_mut("script").and_then(Value::as_object_mut) {
+        script.remove("global_flag_dates");
+    }
     game.remove("land_conditions");
     game.remove("corruption");
     game.remove("advisors");
@@ -8517,7 +8557,7 @@ fn policy_consumer_probe(late_world: &World, date: GameDate) -> Result<Value> {
         let after = cost(&world);
         let q = quotes(&world)?
             .into_iter()
-            .find(|q| q.name.is_none() && q.can_hire && q.skill == 1)
+            .find(|q| world.is_generated_advisor(q) && q.can_hire && q.skill == 1)
             .ok_or("no affordable generated advisor")?;
         let old = before
             .iter()
@@ -9828,12 +9868,12 @@ fn policy_bandwidth_opening(
             .groups
             .get(group)
             .ok_or_else(|| format!("policy bandwidth missing real idea group {group}"))?;
-        rows.push(json!({"group": group, "purchased": definition.ideas.len()}));
+        rows.push(json!({"group": group, "purchased": definition.ideas.len(), "paid": vec![base_world.idea_rules().cost; definition.ideas.len()]}));
     }
     country["idea_groups"] = Value::Array(rows);
     country["monarch_power"] = json!({"adm": 100, "dip": 100, "mil": 100, "cap": 999});
     country["policies"] = serde_json::to_value(&active_state)?;
-    let envelope = probe_envelope(game, date)?;
+    let envelope = probe_envelope(&base_world, game, date)?;
     let preview = envelope
         .game
         .clone()
@@ -9909,7 +9949,7 @@ pub(super) fn policies_bandwidth(o: &Opening, game_dir: &std::path::Path) -> Res
             country["policies"] = serde_json::to_value(augustus_core::PolicyState::default())?;
         }
     }
-    let cleared_envelope = probe_envelope(raw, date)?;
+    let cleared_envelope = probe_envelope(&opening.world, raw, date)?;
     let cleared_world = cleared_envelope
         .game
         .restore_with_observer(&opening.world)
@@ -10279,7 +10319,7 @@ pub(super) fn policies_bandwidth(o: &Opening, game_dir: &std::path::Path) -> Res
     Ok(Value::Object(report))
 }
 
-fn policy_probe(o: &Opening, game_dir: &std::path::Path) -> Result<Value> {
+fn policy_probe(base_world: &World, game_dir: &std::path::Path) -> Result<Value> {
     use std::time::Instant;
     let stage_started = Instant::now();
     let mut timings = serde_json::Map::new();
@@ -10299,7 +10339,6 @@ fn policy_probe(o: &Opening, game_dir: &std::path::Path) -> Result<Value> {
             return Err(format!("policy full stack missing actual DLC layer {dlc}").into());
         }
     }
-    let base_world = &o.world;
     if !base_world.script_catalog().enabled_dlcs.is_empty() {
         return Err("policy base stack unexpectedly enabled DLC layers".into());
     }
@@ -10522,9 +10561,9 @@ pub(super) mod parliament {
         scenario.content = content_fingerprint(&world)?;
         Ok((
             Opening {
+                save: Some(probe_envelope(&world, game, date)?),
                 world,
                 scenario,
-                save: Some(probe_envelope(game, date)?),
             },
             seats,
             mounted.len(),
@@ -11280,5 +11319,37 @@ pub(super) mod parliament {
                 "eight_clients_mbps": (days == 365).then_some(mbps),
             }))
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn privacy_room_keeps_the_opening_rules_when_cloning_a_seeded_save() {
+        let stack = augustus_eu4::content::ContentStack::single_base(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../tests/fixtures/mini_eu4"
+        ));
+        let (opening, _) = augustus_eu4::world::OpeningWorld::load_requested(
+            &stack,
+            Some("1444.11.11"),
+            None,
+            None,
+        )
+        .unwrap();
+        let date = opening.start_date();
+        let mut world = opening.into_world();
+        let mut selection = world.rules_selection().clone();
+        selection.mods.push("privacy-room".into());
+        world.set_rules_selection(selection);
+        let raw =
+            serde_json::to_value(SavedGame::capture_observing(&world, &Simulation::new(date)))
+                .unwrap();
+        let envelope = probe_envelope(&world, raw, date).unwrap();
+        let copy = envelope.clone();
+        assert_eq!(copy.game.rules_selection(), world.rules_selection());
+        copy.game.restore_with_observer(&world).unwrap();
     }
 }
