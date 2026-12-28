@@ -98,6 +98,9 @@ pub use religion::{
 };
 pub mod revolution_types;
 pub use crate::world::{great_powers, identity, mercenaries, revolution, rivalry};
+pub use identity::{
+    CountryLineage, IdentityError, IdentityMigrationResult, IdentitySyncSnapshot, WorldEvent,
+};
 mod save;
 mod simulation;
 mod timed_task;
@@ -224,7 +227,7 @@ pub use world::{
 };
 pub use world::{
     Idea, IdeaEffect, IdeaError, IdeaGroup, IdeaGroupProgress, IdeaQuote, IdeaRules,
-    NationalIdeaRules,
+    NationalIdeaRules, NationalIdeaSelector,
 };
 pub use world::{MultiSeatFog, SeatViewKind, SeatVisibility, SightDelta, sync};
 pub use world::{

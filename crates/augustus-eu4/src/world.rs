@@ -713,7 +713,7 @@ impl OpeningWorld {
             &catalog.government_rules,
             &mut script_diagnostics,
         );
-        let (national_ideas, idea_rules, policy_slot_issues) = ideas::load(
+        let (national_ideas, idea_rules, policy_slot_issues, idea_selector) = ideas::load(
             &content,
             defines,
             &countries.states,
@@ -938,6 +938,7 @@ impl OpeningWorld {
         .with_trade_company_rules(company_rules)
         .with_technology_rules(technology_rules)
         .with_idea_rules(idea_rules)
+        .with_national_idea_selector(idea_selector)
         .with_religion_rules(religions.rules)
         .with_culture_groups(geography.province_view.cultures.clone())
         .with_construction_rules(construction_rules)
@@ -1293,7 +1294,12 @@ impl OpeningWorld {
     }
 
     pub fn national_idea_group(&self, tag: &str) -> Option<&str> {
-        self.national_ideas.get(tag).map(|ideas| ideas.id.as_str())
+        self.state
+            .effective_national_ideas(tag)
+            .map(|ideas| ideas.id.as_str())
+    }
+    fn national_pack(&self, tag: &str) -> Option<&ideas::NationalIdeas> {
+        self.national_ideas.get(self.national_idea_group(tag)?)
     }
 
     pub fn national_idea_effect_lines(&self, tag: &str) -> Vec<Vec<String>> {
@@ -1309,7 +1315,7 @@ impl OpeningWorld {
 
     /// 按理念顺序返回修正名称、带单位的数值和利弊方向（1、0、-1）。
     pub fn national_idea_effects(&self, tag: &str) -> Vec<Vec<NationalIdeaEffect>> {
-        let Some(group) = self.national_ideas.get(tag) else {
+        let Some(group) = self.national_pack(tag) else {
             return Vec::new();
         };
         group
@@ -1341,15 +1347,13 @@ impl OpeningWorld {
     }
 
     pub fn national_idea_icons(&self, tag: &str) -> Vec<&str> {
-        self.national_ideas
-            .get(tag)
+        self.national_pack(tag)
             .map(|ideas| ideas.ideas.iter().map(|idea| idea.icon.as_str()).collect())
             .unwrap_or_default()
     }
 
     pub fn national_idea_ids(&self, tag: &str) -> Vec<&str> {
-        self.national_ideas
-            .get(tag)
+        self.national_pack(tag)
             .map(|ideas| ideas.ideas.iter().map(|idea| idea.id.as_str()).collect())
             .unwrap_or_default()
     }
@@ -1460,6 +1464,13 @@ impl OpeningWorld {
     }
 
     pub fn display_name(&self, key: &str) -> String {
+        if let Some(name) = self
+            .state
+            .country_identity(key)
+            .and_then(|c| c.name.as_ref())
+        {
+            return self.loaded_text(name).unwrap_or(name).to_owned();
+        }
         if let Some(name) = self.loaded_text(key) {
             return name.to_owned();
         }
@@ -1521,6 +1532,9 @@ impl OpeningWorld {
 
     /// 根据当前拥有者查询省名；无专名时使用该省的本地化名称。
     pub fn province_name(&self, id: u32) -> String {
+        if let Some(name) = self.state.province_name_override(id) {
+            return name.to_owned();
+        }
         self.state
             .province_owner(id)
             .and_then(|owner| self.geography.province_view.name(owner, id))
@@ -1541,6 +1555,9 @@ impl OpeningWorld {
     }
 
     pub fn country_color(&self, tag: &str) -> Option<[u8; 3]> {
+        if let Some(color) = self.state.country_identity(tag).and_then(|c| c.color) {
+            return Some(color);
+        }
         self.country_colors.get(tag).copied().or_else(|| {
             self.state
                 .country(tag)?

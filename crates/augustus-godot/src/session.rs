@@ -57,6 +57,7 @@ mod disasters;
 mod estates;
 mod government;
 mod hre_papacy;
+mod identity;
 mod interactions;
 mod land_combat;
 mod mandate;
@@ -6778,6 +6779,7 @@ impl AugustusSession {
         if world.state().change_log().domains.is_empty() {
             return;
         }
+        identity::follow_local_player(world.state_mut(), &mut self.player_country);
         let change = world.state_mut().take_change_log();
         self.collect_changes(change);
     }
@@ -6787,7 +6789,10 @@ impl AugustusSession {
             return;
         }
         let added = self.ensure_dynamic_country_render_ids();
-        if !added.is_empty() {
+        if change.domains.intersects(DirtyDomains::IDENTITY) {
+            self.invalidate_identity();
+            change.take_map_control_changes();
+        } else if !added.is_empty() {
             // 成国时新首都/省份可能没有进入 map-control 集合；按新国家领土
             // 主动重画 LUT，保证政治地图在下一帧就是殖民领配色。
             self.runtime_territory_changed = true;
@@ -7094,25 +7099,13 @@ impl AugustusSession {
             return BTreeSet::new();
         };
         let state = world.state();
-        let mut provinces = BTreeSet::new();
-        let mut next = None;
-        for tag in state.country_tags() {
-            if self.country_render_ids.contains_key(tag.as_str()) {
-                continue;
-            }
-            let id = next.get_or_insert_with(|| {
-                self.country_render_ids
-                    .values()
-                    .copied()
-                    .max()
-                    .unwrap_or(0)
-                    .saturating_add(1)
-            });
-            provinces.extend(state.owned_land_provinces(tag));
-            self.country_render_ids.insert(tag.clone(), *id);
-            *id = id.saturating_add(1);
-        }
-        provinces
+        crate::map_renderer::extend_country_render_ids(
+            &mut self.country_render_ids,
+            state.country_tags().map(String::as_str),
+        )
+        .into_iter()
+        .flat_map(|tag| state.owned_land_provinces(tag))
+        .collect()
     }
 
     pub(crate) fn refresh_palette_provinces(

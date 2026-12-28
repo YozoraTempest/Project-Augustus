@@ -562,3 +562,36 @@ pub(crate) fn normalize_dirty_provinces(values: &[i64]) -> Option<Vec<u32>> {
         .ok()
         .map(|ids| ids.into_iter().collect())
 }
+
+/// Allocate only for previously unseen tags. Retired tags keep their slot.
+pub(crate) fn extend_country_render_ids<'a>(
+    ids: &mut BTreeMap<String, u32>,
+    tags: impl IntoIterator<Item = &'a str>,
+) -> Vec<&'a str> {
+    let mut added = Vec::new();
+    let mut last = None;
+    for tag in tags {
+        if ids.contains_key(tag) {
+            continue;
+        }
+        let id = last.get_or_insert_with(|| ids.values().copied().max().unwrap_or_default());
+        *id += 1;
+        ids.insert(tag.to_owned(), *id);
+        added.push(tag);
+    }
+    added
+}
+
+#[test]
+fn identity_render_ids_preserve_templates_and_append_dynamic() {
+    let mut ids = assign_country_render_ids(["AAA", "BBB", "ZZZ"]);
+    assert!(extend_country_render_ids(&mut ids, ["BBB", "ZZZ"]).is_empty());
+    assert_eq!(
+        extend_country_render_ids(&mut ids, ["AAA", "CCC", "ZZZ"]),
+        ["CCC"]
+    );
+    assert_eq!(
+        [ids["AAA"], ids["BBB"], ids["ZZZ"], ids["CCC"]],
+        [1, 2, 3, 4]
+    );
+}

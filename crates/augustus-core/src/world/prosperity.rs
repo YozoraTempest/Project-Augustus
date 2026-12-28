@@ -18,7 +18,7 @@ pub(crate) struct LandConditions {
     pub(super) devastation: BTreeMap<u32, Money>,
     // 存在即为直属州。相同地区内各国进度独立，零进度也要保留。
     #[serde(deserialize_with = "deserialize_states")]
-    states: BTreeMap<String, BTreeMap<String, Money>>,
+    pub(super) states: BTreeMap<String, BTreeMap<String, Money>>,
     #[serde(deserialize_with = "RandomStream::deserialize_complete")]
     rng: RandomStream,
     // 私有旧账覆盖范围，仅供查询鉴权，不写入来源明细或影子世界。

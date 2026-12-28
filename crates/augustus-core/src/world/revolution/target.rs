@@ -192,6 +192,14 @@ impl RevolutionTarget {
     }
 }
 
+impl RevolutionTarget {
+    pub(in crate::world) fn migrate(&mut self, m: &crate::identity::Move) {
+        if let Some(i) = &mut self.holder {
+            m.instance(i)
+        }
+    }
+}
+
 #[cfg(test)]
 mod f06_target {
     use super::super::examples::{country, rules};

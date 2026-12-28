@@ -452,3 +452,9 @@ impl World {
         Ok(())
     }
 }
+
+impl World {
+    pub(super) fn migrate_advisors(&mut self, m: &crate::identity::Move) {
+        m.account(&mut self.advisors.accounts.countries);
+    }
+}

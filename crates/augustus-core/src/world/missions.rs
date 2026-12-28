@@ -9,6 +9,13 @@ use crate::{
 use std::collections::BTreeMap;
 
 impl World {
+    /// Both the full tree and single-slot query evaluate current potential on
+    /// demand. Leave completed IDs intact, including displaced prerequisites.
+    pub fn swap_non_generic_missions(&mut self, tag: &str) {
+        if self.is_playable_country(tag) {
+            self.change_log.country(crate::DirtyDomains::MISSIONS, tag);
+        }
+    }
     pub fn with_mission_catalog(mut self, catalog: MissionCatalog) -> Self {
         self.mission_catalog = catalog.into();
         self
