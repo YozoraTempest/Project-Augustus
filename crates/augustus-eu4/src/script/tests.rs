@@ -9803,8 +9803,8 @@ country_event = {
     assert_eq!(
         catalog.events["faith.unsupported"].immediate,
         vec![
-            E::UnsupportedNamed("add_devotion".into()),
-            E::UnsupportedNamed("add_republican_tradition".into()),
+            E::AddDevotion(5000),
+            E::AddRepublicanTradition(2000),
             E::UnsupportedNamed("update_fervor_effects".into()),
         ]
     );
@@ -9843,8 +9843,6 @@ country_event = {
     for key in [
         "add_active_fervor",
         "change_personal_deity",
-        "add_devotion",
-        "add_republican_tradition",
         "update_fervor_effects",
         "uses_devotion",
         "has_personal_deity",
@@ -9941,7 +9939,7 @@ country_event = {
     trigger = { always = yes }
     immediate = { set_country_flag = target_immediate }
     option = { name = good effect = { set_country_flag = target_good } }
-    option = { name = bad effect = { add_devotion = 5 } }
+    option = { name = bad effect = { add_patriarch_authority = 5 } }
 }
 country_event = {
     id = audit.cycle
@@ -10040,7 +10038,7 @@ country_decisions = {
     dec_mixed = {
         potential = { uses_karma = yes }
         allow = { always = yes }
-        effect = { add_karma = 5 add_devotion = 5 }
+        effect = { add_karma = 5 add_patriarch_authority = 5 }
         ai_will_do = { factor = 1 }
     }
     dec_ai = {
@@ -10156,7 +10154,7 @@ faith_mix_mechanic = {
     assert!(nested.immediate.scheduled_events.contains("audit.target"));
     assert!(nested.immediate.gaps.iter().any(|gap| {
         gap.code == ScriptSupportCode::UnsupportedFaithEffect
-            && gap.key.as_deref() == Some("add_devotion")
+            && gap.key.as_deref() == Some("add_patriarch_authority")
             && gap.section == ScriptSection::NestedEvent
             && gap.path.contains(
                 "events/audit.nested.immediate[0].event[audit.target].option[1].effect[0]",
@@ -10240,7 +10238,7 @@ faith_mix_mechanic = {
     assert!(!dec_mixed.is_supported());
     assert!(dec_mixed.effect.gaps.iter().any(|gap| {
         gap.code == ScriptSupportCode::UnsupportedFaithEffect
-            && gap.key.as_deref() == Some("add_devotion")
+            && gap.key.as_deref() == Some("add_patriarch_authority")
             && gap.path.contains("decisions/dec_mixed.effect[1]")
     }));
     let dec_ai = catalog.audit_decision("dec_ai").unwrap();

@@ -22,12 +22,10 @@ pub fn policy_definition_executable(def: &crate::PolicyDef) -> bool {
 pub const KNOWN_UNSUPPORTED_FAITH_EFFECTS: &[&str] = &[
     "add_active_fervor",
     "add_cardinal",
-    "add_devotion",
     "add_harmonization_progress",
     "add_harmonized_religion",
     "add_isolationism",
     "add_patriarch_authority",
-    "add_republican_tradition",
     "add_scaled_republican_tradition",
     "change_cult",
     "change_personal_deity",
