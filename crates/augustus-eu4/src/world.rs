@@ -19,23 +19,33 @@ mod history;
 mod hre_history;
 mod ideas;
 mod institutions;
+mod liberty;
 mod manpower;
 mod military;
 mod natives;
 mod naval;
 mod navigation;
+pub(crate) mod opinions;
+mod peace_rules;
+mod politics;
+mod preview;
 mod prices;
 mod province_chronicle;
 mod province_view;
 mod rebels;
 mod religions;
+mod rivals;
+mod subject_types;
+mod subject_upgrades;
 mod technologies;
 mod terrain;
 mod trade;
 mod trade_centers;
 pub mod trade_companies;
 pub mod ui_budget;
+mod war_goals;
 mod wars;
+pub use preview::CountryCard;
 pub use province_chronicle::ProvinceChronicleEntry;
 pub use terrain::TerrainLayers;
 pub use trade_companies::compile_trade_companies;
@@ -43,6 +53,7 @@ pub use trade_companies::compile_trade_companies;
 use std::{
     collections::{BTreeMap, BTreeSet},
     path::Path,
+    sync::{Arc, Mutex, OnceLock},
 };
 
 use augustus_core::{Country, GameDate, Province, ProvinceKind, World};
@@ -51,9 +62,32 @@ use jomini::common::{Date, PdsDate};
 use crate::{
     Error,
     content::{ContentRoot, ContentStack},
-    interface::load_localisation_from_stack,
+    interface::{LocalisationCatalog, load_localisation_from_stack},
     map::ProvinceMap,
 };
+
+/// 缓存同一个内容视图的英文词库，供开局线程和界面共享。
+#[derive(Default)]
+pub struct OpeningTextCache {
+    catalog: OnceLock<Arc<LocalisationCatalog>>,
+    init: Mutex<()>,
+}
+
+impl OpeningTextCache {
+    pub fn get(&self) -> Option<&Arc<LocalisationCatalog>> {
+        self.catalog.get()
+    }
+
+    /// 第一次从当前内容栈解析词库；读取错误交给调用者，保留重试机会。
+    pub fn load(&self, stack: &ContentStack) -> Result<Arc<LocalisationCatalog>, Error> {
+        let _guard = self.init.lock().expect("localisation cache");
+        if let Some(catalog) = self.get() {
+            return Ok(catalog.clone());
+        }
+        let catalog = Arc::new(load_localisation_from_stack(stack)?);
+        Ok(self.catalog.get_or_init(|| catalog).clone())
+    }
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct DateBounds {
@@ -271,6 +305,7 @@ pub struct CountryPresentation {
 
 #[derive(Debug)]
 pub struct ScenarioGeography {
+    sources: preview::Sources,
     date_bounds: DateBounds,
     bookmarks: crate::assets::BookmarkCatalog,
     defines: std::sync::Arc<crate::Defines>,
@@ -285,7 +320,7 @@ pub struct ScenarioGeography {
     wasteland_neighbors: BTreeMap<u32, Vec<u32>>,
     land_to_wastelands: BTreeMap<u32, Vec<u32>>,
     provinces: BTreeMap<u32, Province>,
-    names: BTreeMap<String, String>,
+    localisation: Arc<LocalisationCatalog>,
 }
 
 impl ScenarioGeography {
@@ -311,6 +346,18 @@ impl ScenarioGeography {
         owners: Option<&[u32]>,
         capitals: &BTreeMap<u32, u32>,
     ) -> crate::map::InkLayout {
+        self.label_layout_with_overrides(owners, capitals, &BTreeMap::new())
+    }
+
+    /// 按省份所有者编号和各国首都排字，`overrides` 将国家标签映射到当前国名键。
+    /// 返回按本地化名称测量的路径和地块分组；`owners` 为 None 时只排省名。
+    pub fn label_layout_with_overrides(
+        &self,
+        owners: Option<&[u32]>,
+        capitals: &BTreeMap<u32, u32>,
+        overrides: &BTreeMap<String, String>,
+    ) -> crate::map::InkLayout {
+        let names = &self.localisation.values;
         self.map.letter_paths(owners, capitals, |id, region| {
             let text = if owners.is_some() {
                 let tag = self
@@ -319,23 +366,21 @@ impl ScenarioGeography {
                     .get(id as usize)
                     .map(String::as_str)
                     .unwrap_or("");
+                let name_key = overrides.get(tag).map(String::as_str);
                 let regional = region.and_then(|key| {
-                    let adjective = self
-                        .names
-                        .get(&format!("{tag}_ADJ"))
-                        .filter(|s| !s.is_empty())?;
-                    let place = self
-                        .names
+                    let adjective =
+                        country_text(&self.localisation, &format!("{tag}_ADJ"), name_key)
+                            .filter(|s| !s.is_empty())?;
+                    let place = names
                         .get(&format!("{key}_name"))
-                        .or_else(|| self.names.get(key))
+                        .or_else(|| names.get(key))
                         .filter(|s| !s.is_empty())?;
                     Some(format!("{adjective} {place}"))
                 });
                 regional.unwrap_or_else(|| {
-                    self.names
-                        .get(tag)
-                        .cloned()
-                        .unwrap_or_else(|| tag.to_owned())
+                    country_text(&self.localisation, tag, name_key)
+                        .unwrap_or(tag)
+                        .to_owned()
                 })
             } else {
                 self.province_name(id)
@@ -353,7 +398,8 @@ impl ScenarioGeography {
     }
 
     fn province_name(&self, id: u32) -> String {
-        self.names
+        self.localisation
+            .values
             .get(&format!("PROV{id}"))
             .cloned()
             .or_else(|| self.map.definition_name(id).map(str::to_owned))
@@ -361,7 +407,7 @@ impl ScenarioGeography {
     }
 }
 
-/// 书签日期上生效的原住民、待解锁商品和常驻省份修正，仅供展示。
+/// 书签日期上生效的原住民、城市状态和待解锁商品。
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ColonyHistory {
     /// 原版脚本以百人为单位；界面人数是此值乘一百。
@@ -370,7 +416,91 @@ pub struct ColonyHistory {
     pub native_ferocity: Option<u32>,
     pub latent_trade_goods: Vec<String>,
     is_city: Option<bool>,
-    modifiers: BTreeSet<String>,
+}
+
+#[derive(Debug, Default, Clone)]
+pub struct SubjectPresentation {
+    pub sprite: String,
+    pub diplomacy_overlord_sprite: String,
+    pub diplomacy_subject_sprite: String,
+    pub diplomacy_view_class: i32,
+}
+
+/// 账本与主界面共用的只读名称资料。后台只需持有这份资料和当日状态。
+#[derive(Debug)]
+pub struct WorldNames {
+    pub subject_presentations: BTreeMap<String, SubjectPresentation>,
+    pub project_requirement_tooltips: BTreeMap<String, String>,
+    pub diplomatic_alerts: crate::script::DiplomaticAlerts,
+    localisation: Arc<LocalisationCatalog>,
+    countries: BTreeMap<String, CountryPresentation>,
+}
+
+fn country_text<'a>(
+    catalog: &'a LocalisationCatalog,
+    key: &str,
+    override_name: Option<&str>,
+) -> Option<&'a str> {
+    override_name
+        .and_then(|name| {
+            if key.ends_with("_ADJ") {
+                catalog.raw(&format!("{name}_ADJ"))
+            } else {
+                catalog.raw(name)
+            }
+        })
+        .filter(|text| !text.is_empty())
+        .or_else(|| catalog.raw(key))
+}
+
+impl WorldNames {
+    pub fn loaded_text(&self, key: &str) -> Option<&str> {
+        self.localisation.raw(key)
+    }
+
+    pub fn country_presentation(&self, tag: &str) -> Option<&CountryPresentation> {
+        self.countries.get(tag)
+    }
+
+    /// 根据 `state` 的改名记录查询 `TAG` 或 `TAG_ADJ`，覆盖词条缺失时查原键。
+    /// 其他键直接查询词库；词库缺少对应文本时返回 None。
+    pub fn current_text(&self, state: &World, key: &str) -> Option<&str> {
+        let tag = key.strip_suffix("_ADJ").unwrap_or(key);
+        if tag.len() != 3 {
+            return self.loaded_text(key);
+        }
+        let name = state.country(tag).and_then(|c| c.override_name.as_deref());
+        country_text(&self.localisation, key, name)
+    }
+
+    pub fn display_name(&self, state: &World, key: &str) -> String {
+        if let Some(name) = self.current_text(state, key) {
+            return name.to_owned();
+        }
+        if let Some(meta) = state.country(key).and_then(|c| c.dynamic_meta.as_ref())
+            && let Some(template) = self.loaded_text(&meta.name_key)
+        {
+            let parent = self
+                .current_text(state, &meta.parent_tag)
+                .unwrap_or(&meta.parent_tag);
+            let adjective = self
+                .current_text(state, &format!("{}_ADJ", meta.parent_tag))
+                .filter(|text| !text.is_empty())
+                .unwrap_or(parent);
+            return template
+                .replace("[Root.GetName]", parent)
+                .replace("[Root.GetAdjective]", adjective);
+        }
+        key.to_owned()
+    }
+}
+
+/// 政府命名规则中的三种宫廷角色。
+#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
+pub enum CourtTitle {
+    Ruler,
+    Heir,
+    Consort,
 }
 
 #[derive(Debug, Clone)]
@@ -385,13 +515,10 @@ pub struct OpeningWorld {
     geography: std::sync::Arc<ScenarioGeography>,
     opening_date: GameDate,
     state: World,
-    // 内容中的国家颜色单独保存，核心状态不依赖任何绘图接口。
-    country_colors: BTreeMap<String, [u8; 3]>,
     country_history_conflicts: BTreeSet<String>,
-    country_presentations: BTreeMap<String, CountryPresentation>,
-    government_names: BTreeMap<String, government_names::Names>,
+    names: Arc<WorldNames>,
+    government_names: Vec<government_names::Rule>,
     religion_icons: BTreeMap<String, u32>,
-    subject_type_sprites: BTreeMap<String, String>,
     /// 顾问池。没有在职顾问，右栏不画。
     advisors: history::AdvisorBook,
     national_ideas: BTreeMap<String, ideas::NationalIdeas>,
@@ -406,6 +533,26 @@ pub struct CountrySummary {
     pub development: Option<u64>,
     /// 本国已映射省份的要塞等级之和。只给选国家右栏显示，不进入围城或经济。
     pub fort_level: u32,
+}
+
+impl Default for CountrySummary {
+    fn default() -> Self {
+        Self {
+            provinces: 0,
+            development: Some(0),
+            fort_level: 0,
+        }
+    }
+}
+
+impl CountrySummary {
+    fn add(&mut self, province: &Province, fort_level: u32) {
+        self.provinces += 1;
+        self.development = self
+            .development
+            .and_then(|n| province.development.total().map(|v| n + v));
+        self.fort_level = self.fort_level.saturating_add(fort_level);
+    }
 }
 
 impl OpeningWorld {
@@ -463,13 +610,42 @@ impl OpeningWorld {
         Self::load_requested_with_scripts(stack, date, bookmark, cache_dir, true)
     }
 
-    /// 关闭脚本时仍使用相同的书签、日期边界和历史回放。
+    /// 关闭脚本时仍使用相同的书签、日期边界和直接历史数据，决议效果需要脚本目录。
     pub fn load_requested_with_scripts(
         stack: &ContentStack,
         date: Option<&str>,
         bookmark: Option<&str>,
         cache_dir: Option<&Path>,
         scripts: bool,
+    ) -> Result<(Self, TerrainLayers), Error> {
+        Self::load_opening(
+            stack,
+            date,
+            bookmark,
+            cache_dir,
+            scripts,
+            &OpeningTextCache::default(),
+        )
+    }
+
+    /// 与界面共用同一内容视图的英文词库。`text_cache` 只能用于当前 `stack`，读取错误正常返回。
+    pub fn load_requested_with_text_cache(
+        stack: &ContentStack,
+        date: Option<&str>,
+        bookmark: Option<&str>,
+        cache_dir: Option<&Path>,
+        text_cache: &OpeningTextCache,
+    ) -> Result<(Self, TerrainLayers), Error> {
+        Self::load_opening(stack, date, bookmark, cache_dir, true, text_cache)
+    }
+
+    fn load_opening(
+        stack: &ContentStack,
+        date: Option<&str>,
+        bookmark: Option<&str>,
+        cache_dir: Option<&Path>,
+        scripts: bool,
+        text_cache: &OpeningTextCache,
     ) -> Result<(Self, TerrainLayers), Error> {
         let content = ContentRoot::from_stack(stack);
         let defines = std::sync::Arc::new(crate::Defines::load(stack)?);
@@ -522,9 +698,10 @@ impl OpeningWorld {
                 }
             }
         }
-        let (names, (country_defs, units), files, read_status, mut layers) =
+        let (localisation, (country_defs, units), files, read_status, mut layers, inputs) =
             std::thread::scope(|scope| {
                 let definitions = scope.spawn(|| countries::load(&content));
+                let inputs = scope.spawn(|| preview::Inputs::read(&content, &defines));
                 let history = scope.spawn(|| {
                     let paths = content.text_files("history/provinces")?;
                     let mut files = Vec::with_capacity(paths.len());
@@ -534,13 +711,15 @@ impl OpeningWorld {
                     });
                     Ok::<_, Error>((files, status))
                 });
-                let names = scope.spawn(|| load_localisation_from_stack(stack));
+                let localisation = scope.spawn(|| text_cache.load(stack));
                 let layers = terrain::apply(&content, &map, &mut provinces)?;
-                let names = names.join().expect("localisation worker")?.values;
+                let localisation = localisation.join().expect("localisation worker")?;
                 let definitions = definitions.join().expect("country definitions worker")?;
                 let (files, status) = history.join().expect("province files worker")?;
-                Ok::<_, Error>((names, definitions, files, status, layers))
+                let inputs = inputs.join().expect("scenario sources worker")?;
+                Ok::<_, Error>((localisation, definitions, files, status, layers, inputs))
             })?;
+        let files = Arc::new(files);
         let (timeline, parsed) = history::PoliticalTimeline::read(
             &files,
             &country_defs.colors,
@@ -551,6 +730,7 @@ impl OpeningWorld {
         let world = Self::assemble(
             stack,
             std::sync::Arc::new(ScenarioGeography {
+                sources: preview::Sources::new(inputs, files.clone(), &parsed),
                 defines,
                 date_bounds,
                 bookmarks: catalog,
@@ -561,7 +741,7 @@ impl OpeningWorld {
                 terrain_names: std::mem::take(&mut layers.names),
                 map,
                 provinces,
-                names,
+                localisation,
                 timeline,
                 wasteland_neighbors,
                 land_to_wastelands,
@@ -578,6 +758,14 @@ impl OpeningWorld {
     /// 同一安装的书签共享地表、地理类型、省份编号与本地化文本。
     pub fn shared_geography(&self) -> std::sync::Arc<ScenarioGeography> {
         self.geography.clone()
+    }
+
+    /// 把本局已经解析的词库交给同一内容栈的界面，切换房间时无需再读文件。
+    pub fn opening_text_cache(&self) -> OpeningTextCache {
+        OpeningTextCache {
+            catalog: OnceLock::from(self.geography.localisation.clone()),
+            init: Mutex::new(()),
+        }
     }
 
     pub fn defines(&self) -> &crate::Defines {
@@ -640,12 +828,17 @@ impl OpeningWorld {
             .geography
             .extend(region_names(&script_geography_table));
         let dlcs = crate::script::enabled_dlcs(stack, &mut script_diagnostics);
-        let mut catalog = if scripts {
+        let (mut catalog, diplomatic_alerts) = if scripts {
             crate::script::compile_with_macros(stack, &macros, defines, &mut script_diagnostics)
         } else {
             let mut catalog = augustus_core::script::ScriptCatalog::default();
-            let (rules, report) =
-                crate::script::governments::compile(stack, &macros, &dlcs, &mut script_diagnostics);
+            let (rules, report) = crate::script::governments::compile(
+                stack,
+                &macros,
+                &dlcs,
+                defines,
+                &mut script_diagnostics,
+            );
             catalog.government_rules = rules;
             catalog.government_report = report;
             let (mut faith_rules, mut faith_report) = crate::script::faith_resources::compile(
@@ -662,7 +855,7 @@ impl OpeningWorld {
             crate::script::policies::link_minimal(&mut policy_rules, &mut policy_report);
             catalog.policy_rules = policy_rules;
             catalog.policy_report = policy_report;
-            catalog
+            (catalog, Default::default())
         };
         catalog.enabled_dlcs = dlcs.clone();
         let government_progress_rules = read_government_progress_rules(defines)?;
@@ -670,7 +863,7 @@ impl OpeningWorld {
         let (
             buildings,
             mut construction_rules,
-            monument_garrisons,
+            mut monument_garrisons,
             country_history,
             religions,
             advisors,
@@ -680,9 +873,21 @@ impl OpeningWorld {
                 let definitions = buildings::load(&content, &mut rules)?;
                 Ok::<_, Error>((definitions, rules))
             });
-            let monuments = scope.spawn(|| great_projects::load(&content, at));
-            let people = scope.spawn(|| (religions::load(stack), history::load_advisors(&content)));
-            let histories = history::apply_countries(&content, at, &mut countries.states, &dlcs);
+            let monuments = scope.spawn(|| great_projects::load(&content, at, &macros));
+            let people = scope.spawn(|| {
+                (
+                    religions::load(stack, defines, bounds.start.year()),
+                    history::load_advisors(&content),
+                )
+            });
+            let histories = history::apply_countries(
+                &geography.sources.inputs.countries,
+                at,
+                &mut countries.states,
+                &dlcs,
+                &macros,
+                &mut script_diagnostics,
+            );
             let (definitions, rules) = buildings.join().expect("buildings worker")?;
             let (religions, advisors) = people.join().expect("religion and advisor worker");
             Ok::<_, Error>((
@@ -715,13 +920,12 @@ impl OpeningWorld {
             &catalog.government_rules,
             &mut script_diagnostics,
         );
-        let (national_ideas, idea_rules, policy_slot_issues, idea_selector) = ideas::load(
-            &content,
-            defines,
-            &countries.states,
-            &country_history,
-            &geography.province_view.cultures,
-        )?;
+        let (national_ideas, idea_rules, policy_slot_issues, idea_selector) =
+            geography.sources.inputs.ideas.assign(
+                &countries.states,
+                &country_history,
+                &geography.province_view.cultures,
+            );
         for issue in &policy_slot_issues {
             script_diagnostics.push(crate::ScriptDiagnostic::InvalidValue {
                 path: std::path::PathBuf::from("common/ideas"),
@@ -764,25 +968,67 @@ impl OpeningWorld {
             &mut catalog,
             &monument_garrisons.sites,
         );
+        script_diagnostics.append(&mut monument_garrisons.diagnostics);
+        construction_rules.great_projects = monument_garrisons.definitions;
+        crate::script::declarations(
+            stack,
+            "common/static_modifiers",
+            &macros,
+            &mut script_diagnostics,
+            |compiler, field| {
+                combat::load_tradition_modifier(compiler, field, &mut catalog);
+                let (target, key) = match field.key.as_str() {
+                    "provincial_tax_income" => (
+                        &mut construction_rules.great_project_time_per_tax,
+                        "local_great_project_upgrade_time",
+                    ),
+                    "inflation" => (
+                        &mut construction_rules.great_project_cost_per_inflation,
+                        "great_project_upgrade_cost",
+                    ),
+                    "bankruptcy" => (
+                        &mut construction_rules.bankrupt_great_project_cost,
+                        "great_project_upgrade_cost",
+                    ),
+                    _ => return,
+                };
+                *target = field
+                    .text(key)
+                    .and_then(|value| value.parse().ok())
+                    .unwrap_or_default();
+            },
+        );
         crate::script::parliament::link(&mut catalog, &idea_rules, stack, &mut script_diagnostics);
         catalog.policy_rules.slot_value_issues = policy_slot_issues;
-        let government_names = government_names::load(
-            &content,
-            &countries.states,
-            &country_history,
-            &geography.province_view.cultures,
-            &religions.rules.faiths,
-            &catalog.government_rules,
-        )?;
+        let government_names = government_names::load(stack, &macros, &mut script_diagnostics);
         let country_history_conflicts = country_history.conflicts;
         let mut country_presentations = country_history.presentations;
-        let histories = history::apply_provinces(
-            &content,
+        let mut histories = history::apply_provinces(
+            &geography.sources.provinces,
             prepared,
             at,
             &countries.colors,
             &mut provinces,
             &buildings,
+        )?;
+        catalog.country_colors = countries.colors;
+        history::link_history_modifiers(
+            stack,
+            &macros,
+            histories.initial_modifiers.values().flatten(),
+            augustus_core::script::ScopeKind::Province,
+            &mut catalog,
+            &mut script_diagnostics,
+        );
+        let mut scoped_relations = history::country_scope::apply(
+            country_history.scoped_effects,
+            &script_geography_table,
+            &mut provinces,
+            &mut histories,
+            &dlcs,
+            defines,
+            bounds.start,
+            opening_date,
         )?;
         script_diagnostics.extend(histories.diagnostics);
         // 已绘制的陆地必须有历史文件；缺失内容不能被误当成未殖民省份。
@@ -819,25 +1065,57 @@ impl OpeningWorld {
             opening_date,
             &mut emperor_history,
             country_history.electors,
+            country_history.hre_religion_treaty,
             &country_presentations,
             &landed,
         )?;
-        if hre.dissolved {
-            for province in provinces.values_mut() {
+        for province in provinces.values_mut() {
+            if hre.dissolved {
                 province.hre = false;
+            }
+            // 有些省份在取得首位所有者以前就写入自治度，按所选日期的最终归属落地。
+            if province.kind != ProvinceKind::Land || province.owner.is_none() {
+                province.local_autonomy_milli = 0;
             }
         }
         let mut economy_rules = economy::load(&content, defines)?;
-        let subject_types = diplomacy::load_subject_types(&content, &mut economy_rules)?;
-        let mut truces = Vec::new();
+        let mut diplomacy_rules = diplomacy::rules(defines, stack, &mut script_diagnostics)?;
+        diplomacy_rules.liberty = liberty::load(defines)?;
+        diplomacy_rules.opinions = opinions::load(stack)?;
+        diplomacy_rules.war_goals = war_goals::load(stack, &mut script_diagnostics)?;
+        diplomacy_rules.rivals = rivals::load(defines)?;
+        let subjects = subject_types::load(stack, &macros, &catalog, &mut script_diagnostics)?;
+        diplomacy_rules.subject_types = subjects.rules;
+        diplomacy_rules.subject_upgrades =
+            subject_upgrades::load(stack, &macros, &mut script_diagnostics)?;
+        for kind in [
+            augustus_core::SubjectKind::Vassal,
+            augustus_core::SubjectKind::March,
+            augustus_core::SubjectKind::Colony,
+            augustus_core::SubjectKind::PersonalUnion,
+        ] {
+            let types = &diplomacy_rules.subject_types;
+            if let Some(rule) = types.get(kind.script_id()).or_else(|| types.get("default")) {
+                economy_rules
+                    .liberty_desire_per_development
+                    .insert(kind, rule.liberty_desire_development_ratio);
+            }
+        }
+        let mut truces = std::mem::take(&mut scoped_relations.truces);
         let (mut diplomacy, diplomacy_diagnostics) = diplomacy::apply(
             &content,
             at,
             &landed,
-            subject_types.tributary_state && dlcs.contains("Mandate of Heaven"),
+            &diplomacy_rules.subject_types,
+            &subjects.presentations,
+            dlcs.contains("Mandate of Heaven")
+                && diplomacy_rules
+                    .subject_types
+                    .get("tributary_state")
+                    .is_some_and(|rule| rule.can_send_tribute),
             &mut truces,
             &mut country_presentations,
-            &geography.names,
+            &geography.localisation.values,
         )?;
         script_diagnostics.extend(diplomacy_diagnostics);
         for (id, tags) in histories.claims {
@@ -853,9 +1131,12 @@ impl OpeningWorld {
         // 旧档没有分国配置，统一兵种仍取法国历史，只填 MilitaryRules。各国开局不读它。
         let historical = units.unwrap_or_else(|| countries::all_historical_units(&content))?;
         let (legacy_group, legacy_units) = france_legacy(&country_history.groups, &historical)?;
-        let military_rules = military::load(&content, defines, &legacy_group, legacy_units)?;
+        let (military_rules, goods_naval_forcelimit) =
+            military::load(&content, defines, &legacy_group, legacy_units)?;
         let opening_military = combat::OpeningMilitary::load(&content, defines)?;
-        let tech_tables = technologies::load(&content, at.year(), bounds.start.year() as u32)?;
+        let mut tech_tables = geography.sources.inputs.tech.clone();
+        diplomacy_rules.rivals.tech_group_cost_permille =
+            std::mem::take(&mut tech_tables.start_cost_permille);
         for building in buildings.values() {
             if building.constructible
                 && let Some(unlock) = tech_tables.building_unlock(&building.id)
@@ -884,17 +1165,19 @@ impl OpeningWorld {
         let technology_military = assign_opening_military(
             &opening_military,
             &tech_tables,
+            (at.year(), bounds.start.year() as u32),
             &country_history.groups,
             &historical,
             &provinces,
             &mut countries.states,
         )?;
-        economy::load_country_modifiers(&mut economy_rules, &countries.states, &religions.income)?;
         let technology_groups = tech_tables.group_order().to_vec();
+        let primitive_technology_groups = tech_tables.primitive_groups.clone();
         let mut technology_rules = tech_tables.into_rules(defines, bounds)?;
         technology_rules.military = technology_military;
         technology_rules.unit_models = opening_military.unit_models();
         let mut naval_rules = naval::load(&content, defines, map, &provinces)?;
+        naval_rules.goods_naval_forcelimit = goods_naval_forcelimit;
         naval_rules.inland_seas.clone_from(&geography.inland_seas);
         let connections = navigation::connections(map, &provinces);
         let initial_country_modifiers = std::mem::take(&mut country_history.initial_modifiers);
@@ -934,6 +1217,10 @@ impl OpeningWorld {
         .with_government_progress_rules(government_progress_rules)
         .with_government_history(government_history)
         .with_naval_rules(naval_rules)
+        .with_fleet_exploration_rules(
+            defines.u32("NCountry", "MIN_SHIPS_TO_EXPLORE")?,
+            defines.u32("NCountry", "PS_BUY_EXPLORER")?,
+        )
         .with_river_edges(geography.river_edges.clone())
         .with_economy_rules(economy_rules)
         .with_trade_graph(companies.graph)
@@ -945,8 +1232,14 @@ impl OpeningWorld {
         .with_culture_groups(geography.province_view.cultures.clone())
         .with_construction_rules(construction_rules)
         .with_diplomacy(diplomacy)
-        .with_diplomacy_rules(diplomacy::rules(defines, stack, &mut script_diagnostics)?)
-        .with_opening_wars(wars, truces)
+        .with_politics_rules(politics::load(defines)?)
+        .with_diplomacy_rules(diplomacy_rules)
+        .with_spy_rules(diplomacy::espionage::load(
+            defines,
+            stack,
+            &mut script_diagnostics,
+        )?)
+        .with_historical_wars(wars, truces)
         .with_province_regions(map.regions.province_regions())
         .with_script_geography(script_geography_table)
         .with_script_colonial_regions(&geography.province_view.colonial_regions)
@@ -955,6 +1248,7 @@ impl OpeningWorld {
             histories.discoveries,
             &geography.province_view.geography.mainland_seeds,
         );
+        let manpower_baseline = state.opening_manpower_baseline();
         for (tag, presentation) in &mut country_presentations {
             presentation
                 .diplomacy
@@ -982,7 +1276,7 @@ impl OpeningWorld {
             .iter()
             .filter_map(|&id| map.province_anchor(id).map(|position| (id, position)))
             .collect();
-        if let Some(speed) = diplomacy::diplomat_speed(defines)? {
+        if let Some(speed) = diplomacy::envoy_speed(defines, "NDiplomacy", "DIPLOMAT_SPEED")? {
             state = state.with_diplomat_travel(map.summary().width, anchors.clone(), speed);
         }
         state = state
@@ -1006,10 +1300,13 @@ impl OpeningWorld {
         state = state
             .with_script_catalog(catalog)
             .with_history_country_modifiers(initial_country_modifiers)
+            .with_history_province_modifiers(histories.initial_modifiers, opening_date)
             .with_history_requires_seat(history_requires_seat)
             .with_initial_country_flags(country_history.flags)
+            .with_initial_global_flags(country_history.global_flags)
             .with_opening_states()
             .with_celestial_opening(opening_date);
+        scoped_relations.install_opinions(&mut state, opening_date);
         let mut hre_rules =
             crate::script::hre::compile(stack, defines, &macros, &mut script_diagnostics)?;
         let mut papacy_rules =
@@ -1036,7 +1333,8 @@ impl OpeningWorld {
         } else {
             Default::default()
         };
-        let institutions = institutions::load(
+        let mut institutions = institutions::load(
+            stack,
             defines,
             definitions,
             histories.trade_centers,
@@ -1044,6 +1342,7 @@ impl OpeningWorld {
             country_history.groups,
             !formal_government_content,
         )?;
+        institutions.primitive_technology_groups = primitive_technology_groups;
         state = state
             .with_rebel_rules(rebels::load(
                 stack,
@@ -1070,14 +1369,18 @@ impl OpeningWorld {
             province_chronicles: histories.chronicles,
             capital_history: country_history.capitals,
             opening_date,
+            names: Arc::new(WorldNames {
+                subject_presentations: subjects.presentations,
+                project_requirement_tooltips: monument_garrisons.requirement_tooltips,
+                diplomatic_alerts,
+                localisation: geography.localisation.clone(),
+                countries: country_presentations,
+            }),
             geography,
             state,
-            country_colors: countries.colors,
             country_history_conflicts,
-            country_presentations,
             government_names,
             religion_icons: religions.icons,
-            subject_type_sprites: subject_types.sprites,
             advisors,
             national_ideas,
             technology_groups,
@@ -1094,10 +1397,27 @@ impl OpeningWorld {
             stack,
             opening.geography.defines.as_ref(),
             &macros,
+            opening_date,
+            &country_history.estate_history,
             &mut opening.script_diagnostics,
         )?
         .with_age_rules(age_rules, opening_date)
         .with_opening_papacy(papacy_rules, opening_date);
+        opening.state.install_opening_companies(
+            &histories.trade_company_members,
+            &histories.trade_company_investments,
+            opening_date,
+        );
+        opening.state.seed_military_experience(
+            &country_history.army_tradition,
+            &country_history.navy_tradition,
+            &country_history.army_professionalism,
+            opening
+                .geography
+                .defines
+                .money("NCountry", "ARMY_PROFESSIONALISM_PER_AGE")?
+                .unwrap_or_default(),
+        );
         history::install_faith_states(
             &mut opening.state,
             &faith_history,
@@ -1106,7 +1426,7 @@ impl OpeningWorld {
         );
         for (id, reason) in opening
             .state
-            .install_opening_parliament_history(&opening.parliament_history, opening_date)
+            .install_opening_parliament_seats(&opening.parliament_history, opening_date)
         {
             opening
                 .script_diagnostics
@@ -1115,11 +1435,43 @@ impl OpeningWorld {
                     message: format!("seat_in_parliament {id}: {reason}"),
                 });
         }
+        if scripts {
+            for tag in &landed {
+                for role in augustus_core::court::Role::ALL {
+                    opening.state.award_personalities(tag, role, opening_date);
+                }
+            }
+        }
+        opening.state.seed_opening_reserves(&landed);
+        if scripts {
+            history::decisions::install(
+                &mut opening.state,
+                &country_history.decisions,
+                opening_date,
+                &mut opening.script_diagnostics,
+            );
+        }
+        military::install_supply_rules(&mut opening.state, stack)?;
         military::seed_opening_forces(
             &mut opening.state,
             &content,
             opening.geography.defines.as_ref(),
         )?;
+        let adulthood = opening
+            .geography
+            .defines
+            .u32("NCountry", "AGE_OF_ADULTHOOD")?;
+        let leaders = country_history
+            .leaders
+            .into_iter()
+            .filter(|(tag, _)| landed.contains(tag))
+            .flat_map(|(tag, records)| {
+                records
+                    .into_iter()
+                    .filter_map(move |r| r.into_leader(&tag, adulthood))
+            })
+            .collect();
+        opening.state.install_opening_leaders(leaders, opening_date);
         if scripts {
             opening.state = crate::script::revolution::great_powers::attach(
                 opening.state,
@@ -1147,6 +1499,9 @@ impl OpeningWorld {
                     .map_err(|reason| Error::invalid("common/revolution", reason))?;
             }
         }
+        opening
+            .state
+            .install_opening_revolution_target(&country_history.revolution_targets, opening_date);
         trade::seed_opening(&mut opening.state, &landed);
         if scripts {
             let covert = crate::script::covert_actions::compile_covert_actions(stack);
@@ -1156,13 +1511,8 @@ impl OpeningWorld {
         if let Some(rules) = trading_policies {
             opening.state = opening.state.with_trading_policy_rules(rules, opening_date);
         }
-        if scripts {
-            for tag in &landed {
-                for role in augustus_core::court::Role::ALL {
-                    opening.state.award_personalities(tag, role, opening_date);
-                }
-            }
-        }
+        opening.state.finalize_opening_manpower(manpower_baseline);
+        opening.state.settle_opening_power(&landed);
         Ok(opening)
     }
 
@@ -1247,6 +1597,25 @@ impl OpeningWorld {
             .map_or("", String::as_str)
     }
 
+    /// 外交盾徽使用 country_tags 中的声明顺序；动态国家排在历史国家之后。
+    pub fn country_order(&self, tag: &str) -> usize {
+        self.geography
+            .country_defs
+            .order
+            .get(tag)
+            .copied()
+            .unwrap_or(usize::MAX)
+    }
+
+    /// 返回国家定义中的陆军名称，按脚本顺序排列；未声明名单时使用本国编号。
+    pub fn army_names(&self, tag: &str) -> &[String] {
+        self.geography
+            .country_defs
+            .army_names
+            .get(tag)
+            .map_or(&[], Vec::as_slice)
+    }
+
     pub fn map(&self) -> &ProvinceMap {
         &self.geography.map
     }
@@ -1262,29 +1631,77 @@ impl OpeningWorld {
         &mut self.state
     }
 
+    pub fn names(&self) -> &Arc<WorldNames> {
+        &self.names
+    }
+
     pub fn country_presentation(&self, tag: &str) -> Option<&CountryPresentation> {
-        self.country_presentations.get(tag)
+        self.names.country_presentation(tag)
     }
 
     pub fn country_rank_name(&self, tag: &str) -> Option<&str> {
-        self.loaded_text(&self.government_names.get(tag)?.rank)
+        self.loaded_text(self.government_name_key(tag, self.opening_date)?)
     }
 
-    /// 返回国家 `tag` 的君主称谓；政府命名或本地化缺失时返回 `None`。
+    /// 根据指定日期与当前国家状态返回匹配的政体等级本地化键。
+    pub fn government_name_key(&self, tag: &str, date: GameDate) -> Option<&str> {
+        let (rule, rank) = self.government_names_for(tag, date)?;
+        rule.ranks.get(&rank).map(String::as_str)
+    }
+
+    /// 返回当前君主的本地化称谓。
     pub fn ruler_title(&self, tag: &str) -> Option<&str> {
+        self.loaded_text(self.court_title_key(tag, self.opening_date, CourtTitle::Ruler)?)
+            .filter(|title| !title.is_empty())
+    }
+
+    /// 从实际命名规则获取指定国家角色的称谓键；角色不存在时返回 None。
+    pub fn court_title_key(&self, tag: &str, date: GameDate, title: CourtTitle) -> Option<&str> {
         let country = self.state.country(tag)?;
-        let female = country.monarch.as_ref().is_some_and(|person| person.female);
-        let key = if self.country_presentations.get(tag)?.ruler_regent {
-            if female { "regent_female" } else { "regent" }
-        } else {
-            let names = self.government_names.get(tag)?;
-            if female {
-                names.ruler_female.as_deref()
-            } else {
-                names.ruler_male.as_deref()
-            }?
-        };
-        self.loaded_text(key).filter(|title| !title.is_empty())
+        let female = match title {
+            CourtTitle::Ruler => country.monarch.as_ref(),
+            CourtTitle::Heir => country.heir.as_ref(),
+            CourtTitle::Consort => country.consort.as_ref(),
+        }?
+        .female;
+        if title == CourtTitle::Ruler
+            && self
+                .country_presentation(tag)
+                .is_some_and(|country| country.ruler_regent)
+        {
+            return Some(if female { "regent_female" } else { "regent" });
+        }
+        let (rule, rank) = self.government_names_for(tag, date)?;
+        rule.titles
+            .get(&(title, female, rank))
+            .or_else(|| rule.titles.get(&(title, false, 1)))
+            .map(String::as_str)
+    }
+
+    fn government_names_for(
+        &self,
+        tag: &str,
+        date: GameDate,
+    ) -> Option<(&government_names::Rule, u8)> {
+        if self.government_names.is_empty() {
+            return None;
+        }
+        let rank = self
+            .state
+            .effective_rank(tag)
+            .or_else(|| self.country_presentation(tag)?.government_rank)
+            .unwrap_or_else(|| augustus_core::default_base_rank(self.state.government_rules()));
+        let eval = augustus_core::script::Evaluator::new(&self.state, date, None);
+        let scope = augustus_core::script::ScopeContext::country(tag);
+        self.government_names
+            .iter()
+            .find(|rule| rule.ranks.contains_key(&rank) && eval.eval_bool(&scope, &rule.condition))
+            .map(|rule| (rule, rank))
+    }
+
+    /// 返回省份所属区域的本地化键；海域或未定义区域的省份返回 None。
+    pub fn province_area_key(&self, id: u32) -> Option<&str> {
+        self.geography.map.regions.province_keys(id).0
     }
 
     pub fn start_date(&self) -> GameDate {
@@ -1321,6 +1738,10 @@ impl OpeningWorld {
         let Some(group) = self.national_pack(tag) else {
             return Vec::new();
         };
+        self.idea_effects(group)
+    }
+
+    fn idea_effects(&self, group: &ideas::NationalIdeas) -> Vec<Vec<NationalIdeaEffect>> {
         group
             .ideas
             .iter()
@@ -1438,13 +1859,18 @@ impl OpeningWorld {
             .map(String::as_str)
     }
 
-    /// 指定省份的常驻修正和地理气候；每项附带原版图标基名（若定义了 picture）。
+    /// 返回指定省份当前公开的修正和气候，附带内容声明的图标基名。
     pub fn colony_modifiers(&self, id: u32) -> impl Iterator<Item = (&str, Option<&str>)> {
-        let catalog = &self.geography.province_view;
-        self.colony_history(id)
+        let climate = self.geography.province_view.geography.climates.get(&id);
+        self.state
+            .script_state()
+            .province_modifiers
+            .get(&id)
             .into_iter()
-            .flat_map(|history| &history.modifiers)
-            .chain(catalog.geography.climates.get(&id))
+            .flatten()
+            .filter(move |entry| !entry.hidden && Some(&entry.id) != climate)
+            .map(|entry| &entry.id)
+            .chain(climate)
             .map(|key| (key.as_str(), self.province_modifier_picture(key)))
     }
 
@@ -1463,48 +1889,22 @@ impl OpeningWorld {
 
     /// 返回指定属国类型在游戏内容中声明的图标名。
     pub fn subject_type_sprite(&self, kind: &str) -> Option<&str> {
-        self.subject_type_sprites.get(kind).map(String::as_str)
+        let sprite = &self.names.subject_presentations.get(kind)?.sprite;
+        (!sprite.is_empty()).then_some(sprite.as_str())
     }
 
     pub fn display_name(&self, key: &str) -> String {
-        if let Some(name) = self.state.script_country_name(key).or_else(|| {
-            self.state
-                .country_identity(key)
-                .and_then(|c| c.name.as_deref())
-        }) {
-            return self.loaded_text(name).unwrap_or(name).to_owned();
-        }
-        if let Some(name) = self.loaded_text(key) {
-            return name.to_owned();
-        }
-        if let Some(meta) = self
-            .state
-            .country(key)
-            .and_then(|c| c.dynamic_meta.as_ref())
-            && let Some(template) = self.loaded_text(&meta.name_key)
-        {
-            let parent = self
-                .loaded_text(&meta.parent_tag)
-                .unwrap_or(&meta.parent_tag);
-            let adjective = self
-                .loaded_text(&format!("{}_ADJ", meta.parent_tag))
-                .filter(|text| !text.is_empty())
-                .unwrap_or(parent);
-            return template
-                .replace("[Root.GetName]", parent)
-                .replace("[Root.GetAdjective]", adjective);
-        }
-        key.to_owned()
+        self.names.display_name(&self.state, key)
     }
 
     /// 已载入的英文界面文本。没有这个键就空着，不退回键名本身。
     pub fn loaded_text(&self, key: &str) -> Option<&str> {
-        self.geography.names.get(key).map(String::as_str)
+        self.names.current_text(&self.state, key)
     }
 
     /// 选国家外交名单。关系名来自已载入的英文，后面是对方国名。
     pub fn diplomacy_lines(&self, tag: &str) -> Vec<String> {
-        let Some(presentation) = self.country_presentations.get(tag) else {
+        let Some(presentation) = self.country_presentation(tag) else {
             return Vec::new();
         };
         presentation
@@ -1526,11 +1926,9 @@ impl OpeningWorld {
     }
 
     pub fn building_name(&self, id: &str) -> String {
-        self.geography
-            .names
-            .get(&format!("building_{id}"))
-            .cloned()
-            .unwrap_or_else(|| id.to_owned())
+        self.loaded_text(&format!("building_{id}"))
+            .unwrap_or(id)
+            .to_owned()
     }
 
     /// 根据当前拥有者查询省名；无专名时使用该省的本地化名称。
@@ -1561,20 +1959,11 @@ impl OpeningWorld {
     }
 
     pub fn country_color(&self, tag: &str) -> Option<[u8; 3]> {
-        if let Some(color) = self
-            .state
-            .script_country_color(tag)
-            .or_else(|| self.state.country_identity(tag).and_then(|c| c.color))
-        {
-            return Some(color);
-        }
-        self.country_colors.get(tag).copied().or_else(|| {
-            self.state
-                .country(tag)?
-                .dynamic_meta
-                .as_ref()
-                .map(|meta| meta.color_rgb)
-        })
+        let country = self.state.country(tag)?;
+        country
+            .override_color
+            .or_else(|| country.dynamic_meta.as_ref().map(|meta| meta.color_rgb))
+            .or_else(|| self.geography.country_defs.colors.get(tag).copied())
     }
 
     pub fn country_history_has_conflicts(&self, tag: &str) -> bool {
@@ -1584,21 +1973,11 @@ impl OpeningWorld {
     /// 只汇总地图上实际存在的本国省份，排除废弃定义和仅有控制权的省份。
     pub fn country_summary(&self, tag: &str) -> Option<CountrySummary> {
         self.state.country(tag)?;
-        let mut summary = CountrySummary {
-            provinces: 0,
-            development: Some(0),
-            fort_level: 0,
-        };
+        let mut summary = CountrySummary::default();
         for id in self.geography.map.mapped_province_ids() {
             let province = self.state.province(*id).expect("mapped province");
             if province.owner.as_deref() == Some(tag) {
-                summary.provinces += 1;
-                summary.development = summary
-                    .development
-                    .and_then(|total| province.development.total().map(|value| total + value));
-                summary.fort_level = summary
-                    .fort_level
-                    .saturating_add(self.state.province_fort_level(*id));
+                summary.add(province, self.state.province_fort_level(*id));
             }
         }
         Some(summary)
@@ -1788,6 +2167,7 @@ type MilitaryTechProfiles = BTreeMap<String, MilitaryTechProfile>;
 fn assign_opening_military(
     military: &combat::OpeningMilitary,
     technologies: &technologies::TechTables,
+    years: (i16, u32),
     groups: &BTreeMap<String, history::CountryGroups>,
     historical: &BTreeMap<String, Vec<String>>,
     provinces: &BTreeMap<u32, Province>,
@@ -1824,7 +2204,7 @@ fn assign_opening_military(
             .clone()
             .unwrap_or_else(|| technology_group.clone());
         let units = historical.get(tag).map(Vec::as_slice).unwrap_or(&[]);
-        let [adm, dip, mil] = technologies.levels(&technology_group)?;
+        let [adm, dip, mil] = technologies.levels_at(&technology_group, years.0, years.1)?;
         let key = (
             technology_group.clone(),
             unit_group.clone(),
@@ -1866,121 +2246,5 @@ fn assign_opening_military(
 }
 
 #[cfg(test)]
-mod company_tests {
-    use super::*;
-    use crate::{content::LayerKind, script::trade_investments::trade_overlay};
-    use augustus_core::{Command, CompanyError};
-
-    #[test]
-    fn trade_company_overlay_runs_scoped_hooks_once_per_company_and_per_member() {
-        let base = ContentStack::single_base(concat!(
-            env!("CARGO_MANIFEST_DIR"),
-            "/../../tests/fixtures/mini_eu4"
-        ));
-        let mut map = base.read("map/default.map").unwrap().bytes;
-        map.extend_from_slice(b"\nsuperregion = super.txt");
-        let (_dir, stack) = trade_overlay(
-            &base,
-            &[
-                ("map/default.map", std::str::from_utf8(&map).unwrap()),
-                ("map/area.txt", "bay = { 1 3 } ridge = { 2 4 5 6 }"),
-                (
-                    "map/region.txt",
-                    "shoal = { areas = { bay } } summit = { areas = { ridge } }",
-                ),
-                ("map/super.txt", "south = { shoal } north = { summit }"),
-                (
-                    "common/tradenodes/port.txt",
-                    "harbor = { members = { 1 2 3 } }",
-                ),
-                (
-                    "common/trade_companies/port.txt",
-                    "pier = { provinces = { 1 3 } }",
-                ),
-                (
-                    "common/on_actions/port.txt",
-                    r#"
-                on_added_to_trade_company = { if = { limit = { is_owned_by_trade_company = yes } add_base_production = 1 } }
-                on_removed_from_company = { if = { limit = { is_owned_by_trade_company = no } add_base_production = -1 } }
-                on_company_formed = { FROM = { add_mercantilism = 1 } }
-                on_company_disolved = { owner = { add_mercantilism = -1 } }
-            "#,
-                ),
-            ],
-        );
-        let mut layers = stack.layers().to_vec();
-        let overlay = layers.last_mut().unwrap();
-        overlay.kind = LayerKind::Dlc;
-        overlay.id = "Dharma".into();
-        let stack = ContentStack::from_layers(layers);
-        for scripts in [true, false] {
-            run_company_hooks(&stack, scripts);
-        }
-    }
-
-    fn run_company_hooks(stack: &ContentStack, scripts: bool) {
-        let (opening, _) =
-            OpeningWorld::load_requested_with_scripts(stack, None, None, None, scripts).unwrap();
-        let date = opening.start_date();
-        let mut world = opening.into_world();
-        let country = "FRA".to_string();
-        let original = world.country(&country).unwrap().mercantilism_milli;
-        let expected = world
-            .quote_area_status(&country, "bay", false, date)
-            .unwrap();
-        world
-            .execute(
-                Command::SetAreaStatus {
-                    country: country.clone(),
-                    expected,
-                },
-                date,
-            )
-            .unwrap();
-        assert_eq!(
-            world.quote_trade_company_province(&country, 2, true, date),
-            Err(CompanyError::State)
-        );
-        let expected = world
-            .quote_trade_company_area(&country, "bay", true, date)
-            .unwrap();
-        world
-            .execute(
-                Command::AddTradeCompanyArea {
-                    country: country.clone(),
-                    expected,
-                },
-                date,
-            )
-            .unwrap();
-        assert_eq!(
-            world.country(&country).unwrap().mercantilism_milli,
-            original + if scripts { 1000 } else { 0 }
-        );
-        for id in [1, 3] {
-            assert_eq!(
-                world.province(id).unwrap().development.production,
-                Some(if scripts { 7 } else { 6 })
-            );
-        }
-        let expected = world
-            .quote_trade_company_area(&country, "bay", false, date)
-            .unwrap();
-        world
-            .execute(
-                Command::RemoveTradeCompanyArea {
-                    country: country.clone(),
-                    expected,
-                },
-                date,
-            )
-            .unwrap();
-        assert_eq!(
-            world.country(&country).unwrap().mercantilism_milli,
-            original
-        );
-        for id in [1, 3] {
-            assert_eq!(world.province(id).unwrap().development.production, Some(6));
-        }
-    }
-}
+#[path = "../tests/unit/world_company_tests.rs"]
+mod company_tests;

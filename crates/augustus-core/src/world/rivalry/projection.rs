@@ -194,21 +194,6 @@ impl World {
             }
         }
     }
-    // Apply once, after merchant and fleet contributions, in both forecasts and settlement.
-    pub(in crate::world) fn embargo_weights<'a, 'b>(
-        &self,
-        p: &'a BTreeMap<&'b str, i128>,
-    ) -> std::borrow::Cow<'a, BTreeMap<&'b str, i128>> {
-        if !p.keys().any(|t| {
-            self.rival_account(t)
-                .is_some_and(|a| !a.embargoes.is_empty())
-        }) {
-            return std::borrow::Cow::Borrowed(p);
-        }
-        let mut effective = p.clone();
-        self.reduce_embargoes(&mut effective);
-        std::borrow::Cow::Owned(effective)
-    }
     pub(in crate::world) fn reduce_embargoes(&self, power: &mut BTreeMap<&str, i128>) {
         if self.rivalry.accounts.is_empty() {
             return;

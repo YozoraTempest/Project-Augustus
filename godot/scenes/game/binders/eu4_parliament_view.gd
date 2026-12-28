@@ -18,6 +18,8 @@ var _window: Control
 var _picker: Control
 var _data := {}
 var _refresh_id: int
+var _entrance_title := ""
+var _entrance_seats := 0
 var _pending := false
 var _dialog: Window
 
@@ -78,11 +80,14 @@ func layout(extent: Vector2, factor: float) -> void:
 
 
 func toggle() -> void:
+	if _window == null:
+		return
 	if _window.visible:
 		close()
-	elif not _data.is_empty():
+	elif not _entrance_title.is_empty():
+		_picker.hide()
 		_window.show()
-		_show_picker(false)
+		GameSession.ui_refresh.request(_refresh_id)
 
 
 func close() -> void:
@@ -90,6 +95,7 @@ func close() -> void:
 	if _window != null and _window.visible:
 		GameSession.ui_tooltip_manager.end_hover_within(self)
 		_window.hide()
+	_data = {}
 
 
 func handle_key(event: InputEvent) -> bool:
@@ -107,20 +113,27 @@ func _matches(change: Dictionary) -> bool:
 
 
 func _refresh(change: Dictionary) -> void:
-	var next: Dictionary = GameSession.session.get_parliament_overview() if GameSession.is_started() else {}
+	var started := GameSession.is_started()
+	if not _window.is_visible_in_tree():
+		var entry: Dictionary = GameSession.session.get_parliament_entrance() if started else {}
+		_update_entrance(str(entry.get("title", "")), int(entry.get("seat_count", 0)))
+		return
+	var next: Dictionary = GameSession.session.get_parliament_overview() if started else {}
 	if not next.get("eligible", false):
 		next = {}
-	if change.get("reset", false) or next.get("country") != _data.get("country") \
-			or next.get("read_only") != _data.get("read_only"):
+	var seats: Array = next.get("seats", [])
+	_update_entrance(str(next.get("title", "")), seats.size())
+	if next.is_empty() or (not _data.is_empty() and (change.get("reset", false) \
+			or next.get("country") != _data.get("country") \
+			or next.get("read_only") != _data.get("read_only"))):
 		close()
+		return
 	if next == _data and not change.is_empty():
 		return
 	if next != _data:
 		_dismiss()
 	_data = next
-	var seats: Array = next.get("seats", [])
 	var issues: Array = next.get("issues", [])
-	entrance_changed.emit(str(next.get("title", "")), seats.size())
 	_view.bind_keyed_list("seats_listbox", "seat_entry", seats, "id", _bind_seat)
 	_view.bind_keyed_list("list", "new_issue_entry", issues, "id", _bind_issue, _picker)
 	_view.set_control_text(_view.get_control_in(_picker, "title"), str(next.get("picker_title", "")))
@@ -147,6 +160,13 @@ func _refresh(change: Dictionary) -> void:
 		.replace("$DATE|Y$", next.until).replace("$COUNTRY|Y$", next.country_name) \
 		.replace("$MOD$", next.modifiers) if next.has("enacted") else "")
 	_show_picker(_picker.visible and _window.visible and not issues.is_empty())
+
+
+func _update_entrance(title: String, seats: int) -> void:
+	if title != _entrance_title or seats != _entrance_seats:
+		_entrance_title = title
+		_entrance_seats = seats
+		entrance_changed.emit(title, seats)
 
 
 func _chance(key: String, value: String, tip: String) -> void:
@@ -245,10 +265,7 @@ func _submit(kind: String, order: Dictionary) -> void:
 	if _pending or not _window.visible or _data.get("read_only", true):
 		return
 	_pending = true
-	var result := await GameSession.dispatch_command(kind, order)
+	await GameSession.dispatch_command(kind, order)
 	_pending = false
-	if not is_inside_tree():
-		return
-	GameSession.ui_refresh.request(_refresh_id)
-	if not result.ok and _window.visible and order.epoch == GameSession.session.get_ui_read_version().epoch:
-		_dialog = StockDialog.open(self, _data.title, result.message)
+	if is_inside_tree() and _window.is_visible_in_tree():
+		GameSession.ui_refresh.request(_refresh_id)

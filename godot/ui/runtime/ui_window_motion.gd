@@ -87,10 +87,14 @@ static func set_shown(target: Control, shown: bool, definition: Control, on_done
 	var duration: float = spec.seconds * absf(start - destination)
 	tween.tween_method(_apply_fraction.bind(target), start, destination, duration).set_trans(easing[0]).set_ease(easing[1])
 	tween.finished.connect(_finish.bind(target), CONNECT_ONE_SHOT)
-	if shown:
+	if shown and not target.visible:
 		target.show()
+	else:
+		_notify_logical_visibility(target)
 
 static func set_immediate(target: Control, shown: bool, definition: Control = null, keep_visible := false) -> void:
+	var was_shown := is_shown(target)
+	var was_visible := target.visible
 	var active: Dictionary = target.get_meta(ACTIVE, {})
 	if not active.is_empty():
 		(active.tween as Tween).kill()
@@ -103,6 +107,13 @@ static func set_immediate(target: Control, shown: bool, definition: Control = nu
 		var source := definition if definition != null else target
 		_set_rest(target, source)
 	target.visible = shown or keep_visible
+	if was_visible == target.visible and was_shown != shown:
+		_notify_logical_visibility(target)
+
+static func _notify_logical_visibility(target: Control) -> void:
+	if target.is_inside_tree():
+		# 动画收起与反向展开不一定触发 Godot 的 visibility_changed。
+		target.get_tree().call_group(&"ui_refresh_controllers", &"_window_visibility_changed", target)
 
 static func _set_rest(target: Control, source: Control) -> void:
 	var rest := {"fraction": 1.0, "source": source,

@@ -10,6 +10,7 @@ const Recruitment := preload("res://scenes/game/binders/eu4_recruitment_view.gd"
 const Shipyard := preload("res://scenes/game/binders/eu4_shipyard.gd")
 const Progress := preload("res://ui/runtime/ui_progress.gd")
 const BuildMenu := preload("res://scenes/game/binders/eu4_province_build_menu.gd")
+const ActionSheet := preload("res://scenes/game/binders/eu4_action_sheet.gd")
 const TABS := {
 	"land": ["land_units", "MACRO_LAND_UNITS"],
 	"navy": ["navy_units", "MACRO_NAVAL_UNITS"],
@@ -36,13 +37,17 @@ const PROJECTS := {
 	"missionary": ["conversion", "missionary_progress", "missionary_progress_frame", "province_missionaryprogress_cancel"],
 	"culture": ["culture_conversion", "culture_progress", "culture_progress_frame", "province_cultureprogress_cancel"]
 }
-const GROUPS := {"relations": "relation", "alliances": "alliance", "influence": "influence", "economic": "economy"}
+const GROUPS := {"relations": "relation", "alliances": "alliance", "influence": "influence", "dynastic": "dynasty", "economic": "economy"}
 const ACTIONS := {
 	"send_improve_relations": "IMPROVERELATIONTITLE", "recall_diplomat": "CANCEL_IMPROVERELATIONTITLE",
 	"send_insult": "INSULTTITLE", "send_scornful_insult": "SCORNFUL",
 	"offer_alliance": "ALLIANCETITLE", "break_alliance": "CANCELALIANCETITLE",
+	"royal_marriage": "RMTITLE", "break_royal_marriage": "BREAKRMTITLE",
+	"guarantee": "GUARANTTITLE", "revoke_guarantee": "REVOKEGUARANTTITLE",
 	"request_military_access": "MILACCTITLE", "cancel_military_access": "CANCELMILACCTITLE",
-	"demand_vassalization": "VASSALTITLE", "release_subject": "BREAKVASSALTITLE"
+	"offer_military_access": "OFFERMILACCTITLE", "revoke_military_access": "REVOKEMILACCTITLE",
+	"demand_vassalization": "VASSALTITLE", "release_subject": "PEACE_GRANT_INDEPENDENCE",
+	"start_annexation": "ANNEXTITLE", "cancel_annexation": "CANCEL_ANNEXTITLE",
 }
 const COMMON := AugustusSession.DIRTY_MODIFIERS | AugustusSession.DIRTY_MAP_CONTROL
 const ECONOMY := COMMON | AugustusSession.DIRTY_PROVINCE_ECO
@@ -72,6 +77,8 @@ var _investments: Commerce
 var _directory := ""
 var _admin := preload("res://scenes/game/binders/administration_actions.gd").new()
 var _fallback: VBoxContainer
+var _action_sheet: Control
+var _targets_loading := false
 var _companies_open: bool = false
 var _papal_button: Button
 var _papal_fallback: Button
@@ -101,8 +108,10 @@ func setup(directory: String, map: ProvinceMapView, court: Control) -> void:
 	else:
 		if _ui.view != null: _ui.view.set_visible(ROOT, false)
 		_setup_fallback()
+	_action_sheet = ActionSheet.new()
+	_ui.add_child(_action_sheet)
 	_window.hide()
-	_refresh_id = _ui.watch_refresh(_ui, _window, _matches, _refresh, 100)
+	_refresh_id = _ui.watch_refresh(_ui, _window, _matches, _refresh)
 	_sync_papal_buttons()
 	_map.macrobuilder_province_clicked.connect(_map_click)
 	_court.visibility_changed.connect(_court_changed)
@@ -141,17 +150,40 @@ func _close_investments(window: Commerce) -> void:
 			_view.set_visible("states_tab_states", _tab == "states")
 			_view.set_visible("states_tab_trade_companies", false)
 
+
+func _bind_state_tab(row: Control, item: Dictionary, fresh: bool) -> void:
+	if not fresh:
+		return
+	var button := _view.get_control_in(row, "button") as Button
+	var cache := _ui.font_cache
+	var sprite := "GFX_macro_states_tab_" + str(item.id)
+	var texture := cache.texture_for(sprite)
+	if texture != null:
+		var frames := maxi(1, int(cache.sprite_info(sprite).get("frames", 1)))
+		for index in 4:
+			button.add_theme_stylebox_override(["normal", "pressed", "hover", "disabled"][index],
+				cache.frame_style(texture, frames, mini(index, frames - 1)))
+	button.tooltip_text = GameText.label(item.title)
+	match str(item.id):
+		"states": button.pressed.connect(_switch.bind("states"))
+		"trade_companies": button.pressed.connect(_toggle_investments)
+		_: button.disabled = true
+
+
 func _bind_window() -> void:
-	var states := _view.get_control("states_header")
-	if states != null:
-		var investments := _add_button(states, GameText.label("TRADE_COMPANY_INVESTMENTS"), _toggle_investments)
-		investments.position = Vector2(8, 1)
+	if _view.has_control("tabs_gridbox") and _ui.top_level_template("tab_entry") != null:
+		_view.bind_grid("tabs_gridbox", "tab_entry", [
+			{"id": "states", "title": "AUG_ADMIN_STATES"},
+			{"id": "edict", "title": "STATE_EDICTS"},
+			{"id": "delegate_administration", "title": "DELEGATE_ADMINISTRATION"},
+			{"id": "trade_companies", "title": "TRADE_COMPANY_INVESTMENTS"},
+		], "id", _bind_state_tab)
 	_view.get_control("background").mouse_filter = Control.MOUSE_FILTER_STOP
 	for key in ["exploit_button", "recruit_mercs_button", "land_templates_button",
 			"hire_mercenary_company_window", "land_template_header", "navy_template_header",
 			"states_tab_states", "states_tab_edicts", "states_tab_trade_companies",
 			"states_header", "exploit_header", "great_power_button",
-			"dynastic_button", "improve_relations_window", "select_culture_window"]:
+			"improve_relations_window", "select_culture_window"]:
 		_view.set_visible(key, false)
 	if _view.has_control("recruit_mercs_button"):
 		_view.set_disabled("recruit_mercs_button", false)
@@ -215,7 +247,10 @@ func toggle() -> void:
 
 func close() -> void:
 	if not UiRuntime.is_window_shown(_window): return
+	_action_sheet.dismiss()
 	_admin.dismiss()
+	if is_instance_valid(_investments):
+		_toggle_investments()
 	_map.set_macrobuilder_overlay(PackedInt64Array())
 	UiRuntime.set_window_shown(_window, false)
 	GameSession.ui_feedback.play_cue("close_window")
@@ -231,7 +266,10 @@ func handle_key(event: InputEvent) -> bool:
 	elif not UiRuntime.is_window_shown(_window):
 		return false
 	elif event.keycode == KEY_ESCAPE:
-		close()
+		if _action_sheet.visible:
+			_action_sheet.dismiss()
+		else:
+			close()
 	elif event.keycode == KEY_0:
 		_switch("diplomacy")
 	elif event.keycode >= KEY_1 and event.keycode <= KEY_8:
@@ -301,8 +339,9 @@ func _refresh(_change: Dictionary) -> void:
 	var units := _tab in ["land", "navy"]
 	var grid := _tab == "building" and _subject.is_empty()
 	if units or grid or (_tab == "culture" and (_change.get("reset", false) or _catalog.is_empty())):
-		_catalog = GameSession.backend.get_macrobuilder_catalog().duplicate(true)
+		_catalog = GameSession.backend.get_macrobuilder_catalog()
 		if _tab == "land":
+			_catalog = _catalog.duplicate(true)
 			var ids := []
 			_has_guard = false
 			for item: Dictionary in _catalog.land_units:
@@ -325,6 +364,7 @@ func _refresh(_change: Dictionary) -> void:
 	var rows: Array = []
 	var states := PackedInt64Array()
 	var tips := {}
+	_targets_loading = false
 	_by_id.clear()
 	if _tab == "states":
 		rows = _state_rows()
@@ -337,6 +377,7 @@ func _refresh(_change: Dictionary) -> void:
 			result = GameSession.backend.get_macrobuilder_rows(_tab, subject, _sort, _descending, _filters)
 		rows = result.get("rows", [])
 		states = result.map_states
+		_targets_loading = bool(result.get("loading", false))
 		if _tab != "diplomacy":
 			for item: Dictionary in rows:
 				_by_id[item.id] = item
@@ -374,7 +415,8 @@ func _refresh(_change: Dictionary) -> void:
 		_diplomacy(rows)
 	elif _tab == "states":
 		var panel := _view.get_control("states_tab_states")
-		_virtual("listbox", "states_tab_administration_entry", rows, _state_row, panel)
+		if panel != null and _ui.top_level_template("states_tab_administration_entry") != null:
+			_virtual("listbox", "states_tab_administration_entry", rows, _state_row, panel)
 	elif _companies_open:
 		_virtual("mercenary_company_list", "mercenary_company_entry", _company_offers(), _company_row, _view.get_control("hire_mercenary_company_window"))
 	elif units or grid:
@@ -549,7 +591,8 @@ func _diplomacy(rows: Array) -> void:
 	var targets := _view.get_control("diplomacy_target_list_window")
 	targets.visible = not actions.is_empty()
 	if targets.visible:
-		_text(targets, "label", GameText.label(ACTIONS[_subject]))
+		var caption := GameText.label(ACTIONS[_subject])
+		_text(targets, "label", caption + " …" if _targets_loading else caption)
 		_virtual("action_list", "macro_diplo_action_item", rows, _target_row)
 
 
@@ -561,6 +604,9 @@ func _action_row(row: Control, item: Dictionary) -> void:
 
 
 func _target_row(row: Control, item: Dictionary) -> void:
+	if item.needs_acceptance and ActionSheet.bond_human_recipient(_subject, item.id):
+		item = item.duplicate()
+		item.needs_acceptance = false
 	_text(row, "country", item.name)
 	_text(row, "acceptance_label", "%+d" % item.score if item.needs_acceptance else "")
 	var arrow := _view.get_control_in(row, "ai_accept") as TextureRect
@@ -570,7 +616,7 @@ func _target_row(row: Control, item: Dictionary) -> void:
 	var flag := _view.get_control_in(row, "flag") as BaseButton
 	_flags.bind_button(flag, GameSession.game_directory, item.id, flag.get_meta("eu4_sprite"))
 	flag.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	_button(row, "button_diploaction", item, item.allowed and (item.accepted or not item.needs_acceptance))
+	_button(row, "button_diploaction", item, item.allowed and (item.accepted or not item.needs_acceptance), _subject)
 
 
 func _text(row: Control, key: String, value: Variant) -> void:
@@ -633,7 +679,7 @@ func _tip(item: Dictionary, key := "") -> String:
 	var parts := PackedStringArray([item.name])
 	if item.get("class") == Guard.CLASS:
 		parts.append(Guard.caption(item))
-		parts.append("%s %s" % [GameText.label("PW_MANPOWER"), item.manpower_cost])
+		parts.append("%s %s" % [GameText.label("PW_MANPOWER"), item.get("manpower_cost", item.get("manpower", 0))])
 	var cost: Variant = item.get(key + "_cost", item.get("cost"))
 	if cost != null:
 		var pool: String = {"core": "ADM_POWER", "culture": "DIP_POWER", "tax": "ADM_POWER",
@@ -711,8 +757,8 @@ func _order(item: Dictionary, action: String, cancel: bool) -> void:
 			command = "develop_province"
 			args.kind = action
 		"diplomacy":
-			command = _subject
-			args = {"target": item.id}
+			_action_sheet.open_for(GameSession.game_directory, action, item.id, ACTIONS[action], [])
+			return
 		_:
 			command = ("cancel_" if cancel else "start_") + PROJECTS[_tab][0]
 	var cue: String = {"land": "build_army", "navy": "build_navy", "building": "build_building"}.get(_tab, "click")
@@ -735,7 +781,7 @@ func _setup_fallback() -> void:
 	_add_button(tabs, GameText.label("CLOSE"), close)
 	_add_button(tabs, GameText.label("AUG_HUD_HRE"), func() -> void: hre_requested.emit())
 	_papal_fallback = _add_button(tabs, GameText.label("AUG_HUD_PAPACY"), func() -> void: papacy_requested.emit())
-	var scroll := ScrollContainer.new()
+	var scroll := UiBuilder.stock_scroll(GameSession.ui_font_cache)
 	box.add_child(scroll)
 	_fallback = VBoxContainer.new()
 	scroll.add_child(_fallback)
@@ -782,8 +828,18 @@ func _fallback_rows(rows: Array) -> void:
 		for item: Dictionary in _catalog[key]: _add_button(_fallback, item.name, _choose.bind(item.id))
 	if _tab == "diplomacy":
 		for key: String in ACTIONS: _add_button(_fallback, GameText.label(ACTIONS[key]), _choose.bind(key))
+		if _targets_loading:
+			var pending := Label.new()
+			pending.text = "…"
+			_fallback.add_child(pending)
 	for item: Dictionary in rows:
-		if _tab == "states":
+		if _tab == "diplomacy":
+			if item.needs_acceptance and ActionSheet.bond_human_recipient(_subject, item.id):
+				item = item.duplicate()
+				item.needs_acceptance = false
+			if item.allowed and (item.accepted or not item.needs_acceptance):
+				_add_button(_fallback, _tip(item), _order.bind(item, _subject, false))
+		elif _tab == "states":
 			if item.company:
 				_add_button(_fallback, item.name + " · " + GameText.label("TRADE_COMPANY_INVESTMENTS"), _toggle_investments.bind(item.id))
 			for kind in ["set_area_status", "core_all"]:

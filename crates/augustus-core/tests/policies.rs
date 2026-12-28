@@ -132,7 +132,15 @@ fn realm(country: Country, rules: PolicyRules, ideas: IdeaRules) -> World {
     )
 }
 
-fn realm_catalog(mut country: Country, catalog: ScriptCatalog, ideas: IdeaRules) -> World {
+fn realm_catalog(country: Country, catalog: ScriptCatalog, ideas: IdeaRules) -> World {
+    realm_with_templates(country, catalog, ideas, [])
+}
+fn realm_with_templates(
+    mut country: Country,
+    catalog: ScriptCatalog,
+    ideas: IdeaRules,
+    templates: impl IntoIterator<Item = Country>,
+) -> World {
     country.capital = Some(1);
     country.adm_tech = Some(0);
     country.monarch_power = MonarchPowerPool {
@@ -148,7 +156,7 @@ fn realm_catalog(mut country: Country, catalog: ScriptCatalog, ideas: IdeaRules)
     province.development.production = Some(1);
     province.development.manpower = Some(1);
     World::new(
-        [country],
+        std::iter::once(country).chain(templates),
         [(1, province)].into(),
         [1],
         [],
@@ -4410,6 +4418,15 @@ fn abandon_idea_group_requires_art_of_war_and_reconciles() {
             ..Default::default()
         },
     );
+    ideas.national.get_mut("AAA").unwrap().id = "old".into();
+    ideas.national.insert(
+        "ZZZ".into(),
+        NationalIdeaRules {
+            id: "new".into(),
+            ideas: vec![Idea::default()],
+            ..Default::default()
+        },
+    );
     let rules = rules_with(
         default_params(),
         vec![
@@ -4430,7 +4447,12 @@ fn abandon_idea_group_requires_art_of_war_and_reconciles() {
         if free {
             catalog.enabled_dlcs.insert("Art of War".into());
         }
-        let mut w = realm_catalog(Country::new("AAA"), catalog, ideas.clone());
+        let mut w = realm_with_templates(
+            Country::new("AAA"),
+            catalog,
+            ideas.clone(),
+            [Country::new("ZZZ")],
+        );
         select_and_complete_group(&mut w, "trade", &["a", "b"]);
         select_and_complete_group(&mut w, "other", &["c"]);
         w
@@ -4443,6 +4465,38 @@ fn abandon_idea_group_requires_art_of_war_and_reconciles() {
     let q = w
         .quote_abandon_idea_group("AAA", "trade", opening())
         .unwrap();
+    for swap in [false, true] {
+        let mut formed = w.clone();
+        formed.change_tag_atomic("AAA", "ZZZ", opening()).unwrap();
+        if swap {
+            formed.swap_free_idea_group("ZZZ");
+        }
+        assert_eq!(
+            formed.effective_national_ideas("ZZZ").unwrap().id,
+            if swap { "new" } else { "old" }
+        );
+        let quote = formed
+            .quote_abandon_idea_group("ZZZ", "trade", opening())
+            .unwrap();
+        assert_eq!(quote, q);
+        let cmd = Command::AbandonIdeaGroup {
+            country: "ZZZ".into(),
+            expected: Box::new(quote),
+        };
+        formed.execute(cmd.clone(), opening()).unwrap();
+        assert_eq!(formed.national_idea_progress("ZZZ"), Some((0, false)));
+        assert_eq!(
+            formed
+                .country("ZZZ")
+                .unwrap()
+                .policies()
+                .active()
+                .keys()
+                .collect::<Vec<_>>(),
+            ["keep"]
+        );
+        assert!(formed.execute(cmd, opening()).is_err());
+    }
     assert_eq!(q.policies, ["dependent"]);
     assert_eq!(q.national_before, Some((1, true)));
     assert_eq!(q.national_after, Some((0, false)));

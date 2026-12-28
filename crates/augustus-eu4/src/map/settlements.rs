@@ -42,6 +42,8 @@ pub struct Site {
     pub kind: Kind,
     pub point: [f32; 2],
     pub yaw: f32,
+    /// 港口相对水面的原版 Y 偏移；城市为零。
+    pub height: f32,
 }
 
 #[derive(Default)]
@@ -80,7 +82,7 @@ impl Settlements {
         defines: &crate::Defines,
     ) -> Result<Self, Error> {
         let content = ContentRoot::from_stack(stack);
-        let models = models(&content)?;
+        let models = models(stack)?;
         let mut styles = BTreeMap::new();
         for path in content.text_files("common/cultures")? {
             let file = content.read(path)?;
@@ -146,6 +148,17 @@ impl Settlements {
                 let Ok(obj) = v.read_object() else { continue };
                 for (key, _, v) in obj.fields() {
                     let key = key.read_str();
+                    if key == "height" {
+                        hint.port_height = v
+                            .read_array()
+                            .ok()
+                            .and_then(|array| array.values().nth(3))
+                            .and_then(|value| value.read_scalar().ok()?.to_f64().ok())
+                            .map(|height| height as f32)
+                            .filter(|height| height.is_finite())
+                            .unwrap_or_default();
+                        continue;
+                    }
                     if key != "position" && key != "rotation" {
                         continue;
                     }
@@ -169,7 +182,8 @@ impl Settlements {
                             hint.city_yaw = yaw;
                         }
                         if let Some(&yaw) = nums.get(3) {
-                            hint.port_yaw = yaw;
+                            // 地图和网格的 Z 轴都已镜像，栈桥绕 Y 的转向也要反过来。
+                            hint.port_yaw = -yaw;
                         }
                     }
                 }
@@ -205,6 +219,24 @@ impl Settlements {
         })
     }
 
+    /// 选国预览传 0；对局按等级先查本文化，再查同级通用港口。
+    pub fn port_model(&self, level: u8, style: &str) -> String {
+        if level > 0 {
+            for culture in [style, "westerngfx"] {
+                let name = format!("{culture}_trade_node_port_{level:02}");
+                if self.models.contains_key(&name) {
+                    return name;
+                }
+            }
+        }
+        let name = format!("{style}_port");
+        if self.models.contains_key(&name) {
+            name
+        } else {
+            "westerngfx_port".into()
+        }
+    }
+
     /// 按省份的有效要塞等级返回模型名。优先使用本文化的同级建筑模型，其次使用该等级的通用模型。
     pub fn fort_model(&self, world: &World, province: u32, style: &str) -> Option<&str> {
         let level = world.province_fort_level(province);
@@ -234,10 +266,20 @@ impl Settlements {
     }
 }
 
-fn models(content: &ContentRoot) -> Result<BTreeMap<String, Model>, Error> {
+fn models(content: &ContentStack) -> Result<BTreeMap<String, Model>, Error> {
     let mut meshes = BTreeMap::new();
     let mut entities = BTreeMap::new();
-    for stem in ["buildings", "mapitems"] {
+    for stem in ["buildings", "mapitems", "dharma_mapitems"] {
+        if stem == "dharma_mapitems"
+            && (content
+                .resolve("interface/assets/dharma_mapitems.gfx")
+                .is_err()
+                || content
+                    .resolve("gfx/entities/dharma_mapitems.asset")
+                    .is_err())
+        {
+            continue;
+        }
         let file = content.read(format!("interface/assets/{stem}.gfx"))?;
         let tape = script::parse(&file)?;
         for (_, _, types) in tape.eu4_reader().fields() {
@@ -257,9 +299,7 @@ fn models(content: &ContentRoot) -> Result<BTreeMap<String, Model>, Error> {
                     continue;
                 };
                 let path = script::content_path(&path, &file)?.replace("//", "/");
-                let scale = field(&obj, "scale")
-                    .and_then(|s| s.trim_end_matches('f').parse().ok())
-                    .unwrap_or(1.);
+                let scale = super::items::scale(&obj);
                 meshes.insert(name, Model { file: path, scale });
             }
         }
@@ -271,7 +311,14 @@ fn models(content: &ContentRoot) -> Result<BTreeMap<String, Model>, Error> {
             }
             let Ok(obj) = v.read_object() else { continue };
             if let Some(name) = field(&obj, "name") {
-                entities.insert(name, (field(&obj, "pdxmesh"), field(&obj, "clone")));
+                entities.insert(
+                    name,
+                    (
+                        field(&obj, "pdxmesh"),
+                        field(&obj, "clone"),
+                        super::items::scale(&obj),
+                    ),
+                );
             }
         }
     }
@@ -281,6 +328,7 @@ fn models(content: &ContentRoot) -> Result<BTreeMap<String, Model>, Error> {
             || n.contains("_house_")
             || n.contains("_fort_")
             || n.ends_with("_port")
+            || n.contains("_trade_node_port_")
             || n.starts_with("tax_building_")
             || n.starts_with("production_building_")
             || n.starts_with("manpower_building_")
@@ -288,13 +336,17 @@ fn models(content: &ContentRoot) -> Result<BTreeMap<String, Model>, Error> {
             || *n == "capital_indicator"
     }) {
         let mut key = name;
+        let mut factor = 1.;
         for _ in 0..entities.len() {
-            let Some((mesh, parent)) = entities.get(key) else {
+            let Some((mesh, parent, scale)) = entities.get(key) else {
                 break;
             };
+            factor *= *scale;
             if let Some(mesh) = mesh {
                 if let Some(model) = meshes.get(mesh) {
-                    result.insert(name.clone(), model.clone());
+                    let mut model = model.clone();
+                    model.scale *= factor;
+                    result.insert(name.clone(), model);
                 }
                 break;
             }
@@ -313,6 +365,7 @@ struct Hint {
     port_authored: bool,
     city_yaw: f32,
     port_yaw: f32,
+    port_height: f32,
 }
 #[derive(Clone, Copy)]
 struct Candidate {
@@ -327,11 +380,12 @@ impl Default for Candidate {
         }
     }
 }
-fn dist(a: [f32; 2], b: [f32; 2]) -> f32 {
-    (a[0] - b[0]).powi(2) + (a[1] - b[1]).powi(2)
+fn dist(a: [f32; 2], b: [f32; 2], width: usize) -> f32 {
+    let dx = (a[0] - b[0]).rem_euclid(width as f32);
+    dx.min(width as f32 - dx).powi(2) + (a[1] - b[1]).powi(2)
 }
 
-/// 返回 Godot 绕 +Y 的街轴角（弧度）。Z 镜像后保留原版角度；零角按省份编号补齐。
+/// 返回 Godot 绕 +Y 的街轴角（弧度）。原版将零角视为缺省，用省份编号确定街轴。
 fn city_yaw(province: u32, authored: f32) -> f32 {
     if authored == 0. {
         (province % 100) as f32 * (std::f32::consts::TAU / 100.)
@@ -340,7 +394,14 @@ fn city_yaw(province: u32, authored: f32) -> f32 {
     }
 }
 
-// 一次扫描保留干地位图，只给缺少作者坐标的城市与港口寻找备用位置。
+fn pixel_at(w: usize, len: usize, [x, y]: [f32; 2]) -> Option<usize> {
+    let y = y.floor() as i32;
+    (0..(len / w) as i32)
+        .contains(&y)
+        .then(|| y as usize * w + (x.floor() as i32).rem_euclid(w as i32) as usize)
+}
+
+// 只替换落水的城镇锚点或离岸的港口锚点。有效的作者坐标和角度原样保留。
 fn place(
     w: usize,
     ids: &[u32],
@@ -353,16 +414,52 @@ fn place(
     let mut cities = vec![Candidate::default(); hints.len()];
     let mut normals = vec![0.0; hints.len()];
     let mut ports = cities.clone();
+    let dry_pixel = |i: usize| water[4 * i + 1] == 0 && river.is_none_or(|r| r[4 * i + 3] == 0);
+    let authored: Vec<_> = hints
+        .iter()
+        .enumerate()
+        .map(|(id, hint)| {
+            if kinds[id] != ProvinceKind::Land {
+                return (false, false);
+            }
+            let city = hint.city_authored
+                && pixel_at(w, ids.len(), hint.city)
+                    .is_some_and(|i| ids[i] as usize == id && dry_pixel(i));
+            let mut land = false;
+            let mut sea = false;
+            if hint.port_authored {
+                for dy in [-1., 0., 1.] {
+                    for dx in [-1., 0., 1.] {
+                        if let Some(i) =
+                            pixel_at(w, ids.len(), [hint.port[0] + dx, hint.port[1] + dy])
+                        {
+                            land |= ids[i] as usize == id && dry_pixel(i);
+                            sea |= kinds[ids[i] as usize] == ProvinceKind::Sea;
+                        }
+                    }
+                }
+            }
+            (city, land && sea)
+        })
+        .collect();
     for (i, &id) in ids.iter().enumerate() {
         let k = id as usize;
         if kinds[k] != ProvinceKind::Land {
+            continue;
+        }
+        if !dry_pixel(i) {
+            continue;
+        }
+        dry[i / 64] |= 1 << (i % 64);
+        let (city_authored, port_authored) = authored[k];
+        if city_authored && port_authored {
             continue;
         }
         let x = i % w;
         let y = i / w;
         let h = hints[k];
         let p = [x as f32 + 0.5, y as f32 + 0.5];
-        if !h.port_authored || !ports[k].score.is_finite() {
+        if !port_authored {
             let neighbors = [
                 i - x + (x + w - 1) % w,
                 i - x + (x + 1) % w,
@@ -378,19 +475,15 @@ fn place(
                     continue;
                 }
                 let edge = [p[0] + 0.5 * dx, p[1] + 0.5 * dy];
-                let score = dist(h.port, edge);
+                let score = dist(h.port, edge, w);
                 if score < ports[k].score {
                     ports[k] = Candidate { point: edge, score };
                     normals[k] = dx.atan2(dy);
                 }
             }
         }
-        if water[4 * i + 1] != 0 || river.is_some_and(|r| r[4 * i + 3] != 0) {
-            continue;
-        }
-        dry[i / 64] |= 1 << (i % 64);
-        if !h.city_authored {
-            let score = dist(h.city, p);
+        if !city_authored {
+            let score = dist(h.city, p, w);
             if score < cities[k].score {
                 cities[k] = Candidate { point: p, score };
             }
@@ -402,8 +495,11 @@ fn place(
             continue;
         }
         let mut port = ports[k];
-        let yaw = if port.score.is_finite() && h.port_authored {
-            port.point = h.port;
+        let yaw = if authored[k].1 {
+            port = Candidate {
+                point: h.port,
+                score: 0.,
+            };
             h.port_yaw
         } else if port.score.is_finite() {
             water_facing(w, ids, kinds, k as u32, port.point, normals[k])
@@ -411,15 +507,15 @@ fn place(
             0.
         };
         let mut city = cities[k];
-        if h.city_authored {
+        if authored[k].0 {
             city = Candidate {
                 point: h.city,
                 score: 0.,
             };
         }
-        for (kind, v, yaw) in [
-            (Kind::City, city, city_yaw(k as u32, h.city_yaw)),
-            (Kind::Port, port, yaw),
+        for (kind, v, yaw, height) in [
+            (Kind::City, city, city_yaw(k as u32, h.city_yaw), 0.),
+            (Kind::Port, port, yaw, h.port_height),
         ] {
             if v.score.is_finite() {
                 out.push(Site {
@@ -427,6 +523,7 @@ fn place(
                     kind,
                     point: v.point,
                     yaw,
+                    height,
                 });
             }
         }
@@ -443,13 +540,7 @@ fn water_facing(
     p: [f32; 2],
     normal: f32,
 ) -> f32 {
-    let sample = |x: f32, y: f32| {
-        let y = y.floor() as i32;
-        if y < 0 || y >= (ids.len() / w) as i32 {
-            return 0;
-        }
-        ids[y as usize * w + (x.floor() as i32).rem_euclid(w as i32) as usize]
-    };
+    let sample = |x: f32, y: f32| pixel_at(w, ids.len(), [x, y]).map_or(0, |i| ids[i]);
     let mut best = (f32::NEG_INFINITY, normal);
     for angle in (0..64).map(|i| normal + i as f32 * std::f32::consts::TAU / 64.) {
         let (dx, dy) = angle.sin_cos();

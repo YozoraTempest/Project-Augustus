@@ -7,28 +7,59 @@ use std::collections::BTreeMap;
 
 use jomini::text::{ObjectReader, ValueReader};
 
-use super::economy::{ModifierValues, modifier_values};
+use super::economy::{modifier_values, parse_money};
 use crate::{
     Error,
     content::{ContentFile, ContentStack, ordered_files},
     script,
 };
+use augustus_core::Money;
 
 #[derive(Default)]
 pub(super) struct Religions {
     pub icons: BTreeMap<String, u32>,
-    pub income: BTreeMap<String, ModifierValues>,
     pub rules: augustus_core::ReligionRules,
 }
 
-pub(super) fn load(stack: &ContentStack) -> Result<Religions, Error> {
+pub(super) fn load(
+    stack: &ContentStack,
+    defines: &crate::Defines,
+    start_year: i16,
+) -> Result<Religions, Error> {
     let mut religions = Religions::default();
+    let rules = &mut religions.rules;
+    rules.maintenance_start_year = start_year;
+    rules.maintenance_yearly = defines
+        .money("NCountry", "ADVISOR_COST_INCREASE_PER_YEAR")?
+        .unwrap_or(rules.maintenance_yearly);
+    rules.maintenance_dev_cap = defines
+        .u32("NEconomy", "MISSIONARY_MAINTENANCE_DEVELOPMENT_CAP")?
+        .unwrap_or(rules.maintenance_dev_cap);
+    for (key, target) in [
+        ("MISSIONARY_MAINTENANCE_FACTOR", &mut rules.maintenance_base),
+        (
+            "MISSIONARY_MAINTENANCE_DEVELOPMENT_FACTOR",
+            &mut rules.maintenance_per_dev,
+        ),
+        (
+            "MISSIONARY_MAINTENANCE_AUTONOMY_BASE",
+            &mut rules.maintenance_autonomy_base,
+        ),
+        (
+            "MISSIONARY_MAINTENANCE_AUTONOMY_FACTOR",
+            &mut rules.maintenance_autonomy_factor,
+        ),
+    ] {
+        if let Some(value) = defines.money("NEconomy", key)? {
+            *target = value;
+        }
+    }
     load_static_rules(stack, &mut religions.rules)?;
     for file in ordered_files(stack, "common/religions", "txt", false) {
         let file = match file {
             Ok(file) => file,
             Err(Error::Read { source, .. }) if source.kind() == std::io::ErrorKind::NotFound => {
-                return Ok(Religions::default());
+                return Ok(religions);
             }
             Err(error) => return Err(error),
         };
@@ -63,33 +94,53 @@ fn load_static_rules(
             let section = key.read_str();
             if !matches!(
                 section.as_ref(),
-                "base_values" | "development" | "intolerance" | "inverse_religious_unity"
+                "base_values"
+                    | "development"
+                    | "intolerance"
+                    | "inverse_religious_unity"
+                    | "inflation"
             ) {
                 continue;
             }
             if let Ok(body) = value.read_object() {
-                for (key, _, value) in body.fields() {
+                for (key, operator, value) in body.fields() {
                     let key = key.read_str();
-                    let Some(n) = value.read_scalar().ok().and_then(|s| s.to_f64().ok()) else {
-                        continue;
+                    let number = || {
+                        script::equal(&file, operator, &key)?;
+                        let raw = value
+                            .read_str()
+                            .map_err(|e| Error::invalid(&file.path, e.to_string()))?;
+                        parse_money(&raw, &file.path, &key)
                     };
-                    let permille = (n * 1000.0).round();
                     match (section.as_ref(), key.as_ref()) {
-                        ("base_values", "missionaries") => rules.base_missionaries = n as i32,
-                        ("base_values", "tolerance_own") => rules.base_tolerance[0] = n as i32,
-                        ("base_values", "tolerance_heretic") => rules.base_tolerance[1] = n as i32,
-                        ("base_values", "tolerance_heathen") => rules.base_tolerance[2] = n as i32,
+                        ("inflation", "missionary_maintenance_cost") => {
+                            rules.maintenance_per_inflation = number()?
+                        }
                         ("base_values", "global_missionary_strength") => {
-                            rules.base_strength_permille = permille as i32
+                            rules.base_strength_permille = scaled_rate(&file, number()?, 1_000)?
                         }
                         ("development", "local_missionary_strength") => {
-                            rules.strength_penalty_per_dev = -permille as i32
+                            rules.strength_penalty_per_dev = scaled_rate(&file, number()?, -1_000)?
+                        }
+                        ("base_values", "missionaries") => {
+                            rules.base_missionaries = scaled_rate(&file, number()?.trunc(), 1)?
+                        }
+                        ("base_values", "tolerance_own") => {
+                            rules.base_tolerance[0] = scaled_rate(&file, number()?.trunc(), 1)?
+                        }
+                        ("base_values", "tolerance_heretic") => {
+                            rules.base_tolerance[1] = scaled_rate(&file, number()?.trunc(), 1)?
+                        }
+                        ("base_values", "tolerance_heathen") => {
+                            rules.base_tolerance[2] = scaled_rate(&file, number()?.trunc(), 1)?
                         }
                         ("intolerance", "local_tax_modifier") => {
-                            rules.intolerance_tax_permille = permille as i64
+                            rules.intolerance_tax_permille =
+                                i64::from(scaled_rate(&file, number()?, 1_000)?)
                         }
                         ("inverse_religious_unity", "stability_cost_modifier") => {
-                            rules.disunity_stability_permille = permille as u32
+                            rules.disunity_stability_permille =
+                                scaled_rate(&file, number()?, 1_000)?.max(0) as u32
                         }
                         _ => {}
                     }
@@ -98,6 +149,12 @@ fn load_static_rules(
         }
     }
     Ok(())
+}
+
+fn scaled_rate(file: &ContentFile, rate: Money, factor: i32) -> Result<i32, Error> {
+    rate.checked_mul(Money::from(factor))
+        .and_then(|n| n.round().try_into().ok())
+        .ok_or_else(|| Error::invalid(&file.path, "religion modifier out of range"))
 }
 
 fn read_religion(
@@ -116,6 +173,31 @@ fn read_religion(
             continue;
         };
         script::equal(file, operator, &child)?;
+        if child == "religious_schools" {
+            for (id, op, value) in body.fields() {
+                let id = id.read_str();
+                script::equal(file, op, &id)?;
+                let Ok(school) = value.read_object() else {
+                    continue;
+                };
+                let text = |key: &str| {
+                    school
+                        .fields()
+                        .find(|(k, _, _)| k.read_str() == key)
+                        .and_then(|(_, _, v)| v.read_str().ok().map(|s| s.into_owned()))
+                };
+                religions.rules.schools.insert(
+                    id.into_owned(),
+                    augustus_core::ReligiousSchool {
+                        group: name.to_owned(),
+                        picture: text("picture").unwrap_or_default(),
+                        show_modifier: text("religion_sub_modifier").as_deref() != Some("no"),
+                        modifiers: modifier_values(file, &school)?,
+                    },
+                );
+            }
+            continue;
+        }
         if let Some(frame) = direct_icon(file, &body)? {
             insert(file, religions, name, &child, frame, &body)?;
         }
@@ -203,8 +285,6 @@ fn insert(
             .transpose()?,
         ..Default::default()
     };
-    // 重复 ID 整项替换：后一声明没有 country 块时不得沿用旧收入。
-    religions.income.remove(name);
     if let Some((_, operator, value)) = object
         .fields()
         .find(|(key, _, _)| key.read_str() == "country")
@@ -216,44 +296,28 @@ fn insert(
         for (key, operator, value) in modifiers.fields() {
             let name = key.read_str();
             let (out, factor) = match name.as_ref() {
-                "tolerance_own" => (&mut faith.tolerance[0], 1.0),
-                "tolerance_heretic" => (&mut faith.tolerance[1], 1.0),
-                "tolerance_heathen" => (&mut faith.tolerance[2], 1.0),
-                "missionaries" => (&mut faith.missionaries, 1.0),
-                "global_missionary_strength" => (&mut faith.strength_permille, 1000.0),
+                "tolerance_own" => (&mut faith.tolerance[0], 1),
+                "tolerance_heretic" => (&mut faith.tolerance[1], 1),
+                "tolerance_heathen" => (&mut faith.tolerance[2], 1),
+                "missionaries" => (&mut faith.missionaries, 1),
+                "global_missionary_strength" => (&mut faith.strength_permille, 1000),
                 "global_heretic_missionary_strength" => {
-                    (&mut faith.other_strength_permille[0], 1000.0)
+                    (&mut faith.other_strength_permille[0], 1000)
                 }
                 "global_heathen_missionary_strength" => {
-                    (&mut faith.other_strength_permille[1], 1000.0)
+                    (&mut faith.other_strength_permille[1], 1000)
                 }
-                "missionary_maintenance_cost" => (&mut faith.maintenance_permille, 1000.0),
-                "religious_unity" => (&mut faith.unity_permille, 1000.0),
+                "missionary_maintenance_cost" => (&mut faith.maintenance_permille, 1000),
+                "religious_unity" => (&mut faith.unity_permille, 1000),
                 _ => continue,
             };
             script::equal(file, operator, &name)?;
-            let number = value
-                .read_scalar()
-                .ok()
-                .and_then(|s| s.to_f64().ok())
-                .ok_or_else(|| Error::invalid(&file.path, format!("{name}: expected number")))?;
-            *out = (number * factor).round() as i32;
+            let raw = value
+                .read_str()
+                .map_err(|e| Error::invalid(&file.path, e.to_string()))?;
+            *out = scaled_rate(file, parse_money(&raw, &file.path, &name)?, factor)?;
         }
-        religions.income.insert(
-            name.to_owned(),
-            modifier_values(file, &modifiers)?
-                .into_iter()
-                .filter(|(k, _)| {
-                    !matches!(
-                        k,
-                        augustus_core::ModifierKey::ToleranceOwn
-                            | augustus_core::ModifierKey::ToleranceHeretic
-                            | augustus_core::ModifierKey::ToleranceHeathen
-                            | augustus_core::ModifierKey::GlobalMissionaryStrength
-                    )
-                })
-                .collect(),
-        );
+        faith.modifiers = modifier_values(file, &modifiers)?;
     }
     if let Some((_, _, value)) = object
         .fields()
@@ -262,9 +326,12 @@ fn insert(
         && let Some((_, _, strength)) = province
             .fields()
             .find(|(key, _, _)| key.read_str() == "local_missionary_strength")
-        && let Some(rate) = strength.read_scalar().ok().and_then(|s| s.to_f64().ok())
     {
-        faith.resistance_permille = (-rate * 1000.0).round() as i32;
+        let raw = strength
+            .read_str()
+            .map_err(|e| Error::invalid(&file.path, e.to_string()))?;
+        let rate = parse_money(&raw, &file.path, "local_missionary_strength")?;
+        faith.resistance_permille = scaled_rate(file, rate, -1_000)?;
     }
     religions.rules.faiths.insert(name.to_owned(), faith);
     Ok(())

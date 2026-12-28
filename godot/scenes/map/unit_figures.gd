@@ -13,6 +13,7 @@ var _wanted := {}
 var _tasks := {}
 var _specs := {}
 var _spec_method: StringName
+var _turning := false
 
 
 func bind(view: ProvinceMapView, method: StringName = &"army_model_spec") -> void:
@@ -31,6 +32,7 @@ func clear() -> void:
 	_entities.clear()
 	_wanted.clear()
 	_tasks.clear()
+	_turning = false
 
 
 func _request(key: int, entry: Dictionary) -> void:
@@ -38,21 +40,30 @@ func _request(key: int, entry: Dictionary) -> void:
 	if _entities.has(key) and _entities[key].model == entry.model:
 		var node: Node3D = _entities[key].node
 		node.position = entry.position
+		if entry.has("scale"):
+			node.scale = Vector3.ONE * entry.scale
 		if node.get_meta("state", "") == entry.state:
 			return
 	_tasks[key] = entry
 
 
-func _update_visible(delta: float) -> void:
-	var retired: Array[Node] = []
-	for key in _entities.keys():
-		if not _wanted.has(key) or _entities[key].model != _wanted[key].model:
-			retired.append(_entities[key].node)
-			_entities.erase(key)
-		elif _wanted[key].yaw!=null:
-			var node: Node3D = _entities[key].node
-			node.rotation.y = lerp_angle(node.rotation.y,_wanted[key].yaw,1.-exp(-18.*delta))
-	UiListController.retire_rows(retired)
+func _update_visible(delta: float, changed: bool) -> void:
+	if changed or _turning:
+		_turning = false
+		var retired: Array[Node] = []
+		for key in _entities.keys():
+			if not _wanted.has(key) or _entities[key].model != _wanted[key].model:
+				retired.append(_entities[key].node)
+				_entities.erase(key)
+			elif _wanted[key].yaw!=null:
+				var node: Node3D = _entities[key].node
+				var target: float = _wanted[key].yaw
+				if absf(angle_difference(node.rotation.y,target)) < .0001:
+					_wanted[key].yaw = null
+				else:
+					_turning = true
+					node.rotation.y = lerp_angle(node.rotation.y,target,1.-exp(-18.*delta))
+		UiListController.retire_rows(retired)
 	_build_visible()
 
 
@@ -81,6 +92,8 @@ func _build_visible() -> void:
 			_entities[key] = {"node":node,"model":entry.model}
 			node.rotation.y = IDLE_YAW if entry.yaw==null else entry.yaw
 			node.position = entry.position
+			if entry.has("scale"):
+				node.scale = Vector3.ONE * entry.scale
 			_assets.play(node,entry.state)
 
 

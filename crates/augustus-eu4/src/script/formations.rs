@@ -67,7 +67,7 @@ fn real_zero_paid_formations_and_events() {
     for id in ["flavor_fra.3106", "flavor_eng.9104", "flavor_spa.3716"] {
         assert!(!catalog.events[id].options.is_empty(), "{id}");
     }
-    real_event_effects(&catalog);
+    real_event_effects(&catalog, &rules.stack);
     let ledger = std::fs::read_to_string(std::env::var_os("M7_LEDGER").unwrap()).unwrap();
     for (heading, column, total) in [("### 建国决议", 2, 150), ("### 事件逐条依赖", 1, 5519)]
     {
@@ -127,9 +127,7 @@ fn real_zero_paid_formations_and_events() {
         println!("{heading} {count} T/E={te} T/E/M={clean}");
         assert_eq!(count, total);
         if column == 2 {
-            // The shared on_change_tag_effect removes modifiers with unmapped keys.
-            // Keep those M gaps visible, independently of the script T/E contract.
-            assert!(te >= 144);
+            assert!(clean >= 144);
         } else {
             assert!(clean > 1330);
         }
@@ -181,10 +179,7 @@ fn formation_switch_while_and_named_opinion_run_in_source_order() {
     assert!(matches!(&effects[3],EffectStmt::GeoEffect{name,..} if name=="archipelago"));
     assert!(matches!(
         &effects[4],
-        EffectStmt::AddOpinion {
-            value_milli: -15000,
-            ..
-        }
+        EffectStmt::AddNamedOpinion { reverse: false, .. }
     ));
     let prestige = w.country("FRA").unwrap().prestige_milli;
     let opinion = w.opinion_milli("FRA", "ENG").unwrap();
@@ -204,7 +199,10 @@ fn formation_switch_while_and_named_opinion_run_in_source_order() {
 }
 
 /// Isolate the compiled event conditions, immediate effects and options from MTTH scheduling.
-fn real_event_effects(catalog: &augustus_core::script::ScriptCatalog) {
+fn real_event_effects(
+    catalog: &augustus_core::script::ScriptCatalog,
+    stack: &crate::content::ContentStack,
+) {
     use augustus_core::{
         Command,
         script::{DecisionDef, EffectStmt as E, ScriptCatalog, TriggerExpr as T},
@@ -248,7 +246,13 @@ fn real_event_effects(catalog: &augustus_core::script::ScriptCatalog) {
         "flavor_fra.9104".into(),
         catalog.events["flavor_fra.9104"].clone(),
     );
-    let mut w = opening.state().clone().with_script_catalog(scripts);
+    let mut rules = opening.state().diplomacy_rules().clone();
+    rules.opinions = crate::world::opinions::load(stack).unwrap();
+    let mut w = opening
+        .state()
+        .clone()
+        .with_diplomacy_rules(rules)
+        .with_script_catalog(scripts);
     let command = |country: &str, id: &str| Command::EnactDecision {
         country: country.into(),
         decision_id: id.into(),

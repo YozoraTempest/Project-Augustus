@@ -56,6 +56,8 @@ pub enum PowerChange {
     Reset,
     /// 月结写入（微点增量），冻结时实际为 0。
     MonthlyMicro(i64),
+    /// 增量写入（毫点），不施加资源收益修正。
+    AddUnscaledMilli(i64),
 }
 
 /// 云端点边沿。
@@ -985,6 +987,30 @@ impl World {
                 }
             }
         }
+        if let Some(penalty) = catalog.modifiers.get("over_extension")
+            && !catalog.ambiguous_modifiers.contains("over_extension")
+            && penalty.power_values.iter().any(|v| v.power_id == power_id)
+        {
+            let permille = self
+                .country_overextension_permille(tag)
+                .ok_or(MechanicError::UnknownCountry)?;
+            for value in penalty
+                .power_values
+                .iter()
+                .filter(|v| v.power_id == power_id)
+            {
+                let mut scaled = value.clone();
+                scaled.amount = scale_power_amount(value.amount, i128::from(permille), 1_000)
+                    .ok_or(MechanicError::Overflow)?;
+                add_value(
+                    &scaled,
+                    ModifierSource::Overextension { permille },
+                    &mut monthly,
+                    &mut gain,
+                    &mut sources,
+                )?;
+            }
+        }
         if let Some(penalty) = self.capacity_penalty_definition()
             && penalty.power_values.iter().any(|v| v.power_id == power_id)
         {
@@ -1599,7 +1625,7 @@ impl World {
         let old_truth = truth_micro(current).ok_or(MechanicError::Overflow)?;
         let mut new_frozen = current.frozen;
         let new_truth = match change {
-            PowerChange::AddMilli(delta) => {
+            PowerChange::AddMilli(delta) | PowerChange::AddUnscaledMilli(delta) => {
                 if current.frozen {
                     return Err(MechanicError::Frozen {
                         mechanic: mechanic_id.to_owned(),
@@ -1610,7 +1636,7 @@ impl World {
                     .checked_mul(i128::from(POWER_MICRO_PER_MILLI))
                     .ok_or(MechanicError::Overflow)?;
                 let mut scaled = delta_micro;
-                if delta != 0 {
+                if delta != 0 && matches!(change, PowerChange::AddMilli(_)) {
                     let (_, gain, _) =
                         self.power_modifier_totals(tag, mechanic_id, power_id, date, humans)?;
                     if gain < 0 || (delta < 0 && gain != 0) {
@@ -1724,11 +1750,12 @@ impl World {
         })
     }
 
-    /// 新君继位：仅重置有资格且声明 `reset_on_new_ruler=yes` 的资源，保留冻结与冷却，无端点。
+    /// 新君继位时转交宫廷将领身份，仅重置声明 `reset_on_new_ruler=yes` 的有效资源，保留冻结与冷却。
     pub(crate) fn on_ruler_changed(&mut self, tag: &str, date: GameDate) {
         if self.country(tag).is_none() {
             return;
         }
+        self.succeed_court_officers(tag);
         let catalog = self.script_catalog.clone();
         let rules = &catalog.government_rules;
         let mut candidates = Vec::new();
@@ -2102,46 +2129,5 @@ fn modifier_value_is_zero(value: ModifierValue) -> bool {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn serde_rejects_missing_and_duplicate_keys() {
-        let valid = r#"{"powers":{},"cooldowns":{},"interaction_serial":0}"#;
-        let state: GovernmentMechanicState = serde_json::from_str(valid).unwrap();
-        assert!(state.is_empty());
-
-        for bad in [
-            r#"{"powers":{},"cooldowns":{}}"#,
-            r#"{"powers":{},"interaction_serial":0}"#,
-            r#"{"cooldowns":{},"interaction_serial":0}"#,
-            r#"{"powers":{},"powers":{},"cooldowns":{},"interaction_serial":0}"#,
-            r#"{"powers":{},"cooldowns":{},"cooldowns":{},"interaction_serial":0}"#,
-            r#"{"powers":{},"cooldowns":{},"interaction_serial":0,"interaction_serial":1}"#,
-            r#"{"powers":{},"cooldowns":{},"interaction_serial":0,"extra":1}"#,
-        ] {
-            assert!(
-                serde_json::from_str::<GovernmentMechanicState>(bad).is_err(),
-                "{bad}"
-            );
-        }
-        let duplicates = [
-            r#"{"powers":{"m":{"p":{"value_milli":1,"remainder_micro":0,"frozen":false},"p":{"value_milli":2,"remainder_micro":0,"frozen":false}}},"cooldowns":{},"interaction_serial":0}"#,
-            r#"{"powers":{"m":{"p":{"value_milli":1,"remainder_micro":0,"frozen":false}},"m":{"p":{"value_milli":2,"remainder_micro":0,"frozen":false}}},"cooldowns":{},"interaction_serial":0}"#,
-            r#"{"powers":{},"cooldowns":{"t":"1445.1.1","t":"1446.1.1"},"interaction_serial":0}"#,
-        ];
-        for bad in duplicates {
-            assert!(
-                serde_json::from_str::<GovernmentMechanicState>(bad).is_err(),
-                "{bad}"
-            );
-        }
-        for bad in [
-            r#"{"value_milli":1,"remainder_micro":0}"#,
-            r#"{"value_milli":1,"remainder_micro":0,"frozen":false,"frozen":true}"#,
-            r#"{"value_milli":1,"remainder_micro":0,"frozen":false,"extra":1}"#,
-        ] {
-            assert!(serde_json::from_str::<PowerBalance>(bad).is_err(), "{bad}");
-        }
-    }
-}
+#[path = "../../tests/unit/world/mechanics.rs"]
+mod tests;

@@ -3,7 +3,7 @@
 use super::eval::{MAX_SCOPE_DEPTH, TriggerSupport};
 use crate::government::PowerModifierValue;
 use crate::world::PowerChange;
-use crate::{FaithResourceKind, ModifierKey, ModifierValue};
+use crate::{FaithResourceKind, ModifierKey, ModifierValue, Money, WarSide};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -176,7 +176,14 @@ pub enum Metric {
     YearsOfIncome,
     MonthlyIncome,
     NumOfAllies,
+    NumOfRoyalMarriages,
+    NumOfFreeDiplomaticRelations,
     NumOfSubjects,
+    NumOfNonTributarySubjects,
+    NumSubjectsOfType {
+        type_id: String,
+        liberty_desire: Option<(CompareOp, i64)>,
+    },
     WarScore,
     NumOfLoans,
     CurrentSizeOfParliament,
@@ -186,6 +193,12 @@ pub enum Metric {
     NumOfRebelControlledProvinces,
     Nationalism,
     ArmySize,
+    /// 陆军传统点数，按百万分之一表示。
+    ArmyTradition,
+    /// 海军传统点数，按百万分之一表示。
+    NavyTradition,
+    /// 陆军职业度比例，按百万分之一表示。
+    ArmyProfessionalism,
     NavySize,
     Stability,
     /// 百万分点。
@@ -206,6 +219,9 @@ pub enum Metric {
     Adm,
     Dip,
     Mil,
+    HeirAdm,
+    HeirDip,
+    HeirMil,
     AdmTech,
     DipTech,
     MilTech,
@@ -222,11 +238,11 @@ pub enum Metric {
     Unrest,
     /// 当前政府改革余额，单位千分点（1 点 = 1000）。
     GovernmentReformProgress,
-    /// 有效政府等级（正整数）。
     RevolutionSpread,
     PowerProjection,
     GreatPowerRank,
     NumOfGreatPowers,
+    /// 有效政府等级（正整数）。
     GovernmentRank,
     /// 从第一层起连续有项的层数（正整数）。
     ReformLevel,
@@ -234,6 +250,12 @@ pub enum Metric {
     FaithResource(FaithResourceKind),
     /// 当前国家生效修正的脚本原单位值，按百万分之一表示。
     GlobalModifierValue(ModifierKey),
+    /// 当前国家三系科技总级数减去上一层国家的总级数。
+    TechDifference,
+    /// 当前国家对指定国家的信任，单位为千分点。
+    Trust(ScopeRef),
+    /// 当前国家欠指定国家的人情，单位为千分点。
+    OwesFavors(ScopeRef),
 }
 
 /// `has_active_fervor` 的选择器：空集合、非空集合或具体焦点成员。
@@ -245,19 +267,39 @@ pub enum FervorSelector {
     Focus(String),
 }
 
+/// 战争条件中的 THIS 指向进入此条件时的国家，其他引用沿用脚本作用域。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum WarCountry {
+    Current,
+    Scope(ScopeRef),
+}
+
+/// 所有已指定条件必须在当前国家参与的同一场战争中成立。
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WarFilter {
+    pub attacker_leader: Option<WarCountry>,
+    pub defender_leader: Option<WarCountry>,
+    pub attackers: Option<WarCountry>,
+    pub defenders: Option<WarCountry>,
+    pub casus_belli: Option<String>,
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum TriggerExpr {
     CelestialReformPassed(String),
     IsEmperorOfChina,
     UsesMeritocracy,
-    HasOwnerReligion,
     DefenderOfFaith,
     ReligiousBorder,
     HasKnownCountry,
     MonarchLeader,
     HasOwnerCulture,
     HasOwnerAcceptedCulture,
+    ProvinceIsOrAcceptsCulture,
+    HasOwnerReligion,
+    SecondaryReligion(String),
     IsGreatPower,
     IsEmperor,
     IsElector,
@@ -381,10 +423,15 @@ pub enum TriggerExpr {
     AllNeighborCountry(Box<Self>),
     AnyNeighborProvince(Box<Self>),
     AnySubjectCountry(Box<Self>),
+    AnyRivalCountry(Box<Self>),
+    AllRivalCountry(Box<Self>),
+    AnyEnemyCountry(Box<Self>),
     HasSavedEventTarget(String),
     HasSavedGlobalEventTarget(String),
     CheckVariable(String, CompareOp, VariableOperand),
     Compare(Metric, CompareOp, i64),
+    /// 比较当前国家和指定国家的同一项指标。
+    CompareCountry(Metric, CompareOp, ScopeRef),
     HasSpawnedRebels(String),
     HasRebelFaction(String),
     Tag(String),
@@ -405,6 +452,7 @@ pub enum TriggerExpr {
     HasConsort,
     HasRuler,
     IdeaGroupLevel(String, usize),
+    TagScope(ScopeRef),
     Exists(ScopeRef),
     Ai,
     HadCountryFlag(String, u32),
@@ -425,7 +473,14 @@ pub enum TriggerExpr {
     HasTradeCompanyInvestmentInArea(ScopeRef, String),
     NumInvestmentsInTradeCompanyRegion(String, u32),
     IsSubject,
+    IsOverseasSubject,
     IsSubjectOfType(String),
+    IsSubjectOfTypeWithOverlord(ScopeRef, String),
+    HasSubjectOfType(String),
+    CanBeOverlord(String),
+    SameOverlord(ScopeRef),
+    IsRival(ScopeRef),
+    IsEnemy(ScopeRef),
     IsColonialNation,
     IsColonialNationOf(ScopeRef),
     HasColonialParent,
@@ -447,6 +502,10 @@ pub enum TriggerExpr {
     WarWith(ScopeRef),
     HasDlc(String),
     IsBankrupt,
+    IsInDeficit,
+    IsPrimitive,
+    IsMigratoryTribe,
+    SameDynasty(ScopeRef),
     HasIdeaGroup(String),
     /// 当前国家是否有已启用且可执行的国家政策（仅国家作用域有定义）。
     HasActivePolicy(String),
@@ -502,19 +561,26 @@ pub enum TriggerExpr {
     OwnsCoreProvince(ScopeRef),
     Controls(ScopeRef),
     Capital(ScopeRef),
-    IsRival(ScopeRef),
-    IsEnemy(ScopeRef),
     TradeEmbargoBy(ScopeRef),
     TradeEmbargoing(ScopeRef),
     AllianceWith(ScopeRef),
     HasAggressiveExpansion(ScopeRef, Option<(CompareOp, i64)>),
+    HasNamedOpinion {
+        who: ScopeRef,
+        id: String,
+        value: Option<(CompareOp, i64)>,
+    },
     MarriageWith(ScopeRef),
+    GuaranteedBy(ScopeRef),
+    HasGuaranteed(ScopeRef),
     SeniorUnionWith(ScopeRef),
     ProvinceUnitCount(ProvinceUnit, CompareOp, i64),
     ProvinceUnitOwner(ProvinceUnit, ScopeRef),
     TruceWith(ScopeRef),
+    HasTruce,
     IsNeighborOf(ScopeRef),
     ProvinceId(u32),
+    ProvinceIdPrevPrev,
     OwnedBy(ScopeRef),
     ControlledBy(ScopeRef),
     IsCore(ScopeRef),
@@ -527,6 +593,15 @@ pub enum TriggerExpr {
     Culture(String),
     TradeGoods(String),
     HasBuilding(String),
+    WarWithDefenderLeader(ScopeRef),
+    WarWithAttacker(ScopeRef),
+    AnyWarEnemyCountry(Box<Self>),
+    DefendingAgainstLeader(ScopeRef),
+    InTradeRange(ScopeRef),
+    /// 当前国家发展度相对于宗主的发展度，阈值按千分比表示。
+    DevelopmentOfOverlordFraction(CompareOp, i64),
+    IsInWar(Box<WarFilter>),
+    HasReligiousSchoolOf(ScopeRef),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -557,6 +632,18 @@ impl Default for WeightSpec {
 pub struct MtthSpec {
     pub base_days_milli: u64,
     pub modifiers: Vec<Factor>,
+}
+
+/// 君主姓名来自同一效果块内紧邻的顾问名声明，或按新君文化抽取。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RulerDefinition {
+    pub advisor_name_from: Option<ScopeRef>,
+    pub dynasty_from: Option<ScopeRef>,
+    pub culture_from: ScopeRef,
+    pub religion_from: Option<ScopeRef>,
+    pub skill_changes: [i32; 3],
+    pub min_age: Option<i16>,
+    pub male: Option<bool>,
 }
 
 /// Same units as Metric. Duration None denotes a permanent modifier.
@@ -660,11 +747,9 @@ pub enum EffectStmt {
     },
     DeclareWarWithCb(ScopeRef, crate::CasusBelli),
     AddHistoricalFriend(ScopeRef),
-    RemoveClaim(ScopeRef),
     ChangeSkill(crate::MonarchPowerKind, i32),
     SetCourtCulture(crate::court::Role, String),
     AddAcceptedCultureOrDipPower(String, bool),
-    AddCorruption(crate::Money),
     AddDevastation(crate::Money),
     ChangePrice {
         good: String,
@@ -681,13 +766,10 @@ pub enum EffectStmt {
         discounted: bool,
     },
     RemoveAdvisor(String),
-    GrantIndependence,
     FreeVassal(ScopeRef),
     Release(ScopeRef),
     DismantleHre,
     AddInflation(crate::Money),
-    AddArmyTradition(i64),
-    AddNavyTradition(i64),
     AddRepublicanTradition(i32),
     AddDevotion(i32),
     AddHordeUnity(i32),
@@ -696,11 +778,7 @@ pub enum EffectStmt {
     ChangeUnitType(String),
     ChangeTradeGoods(String),
     RenameCapital(String),
-    OverrideCountryName(String),
-    ChangeCountryColor([u8; 3]),
     ChangeProvinceName(String),
-    RestoreCountryName,
-    RestoreCountryColor,
     SetGovernmentRank(u8),
     SwapNonGenericMissions,
     SwapFreeIdeaGroup,
@@ -745,12 +823,22 @@ pub enum EffectStmt {
         limit: TriggerExpr,
         body: Vec<Self>,
     },
+    RelatedCountries {
+        kind: RelatedCountryKind,
+        limit: TriggerExpr,
+        body: Vec<Self>,
+    },
     SaveEventTargetAs(String),
     SaveGlobalEventTargetAs(String),
     ClearGlobalEventTarget(String),
     AddLibertyDesire(i16),
     AddTariffValue(i32),
     CreateGeneral(u8),
+    ChangeCountryColor([u8; 3]),
+    CopyCountryColor(ScopeRef),
+    RestoreCountryColor,
+    OverrideCountryName(String),
+    RestoreCountryName,
     ChangePersonality(crate::court::Role, String, bool),
     RulerFlag(String, bool),
     RulerModifier(String, i32),
@@ -766,6 +854,8 @@ pub enum EffectStmt {
     AddRevolutionaryZeal(i32),
     KillRuler,
     KillHeir,
+    DefineRuler(RulerDefinition),
+    TransferHeir(ScopeRef),
     ClrGlobalFlag(String),
     SetProvinceFlag(String),
     ClrProvinceFlag(String),
@@ -780,25 +870,55 @@ pub enum EffectStmt {
     AddAdmPower(i32),
     AddDipPower(i32),
     AddMilPower(i32),
+    MonarchPowerCost(crate::MonarchPowerKind, i32),
     AddStability(i32),
     Variable(String, VariableOp, VariableOperand),
+    SubtractVariable(String, VariableOperand),
     AddPrestige(i32),
+    AddArmyTradition(Money),
+    AddNavyTradition(Money),
+    AddArmyProfessionalism(Money),
     AddLegitimacy(i32),
     AddWarExhaustion(i32),
     AddManpower(i64),
     AddYearlyManpower(i32),
     Alliance(ScopeRef, bool),
+    HistoricalFriend(ScopeRef, bool),
+    AddFavors {
+        who: ScopeRef,
+        amount_milli: i32,
+    },
+    AddTrust {
+        who: ScopeRef,
+        value_milli: i32,
+        mutual: bool,
+    },
+    JoinWarsOf {
+        who: ScopeRef,
+        side: WarSide,
+    },
+    WhitePeace(ScopeRef),
+    ForceCreateMarriage(ScopeRef),
     CreateVassal(ScopeRef),
     CreateSubject {
-        kind: crate::SubjectKind,
+        type_id: String,
         target: ScopeRef,
+        keep_liberty_desire: bool,
     },
+    ChangeSubjectType {
+        type_id: String,
+        keep_liberty_desire: bool,
+    },
+    CreateUnion(ScopeRef),
+    GrantIndependence,
+    GrantIndependenceKeepingLiberty,
     AddTruce(ScopeRef),
     AddTechnology(crate::MonarchPowerKind, u32),
     AddSailors(i64),
     AddYearlySailors(i32),
     AddClaim(ScopeRef),
     AddPermanentClaim(ScopeRef),
+    RemoveClaim(ScopeRef),
     AddCore(ScopeRef),
     RemoveCore(ScopeRef),
     /// 按 Adjust 顺序增减当前国家的信仰资源，单位百万分之一。
@@ -821,6 +941,12 @@ pub enum EffectStmt {
         who: ScopeRef,
         value_milli: i32,
         yearly_decay_milli: u32,
+    },
+    AddNamedOpinion {
+        who: ScopeRef,
+        id: String,
+        months: Option<u32>,
+        reverse: bool,
     },
     AddBaseTax(i32),
     AddInstitutionEmbracement {
@@ -864,6 +990,16 @@ pub enum EffectStmt {
     AddLocalAutonomyNoAuthorityEffect(i32),
     ScriptDescription(String),
     PreviewEffects(Vec<Self>),
+    /// 当前国家的腐败增量，单位百万分之一。
+    AddCorruption(i64),
+}
+
+/// 与当前国家有关系的国家范围，作用域会改变当前国家及 PREV。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum RelatedCountryKind {
+    Allies,
+    WarEnemies,
+    RandomSubject,
 }
 
 pub(crate) fn unsupported_parliament_write(key: &str) -> bool {
@@ -875,6 +1011,14 @@ pub(crate) fn unsupported_parliament_write(key: &str) -> bool {
             | "back_current_issue"
             | "current_bribe"
     )
+}
+
+fn monarch_power_cost_key(kind: crate::MonarchPowerKind) -> &'static str {
+    match kind {
+        crate::MonarchPowerKind::Adm => "adm_power_cost",
+        crate::MonarchPowerKind::Dip => "dip_power_cost",
+        crate::MonarchPowerKind::Mil => "mil_power_cost",
+    }
 }
 
 impl EffectStmt {
@@ -921,6 +1065,7 @@ impl EffectStmt {
             | EveryNeighborCountry { limit, body }
             | EveryNeighborProvince { limit, body }
             | EverySubjectCountry { limit, body }
+            | RelatedCountries { limit, body, .. }
             | EveryElector { limit, body } => {
                 limit.unsupported_trigger_keys(out);
                 for effect in body {
@@ -983,6 +1128,7 @@ impl EffectStmt {
             | EveryNeighborCountry { limit, body }
             | EveryNeighborProvince { limit, body }
             | EverySubjectCountry { limit, body }
+            | RelatedCountries { limit, body, .. }
             | EveryElector { limit, body } => {
                 limit.references_domestic_lexeme::<INCLUDE_PARLIAMENT>() || any_body(body)
             }
@@ -1036,6 +1182,7 @@ impl EffectStmt {
             | EveryNeighborCountry { body, .. }
             | EveryNeighborProvince { body, .. }
             | EverySubjectCountry { body, .. }
+            | RelatedCountries { body, .. }
             | EveryElector { body, .. } => {
                 for effect in body {
                     effect.government_effect_refs(out);
@@ -1091,6 +1238,7 @@ impl EffectStmt {
             | EveryNeighborCountry { body, .. }
             | EveryNeighborProvince { body, .. }
             | EverySubjectCountry { body, .. }
+            | RelatedCountries { body, .. }
             | EveryElector { body, .. } => {
                 for effect in body {
                     effect.collect_effect_keys(out);
@@ -1113,7 +1261,6 @@ impl EffectStmt {
             AddCasusBelli { .. } => push(out, "add_casus_belli"),
             DeclareWarWithCb(..) => push(out, "declare_war_with_cb"),
             AddHistoricalFriend(_) => push(out, "add_historical_friend"),
-            RemoveClaim(_) => push(out, "remove_claim"),
             ChangeSkill(power, _) => push(
                 out,
                 match power {
@@ -1131,19 +1278,15 @@ impl EffectStmt {
                 },
             ),
             AddAcceptedCultureOrDipPower(..) => push(out, "add_accepted_culture_or_dip_power"),
-            AddCorruption(_) => push(out, "add_corruption"),
             AddDevastation(_) => push(out, "add_devastation"),
             ChangePrice { .. } => push(out, "change_price"),
             AddUnrest(_) => push(out, "add_unrest"),
             DefineAdvisor { .. } => push(out, "define_advisor"),
             RemoveAdvisor(_) => push(out, "remove_advisor"),
-            GrantIndependence => push(out, "grant_independence"),
             FreeVassal(_) => push(out, "free_vassal"),
             Release(_) => push(out, "release"),
             DismantleHre => push(out, "dismantle_hre"),
             AddInflation(_) => push(out, "add_inflation"),
-            AddArmyTradition(_) => push(out, "add_army_tradition"),
-            AddNavyTradition(_) => push(out, "add_navy_tradition"),
             AddRepublicanTradition(_) => push(out, "add_republican_tradition"),
             AddDevotion(_) => push(out, "add_devotion"),
             AddHordeUnity(_) => push(out, "add_horde_unity"),
@@ -1158,11 +1301,7 @@ impl EffectStmt {
             SwapNonGenericMissions => push(out, "swap_non_generic_missions"),
             SwapFreeIdeaGroup => push(out, "swap_free_idea_group"),
             CompleteMission(_) => push(out, "complete_mission"),
-            OverrideCountryName(_) => push(out, "override_country_name"),
-            ChangeCountryColor(_) => push(out, "change_country_color"),
             ChangeProvinceName(_) => push(out, "change_province_name"),
-            RestoreCountryName => push(out, "restore_country_name"),
-            RestoreCountryColor => push(out, "restore_country_color"),
             Presentation(_) => {}
             ReverseOpinion { .. } => push(out, "reverse_add_opinion"),
             SetCapital(_) => push(out, "set_capital"),
@@ -1203,6 +1342,10 @@ impl EffectStmt {
             AddLibertyDesire(_) => push(out, "add_liberty_desire"),
             AddTariffValue(_) => push(out, "add_tariff_value"),
             CreateGeneral(_) => push(out, "create_general"),
+            ChangeCountryColor(_) | CopyCountryColor(_) => push(out, "change_country_color"),
+            RestoreCountryColor => push(out, "restore_country_color"),
+            OverrideCountryName(_) => push(out, "override_country_name"),
+            RestoreCountryName => push(out, "restore_country_name"),
             ChangePersonality(role, _, add) => push(
                 out,
                 match (role, add) {
@@ -1241,6 +1384,16 @@ impl EffectStmt {
             AddRevolutionaryZeal(_) => push(out, "add_revolutionary_zeal"),
             KillRuler => push(out, "kill_ruler"),
             KillHeir => push(out, "kill_heir"),
+            DefineRuler(def) => {
+                if def.advisor_name_from.is_some() {
+                    push(out, "set_saved_name");
+                }
+                push(out, "define_ruler");
+            }
+            TransferHeir(_) => {
+                push(out, "exile_heir_as");
+                push(out, "set_heir");
+            }
             SetGlobalFlag(_) => push(out, "set_global_flag"),
             ClrGlobalFlag(_) => push(out, "clr_global_flag"),
             SetProvinceFlag(_) => push(out, "set_province_flag"),
@@ -1252,22 +1405,45 @@ impl EffectStmt {
             AddAdmPower(_) => push(out, "add_adm_power"),
             AddDipPower(_) => push(out, "add_dip_power"),
             AddMilPower(_) => push(out, "add_mil_power"),
+            MonarchPowerCost(kind, _) => push(out, monarch_power_cost_key(*kind)),
             AddStability(_) => push(out, "add_stability"),
             Variable(_, _, _) => push(out, "variable"),
+            SubtractVariable(..) => push(out, "subtract_variable"),
             AddPrestige(_) => push(out, "add_prestige"),
+            AddArmyTradition(_) => push(out, "add_army_tradition"),
+            AddNavyTradition(_) => push(out, "add_navy_tradition"),
+            AddArmyProfessionalism(_) => push(out, "add_army_professionalism"),
             AddLegitimacy(_) => push(out, "add_legitimacy"),
             AddWarExhaustion(_) => push(out, "add_war_exhaustion"),
+            AddCorruption(_) => push(out, "add_corruption"),
             AddManpower(_) => push(out, "add_manpower"),
             AddYearlyManpower(_) => push(out, "add_yearly_manpower"),
             Alliance(_, _) => push(out, "alliance"),
+            HistoricalFriend(_, true) => push(out, "add_historical_friend"),
+            HistoricalFriend(_, false) => push(out, "remove_historical_friend"),
+            AddFavors { .. } => push(out, "add_favors"),
+            AddTrust { .. } => push(out, "add_trust"),
+            JoinWarsOf { side, .. } => push(
+                out,
+                match side {
+                    WarSide::Attacker => "join_all_offensive_wars_of",
+                    WarSide::Defender => "join_all_defensive_wars_of",
+                },
+            ),
+            WhitePeace(_) => push(out, "white_peace"),
+            ForceCreateMarriage(_) => push(out, "force_create_marriage"),
             CreateVassal(_) => push(out, "create_vassal"),
             CreateSubject { .. } => push(out, "create_subject"),
+            ChangeSubjectType { .. } => push(out, "change_subject_type"),
+            CreateUnion(_) => push(out, "create_union"),
+            GrantIndependence | GrantIndependenceKeepingLiberty => push(out, "grant_independence"),
             AddTruce(_) => push(out, "add_truce"),
             AddTechnology(_, _) => push(out, "add_technology"),
             AddSailors(_) => push(out, "add_sailors"),
             AddYearlySailors(_) => push(out, "add_yearly_sailors"),
             AddClaim(_) => push(out, "add_claim"),
             AddPermanentClaim(_) => push(out, "add_permanent_claim"),
+            RemoveClaim(_) => push(out, "remove_claim"),
             AddCore(_) => push(out, "add_core"),
             RemoveCore(_) => push(out, "remove_core"),
             ChangeReligion(_) => push(out, "change_religion"),
@@ -1277,6 +1453,14 @@ impl EffectStmt {
             ChangePrimaryCulture(_) => push(out, "change_primary_culture"),
             AddAcceptedCulture(_) => push(out, "add_accepted_culture"),
             AddOpinion { .. } => push(out, "add_opinion"),
+            AddNamedOpinion { reverse, .. } => push(
+                out,
+                if *reverse {
+                    "reverse_add_opinion"
+                } else {
+                    "add_opinion"
+                },
+            ),
             AddBaseTax(_) => push(out, "add_base_tax"),
             AddInstitutionEmbracement { .. } => push(out, "add_institution_embracement"),
             AddBaseProduction(_) => push(out, "add_base_production"),
@@ -1327,6 +1511,7 @@ impl EffectStmt {
             | EveryNeighborCountry { body, .. }
             | EveryNeighborProvince { body, .. }
             | EverySubjectCountry { body, .. }
+            | RelatedCountries { body, .. }
             | EveryElector { body, .. } => body.iter().find_map(EffectStmt::undeclared_cost_key),
             RandomList(items) => items
                 .iter()
@@ -1337,8 +1522,14 @@ impl EffectStmt {
             AddAdmPower(value) if *value < 0 => Some("add_adm_power"),
             AddDipPower(value) if *value < 0 => Some("add_dip_power"),
             AddMilPower(value) if *value < 0 => Some("add_mil_power"),
+            MonarchPowerCost(kind, value) if *value > 0 => Some(monarch_power_cost_key(*kind)),
             AddStability(value) if *value < 0 => Some("add_stability"),
             AddPrestige(value) if *value < 0 => Some("add_prestige"),
+            AddArmyTradition(value) if *value < Money::ZERO => Some("add_army_tradition"),
+            AddNavyTradition(value) if *value < Money::ZERO => Some("add_navy_tradition"),
+            AddArmyProfessionalism(value) if *value < Money::ZERO => {
+                Some("add_army_professionalism")
+            }
             AddLegitimacy(value) if *value < 0 => Some("add_legitimacy"),
             AddManpower(value) if *value < 0 => Some("add_manpower"),
             AddYearlyManpower(value) if *value < 0 => Some("add_yearly_manpower"),
@@ -1352,7 +1543,11 @@ impl EffectStmt {
             }
             GovernmentPowerChange { change, .. } => match change {
                 PowerChange::SpendMilli(cost) if *cost > 0 => Some("government_power_spend"),
-                PowerChange::AddMilli(delta) if *delta < 0 => Some("government_power_deduction"),
+                PowerChange::AddMilli(delta) | PowerChange::AddUnscaledMilli(delta)
+                    if *delta < 0 =>
+                {
+                    Some("government_power_deduction")
+                }
                 _ => None,
             },
             _ => None,
@@ -1394,6 +1589,7 @@ impl EffectStmt {
             | EveryNeighborCountry { body, .. }
             | EveryNeighborProvince { body, .. }
             | EverySubjectCountry { body, .. }
+            | RelatedCountries { body, .. }
             | EveryElector { body, .. } => {
                 for effect in body {
                     effect.collect_scheduled_event_ids(out);
@@ -1435,6 +1631,7 @@ impl EffectStmt {
             | EveryNeighborCountry { body, .. }
             | EveryNeighborProvince { body, .. }
             | EverySubjectCountry { body, .. }
+            | RelatedCountries { body, .. }
             | EveryElector { body, .. } => body.iter().find_map(Self::faith_deduction_key),
             RandomList(items) => items
                 .iter()
@@ -1478,6 +1675,7 @@ impl EffectStmt {
             | EveryNeighborCountry { body, .. }
             | EveryNeighborProvince { body, .. }
             | EverySubjectCountry { body, .. }
+            | RelatedCountries { body, .. }
             | EveryElector { body, .. } => body.iter().any(Self::references_faith_lexeme),
             RandomList(items) => items.iter().any(|(weights, body)| {
                 weights
@@ -1532,6 +1730,10 @@ impl TriggerExpr {
             | AnyNeighborCountry(inner)
             | AllNeighborCountry(inner)
             | AnyNeighborProvince(inner)
+            | AnyRivalCountry(inner)
+            | AllRivalCountry(inner)
+            | AnyEnemyCountry(inner)
+            | AnyWarEnemyCountry(inner)
             | AnySubjectCountry(inner)
             | AnyFriendlyCoastBorderProvince(inner) => inner.references_faith_lexeme(),
             CalcTrueIf { terms, .. } => terms.iter().any(Self::references_faith_lexeme),
@@ -1596,6 +1798,10 @@ impl TriggerExpr {
             | AnyNeighborCountry(inner)
             | AllNeighborCountry(inner)
             | AnyNeighborProvince(inner)
+            | AnyRivalCountry(inner)
+            | AllRivalCountry(inner)
+            | AnyEnemyCountry(inner)
+            | AnyWarEnemyCountry(inner)
             | AnySubjectCountry(inner)
             | AnyFriendlyCoastBorderProvince(inner) => {
                 inner.references_domestic_lexeme::<INCLUDE_PARLIAMENT>()
@@ -1653,6 +1859,10 @@ impl TriggerExpr {
             | AnyNeighborCountry(inner)
             | AllNeighborCountry(inner)
             | AnyNeighborProvince(inner)
+            | AnyRivalCountry(inner)
+            | AllRivalCountry(inner)
+            | AnyEnemyCountry(inner)
+            | AnyWarEnemyCountry(inner)
             | AnySubjectCountry(inner)
             | AnyFriendlyCoastBorderProvince(inner) => inner.collect_policy_ids(out),
             CalcTrueIf { terms, .. } => {
@@ -1710,6 +1920,10 @@ impl TriggerExpr {
             | AnyNeighborCountry(inner)
             | AllNeighborCountry(inner)
             | AnyNeighborProvince(inner)
+            | AnyRivalCountry(inner)
+            | AllRivalCountry(inner)
+            | AnyEnemyCountry(inner)
+            | AnyWarEnemyCountry(inner)
             | AnySubjectCountry(inner)
             | AnyFriendlyCoastBorderProvince(inner) => inner.unsupported_trigger_keys(out),
             CalcTrueIf { terms, .. } => {
@@ -1948,12 +2162,20 @@ pub struct LandRules {
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ScriptCatalog {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub monarch_skill_bounds: Option<[u32; 2]>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub country_colors: BTreeMap<String, [u8; 3]>,
     #[serde(default, skip_serializing_if = "crate::mercenaries::Catalog::is_empty")]
     pub mercenaries: crate::mercenaries::Catalog,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub on_actions: BTreeMap<String, Vec<super::HookAction>>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub diplomatic_action_scripts: BTreeMap<String, super::DiplomaticActionScript>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub scripted_diplomatic_actions: BTreeMap<String, super::ScriptedDiplomaticAction>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub scripted_peace_treaties: BTreeMap<String, super::ScriptedPeaceTreaty>,
     #[serde(default)]
     pub tributary_rules: TributaryRules,
     #[serde(default)]
@@ -1970,6 +2192,9 @@ pub struct ScriptCatalog {
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     pub known_dlcs: BTreeSet<String>,
     pub modifiers: BTreeMap<String, ModifierDef>,
+    /// 事件修正中的 religion = yes 用于展示改变国教时移除的条件。
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub religious_modifiers: BTreeSet<String>,
     pub decisions: BTreeMap<String, DecisionDef>,
     /// 决议条幅的脚本 RGB（0–255）；缺省颜色按普通、重要决议区分。
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
@@ -2551,6 +2776,10 @@ impl<'a> ScriptAuditor<'a> {
             | AnyNeighborCountry(inner)
             | AllNeighborCountry(inner)
             | AnyNeighborProvince(inner)
+            | AnyRivalCountry(inner)
+            | AllRivalCountry(inner)
+            | AnyEnemyCountry(inner)
+            | AnyWarEnemyCountry(inner)
             | AnySubjectCountry(inner)
             | AnyFriendlyCoastBorderProvince(inner) => {
                 self.check_trigger(inner, section, &format!("{path}.body"), depth + 1)
@@ -2859,6 +3088,7 @@ impl<'a> ScriptAuditor<'a> {
             | EveryNeighborCountry { limit, body }
             | EveryNeighborProvince { limit, body }
             | EverySubjectCountry { limit, body }
+            | RelatedCountries { limit, body, .. }
             | EveryElector { limit, body } => {
                 self.check_trigger(limit, section, &format!("{path}.limit"), depth + 1);
                 if static_trigger_value(limit) != Some(false) {
@@ -2891,15 +3121,8 @@ impl<'a> ScriptAuditor<'a> {
                     return;
                 };
                 if matches!(effect, RemoveModifier(_)) {
-                    if !def.unsupported_keys.is_empty() {
-                        self.gap(
-                            ScriptSupportCode::ModifierCoverage,
-                            section,
-                            path,
-                            Some(id),
-                            Some(format!("{id}:{}", def.unsupported_keys.join(","))),
-                        );
-                    }
+                    // Removal only needs a resolved modifier ID, never its numeric effects.
+                    return;
                 } else if !def.invalid_keys.is_empty() {
                     self.gap(
                         ScriptSupportCode::InvalidModifier,

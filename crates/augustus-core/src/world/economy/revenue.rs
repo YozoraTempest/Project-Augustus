@@ -2,25 +2,32 @@
 
 use std::cell::OnceCell;
 
-use super::{AnnualBudget, ModifierAccumulator, ModifierKey, Money, Province, ProvinceKind, World};
+use super::{
+    AnnualBudget, ModifierAccumulator, ModifierKey, Money, Province, ProvinceKind, RegionCache,
+    World,
+};
 
 /// 一次收税国预算的只读工作区。全国修正按需收集，同一省的税和生产共用自治度。
 /// 各省再追加本地修正，保留各个来源以及原有的排序和舍入顺序。
 pub(super) struct Revenue<'a> {
     world: &'a World,
     tag: Option<&'a str>,
-    regions: crate::world::trade_companies::RegionCache,
+    regions: Option<&'a RegionCache>,
     tax: OnceCell<Money>,
     production: OnceCell<Money>,
     bases: [OnceCell<ModifierAccumulator>; 9],
 }
 
 impl<'a> Revenue<'a> {
-    pub(super) fn new(world: &'a World, tag: Option<&'a str>) -> Self {
+    pub(super) fn new(
+        world: &'a World,
+        tag: Option<&'a str>,
+        regions: Option<&'a RegionCache>,
+    ) -> Self {
         Self {
             world,
             tag,
-            regions: crate::world::trade_companies::RegionCache::new(world),
+            regions,
             tax: OnceCell::new(),
             production: OnceCell::new(),
             bases: Default::default(),
@@ -30,13 +37,7 @@ impl<'a> Revenue<'a> {
     fn local(&self, id: u32, province: &Province, key: ModifierKey) -> ModifierAccumulator {
         use ModifierKey::*;
         let world = self.world;
-        // 占领省份的地方修正跟随所有者，收税国只提供全国税率和生产效率。
-        let Some(tag) = self
-            .tag
-            .filter(|&tag| province.owner.as_deref() == Some(tag))
-        else {
-            return world.province_modifiers(id, province, key);
-        };
+        // Local modifiers follow the owner even when occupation changes who receives the income.
         let slot = match key {
             LocalTaxModifier => 0,
             LocalProductionEfficiency => 1,
@@ -49,16 +50,23 @@ impl<'a> Revenue<'a> {
             TradeValueModifier => 8,
             _ => return world.province_modifiers(id, province, key),
         };
-        let base = self.bases[slot].get_or_init(|| {
+        let collect = |owner: &str| {
             let mut base = ModifierAccumulator::new(key);
-            world.collect_country_modifiers(tag, key, &mut base);
+            world.collect_country_modifiers(owner, key, &mut base);
             base
-        });
+        };
+        let base = match province.owner.as_deref() {
+            Some(owner) if self.tag == Some(owner) => {
+                self.bases[slot].get_or_init(|| collect(owner)).clone()
+            }
+            Some(owner) => collect(owner),
+            None => ModifierAccumulator::new(key),
+        };
         world.add_local_modifiers(
             id,
             province,
             key,
-            base.clone(),
+            base,
             || {
                 let tolerance = world.tolerance_with(id, |faith| {
                     Some(
@@ -69,7 +77,7 @@ impl<'a> Revenue<'a> {
                 });
                 world.tax_from_tolerance(tolerance)
             },
-            Some(&self.regions),
+            self.regions,
         )
     }
 
@@ -82,33 +90,34 @@ impl<'a> Revenue<'a> {
         })
     }
 
-    fn autonomy(&self, id: u32, value: &OnceCell<Money>, coefficient: i64) -> Money {
-        let a = *value.get_or_init(|| {
-            Money::new(
-                i64::from(
-                    self.world
-                        .province_effective_autonomy_milli(id)
-                        .unwrap_or_default(),
-                ),
-                5,
-            )
-        });
-        let rate = self
-            .local(
-                id,
-                &self.world.provinces[&id],
-                ModifierKey::LocalAutonomyEffect,
-            )
-            .finish();
-        rate.apply(Money::ONE + a * Money::new(coefficient, 3), Money::ZERO)
-            .max(Money::ZERO)
+    fn autonomy(
+        &self,
+        id: u32,
+        province: &Province,
+        value: &OnceCell<(Money, Money)>,
+    ) -> (Money, Money) {
+        *value.get_or_init(|| {
+            let autonomy = self
+                .world
+                .effective_autonomy_for(id, province)
+                .unwrap_or_default();
+            let curve = self.world.autonomy_curve(id);
+            let rate = self
+                .local(id, province, ModifierKey::LocalAutonomyEffect)
+                .finish();
+            let factor = |coefficient| {
+                let base = Money::ONE + World::autonomy_adjustment(autonomy, coefficient);
+                rate.apply(base, Money::ZERO).max(Money::ZERO)
+            };
+            (factor(curve.tax), factor(curve.production))
+        })
     }
 
     pub(super) fn tax(
         &self,
         id: u32,
         province: &Province,
-        autonomy: &OnceCell<Money>,
+        autonomy: &OnceCell<(Money, Money)>,
     ) -> Option<Money> {
         if self.world.colonies.active_colonies.contains_key(&id) {
             return Some(Money::ZERO);
@@ -122,14 +131,14 @@ impl<'a> Revenue<'a> {
             .finish();
         let rate =
             (*national + local.flat_total + Money::new(local.permille_total, 3)).max(Money::ZERO);
-        Some(base * rate * self.autonomy(id, autonomy, self.world.autonomy_curve(id).tax))
+        Some(base * rate * self.autonomy(id, province, autonomy).0)
     }
 
     pub(super) fn production(
         &self,
         id: u32,
         province: &Province,
-        autonomy: &OnceCell<Money>,
+        autonomy: &OnceCell<(Money, Money)>,
     ) -> Option<Money> {
         let output = self
             .world
@@ -142,11 +151,7 @@ impl<'a> Revenue<'a> {
             .finish();
         let rate =
             (*national + local.flat_total + Money::new(local.permille_total, 3)).max(Money::ZERO);
-        Some(
-            output.production_base
-                * rate
-                * self.autonomy(id, autonomy, self.world.autonomy_curve(id).production),
-        )
+        Some(output.production_base * rate * self.autonomy(id, province, autonomy).1)
     }
 
     pub(super) fn add(&self, id: u32, budget: &mut AnnualBudget) {

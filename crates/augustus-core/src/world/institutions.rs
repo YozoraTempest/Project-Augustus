@@ -7,6 +7,8 @@ use crate::{
 };
 use std::sync::OnceLock;
 
+mod trade_centers;
+
 impl World {
     pub fn institutions(&self) -> &InstitutionState {
         &self.institutions
@@ -57,6 +59,11 @@ impl World {
                     || map
                         .iter()
                         .any(|(key, n)| !known(key) || !(1..=FULL_PROGRESS).contains(n))
+            })
+            || state.trade_center_levels.iter().any(|(&id, &level)| {
+                !self.is_active_land(id)
+                    || !self.institution_rules.trade_centers.contains_key(&id)
+                    || self.trade_center_tier(id, level).is_none()
             })
         {
             return Err(SaveError::IncompatibleContent);

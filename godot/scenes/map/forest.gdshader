@@ -23,7 +23,6 @@ uniform bool political = false;
 varying vec2 palette_uv;
 varying vec2 map_uv;
 varying mat3 frame;
-varying flat float hidden_root;
 varying flat float root_snow;
 #ifdef SOURCE_PDX_TREE
 varying vec3 model_world_position;
@@ -64,7 +63,8 @@ void vertex() {
         ivec2 id = ivec2(INSTANCE_CUSTOM.xy);
         unknown = id.y >= textureSize(exploration,0).y || texelFetch(exploration,id,0).r == 0.;
     }
-    hidden_root = unknown || (political && owned(root_uv)) ? 1. : 0.;
+    // 同一棵树的根点完全相同；不可见时收拢整棵树，主相机和投影相机都不光栅化。
+    bool hidden_root = unknown || (political && owned(root_uv));
     root_snow = 0.;
     if (model_snow) {
         vec4 field = textureLod(light_field,root_uv,0.);
@@ -79,13 +79,14 @@ void vertex() {
     VERTEX.y = MODEL_MATRIX[3].y + (VERTEX.y-MODEL_MATRIX[3].y)*height_scale;
     map_uv = vec2(mod(VERTEX.x, dimensions.x), VERTEX.z) / dimensions;
     VERTEX.y += clamp(ground_height(map_uv)-ground_height(seed/dimensions),-4.,4.);
+    if (hidden_root) VERTEX = MODEL_MATRIX[3].xyz;
 #ifdef SOURCE_PDX_TREE
     model_world_position = VERTEX;
     model_shadow_pass = IN_SHADOW_PASS ? 1.0 : 0.0;
 #endif
 }
 void fragment() {
-    if (hidden_root > .5 || (political && owned(map_uv))) { discard; }
+    if (political && owned(map_uv)) { discard; }
     vec4 leaf = texture(leaves, UV);
 #ifdef SOURCE_PDX_TREE
     float coverage = pdx_tree_coverage(leaf.a,max(fwidth(leaf.a),.001));

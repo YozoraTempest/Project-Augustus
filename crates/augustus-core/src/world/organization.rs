@@ -99,6 +99,7 @@ impl World {
         count: usize,
     ) -> Result<u32, ArmyOrganizationError> {
         self.quote_split_army(country, id, count)?;
+        let country_number = self.available_army_numbers(country).next().unwrap();
         self.stop_drilling(id);
         let army = self.military.armies.get_mut(&id).expect("core_text");
         let new_id = self.military.next_army_id;
@@ -128,6 +129,8 @@ impl World {
         let new_army = Army {
             id: new_id,
             country: army.country.clone(),
+            country_number,
+            home_province: army.province,
             province: army.province,
             regiments,
             movement: None,
@@ -187,14 +190,17 @@ impl World {
         if right_indices.len() == target_len && selected[source_len..].iter().all(|&right| right) {
             return Ok((source_id, target_id, false));
         }
-        if target_id == 0 {
+        let new_number = if target_id == 0 {
             if right_indices.len() == total {
                 return Ok((0, source_id, false));
             }
             if self.military.next_army_id == u32::MAX {
                 return Err(ArmyOrganizationError::ArmyLimit);
             }
-        }
+            self.available_army_numbers(country).next()
+        } else {
+            None
+        };
 
         self.stop_drilling(source_id);
         self.stop_drilling(target_id);
@@ -225,14 +231,17 @@ impl World {
             armies.get_mut(&source_id).unwrap().regiments = left;
             source_id
         };
-        let right_id = if target_id == 0 {
+        let right_id = if let Some(country_number) = new_number {
             let source = &armies[&source_id];
             let id = self.military.next_army_id;
             let new_army = Army {
                 id,
                 country: source.country.clone(),
+                country_number,
+                home_province: source.province,
                 regiments: right,
                 movement: None,
+                general: None,
                 ..*source
             };
             self.military.next_army_id += 1;
@@ -268,3 +277,7 @@ impl World {
         Ok(army)
     }
 }
+
+#[cfg(test)]
+#[path = "../../tests/unit/world/organization.rs"]
+mod tests;

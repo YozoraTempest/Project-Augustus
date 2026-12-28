@@ -214,8 +214,7 @@ func _refresh(change: Dictionary) -> void:
 		GameSession.ui_tooltip_manager.set_text_tooltip(emperor, next.emperor)
 	if not _shield_sprite.is_empty() and _shield_grid != null and next.shields != _shields:
 		_shields = next.shields
-		_view.bind_grid(BOX, SHIELD_CELL, _shields, "id", _bind_shield)
-		_fit_shields()
+		_view.bind_grid(BOX, SHIELD_CELL, _shields, "id", _bind_shield, Callable(), _fit_shields)
 	if _runtime.top_level_template(DECREE) != null:
 		_view.bind_keyed_list("decree_listbox", DECREE, next.decrees, "id", _bind_decree)
 	if _runtime.top_level_template(REFORM) != null:

@@ -11,10 +11,11 @@ signal unit_deselected(id: int)
 signal disband_requested(army_id: int)
 signal command_failed(message: String)
 signal retreat_requested(army_id: int)
-signal split_requested(army_ids: PackedInt64Array)
+signal split_requested
 signal merge_requested(target: int, sources: PackedInt64Array)
 signal reorganize_requested(army_id: int, right_indices: PackedInt32Array, select_right: bool, target_id: int)
 
+const UiValue := preload("res://ui/runtime/ui_value.gd")
 const Guard := preload("res://scenes/game/binders/eu4_guard_rows.gd")
 var _fallback: VBoxContainer
 var _fallback_right := PackedInt32Array()
@@ -51,8 +52,8 @@ var _selection_list: ScrollContainer
 var _selection_cards: Dictionary = {}
 var _selection_tail: Control
 var _selected := PackedInt64Array()
-var _split_key := KEY_NONE
-var _org_data: Dictionary
+var _split_key := KEY_S
+var _split_orders: Array[Dictionary] = []
 var _reorg := REORGANIZATION.new()
 var _reorg_ready := false
 var _can_reorganize := false
@@ -186,7 +187,7 @@ func _mount(directory: String, main: Dictionary, card: Dictionary, sub: Dictiona
 			ARMY_ROWS.fit_clip(leader_list, _ui.top_level_template("leader_entry"))
 	_bind_controls()
 	var embark := _view.get_control_in(_card, "attach_to_transport_button") as BaseButton
-	if embark != null: embark.pressed.connect(func(): _embark(_army_id))
+	if embark != null: _bind_embark(embark)
 	_morale = _add_morale(_card)
 	_retreat = TextureButton.new()
 	_retreat.texture_normal = _ui.font_cache.texture_for("GFX_unitpanel_retreat")
@@ -204,12 +205,14 @@ func _mount(directory: String, main: Dictionary, card: Dictionary, sub: Dictiona
 
 
 func present(id: int, selected_ids: PackedInt64Array = PackedInt64Array()) -> void:
+	_split_orders = []
 	if _ui == null and _fallback == null:
 		return
 	var army := Guard.army(id) if id > 0 else {}
 	if _fallback != null:
 		if _army_id != id or army.get("regiments", []) != _army.get("regiments", []):
 			_fallback_right.clear()
+		_selected.clear()
 		_present_fallback(army)
 		return
 	if _leader_panel != null and (id != _army_id or not army.get("can_command", false)):
@@ -255,7 +258,13 @@ func present(id: int, selected_ids: PackedInt64Array = PackedInt64Array()) -> vo
 	show()
 	UiRuntime.set_window_shown(_header, not _reorg.visible)
 	var multiple := _selected.size() > 1
-	_org_data = GameSession.backend.get_army_organization_info(id)
+	var org_data := GameSession.backend.get_army_organization_info(id) if not multiple else {}
+	for selected_id: int in _selected:
+		var selected_army: Dictionary = armies[selected_id]
+		var can_split_army: bool = _stationary(selected_army) and selected_army.regiments.size() > 1 \
+			if multiple else org_data.get("can_split", false)
+		if can_split_army:
+			_split_orders.append({"army_id": selected_id, "count": (selected_army.regiments.size() + 1) >> 1})
 	_merge_reason = _selection_merge_reason(armies)
 	_can_reorganize = _reorg_ready and not _is_company(army) and (_can_merge if multiple else _stationary(army))
 	if multiple:
@@ -271,9 +280,9 @@ func present(id: int, selected_ids: PackedInt64Array = PackedInt64Array()) -> vo
 	else:
 		_present_summary(army)
 		_present_rows(army.regiments)
-	var can_split: bool = _org_data.get("can_split", false)
+	var can_split := not _split_orders.is_empty()
 	var reason := _stationary_reason(army)
-	_set_action("newunitbutton02", can_split, reason if not reason.is_empty() else str(_org_data.get("split_reason", "")))
+	_set_action("newunitbutton02", can_split, reason if not reason.is_empty() else str(org_data.get("split_reason", "")))
 	var pair_reason := _loc("REORGANIZE_WRONG_NUMBER_OF_UNITS") if _selected.size() != 2 else _merge_reason
 	_set_action("reorganizebutton", multiple and _can_reorganize, pair_reason)
 	_set_action("reorganize_units_button", not multiple and _can_reorganize, reason)
@@ -372,7 +381,12 @@ func _bind_controls() -> void:
 	var locate := _view.get_control("select_army_button") as Button
 	locate.text = GameSession.assets.localise_eu4("GOTO")
 	var split := _view.get_control_in(_card, "newunitbutton02") as Button
-	_split_key = OS.find_keycode_from_string(str(split.get_meta("eu4_shortcut", "")))
+	if split != null:
+		if split.get_meta("eu4_clicksound", "click") == "click":
+			split.set_meta("eu4_clicksound", "")
+		var key := OS.find_keycode_from_string(str(split.get_meta("eu4_shortcut", "")))
+		if key != KEY_NONE:
+			_split_key = key
 	_view.set_text("unitleader", GameSession.assets.localise_eu4("NO_LEADER"))
 	_view.set_text("desc", _army_count(1))
 	for name in ["loot_capability", "siege_capability", "rebel_suppression"]:
@@ -419,19 +433,43 @@ func _bind_leader_row(row: Control, entry: Dictionary) -> void:
 	var list := _view.get_control_in(_leader_panel, "leaderlist") as ScrollContainer
 	row.position.x = float(list.get_meta("army_row_inset", 0.0))
 	_view.set_text_in_any(row, ["leader_name"], entry.name)
+	for skill: String in ["fire", "shock", "maneuver", "siege"]:
+		var slot := "leader_maneuever" if skill == "maneuver" else "leader_" + skill
+		var icon := _view.get_control_in(row, slot) as TextureRect
+		if icon != null and icon.has_meta("eu4_sprite_sheet"):
+			_view.set_control_frame(icon, int(entry[skill]) + 1)
 	var button := _view.get_control_in(row, "leader_entry_button") as Button
 	if button == null:
 		return
-	button.tooltip_text = tr("AUG_LEADER_STATS").format({
-		"fire": GameText.label("FIRE"), "fire_pips": entry.fire,
-		"shock": GameText.label("SHOCK"), "shock_pips": entry.shock,
-		"maneuver": GameText.label("MANEUVER"), "maneuver_pips": entry.maneuver,
-		"siege": GameText.label("SIEGE"), "siege_pips": entry.siege,
-	})
+	button.tooltip_text = entry.name + "\n" + leader_stats(entry)
 	button.disabled = not entry.may_assign
 	if not button.has_meta("general_id"):
 		button.pressed.connect(func(): _leader_command("assign_general", {"army_id": _army_id, "general_id": button.get_meta("general_id")}))
 	button.set_meta("general_id", entry.id)
+
+
+static func leader_stats(entry: Dictionary, naval := false) -> String:
+	return GameText.label("AUG_LEADER_STATS").format({
+		"fire": GameText.label("FIRE"), "fire_pips": entry.fire,
+		"shock": GameText.label("SHOCK"), "shock_pips": entry.shock,
+		"maneuver": GameText.label("MANEUVER"), "maneuver_pips": entry.maneuver,
+		"siege": GameText.label("BLOCKADE" if naval else "SIEGE"), "siege_pips": entry.siege,
+	})
+
+
+func _paint_leader(card: Control, army: Dictionary, empty := false) -> void:
+	var assigned := not empty and army.has("general_name")
+	var title: String = army.general_name if assigned else GameText.label("NO_LEADER")
+	_view.set_text_in_any(card, ["unitleader"], title)
+	var glow := _view.get_control_in(card, "no_leader_glow_button")
+	if glow != null:
+		glow.visible = not empty and not assigned
+	var button := _view.get_control_in(card, "leader_button") as BaseButton
+	if button != null:
+		var tip := _loc("SELECT_LEADER") if not button.disabled and not _reorg.visible else ""
+		if assigned:
+			tip = title + "\n" + leader_stats(army.general_stats) + ("\n" + tip if not tip.is_empty() else "")
+		button.tooltip_text = tip
 
 
 func _leader_command(kind: String, args: Dictionary) -> void:
@@ -465,10 +503,8 @@ func _present_selection(armies: Dictionary) -> void:
 		host.move_child(entry.get_parent(), index)
 		_paint_card(entry, army, entry.get_meta("morale"))
 		_present_embark(entry, id)
-		var split := GameSession.backend.get_army_organization_info(id)
 		var reason := _stationary_reason(army)
-		_set_button(_view.get_control_in(entry, "newunitbutton02"), split.get("can_split", false),
-			_loc("UNIT_SPLIT_HALF"), reason if not reason.is_empty() else str(split.get("split_reason", "")))
+		_set_button(_view.get_control_in(entry, "newunitbutton02"), not _split_orders.is_empty(), _loc("UNIT_SPLIT_HALF"))
 		_set_button(_view.get_control_in(entry, "disbandbutton"), _stationary(army), _loc("DISBAND_UNIT"), reason)
 
 
@@ -492,11 +528,13 @@ func _make_selection_card(id: int) -> Control:
 				button.pressed.connect(func(): unit_deselected.emit(id))
 				button.gui_input.connect(_on_card_input.bind(id, MOUSE_BUTTON_RIGHT))
 			"newunitbutton02":
-				button.pressed.connect(_split_selection_army.bind(id))
+				if button.get_meta("eu4_clicksound", "click") == "click":
+					button.set_meta("eu4_clicksound", "")
+				button.pressed.connect(_split_in_half)
 			"disbandbutton":
 				button.pressed.connect(func(): disband_requested.emit(id))
 			"attach_to_transport_button":
-				button.pressed.connect(_embark.bind(id))
+				_bind_embark(button, id)
 			_:
 				_set_button(button, false, tr("AUG_UNIT_UNAVAILABLE"))
 	for name in ["loot_capability", "siege_capability"]:
@@ -557,16 +595,26 @@ func _present_embark(card: Control, army: int) -> void:
 	_set_button(button, fleet > 0, title, offer.get("reason", ""))
 
 
-func _embark(army: int) -> void:
+func _bind_embark(button: BaseButton, army := 0) -> void:
+	var cue := str(button.get_meta("eu4_clicksound", "attach_transport"))
+	button.set_meta("eu4_clicksound", "")
+	button.pressed.connect(_embark.bind(army, cue))
+
+
+func _embark(army: int, cue: String) -> void:
 	if _reorg.visible: return
+	if army == 0: army = _army_id
 	var offer := GameSession.backend.get_embark_offer(army)
 	var fleet: int = offer.get("fleet", 0)
 	if fleet == 0:
 		command_failed.emit(offer.get("reason", tr("AUG_EMBARK_UNAVAILABLE")))
 		return
 	var receipt := await GameSession.dispatch_command("embark_army", {"army_id": army, "fleet_id": fleet})
-	if receipt.ok: fleet_requested.emit(fleet)
-	else: command_failed.emit(receipt.message)
+	if receipt.ok:
+		GameSession.ui_feedback.play_cue(cue)
+		fleet_requested.emit(fleet)
+	else:
+		command_failed.emit(receipt.message)
 
 
 func _paint_card(card: Control, army: Dictionary, morale: Array[TextureProgressBar]) -> void:
@@ -590,23 +638,20 @@ func _paint_card(card: Control, army: Dictionary, morale: Array[TextureProgressB
 	if not reinforcement.is_empty():
 		strength_tip += "\n" + reinforcement
 	var loss_tip := ""
+	var attrition := "—"
 	if supply != null:
 		loss_tip = "%s · %s\n%s: %s" % [supply.date, supply.province_name, _loc("ATTRITION"), _number(supply.loss)]
+		if army.strength != 0:
+			attrition = UiValue.styled("%.1f%%" % (100.0 * float(supply.loss) / army.strength), "equal_positive_white", supply.loss)
 	for item: Array in [["unitname", army.name, "%s\n%s" % [army.name, army.combat_status]],
 			["unitlocation", army.province_name, location_tip],
 			["unitstrength_land", _number(army.strength), strength_tip],
-			["unitattrition", "—" if supply == null or army.strength == 0 else "%.1f%%" % (100.0 * float(supply.loss) / army.strength),
-				loss_tip]]:
+			["unitattrition", attrition, loss_tip]]:
 		_view.set_text_in_any(card, [item[0]], item[1])
 		var label := _view.get_control_in(card, item[0])
 		label.mouse_filter = Control.MOUSE_FILTER_PASS
 		label.tooltip_text = item[2]
-	_view.set_text_in_any(card, ["unitleader"], army.get("general_name", GameSession.assets.localise_eu4("NO_LEADER")))
-	var glow := _view.get_control_in(card, "no_leader_glow_button")
-	if glow != null:
-		glow.visible = not army.has("general_name")
-	var attrition := _view.get_control_in(card, "unitattrition") as RichTextLabel
-	attrition.add_theme_color_override("default_color", Color.PALE_GREEN if supply != null and supply.loss == 0 else Color.WHITE)
+	_paint_leader(card, army)
 	_view.get_control_in(card, "unit_exile_icon").visible = army.get("exiled", false)
 	_view.get_control_in(card, "unit_shattered_retreat_icon").visible = army.get("retreating", false)
 	for item: Array in [["unit_exile_icon", "UNIT_EXILE_DESC"], ["unit_shattered_retreat_icon", "UNIT_MOVEMENT_RETREATING"]]:
@@ -724,19 +769,24 @@ func _leader_pulse(alpha: float) -> void:
 
 
 func _split_in_half() -> void:
-	_split_selection_army(_army_id)
+	if not split_orders().is_empty():
+		split_requested.emit()
 
 
 func try_split_shortcut(key: Key) -> bool:
-	if _split_key == KEY_NONE or key != _split_key or not is_visible_in_tree() or _selected.is_empty() or _reorg.visible:
+	if key != _split_key or not _has_split_selection():
 		return false
-	split_requested.emit(_selected.duplicate())
+	_split_in_half()
 	return true
 
 
-func _split_selection_army(id: int) -> void:
-	if not _reorg.visible and id in _selected:
-		split_requested.emit(PackedInt64Array([id]))
+func split_orders() -> Array[Dictionary]:
+	return _split_orders if _has_split_selection() else []
+
+
+func _has_split_selection() -> bool:
+	return is_visible_in_tree() and not _selected.is_empty() and not _reorg.visible \
+		and (_leader_panel == null or not _leader_panel.visible)
 
 
 func _select_left() -> void:
@@ -857,7 +907,7 @@ func _dismiss_reorganization() -> void:
 	_right_card.hide()
 	UiRuntime.set_window_shown(_header, true)
 	_set_panel_mode(_selected.size() > 1)
-	_view.get_control("no_leader_glow_button").show()
+	_paint_leader(_card, _army)
 	var select_button := _view.get_control("select_army_button") as Button
 	select_button.text = GameSession.assets.localise_eu4("GOTO")
 	select_button.tooltip_text = _loc("GOTO")
@@ -882,14 +932,14 @@ func _present_draft() -> void:
 		var empty: bool = draft.count == 0
 		var army := _reorg_target if side == 1 and not _reorg_target.is_empty() else _army
 		for pair: Array in [["unitname", draft.name], ["unitlocation", _army.province_name],
-				["unitleader", GameSession.assets.localise_eu4("NO_LEADER")],
 				["unitstrength_land", _number(draft.strength)]]:
 			_view.set_text_in_any(card, [pair[0]], pair[1])
 		_view.get_control_in(card, "unitname").tooltip_text = draft.name
 		_view.get_control_in(card, "unitname").mouse_filter = Control.MOUSE_FILTER_PASS
 		for index in range(1, 4):
 			_view.set_text_in_any(card, ["unit%d_count" % index], _number(draft.strengths[index - 1]))
-		_view.get_control_in(card, "no_leader_glow_button").visible = not empty
+		var commander := _army if side == 0 or (_reorg_target.is_empty() and _reorg.summaries[0].count == 0) else _reorg_target
+		_paint_leader(card, commander, empty)
 		_paint_morale(morale, 0.0 if empty else army.morale_ratio,
 			not empty and army.get("morale_reduced_maintenance", false), "" if empty else str(army.morale_tooltip))
 		var select_button := _view.get_control_in(card, "select_army_button") as Button
@@ -972,6 +1022,10 @@ func _present_fallback(army: Dictionary) -> void:
 	_army = army if visible else {}
 	_army_id = _army.get("id", 0)
 	if not visible: return
+	if army.has("general_name"):
+		var leader := Label.new()
+		leader.text = army.general_name + "\n" + leader_stats(army.general_stats)
+		_fallback.add_child(leader)
 	var data: Dictionary = army.get("training", {})
 	if not str(data.get("reserve", "")).is_empty():
 		Guard.action(_fallback, "%s · %s" % [GameText.label("PW_MANPOWER"), data.reserve], false, Callable())

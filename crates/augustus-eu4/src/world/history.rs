@@ -1,5 +1,11 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
+mod advisor_names;
+pub(super) mod country_scope;
+pub(super) mod decisions;
+mod estate;
+pub(super) mod leaders;
+
 use std::path::PathBuf;
 
 use crate::encoding::{Eu4Tape, Utf8OrWindows1252};
@@ -7,9 +13,9 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use augustus_core::{
     BuildingDefinition, Country, CourtPerson, FaithHistoryOp, FaithResourceKind, GameDate,
-    GovernmentHistory, GovernmentHistoryOp, GovernmentRules, Money, Province, World,
-    replay_government_history,
-    script::{ModifierDef, ScriptCatalog, TimedModifier},
+    GovernmentHistory, GovernmentHistoryOp, GovernmentRules, MonarchPowerKind, Money, Province,
+    World, replay_government_history,
+    script::{EffectStmt, ModifierDef, ScopeKind, ScriptCatalog, TimedModifier},
 };
 
 use super::province_chronicle;
@@ -27,14 +33,27 @@ use crate::{
 
 pub(super) type CapitalHistory = BTreeMap<String, Vec<Vec<(Option<Date>, u32)>>>;
 
+#[derive(PartialEq, Eq)]
+enum GlobalChange {
+    Flag(String, bool),
+    ReligionTreaty(bool),
+}
+
+type GlobalChanges = Vec<(Option<GameDate>, GlobalChange)>;
+
 pub(super) struct CountryHistory {
     pub electors: BTreeSet<String>,
+    pub leaders: BTreeMap<String, Vec<leaders::Record>>,
+    pub revolution_targets: BTreeSet<String>,
     pub capitals: CapitalHistory,
     pub conflicts: BTreeSet<String>,
     /// 开局日期及之前最后一次写出的科技组和兵种组。没有历史文件的国家不在这里。
     pub groups: BTreeMap<String, CountryGroups>,
     /// 开局日期及之前仍然立着的国家旗。历史没写过的旗不在这里。
     pub flags: BTreeMap<String, BTreeSet<String>>,
+    /// 全局旗及本次连续生效的起始日。
+    pub global_flags: BTreeMap<String, GameDate>,
+    pub hre_religion_treaty: bool,
     pub presentations: BTreeMap<String, CountryPresentation>,
     pub government_operations: BTreeMap<String, GovernmentOperationRecord>,
     pub government_operation_conflicts: BTreeSet<String>,
@@ -46,6 +65,16 @@ pub(super) struct CountryHistory {
     pub faith_history: BTreeMap<String, FaithHistoryRecord>,
     /// 重复国家历史文件给出不同信仰事实的国家；不择一硬加。
     pub faith_history_conflicts: BTreeSet<String>,
+    /// 截至开局的阶层特权、忠诚度和土地份额变更，按每国的历史顺序保留。
+    pub estate_history: BTreeMap<String, Vec<(GameDate, EffectStmt)>>,
+    pub scoped_effects: country_scope::Records,
+    /// 历史中截至开局已经施行的决议。
+    pub decisions: BTreeMap<String, decisions::Record>,
+    /// 截至开局增加的陆军传统，单位为传统点数。
+    pub army_tradition: BTreeMap<String, Money>,
+    pub navy_tradition: BTreeMap<String, Money>,
+    /// 截至开局增加的陆军职业度，1 表示 100%。
+    pub army_professionalism: BTreeMap<String, Money>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -83,6 +112,7 @@ pub(super) struct CountryGroups {
 pub(super) struct AdvisorBook {
     types: BTreeMap<String, augustus_core::AdvisorType>,
     pool: Vec<PooledAdvisor>,
+    names: advisor_names::Pools,
 }
 
 impl AdvisorBook {
@@ -97,6 +127,9 @@ struct PooledAdvisor {
     skill: u32,
     kind: String,
     location: Option<u32>,
+    culture: Option<String>,
+    religion: Option<String>,
+    age: Option<u32>,
     from: Option<GameDate>,
     until: Option<GameDate>,
     discounted: bool,
@@ -137,54 +170,127 @@ impl AdvisorBook {
             .iter()
             .filter(|h| !h.female || women)
             .filter_map(|h| {
+                let province = world.province(h.location?)?;
+                let country = world.province_owner(h.location?)?;
                 Some(augustus_core::HistoricalAdvisor {
                     kind: h.kind.clone(),
                     name: h.name.clone(),
                     skill: h.skill,
                     location: h.location?,
+                    culture: h
+                        .culture
+                        .as_ref()
+                        .or(province.culture.as_ref())
+                        .or(country.primary_culture.as_ref())
+                        .cloned()
+                        .unwrap_or_default(),
+                    religion: h
+                        .religion
+                        .as_ref()
+                        .or(province.religion.as_ref())
+                        .or(country.religion.as_ref())
+                        .cloned()
+                        .unwrap_or_default(),
+                    age_at_start: h.age,
                     from: h.from?,
                     until: h.until?,
                     discounted: h.discounted,
                 })
             })
             .collect();
-        Ok(world.with_advisors(rules, records))
+        let age = |key, default| -> Result<u16, Error> {
+            u16::try_from(defines.u32("NCountry", key)?.unwrap_or(default)).map_err(|_| {
+                Error::invalid(
+                    defines.source_path("NCountry", key),
+                    format!("invalid {key}"),
+                )
+            })
+        };
+        let min = age("ADVISOR_MIN_DEFAULT_AGE", 30)?;
+        let max = age("ADVISOR_MAX_DEFAULT_AGE", 60)?;
+        if min > max {
+            return Err(Error::invalid(
+                defines.source_path("NCountry", "ADVISOR_MIN_DEFAULT_AGE"),
+                "invalid advisor age range",
+            ));
+        }
+        Ok(world
+            .with_advisors(rules, records)
+            .with_advisor_generation(
+                min..=max,
+                defines
+                    .u32("NCountry", "ADVISOR_CUT_OFF_AGE")?
+                    .unwrap_or(30),
+                age("MINIMUM_ADVISOR_DURATION", 10)?,
+                if women {
+                    defines
+                        .u32("NCountry", "FEMALE_ADVISOR_CHANCE")?
+                        .unwrap_or(0)
+                } else {
+                    0
+                },
+                self.names.countries.clone(),
+                self.names.cultures.clone(),
+            )
+            .with_advisor_promotion(
+                defines.money("NCountry", "PROMOTE_COST_MONTHS_ADVISOR_SALARY")?,
+            ))
+    }
+}
+
+pub(super) fn country_files(content: &ContentRoot) -> Result<Vec<ContentFile>, Error> {
+    match content.text_files("history/countries") {
+        Ok(files) => files.into_iter().map(|path| content.read(path)).collect(),
+        Err(Error::Read { source, .. }) if source.kind() == std::io::ErrorKind::NotFound => {
+            Ok(Vec::new())
+        }
+        Err(error) => Err(error),
     }
 }
 
 pub(super) fn apply_countries(
-    content: &ContentRoot,
+    files: &[ContentFile],
     at: Date,
     countries: &mut BTreeMap<String, Country>,
     dlcs: &BTreeSet<String>,
+    macros: &script::Macros,
+    diagnostics: &mut Vec<crate::ScriptDiagnostic>,
 ) -> Result<CountryHistory, Error> {
-    let files = match content.text_files("history/countries") {
-        Ok(files) => files,
-        // 特殊国家和自制内容可以没有国家历史，未提供的属性保留 None。
-        Err(Error::Read { source, .. }) if source.kind() == std::io::ErrorKind::NotFound => {
-            return Ok(CountryHistory {
-                electors: Default::default(),
-                capitals: Default::default(),
-                conflicts: BTreeSet::new(),
-                groups: BTreeMap::new(),
-                flags: BTreeMap::new(),
-                presentations: BTreeMap::new(),
-                government_operations: BTreeMap::new(),
-                government_operation_conflicts: BTreeSet::new(),
-                initial_modifiers: BTreeMap::new(),
-                history_requires_seat: BTreeSet::new(),
-                faith_history: BTreeMap::new(),
-                faith_history_conflicts: BTreeSet::new(),
-            });
-        }
-        Err(error) => return Err(error),
-    };
+    apply_country_files(files, at, countries, dlcs, Some(macros), diagnostics)
+}
+
+/// 从单份 `ContentFile` 回放至 `at` 当天，按 `dlcs` 筛选条件，返回国家和历史记录。
+/// 预览跳过开局专用的阶层效果编译；文件名或历史内容无效时返回解析错误。
+pub(super) fn preview_country(
+    file: &ContentFile,
+    at: Date,
+    dlcs: &BTreeSet<String>,
+) -> Result<(Country, CountryHistory), Error> {
+    let tag = history_id(file)?;
+    let mut countries = BTreeMap::from([(tag.clone(), Country::new(tag))]);
+    let history = apply_country_files([file], at, &mut countries, dlcs, None, &mut Vec::new())?;
+    let (_, country) = countries.pop_first().expect("single preview country");
+    Ok((country, history))
+}
+
+fn apply_country_files<'a>(
+    files: impl IntoIterator<Item = &'a ContentFile>,
+    at: Date,
+    countries: &mut BTreeMap<String, Country>,
+    dlcs: &BTreeSet<String>,
+    estate_macros: Option<&script::Macros>,
+    diagnostics: &mut Vec<crate::ScriptDiagnostic>,
+) -> Result<CountryHistory, Error> {
     let mut electors = BTreeSet::new();
+    let mut leaders = BTreeMap::new();
+    let mut revolution_targets = BTreeSet::new();
     let mut capitals = CapitalHistory::new();
     let mut loaded = BTreeSet::new();
     let mut conflicts = BTreeSet::new();
+    let mut focus_conflicts = BTreeSet::new();
     let mut groups = BTreeMap::new();
     let mut flags = BTreeMap::new();
+    let mut global_histories = Vec::<(String, GlobalChanges)>::new();
     let mut presentations = BTreeMap::new();
     let mut government_operations: BTreeMap<String, GovernmentOperationRecord> = BTreeMap::new();
     let mut government_operation_conflicts = BTreeSet::new();
@@ -192,11 +298,16 @@ pub(super) fn apply_countries(
     let mut history_requires_seat = BTreeSet::new();
     let mut faith_history: BTreeMap<String, FaithHistoryRecord> = BTreeMap::new();
     let mut faith_history_conflicts = BTreeSet::new();
+    let mut estate_history = BTreeMap::new();
+    let mut scoped_effects = country_scope::Records::new();
+    let mut decisions = BTreeMap::<String, decisions::Record>::new();
+    let mut army_tradition = BTreeMap::new();
+    let mut navy_tradition = BTreeMap::new();
+    let mut army_professionalism = BTreeMap::new();
     let opening_date = GameDate::new(at.year(), at.month(), at.day())
         .ok_or_else(|| Error::invalid("opening date", "invalid opening date"))?;
-    for path in files {
-        let file = content.read(path)?;
-        let tag = history_id(&file)?;
+    for file in files {
+        let tag = history_id(file)?;
         let target = countries.get_mut(&tag).ok_or_else(|| {
             Error::invalid(
                 &file.path,
@@ -205,16 +316,24 @@ pub(super) fn apply_countries(
         })?;
         let mut country = Country::new(&tag);
         let default_mercantilism = country.mercantilism_milli;
+        let mut tradition = Money::ZERO;
+        let mut naval_tradition = Money::ZERO;
+        let mut professionalism = Money::ZERO;
         let mut elector = false;
+        let mut revolution_target = false;
         let mut presentation = CountryPresentation::default();
         let mut government_ops: Vec<GovernmentOperation> = Vec::new();
         let mut initial_modifiers: Vec<TimedModifier> = Vec::new();
         let mut faith = FaithOps::default();
+        let mut estate_ops = Vec::new();
+        let mut scoped_ops = Vec::new();
+        let mut decision_ops = Vec::new();
+        let mut global_ops = GlobalChanges::new();
         let mut requires_seat = false;
         let mut technology_group = None;
         let mut unit_type = None;
-        let tape = script::parse(&file)?;
-        let country_flags = country_flags(&file, &tape, at)?;
+        let tape = script::parse(file)?;
+        let country_flags = country_flags(file, &tape, at)?;
         let mut seats = Vec::new();
         use augustus_core::court::Role;
         let (mut ruler, mut heir, mut consort): (
@@ -222,34 +341,56 @@ pub(super) fn apply_countries(
             Option<HistoricalCourtPerson>,
             Option<HistoricalCourtPerson>,
         ) = (None, None, None);
-        let dated = script::dated_blocks(&file, &tape)?;
+        let dated = script::dated_blocks(file, &tape)?;
         for (day, block) in std::iter::once((None, tape.eu4_reader()))
             .chain(dated.into_iter().map(|(day, block)| (Some(day), block)))
         {
+            if day.is_none_or(|date| date <= at) {
+                scoped_ops.extend(
+                    country_scope::read(file, &block, false)?
+                        .into_iter()
+                        .map(|op| (day, op)),
+                );
+            }
             for (key, operator, value) in block.fields() {
                 let name = key.read_str();
                 if day.is_some_and(|d| d > at) {
-                    if matches!(name.as_ref(), "capital" | "fixed_capital")
-                        && let Ok(id) = integer(&value, &file)
+                    if name == "capital"
+                        && let Ok(id) = integer(&value, file)
                         && let Ok(id) = u32::try_from(id)
                     {
                         seats.push((day, id));
                     }
                     continue;
                 }
-                script::equal(&file, operator, &name)?;
-                if let Some(kind) = faith_adjust_kind(&name) {
-                    record_faith_adjust(&value, &file, &name, kind, &mut faith);
+                script::equal(file, operator, &name)?;
+                if name == "decision" {
+                    let id = text_value(file, &value, &name)?;
+                    if id.is_empty() {
+                        return Err(Error::invalid(
+                            &file.path,
+                            "decision: expected a decision ID",
+                        ));
+                    }
+                    decision_ops.push((day.map(history_day_to_game_date).transpose()?, id));
                     continue;
                 }
-                if matches!(
-                    name.as_ref(),
-                    "if" | "add_country_modifier"
-                        | "remove_country_modifier"
-                        | "add_government_power"
-                ) {
+                if let Some(total) = match name.as_ref() {
+                    "add_army_tradition" => Some(&mut tradition),
+                    "add_navy_tradition" => Some(&mut naval_tradition),
+                    "add_army_professionalism" => Some(&mut professionalism),
+                    _ => None,
+                } {
+                    *total = total
+                        .checked_add(history_decimal(file, &value, &name)?)
+                        .ok_or_else(|| {
+                            Error::invalid(&file.path, format!("{name} total overflow"))
+                        })?;
+                    continue;
+                }
+                if is_history_subset_effect(&name) {
                     apply_history_subset_effect(
-                        &file,
+                        file,
                         &name,
                         &value,
                         day,
@@ -258,6 +399,9 @@ pub(super) fn apply_countries(
                         &mut initial_modifiers,
                         &mut requires_seat,
                         &mut faith,
+                        &mut government_ops,
+                        &mut presentation.government_reforms,
+                        &mut global_ops,
                     )?;
                     continue;
                 }
@@ -271,7 +415,7 @@ pub(super) fn apply_countries(
                     _ => None,
                 };
                 if let Some(entry) = slot
-                    && let Ok(key) = text_value(&file, &value, &name)
+                    && let Ok(key) = text_value(file, &value, &name)
                 {
                     match name.as_ref() {
                         "set_ruler_flag" => {
@@ -293,14 +437,17 @@ pub(super) fn apply_countries(
                     }
                     continue;
                 }
-                if matches!(name.as_ref(), "monarch" | "heir" | "queen") {
+                if matches!(
+                    name.as_ref(),
+                    "monarch" | "monarch_consort" | "heir" | "queen"
+                ) {
                     match name.as_ref() {
-                        "monarch" => {
+                        // monarch_consort 是代行君权的配偶，占据在位者而非普通配偶的位置。
+                        "monarch" | "monarch_consort" => {
                             let previous = ruler.as_ref().map(|r: &HistoricalCourtPerson| {
                                 (r.person.name.clone(), r.person.birth_date)
                             });
-                            if let Some(regent) =
-                                apply_court_person(&file, &value, day, &mut ruler)?
+                            if let Some(regent) = apply_court_person(file, &value, day, &mut ruler)?
                             {
                                 presentation.ruler_regent = regent;
                             }
@@ -323,10 +470,10 @@ pub(super) fn apply_countries(
                             }
                         }
                         "heir" => {
-                            apply_court_person(&file, &value, day, &mut heir)?;
+                            apply_court_person(file, &value, day, &mut heir)?;
                         }
                         "queen" => {
-                            apply_court_person(&file, &value, day, &mut consort)?;
+                            apply_court_person(file, &value, day, &mut consort)?;
                         }
                         _ => unreachable!(),
                     }
@@ -340,22 +487,21 @@ pub(super) fn apply_countries(
                 if !matches!(
                     name.as_ref(),
                     "capital"
-                        | "fixed_capital"
                         | "primary_culture"
                         | "add_accepted_culture"
                         | "remove_accepted_culture"
                         | "religion"
                         | "secondary_religion"
+                        | "religious_school"
                         | "technology_group"
                         | "unit_type"
                         | "government"
                         | "government_rank"
+                        | "national_focus"
                         | "add_prestige"
                         | "elector"
+                        | "revolution_target"
                         | "mercantilism"
-                        | "government_reform"
-                        | "add_government_reform"
-                        | "remove_government_reform"
                         | "remove_historical_friend"
                         | "remove_historical_rival"
                         | "historical_rival"
@@ -365,9 +511,10 @@ pub(super) fn apply_countries(
                 ) {
                     continue;
                 }
-                if matches!(name.as_ref(), "capital" | "fixed_capital") {
+                // fixed_capital 指定免费迁都目标，只有 capital 记录实际首都。
+                if name == "capital" {
                     country.capital = Some(
-                        u32::try_from(integer(&value, &file)?)
+                        u32::try_from(integer(&value, file)?)
                             .ok()
                             .filter(|id| *id > 0)
                             .ok_or_else(|| {
@@ -375,11 +522,29 @@ pub(super) fn apply_countries(
                             })?,
                     );
                     seats.push((day, country.capital.unwrap()));
+                } else if name == "national_focus" {
+                    let focus = text_value(file, &value, &name)?;
+                    country.national_focus = match focus.to_ascii_uppercase().as_str() {
+                        "ADM" => Some(MonarchPowerKind::Adm),
+                        "DIP" => Some(MonarchPowerKind::Dip),
+                        "MIL" => Some(MonarchPowerKind::Mil),
+                        "NONE" | "---" | "" => None,
+                        _ => {
+                            return Err(Error::invalid(
+                                &file.path,
+                                format!("unknown national_focus {focus}"),
+                            ));
+                        }
+                    };
                 } else if name == "add_prestige" {
-                    country
-                        .add_prestige_milli(integer(&value, &file)?.clamp(-200, 200) as i32 * 1000);
+                    let amount = history_decimal(file, &value, &name)?
+                        .clamp(Money::from(-200), Money::from(200))
+                        * Money::from(1_000);
+                    country.add_prestige_milli(
+                        i32::try_from(amount.round()).expect("clamped prestige"),
+                    );
                 } else if name == "government_rank" {
-                    let rank = u8::try_from(integer(&value, &file)?)
+                    let rank = u8::try_from(integer(&value, file)?)
                         .ok()
                         .filter(|rank| *rank > 0);
                     if let Some(rank) = rank {
@@ -390,7 +555,7 @@ pub(super) fn apply_countries(
                     }
                     presentation.government_rank = rank;
                 } else {
-                    let text = optional_text(&value, &file)?;
+                    let text = optional_text(&value, file)?;
                     match name.as_ref() {
                         "primary_culture" => country.primary_culture = text,
                         "add_accepted_culture" => {
@@ -412,6 +577,7 @@ pub(super) fn apply_countries(
                             country.religion = text;
                         }
                         "secondary_religion" => country.secondary_religion = text,
+                        "religious_school" => country.religious_school = text,
                         "technology_group" => technology_group = text,
                         "unit_type" => unit_type = text,
                         "government" => {
@@ -423,17 +589,6 @@ pub(super) fn apply_countries(
                             }
                             presentation.government = text;
                         }
-                        "remove_government_reform" => {
-                            if let Some(reform) = text.as_deref() {
-                                government_ops.push(GovernmentOperation {
-                                    date: day,
-                                    op: GovernmentHistoryOp::RemoveReform(reform.to_owned()),
-                                });
-                            }
-                            presentation
-                                .government_reforms
-                                .retain(|r| Some(r) != text.as_ref());
-                        }
                         "remove_historical_friend" | "remove_historical_rival" => {
                             let label = name.trim_start_matches("remove_");
                             presentation.diplomacy.retain(|tie| {
@@ -441,19 +596,22 @@ pub(super) fn apply_countries(
                             });
                         }
                         "elector" => elector = text.as_deref() == Some("yes"),
+                        "revolution_target" => {
+                            revolution_target = match text.as_deref() {
+                                Some("yes") => true,
+                                Some("no") => false,
+                                _ => {
+                                    return Err(Error::invalid(
+                                        &file.path,
+                                        "revolution_target: expected yes or no",
+                                    ));
+                                }
+                            };
+                        }
                         "mercantilism" => {
                             if let Some(text) = text {
                                 country.mercantilism_milli =
-                                    parse_percent_milli(&file, "mercantilism", &text)?;
-                            }
-                        }
-                        "government_reform" | "add_government_reform" => {
-                            if let Some(reform) = text {
-                                government_ops.push(GovernmentOperation {
-                                    date: day,
-                                    op: GovernmentHistoryOp::AddReform(reform.clone()),
-                                });
-                                presentation.government_reforms.push(reform);
+                                    parse_percent_milli(file, "mercantilism", &text)?;
                             }
                         }
                         "historical_rival" | "add_historical_rival" => {
@@ -484,6 +642,19 @@ pub(super) fn apply_countries(
                     }
                 }
             }
+            if let Some(macros) = estate_macros
+                && day.is_none_or(|date| date <= at)
+            {
+                let date = day
+                    .map(history_day_to_game_date)
+                    .transpose()?
+                    .unwrap_or(opening_date);
+                estate_ops.extend(
+                    estate::read(file, block, macros, dlcs, diagnostics)?
+                        .into_iter()
+                        .map(|effect| (date, effect)),
+                );
+            }
         }
         for (role, entry) in [
             (Role::Ruler, &ruler),
@@ -510,17 +681,45 @@ pub(super) fn apply_countries(
             technology_group,
             unit_type,
         };
-        if loaded.insert(tag.clone()) {
+        let first_history = loaded.insert(tag.clone());
+        let appointments = leaders::read(file, &tape, at)?;
+        if first_history {
+            if !appointments.is_empty() {
+                leaders.insert(tag.clone(), appointments);
+            }
+        } else if let Some(prior) = leaders.get_mut(&tag) {
+            prior.retain(|record| {
+                appointments.iter().any(|other| {
+                    let mut candidate = other.clone();
+                    candidate.path.clone_from(&record.path);
+                    *record == candidate
+                })
+            });
+        }
+        merge_army_history(&mut army_tradition, &tag, tradition, first_history);
+        merge_army_history(&mut navy_tradition, &tag, naval_tradition, first_history);
+        merge_army_history(
+            &mut army_professionalism,
+            &tag,
+            professionalism,
+            first_history,
+        );
+        if first_history {
             if elector {
                 electors.insert(tag.clone());
+            }
+            if revolution_target {
+                revolution_targets.insert(tag.clone());
             }
             target.mercantilism_milli = country.mercantilism_milli;
             target.capital = country.capital;
             target.prestige_milli = country.prestige_milli;
+            target.national_focus = country.national_focus;
             target.primary_culture = country.primary_culture;
             target.accepted_cultures = country.accepted_cultures;
             target.religion = country.religion;
             target.secondary_religion = country.secondary_religion;
+            target.religious_school = country.religious_school;
             target.opening_court = country.opening_court;
             target.monarch = country.monarch;
             target.heir = country.heir;
@@ -528,6 +727,9 @@ pub(super) fn apply_countries(
             presentations.insert(tag.clone(), presentation);
             groups.insert(tag.clone(), origin);
             flags.insert(tag.clone(), country_flags);
+            if !global_ops.is_empty() {
+                global_histories.push((tag.clone(), global_ops));
+            }
             government_operations.insert(
                 tag.clone(),
                 GovernmentOperationRecord {
@@ -543,6 +745,21 @@ pub(super) fn apply_countries(
                     issues: faith.issues,
                 },
             );
+            if !estate_ops.is_empty() {
+                estate_history.insert(tag.clone(), estate_ops);
+            }
+            if !scoped_ops.is_empty() {
+                scoped_effects.insert(tag.clone(), scoped_ops);
+            }
+            if !decision_ops.is_empty() {
+                decisions.insert(
+                    tag.clone(),
+                    decisions::Record {
+                        path: file.path.clone(),
+                        ops: decision_ops,
+                    },
+                );
+            }
             if !initial_modifiers.is_empty() {
                 initial_modifiers_by_country.insert(tag.clone(), initial_modifiers);
             }
@@ -551,6 +768,7 @@ pub(super) fn apply_countries(
             }
         } else {
             let previous = groups.get(&tag).expect("重复历史仍有第一次的科技组");
+            global_histories.retain(|(id, ops)| id != &tag || ops == &global_ops);
             if previous.technology_group != origin.technology_group
                 || previous.unit_type != origin.unit_type
             {
@@ -564,9 +782,19 @@ pub(super) fn apply_countries(
                 electors.remove(&tag);
                 conflicts.insert(tag.clone());
             }
+            if !revolution_target {
+                revolution_targets.remove(&tag);
+            }
             if target.mercantilism_milli != country.mercantilism_milli {
                 target.mercantilism_milli = default_mercantilism;
                 conflicts.insert(tag.clone());
+            }
+            if target.prestige_milli != country.prestige_milli {
+                target.prestige_milli = 0;
+            }
+            if target.national_focus != country.national_focus {
+                target.national_focus = None;
+                focus_conflicts.insert(tag.clone());
             }
             if target.capital != country.capital {
                 target.capital = None;
@@ -588,6 +816,10 @@ pub(super) fn apply_countries(
             }
             if target.secondary_religion != country.secondary_religion {
                 target.secondary_religion = None;
+                conflicts.insert(tag.clone());
+            }
+            if target.religious_school != country.religious_school {
+                target.religious_school = None;
                 conflicts.insert(tag.clone());
             }
             if target.monarch != country.monarch {
@@ -622,6 +854,30 @@ pub(super) fn apply_countries(
                 faith_history.remove(&tag);
                 faith_history_conflicts.insert(tag.clone());
             }
+            if estate_history
+                .get(&tag)
+                .is_some_and(|ops| ops != &estate_ops)
+            {
+                estate_history.remove(&tag);
+            }
+            if scoped_effects
+                .get(&tag)
+                .is_some_and(|ops| ops != &scoped_ops)
+            {
+                scoped_effects.remove(&tag);
+            }
+            if decisions
+                .get(&tag)
+                .map_or(!decision_ops.is_empty(), |record| {
+                    record.ops != decision_ops
+                })
+            {
+                decisions.remove(&tag);
+                diagnostics.push(crate::ScriptDiagnostic::File {
+                    path: file.path.clone(),
+                    message: format!("{tag}: conflicting historical decisions"),
+                });
+            }
             let existing = initial_modifiers_by_country.entry(tag.clone()).or_default();
             existing.retain(|entry| initial_modifiers.contains(entry));
             if requires_seat {
@@ -633,12 +889,39 @@ pub(super) fn apply_countries(
     for tag in &conflicts {
         countries.get_mut(tag).expect("loaded country").monarch = None;
     }
+    // 仅焦点冲突时，保留各份历史一致的君主。
+    conflicts.append(&mut focus_conflicts);
+    // 无日期声明先于所有日期块；稳定排序保留同日的文件顺序和块内顺序。
+    let mut changes: GlobalChanges = global_histories
+        .into_iter()
+        .flat_map(|(_, ops)| ops)
+        .collect();
+    changes.sort_by_key(|(day, _)| *day);
+    let mut global_flags = BTreeMap::new();
+    let mut hre_religion_treaty = false;
+    for (day, change) in changes {
+        match change {
+            GlobalChange::Flag(flag, true) => {
+                global_flags
+                    .entry(flag)
+                    .or_insert(day.unwrap_or(opening_date));
+            }
+            GlobalChange::Flag(flag, false) => {
+                global_flags.remove(&flag);
+            }
+            GlobalChange::ReligionTreaty(value) => hre_religion_treaty = value,
+        }
+    }
     Ok(CountryHistory {
         electors,
+        leaders,
+        revolution_targets,
         capitals,
         conflicts,
         groups,
         flags,
+        global_flags,
+        hre_religion_treaty,
         presentations,
         government_operations,
         government_operation_conflicts,
@@ -646,7 +929,39 @@ pub(super) fn apply_countries(
         history_requires_seat,
         faith_history,
         faith_history_conflicts,
+        estate_history,
+        scoped_effects,
+        decisions,
+        army_tradition,
+        navy_tradition,
+        army_professionalism,
     })
+}
+
+fn history_decimal(
+    file: &ContentFile,
+    value: &ValueReader<'_, '_, Utf8OrWindows1252>,
+    key: &str,
+) -> Result<Money, Error> {
+    text_value(file, value, key)?
+        .parse()
+        .map_err(|_| Error::invalid(&file.path, format!("{key}: expected a decimal number")))
+}
+
+/// 重复的国家历史仅合并一致的数值；文件没写时增量为零。
+fn merge_army_history(
+    seed: &mut BTreeMap<String, Money>,
+    tag: &str,
+    delta: Money,
+    first_history: bool,
+) {
+    if first_history {
+        if !delta.is_zero() {
+            seed.insert(tag.to_owned(), delta);
+        }
+    } else if seed.get(tag).is_some_and(|previous| *previous != delta) {
+        seed.remove(tag);
+    }
 }
 
 /// 补齐历史引用的修正定义，返回仅供查阅、不应在开局生效的静态修正名。
@@ -657,10 +972,26 @@ pub(super) fn link_initial_modifiers(
     catalog: &mut ScriptCatalog,
     diagnostics: &mut Vec<crate::ScriptDiagnostic>,
 ) -> BTreeSet<String> {
+    link_history_modifiers(
+        stack,
+        macros,
+        initial.values().flatten(),
+        ScopeKind::Country,
+        catalog,
+        diagnostics,
+    )
+}
+
+pub(super) fn link_history_modifiers<'a>(
+    stack: &ContentStack,
+    macros: &script::Macros,
+    initial: impl Iterator<Item = &'a TimedModifier>,
+    scope: ScopeKind,
+    catalog: &mut ScriptCatalog,
+    diagnostics: &mut Vec<crate::ScriptDiagnostic>,
+) -> BTreeSet<String> {
     let mut catalog_only = BTreeSet::new();
     let mut missing: BTreeSet<&str> = initial
-        .values()
-        .flatten()
         .map(|entry| entry.id.as_str())
         .filter(|name| !catalog.modifiers.contains_key(*name))
         .collect();
@@ -668,7 +999,7 @@ pub(super) fn link_initial_modifiers(
         if missing.is_empty() {
             break;
         }
-        let referenced = (dir == "common/static_modifiers")
+        let referenced = (scope == ScopeKind::Country && dir == "common/static_modifiers")
             .then(|| script::referenced_static_modifiers(&catalog.government_rules));
         script::declarations(stack, dir, macros, diagnostics, |compiler, field| {
             if !missing.contains(field.key.as_str()) {
@@ -694,12 +1025,16 @@ pub(super) fn link_initial_modifiers(
         });
         missing.retain(|name| !catalog.modifiers.contains_key(*name));
     }
+    let (path, scope) = match scope {
+        ScopeKind::Country => ("history/countries", "country"),
+        ScopeKind::Province => ("history/provinces", "province"),
+    };
     diagnostics.extend(
         missing
             .into_iter()
             .map(|name| crate::ScriptDiagnostic::File {
-                path: PathBuf::from("history/countries"),
-                message: format!("unknown opening country modifier: {name}"),
+                path: PathBuf::from(path),
+                message: format!("unknown opening {scope} modifier: {name}"),
             }),
     );
     catalog_only
@@ -857,6 +1192,21 @@ fn history_day_to_game_date(day: Date) -> Result<GameDate, Error> {
         .ok_or_else(|| Error::invalid("history/countries", "invalid history date"))
 }
 
+fn is_history_subset_effect(name: &str) -> bool {
+    matches!(
+        name,
+        "if" | "add_country_modifier"
+            | "set_global_flag"
+            | "clr_global_flag"
+            | "set_hre_religion_treaty"
+            | "remove_country_modifier"
+            | "government_reform"
+            | "add_government_reform"
+            | "remove_government_reform"
+            | "add_government_power"
+    ) || faith_adjust_kind(name).is_some()
+}
+
 #[allow(clippy::too_many_arguments)]
 fn apply_history_subset_effect(
     file: &ContentFile,
@@ -868,8 +1218,37 @@ fn apply_history_subset_effect(
     initial_modifiers: &mut Vec<TimedModifier>,
     requires_seat: &mut bool,
     faith: &mut FaithOps,
+    government_ops: &mut Vec<GovernmentOperation>,
+    presentation_reforms: &mut Vec<String>,
+    global_ops: &mut GlobalChanges,
 ) -> Result<(), Error> {
     match name {
+        "set_global_flag" | "clr_global_flag" => {
+            if let Some(flag) = optional_text(value, file)? {
+                global_ops.push((
+                    day.map(history_day_to_game_date).transpose()?,
+                    GlobalChange::Flag(flag, name == "set_global_flag"),
+                ));
+            }
+            Ok(())
+        }
+        "set_hre_religion_treaty" => {
+            let active = match text_value(file, value, name)?.as_str() {
+                "yes" => true,
+                "no" => false,
+                _ => {
+                    return Err(Error::invalid(
+                        &file.path,
+                        format!("{name}: expected yes or no"),
+                    ));
+                }
+            };
+            global_ops.push((
+                day.map(history_day_to_game_date).transpose()?,
+                GlobalChange::ReligionTreaty(active),
+            ));
+            Ok(())
+        }
         "if" => {
             let object = value
                 .read_object()
@@ -902,6 +1281,9 @@ fn apply_history_subset_effect(
                     initial_modifiers,
                     requires_seat,
                     faith,
+                    government_ops,
+                    presentation_reforms,
+                    global_ops,
                 ),
                 HistoryGate::Seat => {
                     if history_object_contains_key(&object, "add_government_power") {
@@ -1012,6 +1394,19 @@ fn apply_history_subset_effect(
             initial_modifiers.retain(|entry| entry.id != modifier);
             Ok(())
         }
+        "government_reform" | "add_government_reform" | "remove_government_reform" => {
+            if let Some(reform) = optional_text(value, file)? {
+                let op = if name == "remove_government_reform" {
+                    presentation_reforms.retain(|id| id != &reform);
+                    GovernmentHistoryOp::RemoveReform(reform)
+                } else {
+                    presentation_reforms.push(reform.clone());
+                    GovernmentHistoryOp::AddReform(reform)
+                };
+                government_ops.push(GovernmentOperation { date: day, op });
+            }
+            Ok(())
+        }
         "add_government_power" => {
             *requires_seat = true;
             Ok(())
@@ -1035,22 +1430,13 @@ fn apply_history_object_effects(
     initial_modifiers: &mut Vec<TimedModifier>,
     requires_seat: &mut bool,
     faith: &mut FaithOps,
+    government_ops: &mut Vec<GovernmentOperation>,
+    presentation_reforms: &mut Vec<String>,
+    global_ops: &mut GlobalChanges,
 ) -> Result<(), Error> {
     for (key, operator, value) in object.fields() {
         let name = key.read_str();
-        if name == "limit" {
-            continue;
-        }
-        if !matches!(
-            name.as_ref(),
-            "if" | "add_country_modifier"
-                | "remove_country_modifier"
-                | "add_government_power"
-                | "add_piety"
-                | "add_karma"
-                | "add_harmony"
-                | "add_fervor"
-        ) {
+        if !is_history_subset_effect(&name) {
             continue;
         }
         script::equal(file, operator, &name)?;
@@ -1064,6 +1450,9 @@ fn apply_history_object_effects(
             initial_modifiers,
             requires_seat,
             faith,
+            government_ops,
+            presentation_reforms,
+            global_ops,
         )?;
     }
     Ok(())
@@ -1257,11 +1646,23 @@ pub(super) struct PoliticalTimeline {
     colors: Vec<[u8; 3]>,
 }
 
-/// 首次开局临时保留省份文件及其解析结果，时间轴和开局回放共享；换日期仍读取调用方的内容栈。
+/// 首次加载时，政治时间轴与省史回放共用解析结果。切换日期后只保留原始文件。
 pub(super) struct ParsedProvince<'a> {
-    id: u32,
+    pub(super) id: u32,
     file: &'a ContentFile,
     tape: jomini::TextTape<'a>,
+}
+
+/// 从 `ContentFile` 的文件名读取省份编号，返回借用原文的回放数据；编号或脚本无效时报错。
+pub(super) fn parse_province(file: &ContentFile) -> Result<ParsedProvince<'_>, Error> {
+    let id = history_id(file)?
+        .parse::<u32>()
+        .map_err(|_| Error::invalid(&file.path, "invalid province history filename"))?;
+    Ok(ParsedProvince {
+        id,
+        file,
+        tape: script::parse(file)?,
+    })
 }
 
 impl PoliticalTimeline {
@@ -1363,7 +1764,7 @@ impl PoliticalTimeline {
 }
 
 pub(super) fn apply_provinces(
-    content: &ContentRoot,
+    files: &[ContentFile],
     prepared: Option<&[ParsedProvince<'_>]>,
     at: Date,
     countries: &BTreeMap<String, [u8; 3]>,
@@ -1374,12 +1775,16 @@ pub(super) fn apply_provinces(
     let mut discoveries: BTreeMap<String, Vec<u32>> = BTreeMap::new();
     let mut claims = BTreeMap::new();
     let mut colonies = BTreeMap::new();
+    let mut initial_modifiers = BTreeMap::new();
     let mut trade_centers = BTreeMap::new();
+    let mut trade_company_members = BTreeMap::new();
+    let mut trade_company_investments = Vec::new();
     let mut chronicles = BTreeMap::new();
     let mut parliament = BTreeMap::new();
+    let mut writes = BTreeMap::new();
     let mut diagnostics = Vec::new();
     let mut apply =
-        |id: u32, file: &ContentFile, parsed: Option<&jomini::TextTape<'_>>| -> Result<(), Error> {
+        |id: u32, file: &ContentFile, tape: &jomini::TextTape<'_>| -> Result<(), Error> {
             let province = provinces.get_mut(&id).ok_or_else(|| {
                 Error::invalid(
                     &file.path,
@@ -1392,16 +1797,16 @@ pub(super) fn apply_provinces(
                     format!("duplicate province history: {id}"),
                 ));
             }
-            let fresh;
-            let tape = match parsed {
-                Some(tape) => tape,
-                None => {
-                    fresh = script::parse(file)?;
-                    &fresh
-                }
-            };
             let mut province_claims = BTreeSet::new();
-            let (observations, colony, center, seat) = replay_province_history(
+            let ProvinceReplay {
+                writes: province_writes,
+                discoveries: observations,
+                colony,
+                modifiers,
+                center,
+                seat,
+                company,
+            } = replay_province_history(
                 file,
                 tape,
                 at,
@@ -1410,6 +1815,10 @@ pub(super) fn apply_provinces(
                 buildings,
                 &mut province_claims,
             )?;
+            writes.insert(id, province_writes);
+            if !modifiers.is_empty() {
+                initial_modifiers.insert(id, modifiers);
+            }
             if let Some(value) = seat.value {
                 parliament.insert(id, value);
             }
@@ -1422,6 +1831,15 @@ pub(super) fn apply_provinces(
             if center > 0 {
                 trade_centers.insert(id, center);
             }
+            if let Some(owner) = company.member {
+                trade_company_members.insert(id, owner);
+            }
+            trade_company_investments.extend(
+                company
+                    .investments
+                    .into_iter()
+                    .map(|(date, investor, investment)| (date, (id, investor, investment))),
+            );
             if !province_claims.is_empty() {
                 claims.insert(id, province_claims);
             }
@@ -1439,26 +1857,31 @@ pub(super) fn apply_provinces(
         };
     if let Some(prepared) = prepared {
         for ParsedProvince { id, file, tape } in prepared {
-            apply(*id, file, Some(tape))?;
+            apply(*id, file, tape)?;
         }
     } else {
-        for path in content.text_files("history/provinces")? {
-            let file = content.read(path)?;
-            let id = history_id(&file)?
-                .parse::<u32>()
-                .map_err(|_| Error::invalid(&file.path, "invalid province history filename"))?;
-            apply(id, &file, None)?;
+        for file in files {
+            let parsed = parse_province(file)?;
+            apply(parsed.id, file, &parsed.tape)?;
         }
     }
+    trade_company_investments.sort_by_key(|(date, _)| *date);
     Ok(ProvinceHistory {
         parliament,
         diagnostics,
         trade_centers,
+        trade_company_members,
+        trade_company_investments: trade_company_investments
+            .into_iter()
+            .map(|(_, investment)| investment)
+            .collect(),
         claims,
         loaded,
         discoveries,
         colonies,
+        initial_modifiers,
         chronicles,
+        writes,
     })
 }
 
@@ -1467,17 +1890,38 @@ pub(super) struct ProvinceHistory {
     pub parliament: BTreeMap<u32, bool>,
     pub diagnostics: Vec<crate::ScriptDiagnostic>,
     pub trade_centers: BTreeMap<u32, u8>,
+    pub trade_company_members: BTreeMap<u32, String>,
+    /// 按历史日期排列的（省份、投资国、投资项目）记录；同日保留来源文件顺序。
+    pub trade_company_investments: Vec<(u32, String, String)>,
     pub claims: BTreeMap<u32, BTreeSet<String>>,
     pub loaded: BTreeSet<u32>,
     pub discoveries: BTreeMap<String, Vec<u32>>,
     pub colonies: BTreeMap<u32, ColonyHistory>,
+    pub initial_modifiers: BTreeMap<u32, Vec<TimedModifier>>,
     pub chronicles: BTreeMap<u32, Vec<province_chronicle::Record>>,
+    pub writes: BTreeMap<u32, country_scope::ProvinceWrites>,
 }
 
 #[derive(Default)]
 struct SeatHistory {
     value: Option<bool>,
     issues: Vec<String>,
+}
+
+#[derive(Default)]
+struct TradeCompanyHistory {
+    member: Option<String>,
+    investments: Vec<(Option<Date>, String, String)>,
+}
+
+struct ProvinceReplay {
+    writes: country_scope::ProvinceWrites,
+    discoveries: BTreeSet<String>,
+    colony: ColonyHistory,
+    modifiers: Vec<TimedModifier>,
+    center: u8,
+    seat: SeatHistory,
+    company: TradeCompanyHistory,
 }
 
 fn replay_province_history(
@@ -1488,11 +1932,17 @@ fn replay_province_history(
     province: &mut Province,
     buildings: &BTreeMap<String, BuildingDefinition>,
     claims: &mut BTreeSet<String>,
-) -> Result<(BTreeSet<String>, ColonyHistory, u8, SeatHistory), Error> {
+) -> Result<ProvinceReplay, Error> {
+    let mut writes = country_scope::ProvinceWrites {
+        initial_autonomy: province.local_autonomy_milli,
+        ..Default::default()
+    };
     let mut seat = SeatHistory::default();
     let mut center = 0;
     let mut discoveries = BTreeSet::new();
     let mut colony = ColonyHistory::default();
+    let mut modifiers = Vec::<TimedModifier>::new();
+    let mut company = TradeCompanyHistory::default();
     let root = std::iter::once((None, tape.eu4_reader()));
     let dated = script::dated_blocks(file, tape)?
         .into_iter()
@@ -1536,11 +1986,30 @@ fn replay_province_history(
                         ));
                     }
                     if name == "owner" {
+                        if province.owner != tag {
+                            company = TradeCompanyHistory::default();
+                        }
+                        writes.owners.push((date, tag.clone()));
                         province.owner = tag;
                         owner_set = true;
                     } else {
                         province.controller = tag;
                         controller_supplied = true;
+                    }
+                }
+                "add_to_trade_company" => {
+                    script::equal(file, operator, &name)?;
+                    if let Some(owner) = optional_text(&value, file)?
+                        && province.owner.as_ref() == Some(&owner)
+                    {
+                        company.member = Some(owner);
+                    }
+                }
+                "add_trade_company_investment" => {
+                    script::equal(file, operator, &name)?;
+                    let (investor, investment) = trade_company_investment(file, &value)?;
+                    if province.owner.as_ref() == Some(&investor) {
+                        company.investments.push((date, investor, investment));
                     }
                 }
                 "discovered_by" => {
@@ -1588,24 +2057,21 @@ fn replay_province_history(
                         })
                         .collect::<Result<_, _>>()?;
                 }
-                "add_permanent_province_modifier" => {
+                "add_permanent_province_modifier" | "add_province_modifier" => {
                     script::equal(file, operator, &name)?;
-                    let modifier = value
-                        .read_object()
-                        .map_err(|error| Error::invalid(&file.path, error.to_string()))?;
-                    for (key, op, val) in modifier.fields() {
-                        if key.read_str() == "name" {
-                            script::equal(file, op, "name")?;
-                            if let Some(key) = optional_text(&val, file)? {
-                                colony.modifiers.insert(key);
-                            }
-                        }
+                    if let Some(entry) = province_modifier(
+                        file,
+                        &value,
+                        date.unwrap_or(at),
+                        name == "add_permanent_province_modifier",
+                    )? {
+                        modifiers.push(entry);
                     }
                 }
                 "remove_province_modifier" => {
                     script::equal(file, operator, &name)?;
                     if let Some(key) = optional_text(&value, file)? {
-                        colony.modifiers.remove(&key);
+                        modifiers.retain(|entry| entry.id != key);
                     }
                 }
                 "add_core" | "remove_core" | "add_claim" | "remove_claim" => {
@@ -1624,6 +2090,7 @@ fn replay_province_history(
                         ));
                     }
                     let tags = if name.ends_with("_claim") {
+                        writes.claims.insert(tag.clone(), date);
                         &mut *claims
                     } else {
                         &mut province.cores
@@ -1634,13 +2101,16 @@ fn replay_province_history(
                         tags.remove(&tag);
                     }
                 }
-                "local_autonomy" => {
+                "local_autonomy" | "add_local_autonomy" => {
                     script::equal(file, operator, &name)?;
-                    let text = value
-                        .read_string()
-                        .map_err(|error| Error::invalid(&file.path, error.to_string()))?;
-                    province.local_autonomy_milli =
-                        parse_percent_milli(file, "local_autonomy", &text)?;
+                    let write = if name == "local_autonomy" {
+                        let text = text_value(file, &value, &name)?;
+                        country_scope::AutonomyWrite::Set(parse_percent_milli(file, &name, &text)?)
+                    } else {
+                        country_scope::AutonomyWrite::Add(history_autonomy_delta(file, &value)?)
+                    };
+                    province.local_autonomy_milli = write.apply(province.local_autonomy_milli);
+                    writes.autonomy.push((date, write));
                 }
                 "capital" | "culture" | "religion" | "trade_goods" => {
                     script::equal(file, operator, &name)?;
@@ -1705,7 +2175,102 @@ fn replay_province_history(
             province.controller.clone_from(&province.owner);
         }
     }
-    Ok((discoveries, colony, center, seat))
+    Ok(ProvinceReplay {
+        writes,
+        discoveries,
+        colony,
+        modifiers,
+        center,
+        seat,
+        company,
+    })
+}
+
+fn province_modifier(
+    file: &ContentFile,
+    value: &ValueReader<'_, '_, Utf8OrWindows1252>,
+    day: Date,
+    permanent: bool,
+) -> Result<Option<TimedModifier>, Error> {
+    let mut id = None;
+    let mut duration = -1;
+    let mut hidden = false;
+    if value.read_scalar().is_ok() {
+        id = optional_text(value, file)?;
+    } else {
+        let block = value
+            .read_object()
+            .map_err(|error| Error::invalid(&file.path, error.to_string()))?;
+        for (key, op, value) in block.fields() {
+            let field = key.read_str();
+            match field.as_ref() {
+                "name" => {
+                    script::equal(file, op, &field)?;
+                    id = optional_text(&value, file)?;
+                }
+                "duration" => {
+                    script::equal(file, op, &field)?;
+                    duration = integer(&value, file)?;
+                }
+                "hidden" => {
+                    script::equal(file, op, &field)?;
+                    hidden = optional_text(&value, file)?.as_deref() == Some("yes");
+                }
+                _ => {}
+            }
+        }
+    }
+    let Some(id) = id else { return Ok(None) };
+    let expires_on = if permanent || duration == -1 {
+        None
+    } else {
+        let days = u32::try_from(duration)
+            .map_err(|_| Error::invalid(&file.path, "invalid province modifier duration"))?;
+        let end = GameDate::new(day.year(), day.month(), day.day())
+            .and_then(|start| start.checked_add_days(days))
+            .ok_or_else(|| Error::invalid(&file.path, "province modifier duration overflow"))?;
+        Some(end)
+    };
+    Ok(Some(TimedModifier {
+        id,
+        expires_on,
+        hidden,
+    }))
+}
+
+fn trade_company_investment(
+    file: &ContentFile,
+    value: &ValueReader<'_, '_, Utf8OrWindows1252>,
+) -> Result<(String, String), Error> {
+    let block = value
+        .read_object()
+        .map_err(|error| Error::invalid(&file.path, error.to_string()))?;
+    let (mut investor, mut investment) = (None, None);
+    for (key, operator, value) in block.fields() {
+        let name = key.read_str();
+        let target = match name.as_ref() {
+            "investor" => &mut investor,
+            "investment" => &mut investment,
+            _ => continue,
+        };
+        script::equal(file, operator, &name)?;
+        *target = optional_text(&value, file)?;
+    }
+    investor.zip(investment).ok_or_else(|| {
+        Error::invalid(
+            &file.path,
+            "add_trade_company_investment requires an investor and investment ID",
+        )
+    })
+}
+
+fn history_autonomy_delta(
+    file: &ContentFile,
+    value: &ValueReader<'_, '_, Utf8OrWindows1252>,
+) -> Result<i32, Error> {
+    let points = history_decimal(file, value, "add_local_autonomy")?;
+    let raw = (points.clamp(Money::from(-100), Money::from(100)) * Money::from(1_000)).round();
+    Ok(i32::try_from(raw).expect("clamped autonomy delta"))
 }
 
 fn parse_percent_milli(file: &ContentFile, key: &str, text: &str) -> Result<u32, Error> {
@@ -1739,6 +2304,7 @@ pub(super) fn load_advisors(content: &ContentRoot) -> Result<AdvisorBook, Error>
                 .read_object()
                 .map_err(|error| Error::invalid(&file.path, error.to_string()))?;
             let (mut from, mut until, mut location) = (None, None, None);
+            let (mut culture, mut religion, mut age) = (None, None, None);
             let (mut discounted, mut female) = (false, false);
             let mut name = None;
             let mut skill = None;
@@ -1747,11 +2313,16 @@ pub(super) fn load_advisors(content: &ContentRoot) -> Result<AdvisorBook, Error>
                 let field = key.read_str();
                 match field.as_ref() {
                     "date" | "death_date" | "location" | "discount" | "female" | "name"
-                    | "skill" | "type" => script::equal(&file, operator, &field)?,
+                    | "skill" | "type" | "culture" | "religion" | "age" => {
+                        script::equal(&file, operator, &field)?
+                    }
                     _ => continue,
                 }
                 match field.as_ref() {
                     "location" => location = Some(whole(&file, &value, "location")?),
+                    "culture" => culture = Some(text_value(&file, &value, "culture")?),
+                    "religion" => religion = Some(text_value(&file, &value, "religion")?),
+                    "age" => age = Some(whole(&file, &value, "age")?),
                     "date" | "death_date" => {
                         let day = Date::parse(text_value(&file, &value, &field)?)
                             .ok()
@@ -1787,6 +2358,9 @@ pub(super) fn load_advisors(content: &ContentRoot) -> Result<AdvisorBook, Error>
                 skill,
                 kind,
                 location,
+                culture,
+                religion,
+                age,
                 from,
                 until,
                 discounted,
@@ -1794,7 +2368,12 @@ pub(super) fn load_advisors(content: &ContentRoot) -> Result<AdvisorBook, Error>
             });
         }
     }
-    Ok(AdvisorBook { types, pool })
+    let names = if types.is_empty() {
+        advisor_names::Pools::default()
+    } else {
+        advisor_names::load(content)?
+    };
+    Ok(AdvisorBook { types, pool, names })
 }
 
 fn advisor_types(
@@ -1922,6 +2501,8 @@ fn apply_court_person(
     let mut name = None;
     let mut claim = None;
     let mut monarch_name = None;
+    let mut culture = None;
+    let mut religion = None;
     let mut birth_date = None;
     let mut death_date = None;
     let mut female = None;
@@ -1934,7 +2515,7 @@ fn apply_court_person(
         let kind = field.to_ascii_lowercase();
         match kind.as_str() {
             "claim" | "name" | "dynasty" | "adm" | "dip" | "mil" | "monarch_name"
-            | "birth_date" | "death_date" | "female" | "regent" => {
+            | "birth_date" | "death_date" | "female" | "regent" | "culture" | "religion" => {
                 script::equal(file, operator, &field)?;
             }
             _ => continue,
@@ -1944,6 +2525,8 @@ fn apply_court_person(
             "name" => name = Some(text_value(file, &value, "name")?),
             "claim" => claim = whole(file, &value, "claim").ok(),
             "monarch_name" => monarch_name = Some(text_value(file, &value, "monarch_name")?),
+            "culture" => culture = Some(text_value(file, &value, "culture")?),
+            "religion" => religion = Some(text_value(file, &value, "religion")?),
             "birth_date" => {
                 birth_date = Date::parse(text_value(file, &value, "birth_date")?)
                     .ok()
@@ -1985,6 +2568,8 @@ fn apply_court_person(
                 dynasty,
                 birth_date,
                 female: female.unwrap_or_default(),
+                culture,
+                religion,
             },
             monarch_name,
             death_date,
@@ -1992,7 +2577,7 @@ fn apply_court_person(
         });
         return Ok(Some(regent.unwrap_or_default()));
     }
-    // 摄政只改能力，不另造一个没有名字的人。
+    // 未给姓名的历史段只更新现有人物声明过的字段。
     if let Some(entry) = slot.as_mut() {
         let person = &mut entry.person;
         if let Some(value) = adm {
@@ -2006,6 +2591,12 @@ fn apply_court_person(
         }
         if dynasty.is_some() {
             person.dynasty = dynasty;
+        }
+        if culture.is_some() {
+            person.culture = culture;
+        }
+        if religion.is_some() {
+            person.religion = religion;
         }
     }
     Ok(regent)
@@ -2062,7 +2653,7 @@ fn country_flags(
     Ok(flags)
 }
 
-fn history_id(file: &ContentFile) -> Result<String, Error> {
+pub(super) fn history_id(file: &ContentFile) -> Result<String, Error> {
     file.path
         .file_stem()
         .and_then(|stem| stem.to_str())
@@ -2094,657 +2685,5 @@ fn integer(
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::content::{ContentLayer, ContentStack, LayerKind, MountSource};
-    use std::fs;
-
-    fn opening_fixture(files: &[(&str, &str)]) -> (ContentStack, tempfile::TempDir) {
-        let overlay = tempfile::tempdir().unwrap();
-        for (relative, text) in files {
-            let file = overlay.path().join(relative);
-            fs::create_dir_all(file.parent().unwrap()).unwrap();
-            fs::write(file, text).unwrap();
-        }
-        let base = ContentStack::single_base(concat!(
-            env!("CARGO_MANIFEST_DIR"),
-            "/../../tests/fixtures/mini_eu4"
-        ));
-        let mut layers = base.layers().to_vec();
-        layers.push(ContentLayer {
-            id: "mod:history-contract".into(),
-            kind: LayerKind::Mod,
-            source: MountSource::Directory(overlay.path().into()),
-            replace_paths: vec![],
-        });
-        (ContentStack::from_layers(layers), overlay)
-    }
-
-    #[test]
-    fn country_history_links_applied_modifiers_and_preserves_dates_and_visibility() {
-        let (stack, _overlay) = opening_fixture(&[
-            ("common/countries/Fen.txt", "color = { 20 50 100 }"),
-            ("common/countries/Ember.txt", "color = { 140 30 10 }"),
-            (
-                "common/country_tags/mini.txt",
-                "FRA = \"countries/Fen.txt\"\nENG = \"countries/Ember.txt\"\n",
-            ),
-            (
-                "common/static_modifiers/01_history.txt",
-                "history_static = { max_absolutism = 5 }\nhistory_temp = { max_absolutism = 6 }\nunreferenced_static = { max_absolutism = 7 }\n",
-            ),
-            (
-                "common/event_modifiers/01_history.txt",
-                "no_perfectionism_focus = { yearly_corruption = 0.5 }\n",
-            ),
-            (
-                "common/government_mechanics/01_history.txt",
-                r#"
-history_mech = {
-    available = { always = yes }
-    interactions = {
-        strip = {
-            cooldown_years = 0
-            trigger = { }
-            effect = {
-                hidden_effect = {
-                    remove_country_modifier = history_static
-                    remove_country_modifier = history_temp
-                    remove_country_modifier = no_perfectionism_focus
-                }
-            }
-            ai_chance = { }
-        }
-    }
-}
-"#,
-            ),
-            (
-                "history/countries/FRA - Fen.txt",
-                r#"
-capital = 2
-technology_group = belt
-add_country_modifier = { name = history_static duration = -1 }
-add_country_modifier = { name = unreferenced_static duration = -1 hidden = yes }
-if = { limit = { has_dlc = "Domination" } add_country_modifier = { name = no_perfectionism_focus duration = -1 } }
-if = { limit = { NOT = { has_dlc = "Missing" } } add_country_modifier = { name = history_temp duration = 5 } }
-if = { limit = { has_dlc = "Missing" } add_country_modifier = { name = history_temp duration = -1 } }
-if = { limit = { ai = no } add_country_modifier = { name = history_temp duration = -1 } }
-if = { limit = { has_dlc = "Domination" ai = no } add_government_power = { mechanic_type = history_mech power_type = p value = 90 } }
-1444.11.1 = {
-    add_country_modifier = { name = history_static duration = 20 }
-    add_country_modifier = { name = history_static duration = 5 }
-}
-"#,
-            ),
-            (
-                "history/countries/ENG - Ember.txt",
-                r#"
-capital = 5
-technology_group = belt
-add_country_modifier = { name = history_static duration = -1 }
-1444.11.2 = { remove_country_modifier = history_static }
-if = { limit = { has_dlc = "Missing" } add_country_modifier = { name = history_static duration = -1 } }
-"#,
-            ),
-        ]);
-        let content = ContentRoot::from_stack(&stack);
-        let (definitions, _) = super::super::countries::load(&content).unwrap();
-        let mut countries = definitions.states.clone();
-        let (mut catalog, mut diagnostics) = crate::compile_script_catalog(&stack);
-        assert!(catalog.modifiers.contains_key("history_static"));
-        assert!(catalog.modifiers.contains_key("history_temp"));
-        assert!(catalog.modifiers.contains_key("no_perfectionism_focus"));
-        assert!(!catalog.modifiers.contains_key("unreferenced_static"));
-        let dlcs = BTreeSet::from(["Domination".to_owned()]);
-        let histories = apply_countries(
-            &content,
-            Date::parse("1444.11.11").unwrap(),
-            &mut countries,
-            &dlcs,
-        )
-        .unwrap();
-        link_initial_modifiers(
-            &stack,
-            &script::Macros::default(),
-            &histories.initial_modifiers,
-            &mut catalog,
-            &mut diagnostics,
-        );
-        assert!(catalog.modifiers.contains_key("unreferenced_static"));
-        let resolved: Vec<_> = histories.initial_modifiers["FRA"]
-            .iter()
-            .map(|entry| (entry.id.as_str(), entry.expires_on, entry.hidden))
-            .collect();
-        assert_eq!(
-            resolved,
-            [
-                ("unreferenced_static", None, true),
-                ("no_perfectionism_focus", None, false),
-                ("history_temp", GameDate::new(1444, 11, 16), false),
-                ("history_static", GameDate::new(1444, 11, 21), false),
-            ]
-        );
-        assert!(
-            !histories
-                .initial_modifiers
-                .get("ENG")
-                .is_some_and(|entries| !entries.is_empty())
-        );
-        assert_eq!(
-            histories.history_requires_seat,
-            BTreeSet::from(["FRA".to_owned()])
-        );
-        let without = BTreeSet::new();
-        let mut countries_without = definitions.states.clone();
-        let no_dlc = apply_countries(
-            &content,
-            Date::parse("1444.11.11").unwrap(),
-            &mut countries_without,
-            &without,
-        )
-        .unwrap();
-        assert!(!no_dlc.initial_modifiers.get("FRA").is_some_and(|entries| {
-            entries
-                .iter()
-                .any(|entry| entry.id == "no_perfectionism_focus")
-        }));
-        assert!(no_dlc.history_requires_seat.is_empty());
-    }
-
-    #[test]
-    #[ignore = "requires local EU4 1.37.5 runtime"]
-    fn real_eu4_korean_focus_modifier_and_venetian_seat_power_stay_conditional() {
-        let root = std::env::var_os("EU4_GAME_DIR")
-            .map(std::path::PathBuf::from)
-            .unwrap_or_else(|| std::path::PathBuf::from(r"D:\Home\EU4\eu4-runtime"));
-        assert!(
-            root.join("common/government_mechanics").is_dir(),
-            "missing EU4 runtime at {}",
-            root.display()
-        );
-        let stack = ContentStack::single_base(&root);
-        let content = ContentRoot::from_stack(&stack);
-        let (definitions, _) = super::super::countries::load(&content).unwrap();
-        let (catalog, _) = crate::compile_script_catalog(&stack);
-        let modifier = &catalog.modifiers["no_perfectionism_focus"];
-        assert_eq!(
-            modifier
-                .values
-                .get(&augustus_core::ModifierKey::YearlyCorruption),
-            Some(&augustus_core::ModifierValue::Flat(
-                augustus_core::Money::new(5, 1)
-            ))
-        );
-        assert!(modifier.unsupported_keys.is_empty());
-        let with_dlcs = BTreeSet::from([
-            "Domination".to_owned(),
-            "Winds of Change".to_owned(),
-            "Third Rome".to_owned(),
-            "Cradle of Civilization".to_owned(),
-            "King of Kings".to_owned(),
-        ]);
-        let mut countries = definitions.states.clone();
-        let histories = apply_countries(
-            &content,
-            Date::parse("1444.11.11").unwrap(),
-            &mut countries,
-            &with_dlcs,
-        )
-        .unwrap();
-        assert_eq!(
-            histories.initial_modifiers.get("KOR"),
-            Some(&vec![TimedModifier {
-                id: "no_perfectionism_focus".to_owned(),
-                expires_on: None,
-                hidden: false
-            }])
-        );
-        assert!(histories.history_requires_seat.contains("VEN"));
-        assert!(!histories.history_requires_seat.contains("KOR"));
-        assert!(
-            !histories
-                .initial_modifiers
-                .get("VEN")
-                .is_some_and(|entries| !entries.is_empty())
-        );
-        let without = BTreeSet::new();
-        let mut countries_without = definitions.states;
-        let no_dlc = apply_countries(
-            &content,
-            Date::parse("1444.11.11").unwrap(),
-            &mut countries_without,
-            &without,
-        )
-        .unwrap();
-        assert!(
-            !no_dlc
-                .initial_modifiers
-                .get("KOR")
-                .is_some_and(|entries| !entries.is_empty())
-        );
-        assert!(!no_dlc.history_requires_seat.contains("VEN"));
-    }
-
-    #[test]
-    fn opening_seat_declarations_follow_date_and_same_day_order_without_granting() {
-        let (stack, _overlay) = opening_fixture(&[(
-            "history/provinces/2 - Lark.txt",
-            r#"
-owner = FRA
-controller = FRA
-add_core = FRA
-base_tax = 8
-base_production = 6
-base_manpower = 5
-trade_goods = reed
-seat_in_parliament = no
-1444.11.11 = { seat_in_parliament = no }
-1400.1.1 = { seat_in_parliament = invalid }
-1444.11.11 = { seat_in_parliament = yes }
-1444.11.12 = { seat_in_parliament = no }
-"#,
-        )]);
-        let opening = crate::world::OpeningWorld::load_from_stack(&stack).unwrap();
-        assert_eq!(opening.parliament_history().get(&2), Some(&true));
-        assert!(
-            opening
-                .state()
-                .country("FRA")
-                .unwrap()
-                .parliament()
-                .seats
-                .is_empty()
-        );
-        for key in [
-            "invalid seat_in_parliament",
-            "conflicting seat_in_parliament",
-        ] {
-            assert!(opening.script_diagnostics().iter().any(
-                |d| matches!(d,crate::ScriptDiagnostic::File{message,..} if message.contains(key))
-            ));
-        }
-    }
-
-    #[test]
-    fn opening_faith_history_replays_ordered_religion_ruler_and_adjustments() {
-        use augustus_core::FaithResourceKind;
-        let (stack, _overlay) = opening_fixture(&[
-            (
-                "common/defines/01_faith_history.lua",
-                "NDefines.NCountry.MAX_FERVOR = 100.0\nNDefines.NCountry.PIETY_PERCENTAGE_AT_NEW_RULER = 0.5\nNDefines.NReligion.KARMA_RESTORE_ON_RULER_DEATH = 25\nNDefines.NReligion.STARTING_HARMONY = 50.0\n",
-            ),
-            (
-                "common/religions/01_history.txt",
-                "history_group = {\n    sunni = { icon = 1 uses_piety = yes }\n    buddhist = { icon = 2 uses_karma = yes }\n    confucian = { icon = 3 uses_harmony = yes }\n}\n",
-            ),
-            (
-                "history/countries/FRA - Fen.txt",
-                r#"
-capital = 2
-technology_group = belt
-religion = sunni
-add_piety = 0.25
-1400.1.1 = {
-    monarch = { name = "Old" adm = 1 dip = 1 mil = 1 }
-    add_piety = 0.25
-}
-1420.1.1 = {
-    monarch = { name = "New" adm = 2 dip = 2 mil = 2 }
-    add_piety = 0.2
-}
-1444.1.1 = {
-    religion = buddhist
-    add_karma = 40
-    monarch = { name = "Later" adm = 3 dip = 3 mil = 3 }
-}
-"#,
-            ),
-        ]);
-        let opening = crate::world::OpeningWorld::load_from_stack(&stack).unwrap();
-        let world = opening.state();
-        let state = world.faith_resources("FRA").unwrap();
-        assert_eq!(state.revision(), 0);
-        assert_eq!(
-            state.balance(),
-            Some(augustus_core::FaithBalance::new(
-                FaithResourceKind::Karma,
-                15_000_000
-            ))
-        );
-        let view = world
-            .faith_resource("FRA", FaithResourceKind::Karma)
-            .unwrap();
-        assert_eq!(view.religion, "buddhist");
-        assert_eq!(view.value_micro, 15_000_000);
-        assert!(
-            !opening
-                .script_diagnostics()
-                .iter()
-                .any(|diagnostic| format!("{diagnostic:?}").contains("faith history")),
-            "{:?}",
-            opening.script_diagnostics()
-        );
-    }
-
-    #[test]
-    fn opening_faith_history_defers_seat_gate_and_reports_unknown_gate() {
-        use augustus_core::FaithResourceKind;
-        let (stack, _overlay) = opening_fixture(&[
-            (
-                "common/defines/01_faith_history.lua",
-                "NDefines.NCountry.MAX_FERVOR = 100.0\nNDefines.NReligion.STARTING_HARMONY = 50.0\n",
-            ),
-            (
-                "common/religions/01_history.txt",
-                "history_group = {\n    sunni = { icon = 1 uses_piety = yes }\n}\n",
-            ),
-            (
-                "history/countries/ENG - Ember.txt",
-                r#"
-capital = 5
-technology_group = belt
-religion = sunni
-add_piety = 0.25
-if = { limit = { ai = no } add_piety = 0.25 }
-if = { limit = { has_country_flag = mystery } add_piety = 0.25 }
-"#,
-            ),
-        ]);
-        let opening = crate::world::OpeningWorld::load_from_stack(&stack).unwrap();
-        let world = opening.state();
-        assert!(world.history_requires_seat().contains("ENG"));
-        assert_eq!(
-            world
-                .faith_resource("ENG", FaithResourceKind::Piety)
-                .unwrap()
-                .value_micro,
-            250_000
-        );
-        let diagnostics: Vec<_> = opening
-            .script_diagnostics()
-            .iter()
-            .filter(|diagnostic| format!("{diagnostic:?}").contains("faith history"))
-            .collect();
-        assert_eq!(diagnostics.len(), 2, "{diagnostics:?}");
-    }
-
-    #[test]
-    fn opening_faith_history_conflicting_duplicate_files_seed_nothing() {
-        use augustus_core::FaithResourceKind;
-        let (stack, _overlay) = opening_fixture(&[
-            (
-                "common/defines/01_faith_history.lua",
-                "NDefines.NCountry.MAX_FERVOR = 100.0\nNDefines.NReligion.STARTING_HARMONY = 50.0\n",
-            ),
-            (
-                "common/religions/01_history.txt",
-                "history_group = {\n    sunni = { icon = 1 uses_piety = yes }\n}\n",
-            ),
-            (
-                "history/countries/FRA - Fen.txt",
-                "capital = 2\ntechnology_group = belt\nreligion = sunni\nadd_piety = 0.25\n",
-            ),
-            (
-                "history/countries/FRA - Second.txt",
-                "capital = 2\ntechnology_group = belt\nreligion = sunni\nadd_piety = 0.5\n",
-            ),
-        ]);
-        let opening = crate::world::OpeningWorld::load_from_stack(&stack).unwrap();
-        let world = opening.state();
-        assert!(world.faith_resources("FRA").unwrap().is_empty());
-        assert_eq!(
-            world
-                .faith_resource("FRA", FaithResourceKind::Piety)
-                .unwrap()
-                .value_micro,
-            0
-        );
-        assert!(opening.script_diagnostics().iter().any(|diagnostic| {
-            let text = format!("{diagnostic:?}");
-            text.contains("conflicting faith history")
-        }));
-    }
-
-    #[test]
-    #[ignore = "requires local EU4 1.37.5 runtime"]
-    fn real_eu4_opening_faith_history_seeds_declared_history_facts() {
-        use augustus_core::FaithResourceKind;
-        let root = std::env::var_os("EU4_GAME_DIR")
-            .map(std::path::PathBuf::from)
-            .unwrap_or_else(|| std::path::PathBuf::from(r"D:\Home\EU4\eu4-runtime"));
-        assert!(
-            root.join("common/religions").is_dir(),
-            "missing EU4 runtime at {}",
-            root.display()
-        );
-        let opening = crate::world::OpeningWorld::load(&root).unwrap();
-        let world = opening.state();
-        assert_eq!(
-            world
-                .faith_resource("ALH", FaithResourceKind::Piety)
-                .unwrap()
-                .value_micro,
-            250_000
-        );
-        assert_eq!(
-            world
-                .faith_resource("AKK", FaithResourceKind::Piety)
-                .unwrap()
-                .value_micro,
-            -600_000
-        );
-        assert_eq!(
-            world
-                .faith_resource("ARL", FaithResourceKind::Piety)
-                .unwrap()
-                .value_micro,
-            -1_000_000
-        );
-        assert_eq!(
-            world
-                .faith_resource("ZAN", FaithResourceKind::Piety)
-                .unwrap()
-                .value_micro,
-            -250_000
-        );
-        // 佛教国家的历史 add_piety 与业力机制不匹配，保守忽略并留诊断。
-        assert!(world.faith_resources("ARK").unwrap().is_empty());
-        assert!(opening.script_diagnostics().iter().any(|diagnostic| {
-            let text = format!("{diagnostic:?}");
-            text.contains("country ARK faith history")
-        }));
-    }
-
-    #[test]
-    #[ignore = "requires local EU4 1.37.5 runtime"]
-    fn real_eu4_v13_save_migrates_restores_and_continues_without_history_replay() {
-        use augustus_core::{
-            FaithResourceKind, SAVE_SCHEMA_VERSION, SaveCodec, SaveCodecError, SaveEnvelope,
-            SavedGame, Simulation, lockstep::Host,
-        };
-        let root = std::env::var_os("EU4_GAME_DIR")
-            .map(std::path::PathBuf::from)
-            .unwrap_or_else(|| std::path::PathBuf::from(r"D:\Home\EU4\eu4-runtime"));
-        assert!(
-            root.join("common/religions").is_dir(),
-            "missing EU4 runtime at {}",
-            root.display()
-        );
-        let opening = crate::world::OpeningWorld::load(&root).unwrap();
-        let world = opening.state();
-        let opening_date = opening.start_date();
-        let simulation = Simulation::new(opening_date);
-        assert!(
-            world
-                .faith_resource("AKK", FaithResourceKind::Piety)
-                .unwrap()
-                .value_micro
-                != 0
-        );
-        let current = SavedGame::capture(world, &simulation, "FRA");
-        let bytes = SaveCodec::encode_json(&SaveEnvelope {
-            rules_selection: Default::default(),
-            schema_version: SAVE_SCHEMA_VERSION,
-            module_id: "eu4".into(),
-            content_root: "eu4".into(),
-            debug_tainted: false,
-            opening_date,
-            game: current,
-        })
-        .unwrap();
-        let mut v13: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
-        v13["schema_version"] = serde_json::json!(13);
-        mod v18 {
-            include!(concat!(
-                env!("CARGO_MANIFEST_DIR"),
-                "/../../tests/support/v18.rs"
-            ));
-        }
-        v18::remove_release_fields(&mut v13);
-        // 此版本早于天朝与直属朝贡存档，不能携带新字段。
-        let game = v13["game"].as_object_mut().unwrap();
-        game.remove("land_conditions");
-        game.remove("corruption");
-        game.remove("advisors");
-        game.remove("celestial");
-        if let Some(diplomacy) = game
-            .get_mut("diplomacy")
-            .and_then(serde_json::Value::as_object_mut)
-        {
-            for key in [
-                "tributary_overlords",
-                "tributary_offers",
-                "last_tributary_offer",
-                "tributary_trust",
-            ] {
-                diplomacy.remove(key);
-            }
-        }
-        for country in v13["game"]["countries"].as_array_mut().unwrap() {
-            if let Some(bill) = country
-                .get_mut("finances")
-                .and_then(|f| f.get_mut("last_settlement"))
-                .and_then(serde_json::Value::as_object_mut)
-            {
-                bill.remove("advisor_salaries");
-            }
-            country.as_object_mut().unwrap().remove("faith_resources");
-            country.as_object_mut().unwrap().remove("policies");
-            country.as_object_mut().unwrap().remove("parliament");
-        }
-
-        let migrated = SaveCodec::decode_json(&serde_json::to_vec(&v13).unwrap()).unwrap();
-        assert_eq!(migrated.schema_version, SAVE_SCHEMA_VERSION);
-        assert!(matches!(
-            SaveCodec::encode_json(&migrated),
-            Err(SaveCodecError::Encode(_))
-        ));
-        let restored = migrated.game.restore(world).unwrap();
-        // 旧档不重放历史：AKK 等国家保持空状态，按资格读取默认零值。
-        for (tag, _) in restored.world.country_entries() {
-            assert!(
-                restored
-                    .world
-                    .country(tag)
-                    .unwrap()
-                    .faith_resources()
-                    .is_empty(),
-                "{tag}"
-            );
-        }
-        assert_eq!(
-            restored
-                .world
-                .faith_resource("AKK", FaithResourceKind::Piety)
-                .unwrap()
-                .value_micro,
-            0
-        );
-        // A/B 公开状态与政府履历保持，相比当前版本恢复仅 countries 域不同。
-        let current_restored = SaveCodec::decode_json(&bytes)
-            .unwrap()
-            .game
-            .restore(world)
-            .unwrap();
-        for tag in ["FRA", "ENG", "TUR", "AKK"] {
-            assert_eq!(
-                restored.world.government(tag),
-                current_restored.world.government(tag),
-                "{tag}"
-            );
-            assert_eq!(
-                restored.world.government_history(tag),
-                current_restored.world.government_history(tag),
-                "{tag}"
-            );
-        }
-        assert_eq!(
-            restored.world.enabled_religions(),
-            current_restored.world.enabled_religions()
-        );
-        let mut host_world = restored.world.clone();
-        let host = Host::local(&mut host_world, 1, Some("FRA")).unwrap();
-        let fp_v13 = host
-            .fingerprint(&restored.world, &restored.simulation)
-            .unwrap();
-        let fp_current = host
-            .fingerprint(&current_restored.world, &current_restored.simulation)
-            .unwrap();
-        assert_eq!(
-            fp_v13.diff_domains(&fp_current),
-            ["countries"],
-            "migration must only drop legacy-unavailable private faith state"
-        );
-        assert_eq!(
-            augustus_core::lockstep::content_fingerprint(&restored.world).unwrap(),
-            augustus_core::lockstep::content_fingerprint(&current_restored.world).unwrap()
-        );
-
-        // 重存为当前格式后再次恢复一致；跨月续跑与旧档迁移世界只差私有信仰行。
-        let resaved_bytes = SaveCodec::encode_json(&SaveEnvelope {
-            rules_selection: Default::default(),
-            schema_version: SAVE_SCHEMA_VERSION,
-            module_id: "eu4".into(),
-            content_root: "eu4".into(),
-            debug_tainted: false,
-            opening_date,
-            game: SavedGame::capture(&restored.world, &restored.simulation, "FRA"),
-        })
-        .unwrap();
-        let resaved = SaveCodec::decode_json(&resaved_bytes)
-            .unwrap()
-            .game
-            .restore(world)
-            .unwrap();
-        assert_eq!(
-            host.fingerprint(&resaved.world, &resaved.simulation)
-                .unwrap(),
-            fp_v13
-        );
-        let mut continued_legacy = restored;
-        let mut continued_current = current_restored;
-        let mut legacy_sim = continued_legacy.simulation;
-        let mut current_sim = continued_current.simulation;
-        legacy_sim.advance_days(&mut continued_legacy.world, 31, None);
-        current_sim.advance_days(&mut continued_current.world, 31, None);
-        let legacy_after = host
-            .fingerprint(&continued_legacy.world, &legacy_sim)
-            .unwrap();
-        let current_after = host
-            .fingerprint(&continued_current.world, &current_sim)
-            .unwrap();
-        assert_eq!(
-            legacy_after.diff_domains(&current_after),
-            ["countries", "military"]
-        );
-        assert!(
-            continued_legacy
-                .world
-                .faith_resource("AKK", FaithResourceKind::Piety)
-                .unwrap()
-                .value_micro
-                == 0
-        );
-    }
-}
+#[path = "../../tests/unit/world/history.rs"]
+mod tests;

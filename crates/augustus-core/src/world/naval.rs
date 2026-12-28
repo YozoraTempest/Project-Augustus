@@ -5,7 +5,8 @@ use std::{
     collections::{BTreeMap, BTreeSet, BinaryHeap},
 };
 
-use super::World;
+use super::{World, economy::ForceLimit};
+mod attrition;
 mod blockade;
 mod combat;
 mod expedition;
@@ -92,22 +93,33 @@ impl World {
                     .port_sailors_with_factor(p.development, factor, rate)
             })
             .fold(0u32, u32::saturating_add);
-        // 国家平值以人为单位，即便没有港口也只加入一次。
+        // 各港先结算本地修正。全国平值按人加入一次，再对总额应用全国比例。
         let flat = self.country_flat(tag, crate::ModifierKey::GlobalSailors);
-        let capacity =
-            u32::try_from((Money::from(ports) + flat).max(Money::ZERO).trunc()).unwrap_or(u32::MAX);
-        // 省略行只代表港口原有的满额库存。新增国家平值扩大可恢复空间，不能发放库存。
+        let factor = self.country_factor(tag, crate::ModifierKey::GlobalSailorsModifier);
+        let adjusted = (Money::from(ports) + flat)
+            .max(Money::ZERO)
+            .saturating_mul(Money::new(factor, 3));
+        let capacity = u32::try_from(adjusted.trunc()).unwrap_or(u32::MAX);
+        // 省略行只代表港口原有的满额库存，新增容量靠月度恢复填充。
         let available = self.naval.sailors.get(tag).copied().unwrap_or(ports);
         (available.min(capacity), capacity)
     }
 
-    // 规则重装可能同时移除旧的国家平值、引入新的平值。旧库存须在替换规则前读取。
+    fn has_global_sailor_modifier(&self, tag: &str) -> bool {
+        !self
+            .country_flat(tag, crate::ModifierKey::GlobalSailors)
+            .is_zero()
+            || self.country_rate(tag, crate::ModifierKey::GlobalSailorsModifier) != 0
+    }
+
+    // 规则重装可能同时移除旧修正、引入新修正。旧库存须在替换规则前读取。
     pub(super) fn sailors_before_rule_change(
         &self,
         next: &crate::EconomyRules,
     ) -> Vec<(String, u32)> {
         let keys = [
             crate::ModifierKey::GlobalSailors,
+            crate::ModifierKey::GlobalSailorsModifier,
             crate::ModifierKey::LocalSailorsModifier,
         ];
         let mut affected = BTreeSet::new();
@@ -160,18 +172,14 @@ impl World {
     }
 
     pub(super) fn store_sailors(&mut self, tag: &str, available: u32, cap: u32) {
-        if available < cap
-            || !self
-                .country_flat(tag, crate::ModifierKey::GlobalSailors)
-                .is_zero()
-        {
+        if available < cap || self.has_global_sailor_modifier(tag) {
             self.naval.sailors.insert(tag.to_owned(), available);
         } else {
             self.naval.sailors.remove(tag);
         }
     }
 
-    fn controls_port(&self, tag: &str, id: u32) -> bool {
+    pub fn controls_port(&self, tag: &str, id: u32) -> bool {
         self.port_sea(id).is_some()
             && self.province(id).is_some_and(|p| {
                 p.owner.as_deref() == Some(tag) && p.controller.as_deref() == Some(tag)
@@ -255,6 +263,7 @@ impl World {
         date: GameDate,
     ) -> Result<(), E> {
         let quote = self.quote_ship(tag, port, kind, date)?;
+        let site_order = self.next_site_order(port);
         let sailors_left = self.sailors(tag).0 - quote.sailors;
         self.countries
             .get_mut(tag)
@@ -265,6 +274,7 @@ impl World {
         state.sailors.insert(tag.to_owned(), sailors_left);
         state.last_id += 1;
         state.orders.entry(port).or_default().push(ShipOrder {
+            site_order,
             id: state.last_id,
             country: tag.to_owned(),
             model: quote.model,
@@ -348,11 +358,21 @@ impl World {
             if steps[&current].0 != cost {
                 continue;
             }
-            for (&next, &days) in &self.naval_rules.sea_edges[&current] {
+            for (&next, &distance) in &self.naval_rules.sea_edges[&current] {
                 if avoid.contains(&next) {
                     continue;
                 }
-                let next_cost = cost + u64::from(days);
+                let penalty = if self
+                    .naval_rules
+                    .coastal_supply
+                    .as_ref()
+                    .is_some_and(|coast| !coast.contains_key(&next))
+                {
+                    self.naval_rules.open_sea_path_penalty.max(1)
+                } else {
+                    1
+                };
+                let next_cost = cost.saturating_add(u64::from(distance) * u64::from(penalty));
                 if steps
                     .get(&next)
                     .is_none_or(|&(previous, _)| next_cost < previous)
@@ -372,7 +392,7 @@ impl World {
             .map(|ship| self.naval_rules.ships[ship].speed)
             .min()
             .unwrap();
-        let speed = (speed
+        let speed = ((speed
             + Money::new(
                 self.leader_rate(fleet.admiral, "movement_speed_in_fleet_modifier"),
                 3,
@@ -386,22 +406,39 @@ impl World {
                             .map_or(0, |l| l.maneuver),
                     ) * 50,
                 3,
-            )
-            .max(Money::new(1, 3));
-        let days = if self.port_sea(fleet.province) == Some(target)
-            || self.port_sea(target) == Some(fleet.province)
-        {
-            1
+            ))
+        .max(Money::new(1, 3));
+        let port = if self.port_sea(fleet.province) == Some(target) {
+            Some(fleet.province)
+        } else if self.port_sea(target) == Some(fleet.province) {
+            Some(target)
         } else {
-            let length = self
-                .naval_rules
-                .sea_edges
-                .get(&fleet.province)
-                .and_then(|e| e.get(&target))
-                .ok_or(E::Route)?;
-            u32::try_from((Money::from(*length) / speed).ceil())
+            None
+        };
+        let distance = if let Some(port) = port {
+            self.naval_rules.port_distances.get(&port).copied()
+        } else {
+            Some(
+                *self
+                    .naval_rules
+                    .sea_edges
+                    .get(&fleet.province)
+                    .and_then(|e| e.get(&target))
+                    .ok_or(E::Route)?,
+            )
+        };
+        let days = if let Some(distance) = distance {
+            u32::try_from((Money::from(distance) / speed).ceil())
                 .map_err(|_| E::Limit)?
                 .max(1)
+        } else {
+            1
+        };
+        let days = if self.charts_new_water(fleet, target) {
+            let factor = self.naval_rules.exploration_travel_time.unwrap_or(1).max(1);
+            days.checked_mul(factor).ok_or(E::Limit)?
+        } else {
+            days
         };
         TimedTask::new(date, date.checked_add_days(days).ok_or(E::Limit)?).ok_or(E::Limit)
     }
@@ -453,6 +490,28 @@ impl World {
         Ok(())
     }
 
+    /// 取消仍在 `origin` 且当前航段尚未前进的手动移动；过期命令不改变航线。
+    pub(crate) fn cancel_fleet_movement(
+        &mut self,
+        tag: &str,
+        id: u32,
+        origin: u32,
+        date: GameDate,
+    ) -> Result<(), E> {
+        let fleet = self.fleet(tag, id)?;
+        if fleet.province == origin
+            && fleet.mission.is_none()
+            && fleet
+                .movement
+                .as_ref()
+                .is_some_and(|voyage| voyage.leg.started_on == date)
+        {
+            self.naval.fleets.get_mut(&id).unwrap().movement = None;
+            self.change_log.country(D::MILITARY, tag);
+        }
+        Ok(())
+    }
+
     fn start_voyage(&mut self, id: u32, voyage: Voyage) {
         self.naval.fleets.get_mut(&id).unwrap().movement = Some(voyage);
         self.change_log
@@ -469,14 +528,26 @@ impl World {
         {
             return Err(E::Stationary);
         }
+        if left.explorer && right.explorer {
+            return Err(E::ExplorerAssigned);
+        }
         if let Some(cargo) = self.naval.cargo.remove(&other) {
             self.naval.cargo.entry(id).or_default().extend(cargo);
         }
+        if let Some(months) = self.naval.months_at_sea.remove(&other) {
+            let elapsed = self.naval.months_at_sea.entry(id).or_default();
+            *elapsed = (*elapsed).max(months);
+        }
         let other = self.naval.fleets.remove(&other).unwrap();
         let fleet = self.naval.fleets.get_mut(&id).unwrap();
+        // 优先保留探险家，其次保留目标舰队的提督。卸任的提督仍在国家名册中。
+        if other.explorer || (!fleet.explorer && fleet.admiral.is_none()) {
+            fleet.admiral = other.admiral;
+            fleet.explorer = other.explorer;
+        }
         fleet.ships.extend(other.ships);
-        fleet.admiral = fleet.admiral.or(other.admiral);
         fleet.condition.extend(other.condition);
+        self.remember_fleet_arrival(id);
         if self.naval.cargo.contains_key(&id) || !self.has_light(id) {
             self.clear_protection(id);
         }
@@ -515,10 +586,14 @@ impl World {
         }
         let new_id = self.naval.last_id.checked_add(1).ok_or(E::Limit)?;
         self.naval.last_id = new_id;
+        if let Some(&months) = self.naval.months_at_sea.get(&id) {
+            self.naval.months_at_sea.insert(new_id, months);
+        }
         let fleet = self.naval.fleets.get_mut(&id).unwrap();
         let split = Fleet {
-            admiral: None,
             mission: None,
+            admiral: None,
+            explorer: false,
             country: tag.to_owned(),
             province: fleet.province,
             movement: None,
@@ -548,40 +623,26 @@ impl World {
     }
 
     pub fn country_naval_force_limit(&self, tag: &str) -> Option<u64> {
-        use crate::ModifierKey::*;
         self.country(tag)?;
-        let mut total =
-            self.military_rules.base_naval_forcelimit + self.country_flat(tag, NavalForcelimitFlat);
-        for id in self
-            .owned_land_provinces(tag)
-            .filter(|id| self.port_sea(*id).is_some())
-        {
-            let p = &self.provinces[&id];
-            let mut extra = crate::ModifierAccumulator::new(NavalForcelimitFlat);
-            self.collect_timed_province_modifiers(id, NavalForcelimitFlat, &mut extra);
-            self.collect_building_modifiers(p, NavalForcelimitFlat, &mut extra);
-            self.collect_company_modifiers(id, NavalForcelimitFlat, &mut extra, None);
-            let local = Money::from(p.development.total()?)
-                * self.military_rules.development_naval_forcelimit
-                + extra.finish().flat_total;
-            total += self
-                .autonomy_modifier(id, self.autonomy_curve(id).naval_limit)
-                .apply(Money::ONE, Money::ZERO)
-                * local;
-        }
-        u64::try_from(
-            (total * Money::new(self.country_factor(tag, NavalForcelimitModifier), 3))
-                .floor()
-                .max(Money::ZERO),
-        )
-        .ok()
+        Some(self.force_limit(tag, ForceLimit::Naval))
     }
+
     pub(super) fn annual_naval_maintenance(&self, tag: &str) -> Money {
+        self.annual_naval_maintenance_from(
+            tag,
+            self.fleets().values().filter(|fleet| fleet.country == tag),
+            || self.country_naval_force_limit(tag).unwrap_or_default(),
+        )
+    }
+
+    pub(super) fn annual_naval_maintenance_from<'a>(
+        &self,
+        tag: &str,
+        fleets: impl Iterator<Item = &'a Fleet>,
+        limit: impl FnOnce() -> u64,
+    ) -> Money {
         let mut count = 0u64;
-        let upkeep: Money = self
-            .fleets()
-            .values()
-            .filter(|fleet| fleet.country == tag)
+        let upkeep: Money = fleets
             .flat_map(|fleet| fleet.ships.values())
             .inspect(|_| count += 1)
             .map(|model| self.naval_rules.ships[model].annual_maintenance)
@@ -590,10 +651,7 @@ impl World {
         if count == 0 {
             return Money::ZERO;
         }
-        let limit = self
-            .country_naval_force_limit(tag)
-            .unwrap_or_default()
-            .max(1);
+        let limit = limit().max(1);
         let excess = Money::from(count.saturating_sub(limit))
             * self.military_rules.naval_forcelimit_extra_cost_factor
             / Money::from(limit);
@@ -633,10 +691,7 @@ impl World {
         }
         // 常驻、政策等来源可能没有触发库存写入。让这些国家从港口余额开始正常恢复。
         let unrecorded = self.landed_country_tags().filter(|tag| {
-            !self.naval.sailors.contains_key(*tag)
-                && !self
-                    .country_flat(tag, crate::ModifierKey::GlobalSailors)
-                    .is_zero()
+            !self.naval.sailors.contains_key(*tag) && self.has_global_sailor_modifier(tag)
         });
         let tags: BTreeSet<_> = self
             .naval
@@ -646,6 +701,7 @@ impl World {
             .chain(at_sea.keys())
             .cloned()
             .collect();
+        let mut shortages = BTreeMap::new();
         for tag in tags {
             let (old, cap) = self.sailors(&tag);
             let recovery = self.monthly_sailors(&tag, cap);
@@ -656,12 +712,18 @@ impl World {
                 .ceil()
                 .try_into()
                 .unwrap_or(u32::MAX);
-            let new = old.saturating_add(recovery).saturating_sub(upkeep).min(cap);
+            let stocked = old.saturating_add(recovery);
+            let new = stocked.saturating_sub(upkeep).min(cap);
+            if upkeep > stocked && self.naval_rules.sailor_shortage_attrition > Money::ZERO {
+                let lack = Money::from(upkeep - stocked) / Money::from(upkeep);
+                shortages.insert(tag.clone(), lack);
+            }
             self.store_sailors(&tag, new, cap);
             if old != new {
                 self.change_log.country(D::MANPOWER, &tag);
             }
         }
+        self.settle_naval_attrition(&shortages);
     }
 
     pub(crate) fn advance_navy(&mut self, date: GameDate) {
@@ -688,7 +750,10 @@ impl World {
                 fleet.province = arrival;
             }
             if landed {
-                self.remember_player_arrival(&country, arrival);
+                if self.port_sea(arrival).is_some() {
+                    self.naval.months_at_sea.remove(&id);
+                }
+                self.remember_fleet_arrival(id);
             }
             if landed
                 && let Some(&next) = voyage.path.first()
@@ -735,8 +800,9 @@ impl World {
                 self.naval.fleets.insert(
                     order.id,
                     Fleet {
-                        admiral: None,
                         mission: None,
+                        admiral: None,
+                        explorer: false,
                         country: order.country,
                         province: port,
                         ships: BTreeMap::from([(order.id, order.model)]),
@@ -1110,53 +1176,5 @@ impl World {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::super::trade::test_fixtures::military_rules;
-    use super::{BTreeMap, World};
-    use crate::{Development, NavalRules};
-
-    #[test]
-    fn naval_route_replaces_longer_path_and_breaks_distance_ties_by_sea() {
-        let rules = NavalRules {
-            ports: [(10, 1)].into(),
-            sea_edges: [
-                (1, [(2, 1), (3, 1), (4, 9)].into()),
-                (2, [(4, 2)].into()),
-                (3, [(4, 2)].into()),
-                (4, BTreeMap::new()),
-            ]
-            .into(),
-            ..Default::default()
-        };
-        let world = World::new([], BTreeMap::new(), [], [], military_rules(), [])
-            .unwrap()
-            .with_naval_rules(rules);
-        assert_eq!(world.naval_path("AAA", 10, 4).unwrap(), [1, 2, 4]);
-    }
-
-    #[test]
-    fn port_capacity_keeps_fractional_sailors_until_local_rates_apply() {
-        let rules = NavalRules {
-            sailors_per_development: 1,
-            ..Default::default()
-        };
-        let port = Development {
-            tax: Some(2),
-            production: Some(2),
-            manpower: Some(1),
-        };
-        // 五点发展、半自治，未修正时每港提供两人，加成后可跨过三人线。
-        assert_eq!(rules.port_sailor_capacity(port, 50_000, 0), 2);
-        assert_eq!(rules.port_sailor_capacity(port, 50_000, 200), 3);
-        assert_eq!(rules.port_sailor_capacity(port, 50_000, -1_500), 0);
-        let large = NavalRules {
-            sailors_per_development: u32::MAX,
-            ..rules
-        };
-        let developed = Development {
-            tax: Some(u32::MAX),
-            ..port
-        };
-        assert_eq!(large.port_sailor_capacity(developed, 0, 100), u32::MAX);
-    }
-}
+#[path = "../../tests/unit/world/naval.rs"]
+mod tests;

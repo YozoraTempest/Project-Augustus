@@ -211,6 +211,7 @@ pub(super) fn slot_rules(
     if let Some(limit) = defines.u32("NEconomy", "MAX_BUILDING_SLOTS")? {
         rules.slot_limit = limit;
     }
+    rules.trade_center_slots = defines.u32("NEconomy", "COT_BUILDING_SLOTS")?.unwrap_or(0);
     match content.text_files("common/static_modifiers") {
         Ok(paths) => {
             for path in paths {

@@ -2,7 +2,9 @@
 extends Control
 
 signal close_requested
+signal policy_picker_visibility_changed(shown: bool)
 
+const UiValue := preload("res://ui/runtime/ui_value.gd")
 const Layout := preload("res://scenes/game/binders/eu4_diplomatic_layout.gd")
 const StockDialog := preload("res://scenes/save/stock_dialog.gd")
 const WINDOW := "countrydecisionsview"
@@ -23,6 +25,7 @@ const DIRTY := (
 var _runtime := UiRuntime.new()
 var _original := false
 var _picker: Control
+var _picker_art: Control
 var _policies: Control
 var _policy_data := {}
 var _policy_pending := false
@@ -50,7 +53,7 @@ func setup(directory: String, origin: Vector2) -> void:
 		_picker = _runtime.view.get_control("fallback_policies")
 		_picker.hide()
 		_runtime.view.bind_button("open_policies", _open_policies)
-		_runtime.view.bind_button("back", _picker.hide)
+		_runtime.view.bind_button("back", close_policy_picker)
 		size = _runtime.view.get_control("fallback").get_combined_minimum_size()
 	_runtime.view.bind_button("close_button", close_requested.emit)
 	_runtime.watch_refresh(self, self, _matches, _refresh)
@@ -76,18 +79,54 @@ func _mount(source: Dictionary, directory: String, origin: Vector2) -> void:
 		return
 	_original = true
 	_policies = _runtime.view.get_control("policies_window")
+	if _policies != null:
+		for kind: String in POLICY_SLOTS:
+			for suffix in ["_capacity", "_cost"]:
+				UiBuilder.fit_centered_number(_runtime.view.get_control_in(_policies, kind + suffix) as RichTextLabel)
 	_picker = _runtime.view.get_control("new_policy_window")
 	if _picker != null:
-		_picker.hide()
-		_runtime.view.bind_button("back", _picker.hide)
+		_mount_picker(art)
 	_runtime.register_dynamic_overlay(_runtime.focus, WINDOW, func() -> Dictionary: return {"country": GameSession.get_player_country()})
 	art.mouse_filter = Control.MOUSE_FILTER_STOP
 	art.resized.connect(_fit.bind(art))
 	_fit(art)
 
 
+func _mount_picker(art: Control) -> void:
+	_picker.hide()
+	_picker.visibility_changed.connect(func() -> void:
+		for slot in ["domesticpanel_bg", "close_button", "window_title", "policies_window", "decisions_window"]:
+			_runtime.view.set_visible(slot, not _picker.visible)
+		_fit(art)
+		policy_picker_visibility_changed.emit(_picker.is_visible_in_tree()))
+	_picker_art = _runtime.view.get_control_in(_picker, "bg")
+	if _picker_art != null:
+		_picker_art.mouse_filter = Control.MOUSE_FILTER_STOP
+		_picker_art.mouse_force_pass_scroll_events = false
+		_picker_art.resized.connect(_fit.bind(art))
+	var back := _runtime.view.get_control_in(_picker, "back") as BaseButton
+	if back == null:
+		return
+	_runtime.view.bind_button_in_any(_picker, ["back"], close_policy_picker)
+	var declaration: Dictionary = back.get_meta("ui_declared_layout", {})
+	var extra := UiBuilder._extension_text(declaration.get("extensions", []), "extra_shortcut")
+	var keys: Array[InputEvent] = []
+	for shortcut: String in [back.get_meta("eu4_shortcut", ""), extra]:
+		var key := OS.find_keycode_from_string(shortcut)
+		if key != KEY_NONE:
+			var input := InputEventKey.new()
+			input.keycode = key
+			keys.append(input)
+	if not keys.is_empty():
+		back.shortcut = Shortcut.new()
+		back.shortcut.events = keys
+
+
 func _fit(art: Control) -> void:
-	size = art.position + _runtime.focus.position + art.size
+	var extent := art.position + art.size
+	if _picker_art != null and _picker.is_visible_in_tree():
+		extent = _picker.position + _picker_art.position + _picker_art.size
+	size = _runtime.focus.position + extent
 
 
 func motion_definition() -> Control:
@@ -174,10 +213,8 @@ func _enact(id: String) -> void:
 	if _decision_pending:
 		return
 	_decision_pending = true
-	var result := await GameSession.dispatch_command("enact_decision", {"decision_id": id})
+	await GameSession.dispatch_command("enact_decision", {"decision_id": id})
 	_decision_pending = false
-	if not result.ok:
-		StockDialog.open_notice(self, "", result.message)
 
 
 func _row_view(row: Control) -> UiView:
@@ -193,16 +230,22 @@ func _bind_policies() -> void:
 		var category: Dictionary = _policy_data.get("kinds", {}).get(kind, {})
 		var limit: Variant = category.get("limit")
 		var monthly: Variant = category.get("monthly")
-		view.set_text(kind + "_capacity", str(limit) if limit != null else "—")
-		view.set_text(kind + "_cost", str(-monthly) if monthly != null else "—")
+		var free_count := int(category.get("free", 0))
+		var used := int(category.get("used", 0))
+		var free_remaining := maxi(free_count - used, 0)
+		var capacity_text := UiValue.compare(str(limit), free_remaining) if limit != null else "—"
+		var cost_text := UiValue.styled(str(-monthly), "limit", monthly) if monthly != null else "—"
+		view.set_text_in_any(_policies, [kind + "_capacity"], capacity_text)
+		view.set_text_in_any(_policies, [kind + "_cost"], cost_text)
 		var slots: Array = []
 		for item: Dictionary in category.get("entries", []):
 			if item.active:
 				slots.append(item)
 				if not item.modifiers.is_empty():
 					modifier_rows.append(item)
-		for i in maxi(0, int(limit) - slots.size()) if limit != null else 0:
-			slots.append({"id": "empty_" + str(i), "active": false})
+		# 加号标记本系尚未消耗的免费位，与是否已经解锁政策无关。
+		for i in range(used, int(limit)) if limit != null else []:
+			slots.append({"id": "empty_" + str(i), "active": false, "free": i < free_count})
 		var name: String = POLICY_SLOTS[kind]
 		var box := view.get_control(name) as BoxContainer
 		if box == null:
@@ -239,13 +282,18 @@ func _bind_policy_slot(slot: Control, item: Dictionary, _fresh: bool) -> void:
 		var button := view.get_control(names[i]) as BaseButton
 		if button == null:
 			continue
-		if item.active and i < item.idea_icons.size():
-			_set_idea_art(button, item.idea_icons[i])
+		var tip: String = item.tooltip if item.active else _policy_data.add_policy
+		if not item.active:
+			_set_policy_art(button, "GFX_policy_icon_frame_free" if item.free else "GFX_policy_icon_frame_empty")
+			if item.free:
+				tip += "\n" + GameSession.assets.localise_eu4("FREE_POLICY_EXPLANATION")
+		elif i < item.idea_icons.size():
+			_set_policy_art(button, item.idea_icons[i])
 		button.disabled = item.active and not item.can_submit
-		GameSession.ui_tooltip_manager.set_text_tooltip(button, item.tooltip if item.active else _policy_data.add_policy)
+		GameSession.ui_tooltip_manager.set_text_tooltip(button, tip)
 
 
-func _set_idea_art(button: BaseButton, sprite: String) -> void:
+func _set_policy_art(button: BaseButton, sprite: String) -> void:
 	if button.get_meta("policy_sprite", "") == sprite:
 		return
 	var texture := GameSession.ui_font_cache.texture_for(sprite)
@@ -274,23 +322,31 @@ func _open_policies() -> void:
 	if _picker == null or _policy_data.is_empty():
 		return
 	_bind_picker()
-	_picker.show()
+	UiRuntime.set_window_shown(_picker, true)
+
+
+func close_policy_picker() -> bool:
+	if not UiRuntime.is_window_shown(_picker):
+		return false
+	UiRuntime.set_window_shown(_picker, false)
+	return true
 
 
 func _bind_picker() -> void:
 	var total := 0
 	var all: Array = []
 	for kind: String in POLICY_SLOTS:
-		var entries: Array = _policy_data.get("kinds", {}).get(kind, {}).get("entries", [])
+		var category: Dictionary = _policy_data.get("kinds", {}).get(kind, {})
+		var entries: Array = category.get("entries", [])
 		var items := entries.filter(func(item: Dictionary) -> bool: return not item.active)
 		total += items.size()
 		if _original:
-			_runtime.view.set_text(kind + "_count", str(items.size()))
+			_runtime.view.set_text_in_any(_picker, [kind + "_count"], category.get("slot_count", "—"))
 			_runtime.view.bind_keyed_list(kind + "_list", PICK, items, "id", _bind_policy_choice, _picker)
 		else:
 			all.append_array(entries)
 	if _original:
-		_runtime.view.set_text("no_policy_explanation", _policy_data.get("no_options", "") if total == 0 else "")
+		_runtime.view.set_text_in_any(_picker, ["no_policy_explanation"], _policy_data.get("no_options", "") if total == 0 else "")
 	else:
 		_runtime.view.bind_keyed_list("policy_list", "fallback_policy", all, "id", _bind_policy_choice, _picker)
 
@@ -340,7 +396,5 @@ func _apply_policy(item: Dictionary) -> void:
 		"policy_id": item.id, "active": not item.active, "expected": item.expected,
 	})
 	_policy_pending = false
-	if not result.ok:
-		StockDialog.open_notice(self, item.confirm_title, result.message)
-	elif _picker.visible:
-		_picker.hide()
+	if result.ok:
+		close_policy_picker()

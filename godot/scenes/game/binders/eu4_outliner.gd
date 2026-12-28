@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: GPL-3.0-only
 extends Control
 
+const UiValue := preload("res://ui/runtime/ui_value.gd")
 const StockList := preload("res://ui/runtime/ui_stock_list.gd")
 const SOURCE := "interface/outliner.gui"
 const HEADER := "outliner_header_entry"
@@ -18,7 +19,7 @@ const OPTION_KEYS := [
 	"SUBJECTS_REBEL_FACTIONS", "DISABLED_ALERTS", "ESTATES_TITLE", "centralize_state",
 	"GREAT_PROJECT_OUTLINER",
 ]
-# 动态分组按此顺序挂载；配置中的勾选只改变可见性。
+# 已接入的分类及其行模板。
 const CATEGORIES := {
 	"SIEGES": "outliner_siege_entry",
 	"COMBATS": "outliner_combat_entry",
@@ -154,6 +155,11 @@ func _mount(source: Dictionary, directory: String) -> bool:
 	GameSession.ui_font_cache.use_directory(directory)
 	_ui = UiRuntime.new()
 	_ui.responsive = true
+	var row_templates := PackedStringArray()
+	for template_name: String in CATEGORIES.values():
+		if template_name not in row_templates:
+			row_templates.append(template_name)
+	_ui.repeated_templates = PackedStringArray([HEADER, OPTION_ROW]) + row_templates
 	add_child(_ui)
 	_ui.open_spec(document, GameSession.ui_font_cache)
 
@@ -172,9 +178,9 @@ func _mount(source: Dictionary, directory: String) -> bool:
 	_scroll.clip_contents = true
 	_scroll.follow_focus = true
 	_items = _scroll.get_node("Items") as VBoxContainer
-	_prepare_list_art()
-	for category: String in CATEGORIES:
-		_create_group(category)
+	_prepare_list_art(row_templates)
+	for item: Dictionary in _category_entries(CATEGORIES.keys()):
+		_create_group(item.key, item.title)
 	_toggle.flat = false
 	_toggle.pressed.connect(_toggle_options)
 	_toggle.tooltip_text = GameSession.assets.localise_eu4("BUTTON_OUTLINER_OPTIONS")
@@ -184,12 +190,12 @@ func _mount(source: Dictionary, directory: String) -> bool:
 	return true
 
 
-func _prepare_list_art() -> void:
+func _prepare_list_art(row_templates: PackedStringArray) -> void:
 	var banner := _ui.find_named("outliner_header", _ui.top_level_template(HEADER)) as TextureRect
 	var span := _painted_span(banner, banner.texture)
 	var spacing := _items.get_theme_constant("separation")
-	for category: String in CATEGORIES:
-		var template := _ui.top_level_template(CATEGORIES[category])
+	for template_name: String in row_templates:
+		var template := _ui.top_level_template(template_name)
 		var button := _ui.find_named("outliner_standard", template) as Button
 		var style := button.get_theme_stylebox("normal") as StyleBoxTexture
 		if style == null:
@@ -234,12 +240,7 @@ func _mount_options() -> void:
 	list.clip_contents = true
 	list.follow_focus = true
 	var list_items := list.get_node("Items") as VBoxContainer
-	var entries: Array[Dictionary] = []
-	for key: String in OPTION_KEYS:
-		entries.append({"key": key, "title": GameSession.assets.localise_eu4(key)})
-	entries.sort_custom(func(a: Dictionary, b: Dictionary) -> bool:
-		return a.title.naturalnocasecmp_to(b.title) < 0)
-	for item: Dictionary in entries:
+	for item: Dictionary in _category_entries(OPTION_KEYS):
 		var row := _ui.instance_template(OPTION_ROW, list_items)
 		row.custom_minimum_size.y = row.size.y
 		var checkbox := _ui.find_named("outliner_checkbox", row) as Button
@@ -258,6 +259,15 @@ func _mount_options() -> void:
 		checkbox.toggled.connect(_set_category_enabled.bind(item.key))
 	var close := _ui.find_named("close_button", _options) as Button
 	close.pressed.connect(close_options)
+
+
+static func _category_entries(keys: Array) -> Array[Dictionary]:
+	var entries: Array[Dictionary] = []
+	for key: String in keys:
+		entries.append({"key": key, "title": GameSession.assets.localise_eu4(key)})
+	entries.sort_custom(func(a: Dictionary, b: Dictionary) -> bool:
+		return a.title.naturalnocasecmp_to(b.title) < 0)
+	return entries
 
 
 func _skin_checkbox(checkbox: Button) -> void:
@@ -290,7 +300,7 @@ func _list_box() -> VBoxContainer:
 	return box
 
 
-func _create_group(category: String) -> void:
+func _create_group(category: String, title_text: String) -> void:
 	var group := _list_box()
 	_items.add_child(group)
 	var header := _ui.instance_template(HEADER, group)
@@ -312,7 +322,7 @@ func _create_group(category: String) -> void:
 		backing.offset_bottom = group.get_theme_constant("separation")
 	_shift_children(header)
 	var title := _bitmap_label(header, "entry_text")
-	title.text = GameSession.assets.localise_eu4(category)
+	title.text = title_text
 	var rows := _list_box()
 	group.add_child(rows)
 	_groups[category] = {"root": group, "title": title, "host": rows, "rows": {}, "enabled": true}
@@ -394,9 +404,12 @@ func _refresh(change: Dictionary) -> void:
 		for diplomat: Dictionary in info.diplomats:
 			var status := _loc(diplomat.status)
 			var name := _envoy_name(diplomat.id, "ENVOY_DIPLOMAT")
-			diplomats.append({"id": diplomat.id, "name": name, "left_rich": status,
-				"tip": status if diplomat.destination.is_empty() else "%s: %s" % [status, diplomat.destination],
-				"target": diplomat.province})
+			var detail: String = diplomat.arrives_on if not diplomat.arrives_on.is_empty() else diplomat.destination
+			if detail.is_empty():
+				diplomats.append({"id": diplomat.id, "name": name, "left_rich": status, "tip": status})
+			else:
+				diplomats.append({"id": diplomat.id, "name": name, "left": GameSession.assets.localise_eu4(diplomat.status),
+					"right": detail, "tip": "%s: %s" % [status, detail], "target": diplomat.province})
 		for siege: Dictionary in info.sieges:
 			sieges.append({"id": siege.province, "value": "%d/%d" % [siege.days, siege.phase_days],
 				"name": siege.province_name, "target": siege.province})
@@ -418,7 +431,8 @@ func _refresh(change: Dictionary) -> void:
 	if reset or change.get("month_ticked", false) or domains & ESTATE_DIRTY:
 		_refresh_summary("ESTATES_TITLE")
 	if reset or change.get("month_ticked", false) or domains & MERCHANT_DIRTY:
-		_refresh_summary("MERCHANT_CONSTRUCTIONS")
+		GameSession.ui_refresh.reads.after_source(self, _panel, GameSession.session.read_topbar_summary,
+			_refresh_summary.bind("MERCHANT_CONSTRUCTIONS"))
 
 
 func _refresh_summary(category: String) -> void:
@@ -429,7 +443,7 @@ func _refresh_summary(category: String) -> void:
 				var values := _loc("ESTATE_OL_ENTRY") \
 					.replace("$LOYALTY$", estate.loyalty_short_rich) \
 					.replace("$INFL$", estate.influence_short_rich) \
-					.replace("$TERR$", GameSession.assets.colorize_text(estate.land_share_short, "highlight"))
+					.replace("$TERR$", UiValue.highlight(estate.land_share_short))
 				rows.append({"id": estate.estate_id, "name": estate.name, "left": estate.name,
 					"right_rich": values, "tip": estate.tooltip, "share": estate.land_share_milli})
 			rows.sort_custom(func(a: Dictionary, b: Dictionary) -> bool:
@@ -441,6 +455,10 @@ func _refresh_summary(category: String) -> void:
 				if merchant.id < 0:
 					rows.append({"id": merchant.id, "left_rich": _loc("ENVOY_FREE"),
 						"name": _envoy_name(-merchant.id - 1, "ENVOY_MERCHANT")})
+					continue
+				if merchant.has("arrives_on"):
+					rows.append({"id": merchant.id, "name": merchant.name, "left": merchant.destination,
+						"right": merchant.arrives_on, "tip": merchant.tip, "target": merchant.province})
 					continue
 				var row := {"id": merchant.id, "name": merchant.name, "left": merchant.name,
 					"right": "", "target": merchant.province, "frame": 19 if merchant.steering else 20}
@@ -578,6 +596,8 @@ func _create_row(category: String, host: VBoxContainer) -> Control:
 	var button := _ui.find_named("outliner_standard", row) as Button
 	button.flat = false
 	button.remove_theme_stylebox_override("focus")
+	if category in ["ARMIES", "NAVIES"] and button.get_meta("eu4_clicksound", "click") == "click":
+		button.set_meta("eu4_clicksound", "")
 	button.pressed.connect(_activate_row.bind(category, row))
 	return row
 
@@ -585,10 +605,17 @@ func _create_row(category: String, host: VBoxContainer) -> Control:
 func _activate_row(category: String, row: Control) -> void:
 	var entry: Dictionary = row.get_meta("outliner_values")
 	if category == "ARMIES":
-		_map.focus_army(entry.target)
+		_map.select_army(entry.id)
+		_map.focus_army(entry.id)
+		if _map.selected_army == entry.id:
+			GameSession.ui_feedback.play_cue("army_click")
 	elif category == "NAVIES":
-		_map.focus_province(entry.target)
+		var was_selected: bool = entry.id in _map.selected_fleets
 		_map.select_fleet(entry.id)
+		_map.focus_fleet(entry.id)
+		# 对局选择回调只为新加入选择的舰队播放音效。
+		if was_selected and _map.selected_fleet == entry.id:
+			GameSession.ui_feedback.play_cue("boat_click")
 	elif entry.get("target", 0) != 0:
 		_map.focus_province(entry.target)
 

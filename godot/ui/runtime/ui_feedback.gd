@@ -65,8 +65,8 @@ var _view_id := 0
 
 func use_directory(directory: String, assets: AugustusAssetBridge) -> void:
 	var view_id := assets.content_identity(directory) if assets != null else 0
-	var same_directory := directory == _directory and assets == _assets
-	if same_directory and view_id == _view_id:
+	if directory == _directory and view_id == _view_id and (view_id != 0 or assets == _assets):
+		_assets = assets
 		return
 	_view_id = view_id
 	_directory = directory
@@ -414,6 +414,32 @@ func _activate(button: BaseButton) -> void:
 func _physical_press(button: BaseButton, down: bool) -> void:
 	button.set_meta("_eu4_down", down)
 	button.queue_redraw()
+
+## 提前试绘待滑入面板的文字和按钮。字形矩形和九宫格底图使用不同管线，首帧各提交一次。
+func prepare_panel_pipelines(panel: Control) -> void:
+	if DisplayServer.get_name() == "headless":
+		return
+	var prepared := {}
+	for item: Control in panel.find_children("*", "Control", true, false):
+		if item is Button and item.has_meta("eu4_effect"):
+			_draw_state(item)
+		elif not item is RichTextLabel:
+			continue
+		if item.material == null or prepared.has(item.material):
+			continue
+		var probe := ColorRect.new()
+		probe.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		probe.z_index = RenderingServer.CANVAS_ITEM_Z_MIN
+		probe.size = Vector2.ONE
+		probe.scale = Vector2.ONE * 0.25
+		probe.color = Color.TRANSPARENT
+		probe.material = item.material
+		if item is Button:
+			var style := item.get_theme_stylebox("disabled" if item.disabled else "normal")
+			probe.draw.connect(style.draw.bind(probe.get_canvas_item(), Rect2(Vector2.ZERO, Vector2.ONE)), CONNECT_ONE_SHOT)
+		add_child(probe)
+		RenderingServer.frame_post_draw.connect(probe.queue_free, CONNECT_ONE_SHOT)
+		prepared[item.material] = true
 
 func _draw_state(button: BaseButton) -> void:
 	if button.get_meta("menu_local_visual", false) or button.get_meta("eu4_flag_states", false):

@@ -319,6 +319,15 @@ impl Value for Vec<String> {
         Ok(row)
     }
 }
+impl Value for (String, u64) {
+    fn put(&self, w: &mut Writer) -> Result<()> {
+        name(w, &self.0, &w.dict.domains().countries)?;
+        self.1.put(w)
+    }
+    fn get(r: &mut Reader) -> Result<Self> {
+        Ok((read_name(r, &r.dict.domains().countries)?, u64::get(r)?))
+    }
+}
 impl Value for String {
     fn put(&self, w: &mut Writer) -> Result<()> {
         name(w, self, &w.dict.domains().extensions.policies)
@@ -673,6 +682,12 @@ registry! {
 0 => reformation_progress:Rows<u32,(u32,u32)>, provinces;
 1 => church_version:Rows<String,u64>, countries;
 2 => interaction_version:Rows<String,u64>, countries;
+}
+10 {
+0 => identity_generations:Rows<String,u64>, countries;
+1 => identity_links:Rows<String,(String,u64)>, countries;
+2 => idea_version:Rows<String,u64>, countries;
+3 => formation_version:Rows<String,u64>, countries;
 }
 }
 

@@ -17,7 +17,7 @@ impl World {
         }
     }
     pub fn with_mission_catalog(mut self, catalog: MissionCatalog) -> Self {
-        self.mission_catalog = catalog.into();
+        self.mission_catalog = crate::script::IndexedMissions::new(catalog).into();
         self
     }
     pub fn mission_catalog(&self) -> &MissionCatalog {

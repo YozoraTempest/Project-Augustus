@@ -5,6 +5,13 @@ const SAMPLER_2D := "Texture2D"
 const SENTINEL := "augustus_candidate_uniform"
 const SENTINEL_DECLARATION := "\nuniform float " + SENTINEL + ";\n"
 
+# 先按模板、注入源码和包含目录查找程序，重返菜单时跳过重复分词。每次仍核对调用方的参数要求。
+static var _programs: Dictionary[Array, Shader] = {}
+
+
+static func clear_programs() -> void:
+	_programs.clear()
+
 
 static func uniforms(shader: Shader) -> Dictionary:
 	var types := {}
@@ -17,26 +24,31 @@ static func candidate(code: String, mode: Shader.Mode, label: String,
 		required: Dictionary = {}, fallback: Shader = null, include_source := "") -> Shader:
 	if DisplayServer.get_name() == "headless":
 		return fallback
-	# 模型函数通常没有独立声明。遇到会影响模板解析的指令，先合成再检查完整源码。
-	if "shader_type" in include_source or "include" in include_source or SENTINEL in include_source:
-		code = inject_include(code, include_source)
-		include_source = ""
-	if code.is_empty():
-		return rejected(label, "missing or ambiguous source slot", fallback)
-	if fallback != null and fallback.code.contains(SENTINEL_DECLARATION):
-		code = code.replace(SENTINEL_DECLARATION, "\n")
-	var declaration := directive(code, "shader_type")
-	if declaration.x < 0 or code.contains(SENTINEL):
-		return rejected(label, "shader_type or sentinel", fallback)
-	var shader := Shader.new()
-	if fallback != null and not fallback.resource_path.is_empty():
-		code = _relative_includes(code, fallback.resource_path.get_base_dir())
-	code = code.insert(declaration.y, SENTINEL_DECLARATION)
-	if not include_source.is_empty():
-		code = inject_include(code, include_source)
+	var directory := fallback.resource_path.get_base_dir() if fallback != null else ""
+	var inherited := fallback != null and fallback.code.contains(SENTINEL_DECLARATION)
+	var key := [code, include_source, directory, inherited]
+	var shader: Shader = _programs.get(key)
+	if shader == null:
+		# 模型函数通常没有独立声明。遇到会影响模板解析的指令，先合成再检查完整源码。
+		if "shader_type" in include_source or "include" in include_source or SENTINEL in include_source:
+			code = inject_include(code, include_source)
+			include_source = ""
 		if code.is_empty():
-			return rejected(label, "missing include", fallback)
-	shader.code = code
+			return rejected(label, "missing or ambiguous source slot", fallback)
+		if inherited:
+			code = code.replace(SENTINEL_DECLARATION, "\n")
+		var declaration := directive(code, "shader_type")
+		if declaration.x < 0 or code.contains(SENTINEL):
+			return rejected(label, "shader_type or sentinel", fallback)
+		if not directory.is_empty():
+			code = _relative_includes(code, directory)
+		code = code.insert(declaration.y, SENTINEL_DECLARATION)
+		if not include_source.is_empty():
+			code = inject_include(code, include_source)
+			if code.is_empty():
+				return rejected(label, "missing include", fallback)
+		shader = Shader.new()
+		shader.code = code
 	if shader.get_mode() != mode:
 		return rejected(label, "shader mode", fallback)
 	var reflected := uniforms(shader)
@@ -45,6 +57,7 @@ static func candidate(code: String, mode: Shader.Mode, label: String,
 	for parameter: String in required:
 		if reflected.get(parameter) != required[parameter]:
 			return rejected(label, "missing or incompatible uniform " + parameter, fallback)
+	_programs[key] = shader
 	return shader
 
 

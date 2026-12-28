@@ -16,6 +16,7 @@ pub(super) struct MapConfig {
     pub max_provinces: u32,
     pub definitions: PathBuf,
     pub provinces: PathBuf,
+    pub positions: Option<PathBuf>,
     pub adjacencies: Option<PathBuf>,
 }
 
@@ -28,7 +29,13 @@ impl MapConfig {
             let key = key.read_str();
             if !matches!(
                 key.as_ref(),
-                "width" | "height" | "max_provinces" | "definitions" | "provinces" | "adjacencies"
+                "width"
+                    | "height"
+                    | "max_provinces"
+                    | "definitions"
+                    | "provinces"
+                    | "positions"
+                    | "adjacencies"
             ) {
                 continue;
             }
@@ -81,6 +88,10 @@ impl MapConfig {
             max_provinces,
             definitions: map_path("definitions")?,
             provinces: map_path("provinces")?,
+            positions: fields
+                .get("positions")
+                .map(|_| map_path("positions"))
+                .transpose()?,
             adjacencies: fields
                 .get("adjacencies")
                 .map(|_| map_path("adjacencies"))

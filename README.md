@@ -36,7 +36,7 @@ Project Augustus 是基于 **Rust + Godot 4** 构建的开源通用大战略游�
 
 开房时在正式大厅选择规则 DLC，专用服可用 `serve --list-rules-dlc` 查询本机可选项，再用 `--rules-dlc` 逐个指定。天朝和议会等功能取决于实际启用的规则。加入者需有匹配的本地内容，房间不会传送游戏资产。
 
-当前使用**存档 24、协议 24、规则 23、随机算法 1、TCP v4**。单机支持 v1 → v24 逐版迁移。用旧局开房前，请先在单机恢复并另存，联机只接受内容匹配、未经调试修改的当前格式存档。详见[联机与存档](docs/模拟与联机框架.md#普通议会的存档与联机)。
+当前使用**存档 24、协议 25、规则 24、随机算法 1、TCP v4**。单机支持 v1 → v24 逐版迁移。用旧局开房前，请先在单机恢复并另存，联机只接受内容匹配、未经调试修改的当前格式存档。详见[联机与存档](docs/模拟与联机框架.md#普通议会的存档与联机)。
 
 ## 快速开始
 
@@ -44,10 +44,27 @@ Project Augustus 是基于 **Rust + Godot 4** 构建的开源通用大战略游�
 
 - **Rust**：`1.97.1`（安装 `rustup` 后由 [`rust-toolchain.toml`](rust-toolchain.toml) 自动固定）
 - **Python 3**：用于运行架构守卫与自动化校验脚本
-- **Godot `4.7.2`**：用于客户端运行与 headless 导入校验
+- **Godot `4.7.2`**：Windows x64 已随项目提供定制版，其他平台需自行安装。
 - **EU4 本机目录**（可选，仅运行实机游戏与本机实资产护栏时需要）：只读传入 EU4 `1.37.5` 安装目录
 
 ### 构建与运行客户端
+
+**Windows x64**：在项目根目录打开 PowerShell，逐行执行以下命令。安装前先退出项目里的 Godot，安装程序会替换项目内的同名旧版。遇到报错请先解决再继续。
+
+```powershell
+.\apps\godot-windows\install.cmd
+cargo build --release --locked -p augustus-godot
+$env:GODOT_EDITOR_CUSTOM_FEATURES = 'augustus_optimized'
+$godot = '.\target\tools\godot\Godot_v4.7.2-stable_win64_console.exe'
+New-Item -ItemType Directory -Force godot/.godot | Out-Null
+Set-Content godot/.godot/extension_list.cfg 'res://augustus.gdextension' -Encoding ascii
+& $godot --headless --path godot --editor --import
+& $godot --render-thread separate --path godot
+```
+
+下次在同一个 PowerShell 窗口里只需执行最后一行。新窗口需要先重新设置上面的两个变量。引擎更新及验收见[独立渲染线程构建与验收](docs/独立渲染线程构建与验收.md)。
+
+**其他平台或手动调试**：
 
 ```bash
 # 1. 构建 Rust 工作区与 GDExtension 动态库

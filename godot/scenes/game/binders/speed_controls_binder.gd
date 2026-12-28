@@ -5,6 +5,8 @@ extends Control
 const MAX_SPEED := 5
 const ORIGINAL := "interface/speed_controls.gui"
 const ORIGINAL_BUTTONS := ["button_pause", "speed_indicator", "button_speeddown", "button_speedup"]
+const MONTH_KEYS := ["January", "February", "March", "April", "May", "June",
+	"July", "August", "September", "October", "November", "December"]
 
 var runtime: UiRuntime
 var view: UiView
@@ -118,8 +120,22 @@ func _matches_clock(change: Dictionary) -> bool:
 	return change.get("clock_changed", false) or change.get("date_changed", false)
 
 
+func _display_date(date: String) -> String:
+	var parts := date.split(".")
+	if parts.size() != 3 or int(parts[1]) not in range(1, 13):
+		return date
+	var template := GameSession.assets.localisation_source("LONG_EU3_DATE_STRING")
+	if template.is_empty():
+		return date
+	var month := GameSession.assets.localisation_source(MONTH_KEYS[int(parts[1]) - 1])
+	if month.is_empty() and "$MONTH$" in template:
+		return date
+	return template.format({"YYYY": parts[0], "MM": parts[1], "MONTH": month, "DD": parts[2]}, "$_$")
+
+
 func _present_clock(change: Dictionary) -> void:
 	var clock: Dictionary = GameSession.session.get_clock_summary() if not change.has("is_started") else change
+	var date := _display_date(clock.date)
 	var started: bool = clock.is_started
 	var paused: bool = clock.paused
 	var pause_disabled := not started or not GameSession.can_toggle_pause()
@@ -127,7 +143,7 @@ func _present_clock(change: Dictionary) -> void:
 	var level := clampi(int(clock.speed), 1, MAX_SPEED)
 	var pause_action := GameSession.assets.localise_eu4("CONTINUE" if paused else "TIMELINE_SPEED_0")
 	if _original:
-		view.set_text("DateText", clock.date)
+		view.set_text("DateText", date)
 		view.set_tooltip("speed_indicator", pause_action)
 		view.set_tooltip("button_pause", pause_action)
 		view.set_disabled("button_pause", pause_disabled)
@@ -137,7 +153,7 @@ func _present_clock(change: Dictionary) -> void:
 		view.set_disabled("button_speedup", speed_disabled or level == MAX_SPEED)
 	else:
 		var state := GameSession.assets.localise_eu4("CORE_PAUSED" if paused else "SOCIAL_DSTATUS_PLAYING") if started else ""
-		view.set_text_any(["date", "CurrentDate"], clock.date)
+		view.set_text_any(["date", "CurrentDate"], date)
 		view.set_text_any(["speed_state", "TimeState"], state)
 		view.set_button_text_any(["pause", "PauseTime"], pause_action)
 		view.set_disabled_any(["pause", "PauseTime"], pause_disabled)

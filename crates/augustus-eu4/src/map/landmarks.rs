@@ -239,6 +239,12 @@ impl Landmarks {
                     name.as_str(),
                     "flag" | "capital_indicator" | "tradenode" | "tradenode_terrain" | "coin"
                 )
+                || matches!(
+                    name.as_str(),
+                    "construction_building"
+                        | "construction_military"
+                        | "construction_navalmilitary"
+                )
             {
                 index.models.insert(name.clone(), model.clone());
             }

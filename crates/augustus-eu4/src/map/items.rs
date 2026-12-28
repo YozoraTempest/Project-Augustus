@@ -117,8 +117,9 @@ pub fn models(content: &ContentStack) -> BTreeMap<String, Model> {
         .and_then(|file| script::parse(file).ok());
     objects(&entities.eu4_reader(), "entity")
         .filter_map(|entity| {
-            let name =
-                string(&entity, "name").filter(|name| name == "selection" || is_frame(name))?;
+            let name = string(&entity, "name").filter(|name| {
+                matches!(name.as_str(), "selection" | "selection_navy") || is_frame(name)
+            })?;
             let model = definitions.get(&string(&entity, "pdxmesh")?)?;
             let mesh = script::content_path(&field(model, "file")?, &models).ok()?;
             let idle = objects(&entity, "state")

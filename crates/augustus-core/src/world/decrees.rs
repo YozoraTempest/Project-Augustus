@@ -6,6 +6,7 @@ use crate::{
     CelestialDeclaration, CelestialDecreeQuote, CelestialModifier, CelestialScope, CelestialSeat,
     DirtyDomains as D, GameDate, ModifierAccumulator, ModifierEntry, ModifierKey, ModifierScope,
     ModifierSource, ModifierValue, MonarchPowerKind, Money, StrengthenGovernmentQuote,
+    StrengthenResource as Resource,
     script::{Evaluator, ScopeContext, TriBool, TriggerExpr},
 };
 
@@ -252,33 +253,70 @@ impl World {
         tag: &str,
         date: GameDate,
     ) -> Result<StrengthenGovernmentQuote, Block> {
+        if !self.is_playable_country(tag)
+            || self
+                .shadow_target
+                .as_ref()
+                .is_some_and(|target| target.observer() || target.own() != Some(tag))
+        {
+            return Err(Block::NoMeritocracy);
+        }
+        let country = self.country(tag).ok_or(Block::NoMeritocracy)?;
         let params = &self.script_catalog.celestial_rules.parameters;
-        // The v19 quote carries the balance and gain. The server derives the
-        // resource from the effective government on both quote and commit.
-        let (meritocracy, gain) = if let Some(zeal) = self.zeal_strengthening_quote(tag) {
-            zeal
-        } else {
-            let current = self.action_meritocracy(tag)?;
-            (
-                current,
-                params
-                    .strengthen_government_meritocracy
-                    .filter(|v| *v > Money::ZERO)
-                    .ok_or(Block::MissingParameters)?
-                    .min(Money::from(100) - current),
-            )
-        };
+        let (resource, balance, gain) =
+            if let Some((balance, gain)) = self.zeal_strengthening_quote(tag) {
+                (Resource::RevolutionaryZeal, balance, gain)
+            } else {
+                let (resource, balance, amount) = if self.uses_meritocracy(tag) {
+                    (
+                        Resource::Meritocracy,
+                        self.action_meritocracy(tag)?,
+                        params.strengthen_government_meritocracy,
+                    )
+                } else if let Some((key, value)) = self.active_government_balance(tag) {
+                    let (resource, amount) = match key {
+                        ModifierKey::YearlyRepublicanTradition => (
+                            Resource::RepublicanTradition,
+                            params.strengthen_government_republican_tradition,
+                        ),
+                        ModifierKey::YearlyDevotion => {
+                            (Resource::Devotion, params.strengthen_government_devotion)
+                        }
+                        ModifierKey::YearlyHordeUnity => (
+                            Resource::HordeUnity,
+                            params.strengthen_government_horde_unity,
+                        ),
+                        _ => return Err(Block::NoMeritocracy),
+                    };
+                    (resource, Money::new(value.into(), 3), amount)
+                } else if self.government(tag).is_some_and(|g| g.kind == "monarchy") {
+                    (
+                        Resource::Legitimacy,
+                        Money::new(country.legitimacy_milli.into(), 3),
+                        params.strengthen_government_legitimacy,
+                    )
+                } else {
+                    return Err(Block::NoMeritocracy);
+                };
+                let mut amount = amount.ok_or(Block::MissingParameters)?;
+                if resource != Resource::Meritocracy {
+                    amount = amount.round_dp(3);
+                }
+                if amount <= Money::ZERO {
+                    return Err(Block::MissingParameters);
+                }
+                (resource, balance, amount.min(Money::from(100) - balance))
+            };
         let cost = params
             .strengthen_government_cost
             .ok_or(Block::MissingParameters)?;
         if gain <= Money::ZERO {
-            return Err(Block::FullMeritocracy);
+            return Err(match resource {
+                Resource::Meritocracy => Block::FullMeritocracy,
+                _ => Block::FullGovernmentResource(resource),
+            });
         }
-        let military_power = self
-            .country(tag)
-            .ok_or(Block::NoMeritocracy)?
-            .monarch_power
-            .mil;
+        let military_power = country.monarch_power.mil;
         if military_power < cost {
             return Err(Block::InsufficientMilitaryPower);
         }
@@ -286,7 +324,8 @@ impl World {
             reign: self.celestial.reign,
             country: tag.into(),
             date,
-            meritocracy,
+            resource,
+            balance,
             military_power,
             cost,
             gain,
@@ -299,6 +338,9 @@ impl World {
         expected: StrengthenGovernmentQuote,
         date: GameDate,
     ) -> Result<(), Block> {
+        if self.shadow_target.is_some() {
+            return Err(Block::StaleQuote);
+        }
         let quote = self.quote_strengthen_government(tag, date)?;
         if quote != expected {
             return Err(Block::StaleQuote);
@@ -311,14 +353,41 @@ impl World {
         power
             .spend(MonarchPowerKind::Mil, quote.cost)
             .map_err(|_| Block::InsufficientMilitaryPower)?;
-        if self.uses_revolutionary_zeal(tag) {
-            self.strengthen_zeal(tag).ok_or(Block::StaleQuote)?;
-        } else {
-            self.change_meritocracy(tag, quote.gain)
-                .ok_or(Block::NoMeritocracy)?;
+        match quote.resource {
+            Resource::RevolutionaryZeal => {
+                self.strengthen_zeal(tag).ok_or(Block::StaleQuote)?;
+            }
+            Resource::Meritocracy => {
+                self.change_meritocracy(tag, quote.gain)
+                    .ok_or(Block::NoMeritocracy)?;
+            }
+            resource => {
+                let gain = i32::try_from(quote.gain * Money::from(1000))
+                    .map_err(|_| Block::MissingParameters)?;
+                let mut domains = D::GOVERNMENT | D::MODIFIERS | D::SCRIPT;
+                if resource == Resource::Legitimacy {
+                    self.country_mut(tag)
+                        .expect("quoted country")
+                        .add_legitimacy_milli(gain);
+                    domains.insert(D::DIPLOMACY | D::MILITARY | D::TREASURY);
+                } else {
+                    let (index, _) = self.active_government_asset(tag).ok_or(Block::StaleQuote)?;
+                    let balances = self
+                        .country_mut(tag)
+                        .and_then(|c| c.government_balances.as_mut())
+                        .ok_or(Block::StaleQuote)?;
+                    let (balance, carry) = &mut balances[index];
+                    *balance += gain as u32;
+                    if *balance == 100_000 && *carry > 0 {
+                        *carry = 0;
+                    }
+                }
+                self.change_log.country(domains, tag);
+            }
         }
         self.country_mut(tag).expect("quoted country").monarch_power = power;
-        self.change_log.country(D::CELESTIAL | D::MONARCH_PWR, tag);
+        self.absolutism_action(tag, crate::AbsolutismAction::StrengthenGovernment);
+        self.change_log.country(D::MONARCH_PWR, tag);
         Ok(())
     }
 }

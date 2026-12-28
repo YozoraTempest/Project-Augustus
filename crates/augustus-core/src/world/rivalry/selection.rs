@@ -92,7 +92,7 @@ impl World {
             && !self.at_war(actor, &slot.target.tag)
             && self
                 .country(actor)
-                .is_some_and(|c| c.monarch_power.dip >= r.dip)
+                .is_some_and(|c| c.monarch_power.dip >= self.rival_change_cost(actor))
     }
 
     // Compare legal choices on the authority. Neither strength nor cooldown dates leave the seat.
@@ -158,7 +158,7 @@ impl World {
                     if !self.can_replace_rival(a, slot, date) {
                         return None;
                     }
-                    dip = r.dip;
+                    dip = self.rival_change_cost(a);
                 } else if slots.len() >= r.slots {
                     return None;
                 }
@@ -213,13 +213,9 @@ impl World {
                 if let Some(old) = replace {
                     self.countries.get_mut(a).unwrap().monarch_power.dip -= q.dip;
                     self.change_log.country(D::MONARCH_PWR, a);
-                    self.account_mut(a).slots.retain(|s| s.target != old);
-                    self.mark_rivals(&old.tag)
+                    self.remove_rival(a, &old.tag);
                 }
-                self.account_mut(a).slots.push(RivalSlot {
-                    target: q.target,
-                    selected_on: date,
-                });
+                self.assign_rival(a, &q.target.tag, date);
             }
             Action::Embargo(true) => self.account_mut(a).embargoes.push(Embargo {
                 from: q.actor.clone(),
@@ -255,9 +251,21 @@ impl World {
                 {
                     eclipsed += 1
                 }
+                if !keep {
+                    self.diplomacy.rivals.remove(&(a.clone(), b.clone()));
+                    self.mark_rivals(b);
+                }
                 keep
             });
-            account.forced.retain(|(_, until)| date < *until);
+            account.forced.retain(|(target, until)| {
+                if date < *until {
+                    return true;
+                }
+                self.diplomacy
+                    .rival_bans
+                    .remove(&(a.clone(), target.tag.clone()));
+                false
+            });
             if !strength.contains_key(a) {
                 account.embargoes.clear()
             }

@@ -6,6 +6,7 @@ const HEIGHT := 0.30
 const SEA_LEVEL := 93.7
 var dimensions: Vector2
 var cells: Vector2i
+var tiles: Array[ArrayMesh] = []
 var heights := PackedFloat32Array()
 var fog_heights := PackedFloat32Array()
 var _data: PackedByteArray
@@ -20,24 +21,12 @@ func build(image: Image, map_size: Vector2) -> void:
 	_width = image.get_width()
 	_height = image.get_height()
 	_data = image.get_data().slice(0, _width * _height * 4)
-	heights.resize((cells.x + 1) * (cells.y + 1))
-	for y in cells.y + 1:
-		for x in cells.x + 1:
-			var p := Vector2(x, y) * dimensions / Vector2(cells) - Vector2(0.5, 0.5)
-			var a := Vector2i(p.floor())
-			var f := p - p.floor()
-			var h := _sample(a).lerp(_sample(a + Vector2i.RIGHT), f.x).lerp(
-				_sample(a + Vector2i.DOWN).lerp(_sample(a + Vector2i.ONE), f.x), f.y)
-			heights[y * (cells.x + 1) + x] = maxf(h.x - SEA_LEVEL, 0.0) * HEIGHT
-
-
-func _sample(p: Vector2i) -> Vector2:
-	var i := 4 * (clampi(p.y, 0, _height - 1) * _width + clampi(p.x, 0, _width - 1))
-	return Vector2(_data[i+3], _data[i+1])
+	heights = AugustusMapRenderer.sample_relief(_data, Vector2i(dimensions), cells, SEA_LEVEL, HEIGHT)
 
 
 func is_water(p: Vector2) -> bool:
-	return _sample(Vector2i(p)).y > 127.0
+	var i := clampi(int(p.y), 0, _height - 1) * _width + clampi(int(p.x), 0, _width - 1)
+	return _data[i * 4 + 1] > 127
 
 
 ## 返回点所在海面或湖面的高度；干地（含水域编号内高于水面的像素）返回 -1。

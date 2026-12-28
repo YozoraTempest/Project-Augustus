@@ -13,6 +13,10 @@ pub struct PublicCourt {
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(crate) struct DynastyRows {
+    pub(super) identity_generations: Map<String, u64>,
+    pub(super) identity_links: Map<String, (String, u64)>,
+    pub(super) idea_version: Map<String, u64>,
+    pub(super) formation_version: Map<String, u64>,
     marriages: Map<String, Vec<String>>,
     throne_claims: Map<String, Vec<String>>,
     public_courts: Map<String, PublicCourt>,
@@ -215,6 +219,18 @@ impl World {
     pub(super) fn apply_dynasties(&mut self, p: &AuthoritativeDelta) {
         let Some(e) = p.extensions() else { return };
         let rows = &mut self.shadow_dynasties;
+        for (tag, partners) in &e.marriages {
+            self.change_log.country(D::DIPLOMACY, tag);
+            for partner in rows
+                .marriages
+                .get(tag)
+                .into_iter()
+                .chain(partners)
+                .flatten()
+            {
+                self.change_log.countries.insert(partner.clone());
+            }
+        }
         write_rows(&mut rows.marriages, &e.marriages);
         write_rows(&mut rows.throne_claims, &e.throne_claims);
         write_rows(&mut rows.public_courts, &e.public_courts);

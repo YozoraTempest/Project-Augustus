@@ -2,6 +2,7 @@
 
 pub fn remove_v24_fields(save: &mut serde_json::Value) {
     let game = save["game"].as_object_mut().unwrap();
+    game.remove("lineage");
     game.remove("court");
     game.remove("church");
     for field in ["diplomacy", "diplomacy_rules"] {

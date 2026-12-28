@@ -47,7 +47,8 @@ static func government_fallback() -> Dictionary:
 	for key: String in ["absolutism", "revolutionary_zeal"]:
 		for prefix: String in ["", "max_"]:
 			var slot: String = prefix + key
-			items.append(UiSpec.text(slot + "_icon", {"text": _label(slot.to_upper(), slot.capitalize())}))
+			var label_key := "LEDGER_GOVERNMENT_" + slot.to_upper() if key == "absolutism" else slot.to_upper()
+			items.append(UiSpec.text(slot + "_icon", {"text": _label(label_key, slot.capitalize())}))
 			items.append(UiSpec.text(slot + "_value"))
 	items.append_array([
 		UiSpec.text("revolution_target_icon", {"text": _label("REVOLUTION_TARGET", "Revolution Target")}),
@@ -183,10 +184,13 @@ func _authorized(action: String, quote: Dictionary) -> bool:
 	return quote.get("executable", false) and quote.get("action") == action and expected.get("action") == action
 
 
-func present_government(data: Dictionary, embrace: Dictionary, claim: Dictionary) -> void:
+func present_government(data: Dictionary, embrace: Dictionary, claim: Dictionary, politics: Dictionary = {}) -> void:
 	var target: bool = data.get("is_target", false)
-	var can_claim: bool = data.has("is_target") and not target and _authorized("claim", claim)
-	var can_embrace: bool = _authorized("embrace", embrace)
+	var domestic: bool = data.get("domestic_spread", false)
+	var revolutionary: bool = data.get("revolutionary", false)
+	var show_claim: bool = domestic and revolutionary and data.has("is_target") and not target
+	var can_claim: bool = show_claim and _authorized("claim", claim)
+	var can_embrace: bool = domestic and not revolutionary and not target and _authorized("embrace", embrace)
 	var next: Dictionary = {}
 	if can_claim:
 		next.claim = claim.duplicate(true)
@@ -196,14 +200,22 @@ func present_government(data: Dictionary, embrace: Dictionary, claim: Dictionary
 		_dismiss()
 	_offers = next
 	_show("revolution_target_icon", target, "", _label("REVOLUTION_TARGET", "Revolution Target"))
-	for action: String in BUTTONS:
-		var quote: Dictionary = claim if action == "claim" else embrace
-		var active: bool = _offers.has(action)
-		var blocked: String = _title(action) + " · " + _reason(quote)
-		_show(BUTTONS[action], active, "", _description(action, quote) if active else "")
-		var icon: String = "claim_revolution_icon" if action == "claim" else "revolution_spread_icon"
-		_show(icon, not active and (action != "claim" or not target), blocked, blocked)
-	var authority: String = data.get("authority", "")
+	_show("claim_revolution_icon", false)
+	_show(BUTTONS.claim, show_claim, "", _description("claim", claim) if can_claim else _reason(claim))
+	if show_claim and _slots.has(BUTTONS.claim):
+		_view.set_disabled(BUTTONS.claim, not can_claim)
+	_show(BUTTONS.embrace, can_embrace, "", _description("embrace", embrace) if can_embrace else "")
+	var spread_tip := ""
+	if domestic and not can_embrace:
+		spread_tip = _label("REVOLUTION_SPREAD_TITLE", "Revolutionary Ideas Spread")
+		if data.has("coverage"):
+			spread_tip += ": " + str(int(data.coverage)) + "%"
+		if not embrace.is_empty():
+			spread_tip += "\n" + _reason(embrace)
+	_show("revolution_spread_icon", domestic and not can_embrace, spread_tip, spread_tip)
+	var zeal: bool = data.get("authority") == "revolutionary_zeal"
+	var absolutism: bool = not zeal and (politics.has("absolutism_text") or data.get("authority") == "absolutism")
+	var tip: String = politics.get("absolutism_tooltip", "")
 	var sources: PackedStringArray = []
 	for line: Dictionary in data.get("sources", []):
 		var text: String = "%s · %s · %s %s" % [_label(line.rule_key, line.rule_key), line.scope, line.get("delta", "?"), line.unit]
@@ -213,14 +225,18 @@ func present_government(data: Dictionary, embrace: Dictionary, claim: Dictionary
 			text += " · " + _reason(line)
 		sources.append(text)
 	var hint: String = "\n".join(sources)
-	for kind: String in ["absolutism", "revolutionary_zeal"]:
-		for prefix: String in ["", "max_"]:
-			var slot: String = prefix + kind
-			_show(slot + "_icon", authority == kind, "", hint)
-			_show(slot + "_value", authority == kind, str(data.get("value" if prefix.is_empty() else "maximum", "?")))
-	_bar("revolution_spread_good_bar", authority == "revolutionary_zeal", data, "coverage")
-	_bar("revolution_spread_bad_bar", authority == "absolutism", data, "coverage")
-	_show("revolution_spread_frame", data.has("coverage") and authority in ["absolutism", "revolutionary_zeal"])
+	for prefix: String in ["", "max_"]:
+		var slot := prefix + "absolutism"
+		_show(slot + "_icon", absolutism, "", tip)
+		_show(slot + "_value", absolutism, politics.get(slot + "_text", "?"), tip)
+		var icon := _slots.get(slot + "_icon") as TextureRect
+		if icon != null and absolutism:
+			icon.material = null if politics.get("absolutism_enabled", false) else GameSession.ui_feedback.disabled_material()
+		_show(prefix + "revolutionary_zeal_icon", zeal, "", hint)
+		_show(prefix + "revolutionary_zeal_value", zeal, str(data.get("value" if prefix.is_empty() else "maximum", "?")))
+	_bar("revolution_spread_good_bar", domestic and revolutionary, data, "coverage")
+	_bar("revolution_spread_bad_bar", domestic and not revolutionary, data, "coverage")
+	_show("revolution_spread_frame", domestic and data.has("coverage"))
 
 
 func _reason(quote: Dictionary) -> String:
@@ -266,12 +282,10 @@ func _open(action: String) -> void:
 				UiSpec.button("cancel", {"text": _label("CANCEL", "Cancel")}),
 			]),
 		]),
-	]))
+	]), GameSession.ui_font_cache)
 	var body: RichTextLabel = runtime.view.get_control("details") as RichTextLabel
-	body.fit_content = false
 	body.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-	body.scroll_active = true
-	body.mouse_filter = Control.MOUSE_FILTER_PASS
+	runtime._builder.enable_stock_text_scroll(body)
 	runtime.view.set_text("details", _description(action, _offers[action]))
 	runtime.view.bind_button("confirm", _confirm)
 	runtime.view.bind_button("cancel", _cancel)

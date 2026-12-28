@@ -105,6 +105,11 @@ impl<'a> View<'a> {
         &self,
         read: impl FnOnce(&ScopeContext) -> Option<R>,
     ) -> Option<R> {
+        if matches!(self.from, Target::TradeNode(_))
+            || matches!(self.prev, Some(Target::TradeNode(_)))
+        {
+            return None;
+        }
         if self.depth == self.origin.depth {
             return read(self.origin);
         }
@@ -142,7 +147,7 @@ impl<'a> View<'a> {
                     .filter(|tie| tie.kind == crate::SubjectKind::Colony)?
                     .overlord,
             ),
-            Overlord => Target::Country(&w.diplomacy().subject(self.current.country()?)?.overlord),
+            Overlord => Target::Country(super::subject_overlord(w, self.current.country()?)?),
             EventTarget(name) => self
                 .origin
                 .event_targets

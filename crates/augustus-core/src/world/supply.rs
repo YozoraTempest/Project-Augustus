@@ -5,9 +5,29 @@
 use std::collections::BTreeMap;
 
 use crate::DirtyDomains as D;
-use crate::{Army, Development, GameDate, ProvinceKind};
+use crate::{Army, Development, GameDate, Money, ProvinceKind};
 
 use super::World;
+
+/// 补给的静态内容规则。省份修正用千分比；军科表保留每一档声明的原始数值。
+#[derive(Debug, Clone)]
+pub struct LandSupplyRules {
+    pub coastal_permille: i64,
+    pub non_coastal_permille: i64,
+    pub development_permille: i64,
+    pub military_technology: BTreeMap<u32, Money>,
+}
+
+impl Default for LandSupplyRules {
+    fn default() -> Self {
+        Self {
+            coastal_permille: 0,
+            non_coastal_permille: 0,
+            development_permille: 20,
+            military_technology: BTreeMap::new(),
+        }
+    }
+}
 
 /// 下一次月初结算时，这支军队所在省份的补给与预计减员。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -23,6 +43,39 @@ pub struct SupplyForecast {
 }
 
 impl World {
+    /// 安装当前内容的陆军补给规则；没有对应脚本的场景沿用默认规则。
+    pub fn install_land_supply_rules(&mut self, rules: LandSupplyRules) {
+        self.land_supply_rules = rules.into();
+    }
+
+    /// 返回该军事科技档位声明的 `supply_limit` 原值；未声明时返回 `None`。
+    pub fn declared_technology_supply(&self, level: u32) -> Option<Money> {
+        self.land_supply_rules
+            .military_technology
+            .get(&level)
+            .copied()
+    }
+
+    /// 按国家已取得的军科累计补给加成，折算为千分比；未取得军科时不加成。
+    pub(super) fn technology_supply_permille(&self, tag: &str) -> i64 {
+        let Some(level) = self.country(tag).and_then(|country| country.mil_tech) else {
+            return 0;
+        };
+        self.land_supply_rules
+            .military_technology
+            .range(..=level)
+            .fold(0_i64, |sum, (_, amount)| {
+                let per_mille = amount.saturating_mul(Money::from(1000)).round();
+                sum.saturating_add(i64::try_from(per_mille).unwrap_or_else(|_| {
+                    if per_mille.is_sign_negative() {
+                        i64::MIN
+                    } else {
+                        i64::MAX
+                    }
+                }))
+            })
+    }
+
     /// 预览严格晚于今天的下一个 1 日。当天若已是 1 日，则看下个月。
     pub fn supply_forecast(&self, army_id: u32, date: GameDate) -> Option<SupplyForecast> {
         let on = next_supply_date(date)?;
@@ -171,23 +224,42 @@ impl World {
     fn land_supply_limit(&self, id: u32) -> Option<u32> {
         let province = self.province(id)?;
         (province.kind == ProvinceKind::Land).then(|| {
+            let rules = &self.land_supply_rules;
+            let coast = if self.port_sea(id).is_some() {
+                rules.coastal_permille
+            } else {
+                rules.non_coastal_permille
+            };
             supply_limit_value(
                 self.military_rules.supply_base,
                 province.terrain_supply,
-                development_sum(province.development),
-                self.province_modifiers(id, province, crate::ModifierKey::SupplyLimitModifier)
-                    .finish()
-                    .permille_total,
+                1250 + i128::from(coast)
+                    + i128::from(
+                        province
+                            .owner
+                            .as_deref()
+                            .map_or(0, |tag| self.technology_supply_permille(tag)),
+                    )
+                    + i128::from(
+                        self.province_modifiers(
+                            id,
+                            province,
+                            crate::ModifierKey::SupplyLimitModifier,
+                        )
+                        .finish()
+                        .permille_total,
+                    )
+                    + i128::from(development_sum(province.development))
+                        * i128::from(rules.development_permille),
             )
         })
     }
 }
 
-/// 发展度与省份修正同属乘率，合并后只取整一次。
-fn supply_limit_value(base: u32, terrain: u32, development: u32, modifier: i64) -> u32 {
+/// 基础和地形补给乘以千分比后向下取整；负修正最多把补给降至零。
+fn supply_limit_value(base: u32, terrain: u32, factor: i128) -> u32 {
     let weight = i128::from(base) + i128::from(terrain);
-    let factor = 1250 + i128::from(development) * 20 + i128::from(modifier);
-    u32::try_from(weight * factor.max(0) / 1000).unwrap_or(u32::MAX)
+    u32::try_from(weight.saturating_mul(factor.max(0)) / 1000).unwrap_or(u32::MAX)
 }
 
 /// 未填写的发展度不记入，也不改写成 0。

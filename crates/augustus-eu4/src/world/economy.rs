@@ -3,7 +3,7 @@
 use crate::encoding::{Eu4Tape, Utf8OrWindows1252};
 use std::{collections::BTreeMap, io::ErrorKind, path::Path};
 
-use augustus_core::{Country, EconomyRules, ModifierKey, ModifierSource, ModifierValue, Money};
+use augustus_core::{EconomyRules, ModifierKey, ModifierValue, Money};
 use jomini::text::ObjectReader;
 
 use crate::{
@@ -33,53 +33,37 @@ pub(super) fn modifier_values(
     Ok(rates)
 }
 
-pub(super) fn load_country_modifiers(
-    rules: &mut EconomyRules,
-    countries: &BTreeMap<String, Country>,
-    religions: &BTreeMap<String, ModifierValues>,
-) -> Result<(), Error> {
-    for (tag, country) in countries {
-        let mut entries = Vec::new();
-        let mut add = |rates: &ModifierValues, source: ModifierSource| {
-            entries.extend(
-                rates
-                    .iter()
-                    .map(|(&key, &rate)| (key, source.clone(), rate)),
-            );
-        };
-        if let Some(id) = &country.religion
-            && let Some(rates) = religions.get(id)
-        {
-            add(rates, ModifierSource::Religion { id: id.clone() });
-        }
-        if !entries.is_empty() {
-            rules.opening_modifiers.insert(tag.clone(), entries);
-        }
-    }
-    Ok(())
-}
-
 pub(super) fn load(content: &ContentRoot, defines: &crate::Defines) -> Result<EconomyRules, Error> {
+    let economy = |key| {
+        defines
+            .money("NEconomy", key)
+            .map(Option::unwrap_or_default)
+    };
+    let threshold = defines.money("NEconomy", "TRADE_PROPAGATE_THRESHOLD")?;
     let mut rules = EconomyRules {
         war_taxes_monthly_mil: defines.u32("NCountry", "PS_RAISE_WAR_TAXES")?.unwrap_or(2),
         war_taxes_min_mil: defines
             .u32("NCountry", "PS_WAR_TAXES_LIMIT_MIN")?
             .unwrap_or(0),
-        inflation_per_loan: defines
-            .money("NEconomy", "INFLATION_FROM_LOAN")?
-            .unwrap_or_default(),
-        caravan_power_max: defines
-            .money("NEconomy", "CARAVAN_POWER_MAX")?
-            .unwrap_or_default(),
-        embargo_mercantilism_efficiency: defines
-            .money("NEconomy", "EMBARGO_MERCANTILISM_EFFICIENCY")?
-            .unwrap_or_default(),
-        home_merchant_income_bonus: defines
-            .money("NEconomy", "TRADE_MERCHANT_PRESENT")?
-            .unwrap_or_default(),
-        merchant_power: defines
-            .money("NEconomy", "MERCHANT_MAX_POWER_BONUS")?
-            .unwrap_or_default(),
+        merchant_speed_milli: super::diplomacy::envoy_speed(defines, "NEconomy", "MERCHANT_SPEED")?,
+        inflation_per_loan: economy("INFLATION_FROM_LOAN")?,
+        trade_propagate_divider: if threshold.is_some() {
+            economy("TRADE_PROPAGATE_DIVIDER")?
+        } else {
+            Money::ZERO
+        },
+        trade_propagate_threshold: threshold.unwrap_or_default(),
+        trade_power_home_bonus: economy("TRADE_POWER_HOME_BONUS")?,
+        trade_power_home_bonus_max: economy("TRADE_POWER_HOME_BONUS_MAX")?,
+        trade_capital_power: economy("TRADE_CAPITAL_POWER")?,
+        trade_non_capital_office: defines.money("NEconomy", "TRADE_NON_CAPITAL_OFFICE")?,
+        trade_added_value_modifer: economy("TRADE_ADDED_VALUE_MODIFER")?,
+        caravan_factor: economy("CARAVAN_FACTOR")?,
+        caravan_power_min: economy("CARAVAN_POWER_MIN")?,
+        caravan_power_max: economy("CARAVAN_POWER_MAX")?,
+        embargo_mercantilism_efficiency: economy("EMBARGO_MERCANTILISM_EFFICIENCY")?,
+        home_merchant_income_bonus: economy("TRADE_MERCHANT_PRESENT")?,
+        merchant_power: economy("MERCHANT_MAX_POWER_BONUS")?,
         trade_good_prices: prices::load(content)?,
         ..EconomyRules::default()
     };
@@ -134,6 +118,19 @@ pub(super) fn load(content: &ContentRoot, defines: &crate::Defines) -> Result<Ec
             let block = key.read_str();
             let field = match block.as_ref() {
                 "provincial_production_size" => "trade_goods_size",
+                "development" => {
+                    rules.trade_power_per_dev = None;
+                    "province_trade_power_value"
+                }
+                "coastal" => {
+                    rules.coastal_trade_power_permille = 0;
+                    "province_trade_power_modifier"
+                }
+                "mercantilism" => {
+                    rules.mercantilism_trade_power = Money::ZERO;
+                    rules.mercantilism_modifiers.clear();
+                    "global_prov_trade_power_modifier"
+                }
                 "inflation" => "advisor_cost",
                 "bankruptcy" => "land_morale",
                 "base_values" | "peace" | "stability" | "positive_stability"
@@ -168,6 +165,8 @@ pub(super) fn load(content: &ContentRoot, defines: &crate::Defines) -> Result<Ec
                     rates.remove(&ModifierKey::NavyTraditionDecay);
                     rates.remove(&ModifierKey::Merchants);
                     rates.remove(&ModifierKey::NumAcceptedCultures);
+                    // 基础人力由 MilitaryRules 计入上限。
+                    rates.remove(&ModifierKey::GlobalManpower);
                     if let Some((_, op, value)) = object
                         .fields()
                         .find(|(key, _, _)| key.read_str() == "merchants")
@@ -214,15 +213,40 @@ pub(super) fn load(content: &ContentRoot, defines: &crate::Defines) -> Result<Ec
                 continue;
             }
             for (key, operator, value) in object.fields() {
-                if key.read_str() != field {
+                let name = key.read_str();
+                if name != field && !(block == "mercantilism" && name == "embargo_efficiency") {
                     continue;
                 }
+                let field = name.as_ref();
                 script::equal(&file, operator, field)?;
                 let raw = value
                     .read_str()
                     .map_err(|error| Error::invalid(&file.path, error.to_string()))?;
+                if matches!(
+                    field,
+                    "province_trade_power_modifier" | "embargo_efficiency"
+                ) {
+                    let Some((key, ModifierValue::Permille(rate))) =
+                        script::parse_modifier_value(field, &raw)
+                    else {
+                        return Err(Error::invalid(
+                            &file.path,
+                            format!("invalid {block}.{field}"),
+                        ));
+                    };
+                    if field == "embargo_efficiency" {
+                        rules
+                            .mercantilism_modifiers
+                            .insert(key, ModifierValue::Permille(rate));
+                    } else {
+                        rules.coastal_trade_power_permille = rate;
+                    }
+                    continue;
+                }
                 let amount = parse_money(&raw, &file.path, field)?;
                 match field {
+                    "province_trade_power_value" => rules.trade_power_per_dev = Some(amount),
+                    "global_prov_trade_power_modifier" => rules.mercantilism_trade_power = amount,
                     "trade_goods_size" if amount >= Money::ZERO => {
                         rules.goods_produced_per_dev = amount
                     }
@@ -273,3 +297,7 @@ pub(super) fn investment_inflation(stack: &crate::content::ContentStack) -> Resu
     }
     Ok(coefficient)
 }
+
+#[cfg(test)]
+#[path = "../../tests/unit/world/economy.rs"]
+mod tests;

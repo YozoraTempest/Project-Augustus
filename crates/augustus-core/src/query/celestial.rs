@@ -5,7 +5,7 @@ use crate::script::{Evaluator, ScopeContext, TriBool};
 use crate::{
     ActiveCelestialDecree, CelestialBlock, CelestialContribution, CelestialDecreeQuote,
     CelestialMonth, CelestialSeat, CelestialSource, GameDate, ModifierSource, Money,
-    StrengthenGovernmentQuote, sync::SeatSyncTarget,
+    StrengthenGovernmentQuote, revolution_types::MilliPoints,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -89,6 +89,8 @@ pub struct StrengthenShortfall {
 pub struct CelestialPrivate {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub shortfall: Option<StrengthenShortfall>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub revolutionary_zeal: Option<MilliPoints>,
     pub meritocracy: Option<Money>,
     pub meritocracy_income: Option<CelestialIncome>,
     pub mandate_income: Option<CelestialIncome>,
@@ -102,8 +104,7 @@ impl View<'_> {
         let tag = self.actor()?;
         let world = self.world;
         // 影子世界不具备报价权。授权状态一律由房间或本地权威世界投影。
-        let control =
-            matches!(self.viewer, SeatSyncTarget::Country(_)) && world.shadow_target.is_none();
+        let control = self.controller().is_ok() && world.shadow_target.is_none();
         let mut mandate_income = None;
         let seat = match &world.celestial().seat {
             CelestialSeat::Disabled => CelestialSeatView::Disabled,
@@ -157,9 +158,19 @@ impl View<'_> {
             }
         };
         let meritocracy = control.then(|| world.meritocracy(tag)).flatten();
-        let private = (control
-            && (meritocracy.is_some() || world.celestial_emperor() == Some(tag)))
-        .then(|| {
+        let revolutionary_zeal = control.then(|| world.revolutionary_zeal(tag)).flatten();
+        let strengthen = control
+            .then(|| world.quote_strengthen_government(tag, self.date))
+            .filter(|quote| {
+                meritocracy.is_some()
+                    || revolutionary_zeal.is_some()
+                    || world.celestial_emperor() == Some(tag)
+                    || !matches!(
+                        quote,
+                        Err(CelestialBlock::NoMeritocracy | CelestialBlock::MissingParameters)
+                    )
+            });
+        let private = strengthen.map(|strengthen| {
             let meritocracy_income = meritocracy.map(|_| {
                 CelestialIncome::new(
                     world
@@ -192,7 +203,6 @@ impl View<'_> {
                     )
                 })
                 .collect();
-            let strengthen = world.quote_strengthen_government(tag, self.date);
             let shortfall = if strengthen == Err(CelestialBlock::InsufficientMilitaryPower) {
                 world
                     .script_catalog()
@@ -209,6 +219,7 @@ impl View<'_> {
             };
             CelestialPrivate {
                 shortfall,
+                revolutionary_zeal,
                 meritocracy,
                 meritocracy_income,
                 mandate_income,

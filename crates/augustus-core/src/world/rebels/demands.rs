@@ -275,6 +275,8 @@ impl World {
                             dynasty: None,
                             birth_date: None,
                             female: false,
+                            culture: f.culture,
+                            religion: f.religion,
                         },
                         crate::court::Appointment {
                             since: Some(date),

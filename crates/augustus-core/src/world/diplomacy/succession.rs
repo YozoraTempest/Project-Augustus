@@ -284,8 +284,18 @@ impl World {
                 .country(D::SUCCESSION | D::DIPLOMACY, &child);
         }
         self.diplomacy.alliances.retain(|(x, y)| x != b && y != b);
-        self.diplomacy
-            .add_subject_since(a, b, SubjectKind::PersonalUnion, Some(date));
+        if let Some(rules) = self
+            .diplomacy_rules
+            .subject_types
+            .get(SubjectKind::PersonalUnion.script_id())
+        {
+            self.diplomacy
+                .add_subject_type_since(a, b, rules, Some(date));
+        } else {
+            self.diplomacy
+                .add_subject_since(a, b, SubjectKind::PersonalUnion, Some(date));
+        }
+        self.reindex_subject_upgrade_ties();
         if self.diplomacy_rules.succession.share_ruler {
             self.bind_person(b, crate::court::Role::Heir, None);
         }
@@ -554,6 +564,8 @@ pub fn resolve_monarch_death_succession(
             Break => {
                 next.diplomacy.annexations.remove(b);
                 next.release_annexing_diplomat(t, b, date);
+                next.clear_subject_upgrade_effects(b, date, None)
+                    .map_err(E::ScriptEffect)?;
                 next.diplomacy.subjects.remove(b);
                 next.sync_shared_sight(t, b);
                 if let Some(until) =

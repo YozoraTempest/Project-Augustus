@@ -3748,7 +3748,8 @@ fn missionary_completion_charges_harmony_loss_once_per_province_and_skips_other_
     );
     assert!(non_harmony.faith_resources("AAA").unwrap().is_empty());
 
-    let mut changed = conversion_world("confucian", rules.clone(), &[("buddhist", 1, 1, 2)]);
+    // 改国教后省份仍须与新国教不同，传教任务才能继续到完工。
+    let mut changed = conversion_world("confucian", rules.clone(), &[("catholic", 1, 1, 2)]);
     changed.take_loan("AAA", opening()).unwrap();
     changed
         .execute(
@@ -3815,6 +3816,8 @@ fn ruler_change_scales_piety_and_restores_karma_only_on_natural_death() {
             dynasty: Some("Old".into()),
             birth_date: Some(GameDate::new(1340, 1, 1).unwrap()),
             female: false,
+            culture: None,
+            religion: None,
         })
     };
     let mut piety = configured_faith_world(
@@ -3914,6 +3917,8 @@ fn ruler_change_scales_piety_and_restores_karma_only_on_natural_death() {
                 dynasty: Some("Old".into()),
                 birth_date: Some(GameDate::new(1420, 1, 1).unwrap()),
                 female: false,
+                culture: None,
+                religion: None,
             });
         },
         |_| {},

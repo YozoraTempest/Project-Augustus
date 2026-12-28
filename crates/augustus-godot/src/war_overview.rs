@@ -2,8 +2,11 @@
 
 use std::collections::BTreeMap;
 
-use augustus_core::{CasusBelli, UnitKind, War, WarRole, WarSide};
-use augustus_eu4::world::OpeningWorld;
+use augustus_core::{CasusBelli, UnitKind, War, WarRole, WarSide, World};
+use augustus_eu4::{
+    interface::LocalisationCatalog,
+    world::{OpeningWorld, WorldNames},
+};
 use godot::{builtin::vdict, prelude::*};
 
 pub(crate) fn player_wars(world: &OpeningWorld, player: &str) -> Array<VarDictionary> {
@@ -28,14 +31,41 @@ pub(crate) fn overview(world: &OpeningWorld, player: &str, id: u32) -> VarDictio
     };
     let target = war.leader(side.opposite());
     let mut data = summary(world, war, side, score.total_milli);
-    let (cb_kind, cb_key, goal_key, _, goal_province) = war_labels(world, war);
-    data.set("cb_kind", cb_kind);
-    data.set("cb_name", world.loaded_text(cb_key).unwrap_or(""));
-    data.set("goal_name", world.loaded_text(goal_key).unwrap_or(""));
-    if let Some(province) = goal_province {
-        data.set("goal_province", i64::from(province));
-        data.set("goal_province_name", world.province_name(province).as_str());
+    let (cb_kind, cb_key, goal_key, _, province) = war_labels(world, war);
+    let province = province.filter(|&id| explored(state, id));
+    let name = province.map(|id| world.province_name(id));
+    let render = |text| war_text(state, world.names(), war, text, name.as_deref());
+    let cb = world
+        .loaded_text(cb_key)
+        .or_else(|| world.loaded_text("CASUS_BELLI"));
+    let goal = world
+        .loaded_text(goal_key)
+        .or_else(|| {
+            let kind = state
+                .diplomacy_rules()
+                .war_goals
+                .historical_kind(goal_key)?;
+            world.loaded_text(&format!("war_goal_{kind}"))
+        })
+        .or_else(|| world.loaded_text("WAR_GOAL"));
+    if war.historical_goal().is_some() && !cb_key.is_empty() {
+        data.set("cb_sprite", format!("GFX_{cb_key}").as_str());
     }
+    data.set("cb_kind", cb_kind);
+    data.set("cb_name", render(cb.unwrap_or("")).as_str());
+    let mut detail = render(goal.unwrap_or(""));
+    data.set("goal_name", detail.as_str());
+    if let (Some(province), Some(name)) = (province, name) {
+        data.set("goal_province", i64::from(province));
+        data.set("goal_province_name", name.as_str());
+        if !detail.contains(&name) {
+            if !detail.is_empty() {
+                detail.push_str(" · ");
+            }
+            detail.push_str(&name);
+        }
+    }
+    data.set("goal_detail", detail.as_str());
     let started_on = war.started_on();
     data.set("started_on", started_on.to_string().as_str());
     data.set("player_attacking", side == WarSide::Attacker);
@@ -165,35 +195,118 @@ fn summary(world: &OpeningWorld, war: &War, side: WarSide, score_milli: i64) -> 
     }
 }
 
-fn war_title(world: &OpeningWorld, war: &War) -> String {
-    let (_, _, _, name_key, province) = war_labels(world, war);
-    let adjective = |tag| {
-        world
-            .loaded_text(&format!("{tag}_ADJ"))
-            .map_or_else(|| world.display_name(tag), str::to_owned)
+fn explored(state: &World, province: u32) -> bool {
+    let sight = state.player_visibility();
+    sight.is_empty() || sight.get(province as usize).is_some_and(|&v| v > 0)
+}
+
+pub(crate) fn historical_province(state: &World, war: &War) -> Option<u32> {
+    state
+        .historical_goal_province(war)
+        .filter(|&id| explored(state, id))
+}
+
+pub(crate) fn historical_title(state: &World, names: &WorldNames, war: &War) -> Option<String> {
+    let name = war.historical_goal()?.name.trim();
+    if name.is_empty() {
+        return None;
+    }
+    let template = names.loaded_text(name).unwrap_or(name);
+    if !template.contains('$') {
+        return Some(template.to_owned());
+    }
+    let province =
+        historical_province(state, war).and_then(|id| names.loaded_text(&format!("PROV{id}")));
+    Some(war_text(state, names, war, template, province))
+}
+
+fn war_text(
+    state: &World,
+    names: &WorldNames,
+    war: &War,
+    template: &str,
+    province: Option<&str>,
+) -> String {
+    let adjective = |tag: &str| {
+        names
+            .current_text(state, &format!("{tag}_ADJ"))
+            .filter(|text| !text.is_empty())
+            .map_or_else(|| names.display_name(state, tag), str::to_owned)
     };
-    let attacker = adjective(war.attacker());
-    let defender = adjective(war.defender());
+    LocalisationCatalog::substitute_with(template, |key| {
+        Some(match key {
+            "ORDER" => String::new(),
+            "FIRST" => adjective(war.attacker()),
+            "SECOND" => adjective(war.defender()),
+            "FIRST_NAME" => names.display_name(state, war.attacker()),
+            "SECOND_NAME" => names.display_name(state, war.defender()),
+            "CRUSADE_NAME" => names.loaded_text("CRUSADE").unwrap_or("—").to_owned(),
+            "CAPITAL" | "PROV" | "PROVINCE" | "PROVINCENAME" => province
+                .or_else(|| names.loaded_text("TERRA_INCOGNITA"))
+                .unwrap_or("—")
+                .to_owned(),
+            "CONTINENT" => historical_province(state, war)
+                .and_then(|id| state.revolution_continent(id))
+                .and_then(|key| names.loaded_text(key))
+                .unwrap_or("—")
+                .to_owned(),
+            "COUNTRY" => {
+                let tag = match war.historical_goal() {
+                    Some(h) => h.country.as_deref().unwrap_or_else(|| {
+                        if state.diplomacy_rules().war_goals.historical_kind(&h.goal)
+                            == Some("defend_capital")
+                        {
+                            war.attacker()
+                        } else {
+                            war.defender()
+                        }
+                    }),
+                    None if war.casus_belli() == CasusBelli::ColonialIndependence => war.attacker(),
+                    None => war.defender(),
+                };
+                if state
+                    .owned_land_provinces(tag)
+                    .any(|id| explored(state, id))
+                {
+                    names.display_name(state, tag)
+                } else {
+                    "—".to_owned()
+                }
+            }
+            _ if key.contains('|') => return None,
+            _ => "—".to_owned(),
+        })
+    })
+}
+
+fn war_title(world: &OpeningWorld, war: &War) -> String {
+    if let Some(name) = historical_title(world.state(), world.names(), war) {
+        return name;
+    }
+    let (_, _, _, name_key, province) = war_labels(world, war);
     let template = world
         .loaded_text(name_key)
         .or_else(|| world.loaded_text("NORMAL_WAR_NAME"))
         .unwrap_or("$FIRST$–$SECOND$");
-    template
-        .replace("$ORDER$", "")
-        .replace("$FIRST$", &attacker)
-        .replace("$SECOND$", &defender)
-        .replace(
-            "$PROVINCE$",
-            &province
-                .map(|id| world.province_name(id))
-                .unwrap_or_default(),
-        )
+    let name = province
+        .filter(|&id| explored(world.state(), id))
+        .map(|id| world.province_name(id));
+    war_text(world.state(), world.names(), war, template, name.as_deref())
 }
 
 fn war_labels<'a>(
     world: &'a OpeningWorld,
-    war: &War,
-) -> (&'static str, &'static str, &'a str, &'a str, Option<u32>) {
+    war: &'a War,
+) -> (&'static str, &'a str, &'a str, &'a str, Option<u32>) {
+    if let Some(history) = war.historical_goal() {
+        return (
+            "historical",
+            &history.casus_belli,
+            &history.goal,
+            "NORMAL_WAR_NAME",
+            world.state().historical_goal_province(war),
+        );
+    }
     match war.casus_belli() {
         CasusBelli::ImperialBan { province } => (
             "imperial_ban",
@@ -236,7 +349,10 @@ fn war_labels<'a>(
             "cb_colonial_independence_war",
             "defend_capital_independence",
             "INDEPENDENCE_WAR_NAME",
-            None,
+            world
+                .state()
+                .country(war.attacker())
+                .and_then(|country| country.capital),
         ),
         CasusBelli::NoCb => (
             "no_cb",

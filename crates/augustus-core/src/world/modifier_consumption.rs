@@ -125,6 +125,8 @@ fn d4_missionaries_and_religious_unity() {
 fn d4_march_and_supply_use_the_same_army_rates() {
     let w = coast::realm();
     let army = Army {
+        country_number: 1,
+        home_province: 1,
         id: 1,
         country: "AAA".into(),
         province: 1,

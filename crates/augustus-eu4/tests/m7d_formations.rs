@@ -1,0 +1,255 @@
+// SPDX-License-Identifier: GPL-3.0-only
+use augustus_core::{
+    Command, SavedGame, Simulation, SubjectKind, World,
+    debug::{DebugCommand, DebugContext, execute_debug, protocol::SessionEvents},
+    script::{Evaluator, GeographicTarget, ScopeContext, ScopeTarget, TriggerExpr},
+};
+use augustus_eu4::assets::{
+    dlc::{RulesPreset, assemble_rules},
+    mods::ModCatalog,
+};
+use serde_json::json;
+
+#[test]
+#[ignore = "requires EU4_GAME_DIR (1.37.5 Base1375Free)"]
+fn real_m7d_formation_chains() {
+    let root = std::path::PathBuf::from(std::env::var_os("EU4_GAME_DIR").unwrap());
+    let mounted = assemble_rules(
+        &root,
+        &ModCatalog::default(),
+        RulesPreset::Base1375Free.selection(),
+    )
+    .unwrap();
+    let opening = mounted.opening(None, None, None).unwrap();
+    let date = opening.start_date();
+    let mut sim = Simulation::new(date);
+    let content = opening.state();
+    // Set the campaign's technology and religious prerequisites once, leaving all decision definitions intact.
+    let mut data = json!(SavedGame::capture(content, &sim, "ENG"));
+    for c in data["countries"].as_array_mut().unwrap() {
+        if matches!(
+            c["tag"].as_str(),
+            Some("MLO" | "ENG" | "CAS" | "MOS" | "BRA")
+        ) {
+            c["adm_tech"] = json!(18);
+            c["legitimacy_milli"] = json!(100000);
+            if c["tag"] == "BRA" {
+                c["religion"] = json!("protestant");
+                c["monarch_power"]["mil"] = json!(500);
+            }
+        }
+    }
+    let start = serde_json::from_value::<SavedGame>(data)
+        .unwrap()
+        .restore(content)
+        .unwrap()
+        .world;
+    let mut failures = Vec::new();
+    for (tag, new, id, required, regions, junior) in [
+        (
+            "MLO",
+            "ITA",
+            "italian_nation",
+            &[101, 104, 116, 118][..],
+            &["italy_region"][..],
+            None,
+        ),
+        (
+            "ENG",
+            "GBR",
+            "british_nation",
+            &[237, 234, 248, 251, 236],
+            &[],
+            None,
+        ),
+        (
+            "ENG",
+            "GBR",
+            "british_nation_diplomatically",
+            &[],
+            &[],
+            Some("SCO"),
+        ),
+        (
+            "CAS",
+            "SPA",
+            "spanish_nation",
+            &[213, 214, 215, 216, 224, 219, 220, 223],
+            &["iberia_region"],
+            None,
+        ),
+        (
+            "CAS",
+            "SPA",
+            "spanish_nation_diplomatically",
+            &[223],
+            &["iberia_region"],
+            Some("ARA"),
+        ),
+        (
+            "MOS",
+            "RUS",
+            "russian_nation",
+            &[295, 310, 294, 301, 306],
+            &[],
+            None,
+        ),
+        (
+            "BRA",
+            "PRU",
+            "form_kingdom_of_prussia",
+            &[41, 43],
+            &[],
+            None,
+        ),
+        (
+            "BRA",
+            "GER",
+            "german_nation",
+            &[50, 57, 65, 70, 67, 85, 75, 44, 61],
+            &["north_german_region", "south_german_region"],
+            None,
+        ),
+    ] {
+        let mut w = start.clone();
+        let mut player = Some(tag.into());
+        let mut tainted = false;
+        let mut provinces = required.to_vec();
+        let humans = [tag];
+        let ev = Evaluator::new(&w, date, Some(&humans));
+        for region in regions {
+            let expr = TriggerExpr::Region(GeographicTarget::Name((*region).into()));
+            provinces.extend(w.province_entries().filter_map(|(&p, row)| {
+                let owner = row.owner.as_deref()?;
+                if new == "SPA" && owner != "GRA" {
+                    return None;
+                }
+                ev.eval_bool(&ScopeContext::new(ScopeTarget::Province(p)), &expr)
+                    .then_some(p)
+            }));
+        }
+        provinces.sort_unstable();
+        provinces.dedup();
+        for province in provinces {
+            let owned = w.province(province).unwrap().owner.as_deref() == Some(tag);
+            let mut ctx = DebugContext {
+                world: &mut w,
+                simulation: &mut sim,
+                player: &mut player,
+                debug_tainted: &mut tainted,
+            };
+            execute_debug(
+                &mut ctx,
+                if owned {
+                    DebugCommand::AddCore {
+                        province,
+                        country: None,
+                    }
+                } else {
+                    DebugCommand::OwnProvince {
+                        province,
+                        country: None,
+                        with_core: true,
+                    }
+                },
+            )
+            .unwrap();
+        }
+        if let Some(subject) = junior {
+            let mut d = w.diplomacy().clone();
+            d.add_subject(tag, subject, SubjectKind::PersonalUnion);
+            w = w.with_diplomacy(d);
+        }
+        let ev = Evaluator::new(&w, date, Some(&humans));
+        let def = &w.script_catalog().decisions[id];
+        let context = ScopeContext::country(tag);
+        let status = ev.decision_status(tag, def);
+        if !status.1 {
+            eprintln!(
+                "{id}: status={status:?}, allow={:?}",
+                ev.eval_tri(&context, &def.allow)
+            );
+            for condition in [&def.potential, &def.allow] {
+                if let TriggerExpr::And(parts) = condition {
+                    for part in parts.iter().filter(|e| !ev.eval_bool(&context, e)) {
+                        eprintln!("{id} failed: {part:?}");
+                    }
+                }
+            }
+            failures.push(id);
+            continue;
+        }
+        let old_ideas = w.effective_national_ideas(tag).map(|n| n.id.clone());
+        let mut events = SessionEvents::default();
+        events
+            .execute(
+                &mut w,
+                &sim,
+                Some(tag),
+                "enact_decision",
+                json!({"decision_id":id}).as_object().unwrap(),
+            )
+            .unwrap();
+        assert!(w.was_tag(new, tag), "{id}");
+        assert_eq!(w.owned_land_provinces(tag).count(), 0);
+        if let Some(subject) = junior {
+            assert_eq!(w.owned_land_provinces(subject).count(), 0);
+        }
+        assert_eq!(
+            w.effective_national_ideas(new).map(|n| n.id.clone()),
+            old_ideas
+        );
+        if new == "PRU" {
+            boost(&mut w, &sim);
+        }
+        if let Some(p) = w
+            .script_state()
+            .pending_events
+            .iter()
+            .find(|e| e.target_country == new && e.event_id == "ideagroups.1")
+        {
+            let pending = SavedGame::capture(&w, &sim, new);
+            for option_index in [0, 1] {
+                let mut branch = pending.clone().restore(content).unwrap().world;
+                branch
+                    .execute(
+                        Command::ResolveEventOption {
+                            country: new.into(),
+                            instance_id: p.instance_id,
+                            option_index,
+                        },
+                        date,
+                    )
+                    .unwrap();
+                let chosen = branch.effective_national_ideas(new).map(|n| n.id.clone());
+                if option_index == 1 {
+                    assert_eq!(chosen, old_ideas);
+                } else {
+                    assert!(chosen.is_some());
+                }
+            }
+        } else if new == "ITA" {
+            panic!("ITA missing ideagroups.1");
+        }
+        eprintln!("{id} => {new} passed");
+    }
+    assert!(failures.is_empty(), "{failures:?}");
+}
+fn boost(w: &mut World, sim: &Simulation) {
+    let date = sim.clock().date();
+    let (m, i) = ("militarization_mechanic", "boost_militarization");
+    let quote = w
+        .quote_government_interaction("PRU", m, i, date, None)
+        .unwrap();
+    assert!(quote.available, "{quote:?}");
+    w.execute(
+        Command::UseGovernmentInteraction {
+            country: "PRU".into(),
+            mechanic_id: m.into(),
+            interaction_id: i.into(),
+            expected: quote.expected.unwrap(),
+        },
+        date,
+    )
+    .unwrap();
+}

@@ -1,10 +1,13 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
 shader_type spatial;
-#ifdef STOCK_SHADOW_CAPTURE
+// 原版光照和投影已经写入地表颜色，只有备用路径需要 Godot 的逐灯计算。
+#if defined(STOCK_SHADOW_CAPTURE) || defined(STOCK_SHADOW_RECEIVER)
 render_mode unshaded;
 #else
 render_mode ambient_light_disabled, specular_disabled;
+#endif
+#ifndef STOCK_SHADOW_CAPTURE
 stencil_mode write, 0;
 #endif
 
@@ -60,12 +63,9 @@ void fragment() {
     paper_pixel = 1.0 - terrain_share;
 }
 
-// 地表已有日照和积雪明暗，仅在建筑挡住太阳时衰减原有颜色。
+#ifndef STOCK_SHADOW_RECEIVER
 void light() {
-#ifdef STOCK_SHADOW_RECEIVER
-    DIFFUSE_LIGHT += vec3(1.0);
-#else
     DIFFUSE_LIGHT += vec3(mix(.16, 1., max(ATTENUATION, paper_pixel)));
-#endif
 }
+#endif
 #endif

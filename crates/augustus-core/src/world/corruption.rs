@@ -29,18 +29,34 @@ impl World {
         Some(self.corruption.get(tag).map_or(Money::ZERO, |a| a.balance))
     }
 
-    pub(super) fn script_corruption(&mut self, tag: &str, delta: Money) -> Option<()> {
-        let balance = self
-            .corruption(tag)?
-            .checked_add(delta)?
-            .clamp(Money::ZERO, Money::from(100));
+    pub fn next_corruption_month(&self, tag: &str) -> Option<CelestialMonth> {
+        self.corruption_month(
+            tag,
+            super::celestial::next_month(self.government_eval_date())?,
+        )
+    }
+
+    /// 将有符号微点增量写入国家腐败账，余额限制在 0 到 100 点。
+    pub(crate) fn adjust_corruption(&mut self, tag: &str, delta_micro: i64) -> bool {
+        let Some(opening) = self.corruption(tag) else {
+            return false;
+        };
         let mut account = self.corruption.get(tag).copied().unwrap_or_default();
-        account.balance = balance;
-        if account == CorruptionAccount::default() {
-            self.corruption.remove(tag);
-        } else {
-            self.corruption.insert(tag.into(), account);
+        account.balance =
+            (opening + Money::new(delta_micro, 6)).clamp(Money::ZERO, Money::from(100));
+        if account.balance == opening {
+            return false;
         }
+        if (account.balance.is_zero() && account.remainder < Money::ZERO)
+            || (account.balance == Money::from(100) && account.remainder > Money::ZERO)
+        {
+            account.remainder = Money::ZERO;
+        }
+        self.write_corruption(tag, account);
+        true
+    }
+
+    fn write_corruption(&mut self, tag: &str, account: CorruptionAccount) {
         self.change_log.country(
             DirtyDomains::MODIFIERS
                 | DirtyDomains::SCRIPT
@@ -49,13 +65,11 @@ impl World {
                 | DirtyDomains::REBELS,
             tag,
         );
-        Some(())
-    }
-    pub fn next_corruption_month(&self, tag: &str) -> Option<CelestialMonth> {
-        self.corruption_month(
-            tag,
-            super::celestial::next_month(self.government_eval_date())?,
-        )
+        if account == CorruptionAccount::default() {
+            self.corruption.remove(tag);
+        } else {
+            self.corruption.insert(tag.to_owned(), account);
+        }
     }
 
     fn corruption_month(&self, tag: &str, date: GameDate) -> Option<CelestialMonth> {
@@ -90,19 +104,7 @@ impl World {
             .collect();
         self.settle_monthly_celestial(date);
         for (tag, account) in changes {
-            self.change_log.country(
-                DirtyDomains::MODIFIERS
-                    | DirtyDomains::SCRIPT
-                    | DirtyDomains::CELESTIAL
-                    | DirtyDomains::PROVINCE_ECO
-                    | DirtyDomains::REBELS,
-                &tag,
-            );
-            if account == CorruptionAccount::default() {
-                self.corruption.remove(&tag);
-            } else {
-                self.corruption.insert(tag, account);
-            }
+            self.write_corruption(&tag, account);
         }
     }
 

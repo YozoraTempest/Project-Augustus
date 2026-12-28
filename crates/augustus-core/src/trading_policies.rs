@@ -29,6 +29,8 @@ pub struct TradingPolicyScores {
 
 #[derive(Clone, Debug, Default, Serialize)]
 pub struct TradingPolicyDef {
+    #[serde(skip)]
+    pub button_gfx: Option<String>,
     pub potential: Option<TriggerExpr>,
     pub can_select: Option<TriggerExpr>,
     pub can_maintain: Option<TriggerExpr>,

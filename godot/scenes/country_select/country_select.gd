@@ -4,6 +4,7 @@ extends "res://scenes/country_select/lobby_game_flow.gd"
 const LAUNCHER := "res://scenes/launcher/launcher.tscn"
 const MAIN_MENU := "res://scenes/main_menu/main_menu.tscn"
 const SETTINGS_SCENE := preload("res://scenes/settings/settings_dialog.tscn")
+const SCENARIO_OPTIONS := preload("res://scenes/country_select/lobby_scenario_options.gd")
 const UI_FLAG_CACHE := preload("res://ui/runtime/ui_flag_cache.gd")
 const SAVE_BROWSER := preload("res://scenes/save/save_browser.gd")
 
@@ -12,7 +13,6 @@ var _flags: UiFlagCache
 var _single: UiView
 var _empty: UiView
 var _shield_countries := {}
-var _shield_row: Control
 var _preview_cache := {}
 var _tab_group := ButtonGroup.new()
 var _save_browser: Node
@@ -73,6 +73,9 @@ func _build_chrome() -> void:
 		var builder := UiBuilder.new()
 		builder.assets = _ui.font_cache
 		builder.enable_stock_text_scroll(description)
+		if GameSession.lobby_state.is_empty():
+			_fit_scenario_description(description)
+			_ui.layout_resolution_changed.connect(_fit_scenario_description.bind(description).unbind(1))
 	_fill_start_tabs()
 	_fill_bookmarks()
 	_attach_room()
@@ -82,12 +85,27 @@ func _build_chrome() -> void:
 	resized.connect(_fit_lobby)
 	AppSettings.gui_scale_changed.connect(_fit_lobby)
 	_fit_lobby()
-	for name in ["left", "right", "bottom"]:
+	for name in LOBBY_PANELS:
 		var panel := _view.get_control(name)
 		if panel != null and panel.has_meta("ui_window_motion"):
 			panel.hide()
 			UiRuntime.set_window_shown(panel, true)
+	_refresh_map_surface()
 	_show_date()
+
+func _fit_scenario_description(description: RichTextLabel) -> void:
+	var bottom := description.get_parent_control()
+	var panel := _view.get_control_in(bottom, "chatpanel")
+	var edit := _view.get_control_in(bottom, "lobby_chat_edit")
+	if panel == null or edit == null or edit.visible:
+		return
+	# 单机把空出的聊天输入行让给介绍，底图上下保留相同内距。
+	var offsets: Vector4 = description.get_meta("ui_layout_offsets")
+	var height := offsets.w - offsets.y
+	var row: Vector2 = edit.get_meta("eu4_box", edit.size)
+	var bounds := panel.get_rect().intersection(Rect2(Vector2.ZERO, bottom.size))
+	var inset := maxf(description.position.y - bounds.position.y, 0.0)
+	description.size.y = clampf(bounds.size.y - 2.0 * inset, height, height + row.y)
 
 func _block_panels(node: Node) -> void:
 	var key := str(node.get_meta("eu4_name", ""))
@@ -96,7 +114,7 @@ func _block_panels(node: Node) -> void:
 	if key == "player_shield":
 		(node as Control).mouse_filter = Control.MOUSE_FILTER_IGNORE
 		(node as Control).focus_mode = Control.FOCUS_NONE
-	elif node is Button and (_online == null or not _online.allowed(node)) and not key.is_empty() and key not in DATE_STEPS and key not in ["button", "bookmark", "play_button", "back_button", "mapmode_terrain", "mapmode_political", "option_button"]:
+	elif node is Button and (_online == null or not _online.allowed(node)) and not key.is_empty() and key not in DATE_STEPS and key not in ["button", "bookmark", "play_button", "back_button", "mapmode_terrain", "mapmode_political", "option_button", "gameoptions_button"]:
 		node.disabled = true
 		node.focus_mode = Control.FOCUS_NONE
 	for child in node.get_children():
@@ -221,6 +239,8 @@ func _show_bookmark() -> void:
 	_shield_countries = countries
 	var host := _ui.focus if _ui.positions.has("shield_position") else _view.get_control("bottom")
 	_shield_row = CountrySelectPresentation.shields(host, countries, _flags, map_view, str(_backend.get_game_directory()), GameSession.ui_tooltip_manager.set_text_tooltip, _ui)
+	if _shield_row != null and _load_banner != null:
+		_shield_row.hide()
 
 func _center_bookmark() -> void:
 	var index := GameSession.bookmark_index
@@ -254,12 +274,27 @@ func _on_gui_action(eu4_name: String, _properties: Dictionary) -> void:
 				_open_mode_dialog()
 		"back_button": _return_to_menu()
 		"option_button":
+			var scenario := SCENARIO_OPTIONS.new()
+			add_child(scenario)
+			scenario.open(self)
+		"gameoptions_button":
 			var dialog := SETTINGS_SCENE.instantiate()
 			dialog.frontend = true
 			add_child(dialog)
 			dialog.popup_centered()
-		"mapmode_terrain": map_view.set_surface_terrain(true)
-		"mapmode_political": map_view.set_surface_terrain(false)
+		"mapmode_terrain", "mapmode_political":
+			map_view.set_surface_terrain(eu4_name == "mapmode_terrain")
+			_refresh_map_surface()
+
+func _refresh_map_surface() -> void:
+	var active := "mapmode_terrain" if map_view.surface_terrain else "mapmode_political"
+	for name in ["mapmode_terrain", "mapmode_political"]:
+		var button := _view.get_control(name) as Button
+		if button != null:
+			button.toggle_mode = true
+			button.set_pressed_no_signal(name == active)
+			_view.set_sprite_frame(name, 2 if name == active else 1)
+			button.add_theme_stylebox_override("hover_pressed", button.get_theme_stylebox("pressed"))
 
 func _submit_year(value: String) -> void:
 	var current := _date_parts(_date)
@@ -284,6 +319,7 @@ func _apply_custom_date(date: String) -> void:
 	_request_date(date)
 
 func _request_date(date: String) -> void:
+	_preview_cache.clear()
 	_date = date
 	GameSession.choose_date(date)
 	_show_bookmark()
@@ -310,21 +346,13 @@ func _refresh_selection() -> void:
 	if tag.is_empty():
 		_clear_country()
 		return
-	if GameSession.preview_active:
-		_clear_country()
-		if tag in GameSession.preview_landed:
-			_view.set_visible("no_player", false)
-			_view.set_visible("singleplayer", true)
-			_single.set_text("selected_nation_label", _localise(tag))
-			_set_flag(tag)
-		return
 	if not _preview_cache.has(tag):
 		_preview_cache[tag] = _backend.get_country_preview(tag)
 	var info: Dictionary = _preview_cache[tag]
 	if info.is_empty() or int(info.get("province_count", 0)) == 0:
 		_clear_country()
 		return
-	_chosen_country = tag
+	_chosen_country = "" if GameSession.preview_active else tag
 	_view.set_visible("no_player", false)
 	_view.set_visible("singleplayer", true)
 	_update_play_button()

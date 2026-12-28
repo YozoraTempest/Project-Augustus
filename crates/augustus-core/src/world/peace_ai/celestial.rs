@@ -92,7 +92,8 @@ impl World {
             .ok()
             .filter(|q| q.ahead_years <= 2)
             .map_or(expected.cost, |q| q.cost.max(expected.cost));
-        if expected.gain != rules.parameters.strengthen_government_meritocracy?
+        if expected.resource != crate::StrengthenResource::Meritocracy
+            || expected.gain != rules.parameters.strengthen_government_meritocracy?
             || expected.military_power - expected.cost < military_reserve
         {
             return None;

@@ -317,6 +317,30 @@ impl World {
             .balance()
     }
 
+    /// 脚本增减与操练共用一个国家账本。返回该国的可用职业度是否改变。
+    pub(crate) fn change_army_professionalism(&mut self, tag: &str, amount: Money) -> bool {
+        if self.shadow_target.is_some() || tag == crate::REBEL_TAG || self.country(tag).is_none() {
+            return false;
+        }
+        let old = self.army_professionalism(tag);
+        let limit = self.military_rules.max_army_professionalism;
+        let next = old + amount.clamp(-old, limit - old);
+        if old == next {
+            return false;
+        }
+        let entry = self
+            .military
+            .army_professionalism
+            .entry(tag.to_owned())
+            .or_default();
+        entry.set_balance(next, limit);
+        if entry.balance() == old {
+            return false;
+        }
+        self.change_log.country(D::MILITARY | D::SCRIPT, tag);
+        true
+    }
+
     pub fn army_drill(&self, id: u32) -> ArmyDrill {
         self.military
             .armies
@@ -477,6 +501,10 @@ impl World {
                 limit,
                 rules.annual_ppm,
             ) {
+                balance.set_balance(
+                    balance.balance(),
+                    self.military_rules.max_army_professionalism,
+                );
                 self.change_log.country(D::MILITARY, &tag);
                 rates.insert(
                     tag,
@@ -602,7 +630,12 @@ impl World {
             return Err(SaveError::InvalidDomain("game.revolutionary_guard".into()));
         }
         for (tag, balance) in &saved.professionalism {
+            let value = Money::new(i64::from(balance.ppm), 6);
+            let cap = self.military_rules.max_army_professionalism;
             if self.country(tag).is_none()
+                || tag == crate::REBEL_TAG
+                || value > cap
+                || (value == cap && !balance.remainder.is_zero())
                 || balance
                     .last_month
                     .is_some_and(|m| m > (date.year(), date.month()))
@@ -666,344 +699,5 @@ impl World {
 }
 
 #[cfg(test)]
-mod f42_service {
-    use super::*;
-    use crate::{Country, Province, ProvinceKind, RecruitmentError, UnitKind::Infantry};
-    mod fixtures {
-        #![allow(dead_code)]
-        use crate as augustus_core;
-        include!("../../../../tests/common/mod.rs");
-    }
-    const TAG: &str = "AAA";
-    fn day(n: u8) -> GameDate {
-        GameDate::new(1500, 1, n).unwrap()
-    }
-    fn world() -> World {
-        let mut country = Country::new(TAG);
-        country.finances.refund(Money::from(500));
-        let mut other = Country::new("BBB");
-        other.finances.refund(Money::from(500));
-        let provinces = (1..=3)
-            .map(|id| {
-                let mut p = Province::new(ProvinceKind::Land);
-                p.owner = Some(if id == 3 { "BBB" } else { TAG }.into());
-                p.controller = p.owner.clone();
-                p.development = crate::Development {
-                    tax: Some(12),
-                    production: Some(1),
-                    manpower: Some(1),
-                };
-                (id, p)
-            })
-            .collect();
-        let mut rules = fixtures::military_rules();
-        rules.manpower.base_capacity = 10_000;
-        rules.base_land_forcelimit = Money::from(2);
-        rules.infantry_cost = Money::from(12);
-        rules.land_maintenance_factor = Money::new(25, 2);
-        rules.extra_land_reinforce_cost = Money::from(2);
-        rules.monthly_reinforce = Money::new(1, 1);
-        rules.land_forcelimit_extra_cost_factor = Money::TWO;
-        let mut w = World::new(
-            [country, other],
-            provinces,
-            1..=3,
-            [],
-            rules,
-            [crate::LandConnection {
-                from: 1,
-                to: 2,
-                distance: 120,
-            }],
-        )
-        .unwrap();
-        *w.guard_rules_mut() = GuardRules {
-            emperor: true,
-            cradle: true,
-            allowed: vec![Infantry],
-            max_ratio: Money::ONE,
-            initial_strength: 1000,
-            recruitment: Money::TWO,
-            maintenance: Money::from(3),
-            reinforcement: Money::from(4),
-            yearly_gain: 10_000,
-            yearly_decay: 1000,
-            morale_factor: Money::new(5, 1),
-            movement: Money::new(2, 1),
-            annual_ppm: 10_000,
-            guard_gain: 1000,
-            guard_decay: -500,
-            guard_received: [-100, -100],
-            drill_budget: Money::new(5, 1),
-            ..Default::default()
-        };
-        w.reconcile_guard_country(
-            TAG,
-            GuardCountry {
-                eligible: true,
-                fraction: Money::new(5, 1),
-                ..Default::default()
-            },
-            day(1),
-        );
-        w
-    }
-    fn recruit(w: &mut World) {
-        let q = w.quote_guard_recruitment(TAG, 1, Infantry, day(1)).unwrap();
-        w.start_quoted_regiment(TAG, &q, day(1)).unwrap();
-        w.complete_recruitments(day(2), None);
-    }
-    fn train(w: &mut World) {
-        assert!(w.quote_army_drill(TAG, 1, true, day(2)).is_none());
-        w.create_general(TAG, 0);
-        w.assign_general(TAG, 1, Some(1)).unwrap();
-        let expected = w.quote_army_drill(TAG, 1, true, day(2)).unwrap();
-        w.set_army_drill(TAG, 1, true, expected, day(2)).unwrap();
-        for month in 1..=12 {
-            let date = GameDate::new(1501, month, 1).unwrap();
-            w.settle_army_drill(date);
-            w.settle_army_drill(date);
-        }
-    }
-
-    #[test]
-    fn military_competing_orders_and_failed_raised_hook_preserve_the_reservation() {
-        let mut w = world();
-        let a = w.quote_guard_recruitment(TAG, 1, Infantry, day(1)).unwrap();
-        let b = w.quote_guard_recruitment(TAG, 2, Infantry, day(1)).unwrap();
-        assert_eq!(a.cost, Money::from(24));
-        w.start_quoted_regiment(TAG, &a, day(1)).unwrap();
-        assert_eq!(
-            w.start_quoted_regiment(TAG, &b, day(1)),
-            Err(RecruitmentError::GuardFull)
-        );
-        w.guard_rules_mut().raised = Some(|candidate, _, order, _| {
-            assert_eq!(candidate.guard_quota(&order.country).serving, 1);
-            candidate.disband_army(TAG, 1).unwrap();
-            false
-        });
-        w.complete_recruitments(day(2), None);
-        assert_eq!(
-            w.guard_quota(TAG),
-            Quota {
-                cap: 1,
-                queued: 1,
-                serving: 0
-            }
-        );
-        assert!(w.army_rows().is_empty());
-        w.guard_rules_mut().raised = None;
-        w.complete_recruitments(day(3), None);
-        assert_eq!(
-            w.guard_quota(TAG),
-            Quota {
-                cap: 1,
-                queued: 0,
-                serving: 1
-            }
-        );
-    }
-
-    #[test]
-    fn military_paid_refunds_follow_final_eligibility_and_control() {
-        let mut w = world();
-        let mut country = w.guard_country(TAG);
-        country.manpower = Money::new(-2, 1);
-        w.reconcile_guard_country(TAG, country.clone(), day(1));
-        let q = w.quote_guard_recruitment(TAG, 1, Infantry, day(1)).unwrap();
-        assert_eq!(q.manpower, 800);
-        w.start_quoted_regiment(TAG, &q, day(1)).unwrap();
-        country.fraction = Money::ZERO;
-        country.manpower = Money::ZERO;
-        w.guard_rules_mut().recruitment = Money::from(5);
-        w.reconcile_guard_country(TAG, country.clone(), day(1));
-        assert_eq!(w.guard_quota(TAG).queued, 1);
-        let mut lost = w.clone();
-        country.eligible = false;
-        lost.reconcile_guard_country(TAG, country, day(1));
-        let mut occupied = w.clone();
-        occupied.set_province_controller(1, "BBB");
-        occupied.cancel_uncontrolled_recruitment(1, "BBB", day(1));
-        w.cancel_recruitment(TAG, 1, 1, day(1)).unwrap();
-        for state in [w, lost, occupied] {
-            assert_eq!(state.guard_quota(TAG).queued, 0);
-            assert_eq!(state.country_manpower(TAG).unwrap().available, 10_000);
-            assert_eq!(
-                state.country(TAG).unwrap().finances.treasury(),
-                Money::from(500)
-            );
-        }
-    }
-
-    #[test]
-    fn military_organization_and_transport_stop_training_without_losing_drill() {
-        let mut w = world();
-        recruit(&mut w);
-        w.start_recruitment(TAG, 1, Infantry, day(2)).unwrap();
-        w.complete_recruitments(day(3), None);
-        train(&mut w);
-        let rows = &w.army_rows()[&1].regiments;
-        assert_eq!(
-            (rows[0].drill_milli(), rows[1].drill_milli()),
-            (20_000, 10_000)
-        );
-        assert_eq!(w.army_professionalism(TAG), Money::new(1, 2));
-        assert_eq!(w.army_march_speed(&w.army_rows()[&1]), Money::new(103, 2));
-        let mut moving = w.clone();
-        moving.move_army(TAG, 1, 2, day(4)).unwrap();
-        assert!(!moving.army_drill(1).drilling());
-        let mut detached = w.clone();
-        detached.assign_general(TAG, 1, None).unwrap();
-        assert!(!detached.army_drill(1).drilling());
-        let split = w.split_army(TAG, 1, 1).unwrap();
-        assert!(!w.army_drill(1).drilling());
-        w.merge_armies(TAG, 1, &[split]).unwrap();
-        let (_, right, _) = w.reorganize_army(TAG, 1, 0, &[1]).unwrap();
-        assert_eq!(w.army_rows()[&right].regiments[0].drill_milli(), 20_000);
-        w.assign_general(TAG, 1, None).unwrap();
-        w.assign_general(TAG, right, Some(1)).unwrap();
-        w.set_army_drill(TAG, right, true, ArmyDrill::default(), day(4))
-            .unwrap();
-        let mut naval = crate::NavalRules::default();
-        naval.ports.insert(1, 4);
-        naval.ships.insert(
-            "boat".into(),
-            crate::ShipDefinition {
-                id: "boat".into(),
-                kind: crate::ShipKind::Transport,
-                dip_tech: 0,
-                cost: Money::ONE,
-                days: 1,
-                sailors: 1,
-                speed: Money::ONE,
-                annual_maintenance: Money::ZERO,
-                hull: 1,
-                cannons: 0,
-                trade_power: Money::ZERO,
-            },
-        );
-        w = w.with_naval_rules(naval);
-        w.naval.fleets.insert(
-            1,
-            crate::Fleet {
-                admiral: None,
-                country: TAG.into(),
-                province: 1,
-                ships: BTreeMap::from([(1, "boat".into())]),
-                mission: None,
-                movement: None,
-                condition: Default::default(),
-                retreating: false,
-            },
-        );
-        let upkeep = w.projected_army_maintenance(TAG, None, None);
-        w.embark_army(TAG, 1, right).unwrap();
-        assert!(!w.army_drill(right).drilling());
-        assert_eq!(w.guard_quota(TAG).serving, 1);
-        assert_eq!(w.projected_army_maintenance(TAG, None, None), upkeep);
-        let saved = w.capture_guard();
-        w.restore_guard(saved.clone(), GameDate::new(1502, 1, 1).unwrap())
-            .unwrap();
-        assert_eq!(w.capture_guard(), saved);
-        w.land_army(TAG, 1, right, 1, day(5), None).unwrap();
-        assert_eq!(w.army_rows()[&right].regiments[0].drill_milli(), 20_000);
-        assert!(!w.army_drill(right).drilling());
-    }
-
-    #[test]
-    fn economy_drilling_and_reinforcement_charge_different_tracks() {
-        let mut w = world();
-        recruit(&mut w);
-        w.set_army_maintenance(TAG, 0).unwrap();
-        assert_eq!(
-            w.country_monthly_budget(TAG).unwrap().army_maintenance,
-            Money::new(375, 3)
-        );
-        train(&mut w);
-        assert_eq!(
-            w.country_monthly_budget(TAG).unwrap().army_maintenance,
-            Money::new(75, 2)
-        );
-        w.set_army_maintenance(TAG, 1000).unwrap();
-        w.military.armies.get_mut(&1).unwrap().regiments[0].strength = 900;
-        let before = w.country(TAG).unwrap().finances.treasury();
-        let predicted = w.army_reinforcement(1, day(3)).unwrap();
-        w.reinforce_armies();
-        assert_eq!((predicted.men, predicted.cost), (100, Money::new(24, 1)));
-        assert_eq!(
-            before - w.country(TAG).unwrap().finances.treasury(),
-            predicted.cost
-        );
-        assert_eq!(w.army_rows()[&1].regiments[0].drill_milli(), 18_000);
-        assert_eq!(w.guard_quota(TAG).serving, 1);
-    }
-
-    #[test]
-    fn combat_guard_changes_real_losses_only_on_receiving_side() {
-        let mut w = world();
-        recruit(&mut w);
-        w.start_recruitment("BBB", 3, Infantry, day(1)).unwrap();
-        w.complete_recruitments(day(2), None);
-        w.military.armies.get_mut(&2).unwrap().province = 1;
-        w.war_state.insert(crate::War::new(
-            1,
-            "BBB",
-            TAG,
-            day(2),
-            crate::CasusBelli::NoCb,
-        ));
-        let mut ordinary = w.clone();
-        ordinary.military.armies.get_mut(&1).unwrap().regiments[0].class = RegimentClass::Regular;
-        for state in [&mut w, &mut ordinary] {
-            state.engage_province(1, day(3), 2, None, None);
-            state.resolve_battles(day(3), None);
-        }
-        assert!(w.army_rows()[&1].strength() > ordinary.army_rows()[&1].strength());
-        assert_eq!(
-            w.army_rows()[&1].regiments[0].morale,
-            ordinary.army_rows()[&1].regiments[0].morale
-        );
-        assert!(w.army_rows()[&2].strength() < 1000);
-        assert_eq!(
-            w.army_rows()[&2].strength(),
-            ordinary.army_rows()[&2].strength()
-        );
-    }
-
-    #[test]
-    fn f42_ai_reserves_all_queued_upkeep_and_falls_back_to_regular() {
-        let mut w = world();
-        assert!(
-            w.ai_regiment(
-                TAG,
-                3,
-                Infantry,
-                day(1),
-                || panic!("foreign province has no quote"),
-                true
-            )
-            .is_none()
-        );
-        let mut budget = w.country_monthly_budget(TAG).unwrap();
-        budget.tax = Money::from(5);
-        assert_eq!(
-            w.ai_regiment(TAG, 2, Infantry, day(1), || &budget, false)
-                .unwrap()
-                .class,
-            RegimentClass::RevolutionaryGuard
-        );
-        w.start_recruitment(TAG, 1, Infantry, day(1)).unwrap();
-        budget.tax = Money::new(8, 1);
-        assert_eq!(
-            w.ai_regiment(TAG, 2, Infantry, day(1), || &budget, false)
-                .unwrap()
-                .class,
-            RegimentClass::Regular
-        );
-        budget.tax = Money::new(4, 1);
-        assert!(
-            w.ai_regiment(TAG, 2, Infantry, day(1), || &budget, false)
-                .is_none()
-        );
-    }
-}
+#[path = "../../../../tests/unit/world/revolution/guard/f42_service.rs"]
+mod f42_service;

@@ -119,6 +119,8 @@ impl DeltaExtensions {
                         .chain(self.succession_version.keys())
                         .chain(self.church_version.keys())
                         .chain(self.interaction_version.keys())
+                        .chain(self.idea_version.keys())
+                        .chain(self.formation_version.keys())
                         .all(|k| k == tag)
                     && self.own_great_power.keys().all(|k| k == tag)
             }
@@ -138,6 +140,8 @@ impl DeltaExtensions {
                     && self.succession_version.is_empty()
                     && self.church_version.is_empty()
                     && self.interaction_version.is_empty()
+                    && self.idea_version.is_empty()
+                    && self.formation_version.is_empty()
                     && self.port_devastation.is_empty()
                     && self.own_great_power.is_empty()
                     && self.company_regions.is_empty()
@@ -151,6 +155,8 @@ impl DeltaExtensions {
                     && self.navy_tradition_milli.is_none()
                     && self.action_version.is_none()
                     && self.propagation.is_empty()
+                    && self.military_intel.is_empty()
+                    && self.covert_effects.is_empty()
             }
         }
     }

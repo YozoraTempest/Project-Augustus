@@ -8,7 +8,7 @@ signal province_targeted(province_id: int, append: bool)
 const Figures := preload("res://scenes/map/army_figures.gd")
 const Counter := preload("res://scenes/map/army_counter.gd")
 const Orders := preload("res://scenes/map/army_orders.gd")
-const Ribbon := preload("res://scenes/map/march_ribbon.gd")
+const Routes := preload("res://scenes/map/army_order_routes.gd")
 const ARROW_MOVEMENT_SPEED := 2.
 const MARCH_LEAN := 5.
 const LAND_UNIT_MOVEMENT_SPEED := 12.
@@ -37,12 +37,13 @@ var _selected_stacks: Dictionary[int, Array] = {}
 var _last_clicked_army := 0
 var _last_clicked_stack := []
 var _counter_release_x := 0.0
-var _selected_data: Dictionary
 var _art: Dictionary
 var _card_resolution := Vector2.ZERO
 var _card_margin := Vector2.ZERO
 var _figures: Figures
 var _orders: Node3D
+var _order_nodes: Array[Node3D] = []
+var _visible_orders := 0
 var _near := false
 var _dirty := true
 var _needs_refresh := true
@@ -51,17 +52,9 @@ var _bounds := Rect2()
 var _stamp := Vector4.INF
 var _extent := Vector2.ZERO
 var _last_day := -1.0
-var _route_key := []
-var _ribbon: Ribbon
+var _routes := Routes.new()
 var _move_requests := {}
-var _reveal_pending := false
 var _arrow_movement_speed := ARROW_MOVEMENT_SPEED
-var _reveal_rate := 0.
-var _front := 0.
-var _passed := 0.
-var _divider := 0.
-var _tail := 0.
-var _leg := 0
 var _clock_dirty := false
 var _ring_art: Texture2D
 
@@ -70,7 +63,7 @@ func _ready() -> void:
 	AppSettings.gui_scale_changed.connect(_resize_counters)
 	# 只有已选路线需要按新日期重读整日进度；兵牌只跟随军队和视野变化。
 	GameSession.world_committed.connect(func(change: Dictionary) -> void:
-		if change.date_changed and _ribbon != null: _clock_dirty = true)
+		if change.date_changed and _routes.moving: _clock_dirty = true)
 	GameSession.army_move_finished.connect(_on_move_finished)
 
 
@@ -182,16 +175,12 @@ func set_selected_armies(ids: PackedInt64Array) -> void:
 	_selected_ids = ids
 	_last_clicked_army = 0
 	_mark_selected_stacks()
-	var id := 0 if ids.is_empty() else ids[0]
-	if _selected == id: return
-	_selected = id
-	_selected_data = {}
-	_move_requests.clear()
-	_reveal_pending = false
-	_route_key.clear()
-	_ribbon = null
 	_dirty = true
-	if _orders != null: _orders.hide()
+	_selected = 0 if ids.is_empty() else ids[0]
+	_routes.select(ids)
+	_clock_dirty = true
+	if ids.is_empty(): _move_requests.clear()
+	_hide_orders()
 	queue_redraw()
 
 
@@ -246,13 +235,17 @@ func expect_move(destination: int, token: RefCounted) -> void:
 
 func _on_move_finished(token: RefCounted, moved_armies: PackedInt64Array) -> void:
 	if token==null or not _move_requests.erase(token): return
-	if _selected in moved_armies: _reveal_pending = true
+	_routes.moved(moved_armies)
 	refresh()
 
 
 func new_map() -> void:
 	if is_instance_valid(_figures): _figures.queue_free()
 	_figures = null
+	_hide_orders()
+	_routes = Routes.new()
+	_routes.select(_selected_ids)
+	_move_requests.clear()
 	_leans.clear()
 	show_armies([])
 	_last_clicked_army = 0
@@ -295,6 +288,7 @@ static func leg_fraction(movement: Dictionary, day: float) -> float:
 
 func _process(delta: float) -> void:
 	if view._backend == null:
+		_hide_orders()
 		_hide_figures()
 		return
 	var zoom := view.zoom_level
@@ -307,7 +301,7 @@ func _process(delta: float) -> void:
 			_needs_refresh = true
 		_near = false
 		hide()
-		if _orders != null: _orders.hide()
+		_hide_orders()
 		_hide_figures()
 		return
 	if not _near:
@@ -317,8 +311,8 @@ func _process(delta: float) -> void:
 	if _art.get("responsive", false) and get_viewport_rect().size != _card_resolution:
 		_load_counter_art(get_viewport_rect().size)
 	# 按帧推进已有路线；本帧才收到的新路线从零开始显示。
-	var animated := _ribbon!=null and _front<_ribbon.distances[-1]
-	if animated: _front = minf(_ribbon.distances[-1],_front+delta*_reveal_rate)
+	var animated := _routes.revealing
+	if animated: _routes.advance(delta)
 	var stamp := Vector4(view.camera.position.x, view.camera.position.y, zoom, view._pitch)
 	var full := _dirty or _clock_dirty or stamp != _stamp or size != _extent
 	if full:
@@ -328,11 +322,11 @@ func _process(delta: float) -> void:
 		if _needs_refresh or not _bounds.encloses(wanted):
 			_bounds = wanted.grow(96.)
 			show_armies(view._backend.army_counter_locations(_bounds))
-		if _clock_dirty or _needs_refresh or (_selected != 0 and _selected_data.is_empty()):
-			_sync_route(view._backend.get_army_order(_selected) if _selected != 0 else {})
+		if (_clock_dirty or _needs_refresh) and not _selected_ids.is_empty():
+			_routes.refresh(view._backend, view.map_sprite.texture.get_width(), _arrow_movement_speed)
 		_clock_dirty = false
 		_needs_refresh = false
-	var day := view._backend.movement_day_fraction() if _ribbon!=null else 0.
+	var day := view._backend.movement_day_fraction() if _routes.moving else 0.
 	var moved := {}
 	var leaning := not _leans.is_empty()
 	for id: int in _leans.keys():
@@ -397,45 +391,7 @@ func _update_figures(full: bool, delta: float) -> void:
 		view.map_viewport.add_child(_figures)
 		_figures.bind(view)
 	_figures.show()
-	_figures.sync(_armies,_figure_groups,_revision,full,_anchor_army,_figure_pose,delta)
-
-
-func _sync_route(order: Dictionary) -> void:
-	var m: Variant = order.get("movement")
-	var key := [] if m==null else [_selected,m.get("started_on",""),m.route]
-	var previous_movement: Variant = _selected_data.get("movement")
-	var reveal: bool = _reveal_pending and m!=null and (previous_movement==null or previous_movement.destination!=m.destination)
-	_reveal_pending = false
-	_selected_data = order
-	if m==null:
-		_route_key.clear()
-		_ribbon = null
-		return
-	if key==_route_key and m.leg_index==_leg: return
-	_leg = m.leg_index
-	var width := float(view.map_sprite.texture.get_width())
-	if key!=_route_key:
-		var old_path := _ribbon
-		var old_front := _front
-		var old_route: Array = _route_key[2] if old_path!=null else []
-		var old_passed := _passed
-		var shared := 0
-		while shared<mini(old_route.size(),m.route.size()) and old_route[shared]==m.route[shared]: shared+=1
-		_route_key = key
-		_ribbon = Ribbon.new()
-		_ribbon.build(m.route,width)
-		var start := _ribbon.distances[_ribbon.ends[_leg]]
-		_front = _ribbon.distances[-1]
-		_passed = start
-		if old_path!=null and shared>_leg:
-			_passed = maxf(start,_ribbon.distance_from(old_path,old_passed,shared))
-		if reveal:
-			_front = start
-			_reveal_rate = (_ribbon.distances[-1]-start)*_arrow_movement_speed
-		elif old_path!=null and old_front<old_path.distances[-1] and shared>0:
-			_front = maxf(start,_ribbon.distance_from(old_path,old_front,shared))
-			_reveal_rate = (_ribbon.distances[-1]-start)*_arrow_movement_speed
-	_divider = _ribbon.next_province_mark(view._backend,m.to,width,_leg)
+	_figures.sync(_armies,_figure_groups,_revision,full,_figure_army,_figure_pose,delta)
 
 
 func _build_visible() -> void:
@@ -514,10 +470,9 @@ func _display_pose(id: int, army: Dictionary, slot: float) -> Vector3:
 	if army.has("destination_position"):
 		var heading: Vector2 = army.destination_position-anchor
 		heading.x = wrapf(heading.x,-width*.5,width*.5)
-		if id==_selected and _ribbon!=null and _selected_data.get("position")==army.position:
-			var start := _ribbon.distances[_ribbon.ends[_leg]]
-			var leg_length := _ribbon.distances[_ribbon.ends[_leg+1]]-start
-			anchor = _ribbon.point_at(start+_march_lean(id,leg_length))
+		var route: Routes.Route = _routes.entries.get(id)
+		if route != null and route.ribbon != null and route.data.position == army.position:
+			anchor = route.ribbon.point_at(route.start + _march_lean(id, route.end - route.start))
 		else:
 			anchor += heading.normalized()*_march_lean(id,heading.length())
 		anchor.x = fposmod(anchor.x,width)
@@ -550,11 +505,11 @@ func _layout_slots() -> void:
 		_card_margin.y = maxf(_card_margin.y, bounds.end.y + slot)
 
 
-func _anchor_army(members: Array, fallback: int) -> int:
-	# 选中的行军部队优先，兵牌、兵模与选中环共用驻省位置。
-	if _selected in members and _armies[_selected].has("destination_position"):
-		return _selected
-	return fallback
+func _figure_army(group: Dictionary) -> int:
+	if _selected in group.members: return _selected
+	for id: int in _selected_ids:
+		if id in group.members: return id
+	return group.representative
 
 
 ## 兵模、普通兵牌和选中环共用一个驻地编队位置；屏幕上的兵牌错位仍由 slot 控制。
@@ -567,20 +522,12 @@ func _figure_pose(id: int, army: Dictionary, slot: float) -> Vector3:
 	return pose
 
 
-func _group_pose(id: int, army: Dictionary, slot: float) -> Vector3:
-	if _figure_for.has(id):
-		var members: Array = _figure_for[id].members
-		id = _anchor_army(members,members[0])
-		army = _armies[id]
-	return _figure_pose(id,army,slot)
-
-
 func _place(id: int) -> void:
 	if not _art.get("battle_visible" if _battle_sides.has(id) else "unit_visible", true):
 		_cull(id)
 		return
-	var anchor_id := _anchor_army(_stacks[id],id)
-	var pose := _display_pose(anchor_id,_armies[anchor_id],_slots[id]) if _battle_sides.has(id) else _group_pose(anchor_id,_armies[anchor_id],_slots[id])
+	var anchor_id: int = _selected_stacks[id][0] if _selected_stacks.has(id) else id
+	var pose := _display_pose(anchor_id,_armies[anchor_id],_slots[id]) if _battle_sides.has(id) else _figure_pose(anchor_id,_armies[anchor_id],_slots[id])
 	var point := view.project_marker(Vector2(pose.x,pose.y))
 	# 先投影世界挂点，再缩放兵牌和同省错位的屏幕尺寸。
 	var factor := AppSettings.gui_scale
@@ -596,20 +543,38 @@ func _place(id: int) -> void:
 
 
 func _update_orders(day: float) -> void:
-	if _ribbon!=null:
-		var start := _ribbon.distances[_ribbon.ends[_leg]]
-		var end := _ribbon.distances[_ribbon.ends[_leg+1]]
-		_tail = start+_march_lean(_selected,end-start)
-		_passed = maxf(_passed,lerpf(start,end,leg_fraction(_selected_data.movement,day)))
-	if _selected_data.is_empty() or view.map_viewport.disable_3d:
-		if _orders != null: _orders.hide()
-		queue_redraw()
-		return
-	_prepare_orders()
-	var pose := _group_pose(_selected,_selected_data,0)
-	_orders.show_order(Vector2(pose.x,pose.y),_ribbon,_selected_data.retreating,
-		_selected_data.get("shattered_retreat",false),_selected_data.get("attack_legs",PackedByteArray()),_tail,_front,_passed,_divider)
-	_orders.show()
+	var flat := view.map_viewport.disable_3d
+	var count := 0
+	for id: int in _routes.entries:
+		var route := _routes.entries[id]
+		if route.data.is_empty(): continue
+		if route.ribbon != null:
+			route.tail = route.start + _march_lean(id, route.end - route.start)
+			var fraction := leg_fraction(route.data.movement, day)
+			route.passed = maxf(route.passed, lerpf(route.start, route.end, fraction))
+		if flat: continue
+		_prepare_orders()
+		if count == _order_nodes.size():
+			var copy: Node3D = _orders.copy_for_army()
+			view.map_viewport.add_child(copy)
+			_order_nodes.append(copy)
+		var node := _order_nodes[count]
+		var pose := _figure_pose(id, route.data, 0)
+		node.show_order(Vector2(pose.x, pose.y), route.ribbon, route.data.retreating,
+			route.data.get("shattered_retreat", false), route.data.get("attack_legs", PackedByteArray()),
+			route.tail, route.front, route.passed, route.divider)
+		node.process_mode = Node.PROCESS_MODE_INHERIT
+		node.show()
+		count += 1
+	_hide_orders(count)
+	if flat: queue_redraw()
+
+
+func _hide_orders(keep := 0) -> void:
+	for index in range(keep, _visible_orders):
+		_order_nodes[index].hide()
+		_order_nodes[index].process_mode = Node.PROCESS_MODE_DISABLED
+	_visible_orders = keep
 
 
 func _prepare_orders() -> void:
@@ -618,38 +583,44 @@ func _prepare_orders() -> void:
 	_orders.hide()
 	view.map_viewport.add_child(_orders)
 	_orders.bind(view)
+	_order_nodes.append(_orders)
 
 
 func _draw() -> void:
-	if not _near or _selected_data.is_empty() or not view.map_viewport.disable_3d: return
-	# 仅带二维底图的场景也沿同一折返路线展开。
-	var pose := _group_pose(_selected,_selected_data,0)
+	if not _near or not view.map_viewport.disable_3d: return
+	for id: int in _routes.entries:
+		var route := _routes.entries[id]
+		if not route.data.is_empty(): _draw_order(id, route)
+
+
+func _draw_order(id: int, route: Routes.Route) -> void:
+	var pose := _figure_pose(id,route.data,0)
 	var center := view.project_marker(Vector2(pose.x,pose.y))
 	if _ring_art!=null and center.is_finite():
 		var ring_size := view.camera.zoom*8.8985
 		draw_set_transform(center,0.,Vector2.ONE)
 		draw_texture_rect(_ring_art,Rect2(-ring_size*.5,ring_size),false)
 		draw_set_transform(Vector2.ZERO,0.,Vector2.ONE)
-	if _ribbon==null or _front<=_tail: return
-	var gray := _passed>=_divider
-	var attack_legs: PackedByteArray = _selected_data.get("attack_legs",PackedByteArray())
+	if route.ribbon==null or route.front<=route.tail: return
+	var gray := route.passed>=route.divider
+	var attack_legs: PackedByteArray = route.data.get("attack_legs",PackedByteArray())
 	var attack := not attack_legs.is_empty() and attack_legs[-1]!=0
-	var prev := view.project_marker(_ribbon.point_at(_tail))
-	for i in range(1,_ribbon.points.size()):
-		var begin := _ribbon.distances[i-1]
-		if begin>=_front: break
-		var end := _ribbon.distances[i]
-		if end<=_tail: continue
-		var color := Color("#888888") if (end<=_passed if attack else gray) else Color("#a47a38")
-		if _selected_data.retreating: color = Color("#3d7daa")
-		elif attack and end>_passed: color = Color("#be3c2d")
-		var p := view.project_marker(_ribbon.point_at(minf(end,_front)))
+	var prev := view.project_marker(route.ribbon.point_at(route.tail))
+	for i in range(1,route.ribbon.points.size()):
+		var begin := route.ribbon.distances[i-1]
+		if begin>=route.front: break
+		var end := route.ribbon.distances[i]
+		if end<=route.tail: continue
+		var color := Color("#888888") if (end<=route.passed if attack else gray) else Color("#a47a38")
+		if route.data.retreating: color = Color("#3d7daa")
+		elif attack and end>route.passed: color = Color("#be3c2d")
+		var p := view.project_marker(route.ribbon.point_at(minf(end,route.front)))
 		if prev.distance_to(p)<size.x*.5:
-			var fade := smoothstep(_tail,_tail+minf(2.,(_front-_tail)*.3),maxf(begin,_tail)+(minf(end,_front)-maxf(begin,_tail))*.5)
+			var fade := smoothstep(route.tail,route.tail+minf(2.,(route.front-route.tail)*.3),maxf(begin,route.tail)+(minf(end,route.front)-maxf(begin,route.tail))*.5)
 			draw_line(prev,p,Color(color,fade),3.,true)
-			if _front<=end:
-				var head := minf(_front-_tail,2.5)
-				var base := view.project_marker(_ribbon.point_at(_front-head))
+			if route.front<=end:
+				var head := minf(route.front-route.tail,2.5)
+				var base := view.project_marker(route.ribbon.point_at(route.front-head))
 				var side := base.direction_to(p).orthogonal()*minf(base.distance_to(p)*.5,4.)
 				if side.length_squared()>.01:
 					draw_colored_polygon(PackedVector2Array([p,base+side,base-side]),color)

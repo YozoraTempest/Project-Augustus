@@ -56,8 +56,8 @@ fn opening_with_ai_rate(enabled: bool, date: &str, rate: i32) -> OpeningWorld {
         (
             "common/subject_types/special.txt",
             r#"
-            gift = { can_send_tribute = yes }
-            tributary_state = { copy_from = gift is_voluntary = yes is_potential_overlord = { tag = FRA } }
+            default = { can_send_tribute = yes }
+            tributary_state = { copy_from = default is_voluntary = yes is_potential_overlord = { tag = FRA } }
         "#,
         ),
         (
@@ -66,7 +66,7 @@ fn opening_with_ai_rate(enabled: bool, date: &str, rate: i32) -> OpeningWorld {
             dependency = { first = FRA second = ENG subject_type = tributary_state start_date = 1444.11.11 end_date = 1453.5.29 }
             dependency = { first = FRA second = ENG subject_type = tributary_state start_date = 1444.11.11 end_date = 1453.5.29 }
             vassal = { first = FRA second = ENG start_date = 1453.5.28 end_date = 1453.5.29 }
-            dependency = { first = ENG second = FRA subject_type = gift start_date = 1444.1.1 }
+            dependency = { first = ENG second = FRA subject_type = default start_date = 1444.1.1 }
             dependency = { first = FRA second = AAA subject_type = tributary_state start_date = 1444.1.1 }
             dependency = { first = ENG second = FRA subject_type = tributary_state start_date = 1453.5.29 }
         "#,

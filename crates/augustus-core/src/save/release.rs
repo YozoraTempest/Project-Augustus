@@ -168,6 +168,30 @@ impl<'de> Visitor<'de> for Check<'_> {
                 "data" => "data".to_owned(),
                 _ => format!("{parent}.{key}"),
             };
+            if self.version < 25
+                && ((parent == "game"
+                    && matches!(
+                        field,
+                        "lineage"
+                            | "identity_lineage"
+                            | "province_names"
+                            | "is_former_colonial_nation"
+                    ))
+                    || (parent.starts_with("game.countries")
+                        && matches!(
+                            field,
+                            "paid"
+                                | "is_former_colonial_nation"
+                                | "override_name"
+                                | "override_color"
+                        ))
+                    || (parent == "game.script" && field == "price_changes")
+                    || (parent.starts_with("game.advisors") && field == "scripted"))
+            {
+                return Err(de::Error::custom(format!(
+                    "legacy save contains {parent}.{field}"
+                )));
+            }
             if self.version < 24
                 && (parent == "game"
                     || parent.starts_with("game.countries")

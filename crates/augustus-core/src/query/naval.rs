@@ -1,8 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
 use super::*;
-use crate::{Fleet, FleetMission, MerchantAssignment, ModifierKey};
-use std::collections::BTreeMap;
+use crate::world::TradeLedger;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ProtectTradeNodeQuote {
@@ -13,165 +12,6 @@ pub struct ProtectTradeNodeQuote {
     pub current_share_permille: i64,
     pub projected_share_permille: i64,
     pub projected_monthly_income_delta: Money,
-}
-
-#[derive(Clone)]
-struct NodeInput<'a> {
-    local: i128,
-    power: BTreeMap<&'a str, i128>,
-}
-
-fn trunc_units(value: Money) -> i128 {
-    let mut value = value.trunc_with_scale(3);
-    value.rescale(3);
-    value.mantissa()
-}
-
-fn units_money(units: i128) -> Money {
-    Money::from_i128_with_scale(units, 3)
-}
-
-fn raw_power_to_money(raw: i128) -> Money {
-    Money::from_i128_with_scale(raw.saturating_mul(5), 4)
-}
-
-fn split<K: Ord>(amount: i128, weights: BTreeMap<K, i128>) -> Vec<(K, i128)> {
-    let total = weights.values().sum::<i128>();
-    let mut shares: Vec<_> = weights
-        .into_iter()
-        .map(|(key, weight)| (key, amount * weight / total))
-        .collect();
-    let remainder = amount - shares.iter().map(|(_, value)| value).sum::<i128>();
-    for (_, value) in shares.iter_mut().take(remainder as usize) {
-        *value += 1;
-    }
-    shares
-}
-
-fn trade_inputs<'a>(world: &'a World, exclude_fleet: Option<u32>) -> Vec<NodeInput<'a>> {
-    let graph = world.trade_graph();
-    graph
-        .order
-        .iter()
-        .map(|id| trade_input(world, id, exclude_fleet, None))
-        .collect()
-}
-
-fn trade_input<'a>(
-    world: &'a World,
-    id: &str,
-    exclude_fleet: Option<u32>,
-    extra_fleet: Option<&'a Fleet>,
-) -> NodeInput<'a> {
-    let sea_areas = world.trade_seas(id);
-    let (local, mut power) = world.trade_node_province_inputs(id);
-    for (&fleet_id, fleet) in world.fleets() {
-        if Some(fleet_id) == exclude_fleet {
-            continue;
-        }
-        let Some(FleetMission::ProtectTrade { node_id }) = &fleet.mission else {
-            continue;
-        };
-        if node_id != id || fleet.retreating || world.naval_battle_at(fleet.province) {
-            continue;
-        }
-        if world.country(&fleet.country).is_none() {
-            continue;
-        }
-        let location = world.port_sea(fleet.province).unwrap_or(fleet.province);
-        if !sea_areas.contains(&location) {
-            continue;
-        }
-        let added = world.protection_power(fleet);
-        if added <= Money::ZERO {
-            continue;
-        }
-        *power.entry(fleet.country.as_str()).or_default() += trunc_units(added) * 2;
-    }
-    if let Some(fleet) = extra_fleet {
-        let added = world.protection_power(fleet);
-        if added > Money::ZERO
-            && world.country(&fleet.country).is_some()
-            && !fleet.retreating
-            && !world.naval_battle_at(fleet.province)
-        {
-            *power.entry(fleet.country.as_str()).or_default() += trunc_units(added) * 2;
-        }
-    }
-    world.apply_node_trade_power_factors(id, &mut power);
-    NodeInput {
-        local: trunc_units(local / Money::from(12)),
-        power,
-    }
-}
-
-fn project_actor_income(world: &World, inputs: &[NodeInput<'_>], actor: &str) -> Money {
-    let graph = world.trade_graph();
-    let efficiency = world.country_modifier_breakdown(actor, ModifierKey::TradeEfficiency);
-    let mut incoming = BTreeMap::<String, i128>::new();
-    let mut income = Money::ZERO;
-    for (index, id) in graph.order.iter().enumerate() {
-        let node = &graph.nodes()[id];
-        let input = &inputs[index];
-        let available = input.local + incoming.get(id).copied().unwrap_or_default();
-        let mut collectors = BTreeMap::<&str, i128>::new();
-        let mut transfer = 0i128;
-        let mut steering = BTreeMap::<&str, i128>::new();
-        for (&tag, &power) in &input.power {
-            let tag = world.steering_beneficiary(tag);
-            if world.main_trade_node(tag) == Some(id.as_str()) {
-                collectors.insert(tag, power);
-                continue;
-            }
-            let assignment = world
-                .country(tag)
-                .and_then(|country| country.merchants.get(id));
-            match assignment {
-                Some(MerchantAssignment::Collect) => {
-                    collectors.insert(tag, power / 2);
-                    transfer += power / 2;
-                }
-                Some(MerchantAssignment::Steer { target }) if node.outgoing.contains(target) => {
-                    let weight = power * i128::from(world.steering_for(tag, id)) / 1000;
-                    if weight > 0 {
-                        *steering.entry(target.as_str()).or_default() += weight;
-                    }
-                    transfer += power;
-                }
-                _ => transfer += power,
-            }
-        }
-        if collectors.is_empty() {
-            transfer = transfer.max(1);
-        }
-        let mut weights = BTreeMap::<Option<&str>, i128>::new();
-        for (tag, weight) in &collectors {
-            weights.insert(Some(*tag), *weight);
-        }
-        if transfer > 0 {
-            weights.insert(None, transfer);
-        }
-        for (tag, amount) in split(available, weights) {
-            if let Some(tag) = tag {
-                if amount != 0 && tag == actor {
-                    let value = match &efficiency {
-                        Some(rate) => rate.apply(units_money(amount), Money::ZERO),
-                        None => Money::ZERO,
-                    }
-                    .max(Money::ZERO);
-                    income += value;
-                }
-            } else if !node.outgoing.is_empty() {
-                if steering.is_empty() {
-                    steering.extend(node.outgoing.iter().map(|edge| (edge.as_str(), 1)));
-                }
-                for (target, value) in split(amount, std::mem::take(&mut steering)) {
-                    *incoming.entry(target.to_owned()).or_default() += value;
-                }
-            }
-        }
-    }
-    units_money(trunc_units(income))
 }
 
 impl View<'_> {
@@ -185,62 +25,21 @@ impl View<'_> {
             .own()
             .filter(|tag| world.is_playable_country(tag))
             .ok_or(QueryError::UnavailableTarget)?;
-        let fleet = world
+        world
             .fleets()
             .get(&fleet_id)
             .filter(|fleet| fleet.country == actor)
             .ok_or(QueryError::UnavailableTarget)?;
-        let inputs = trade_inputs(world, None);
-        let base_inputs = trade_inputs(world, Some(fleet_id));
-        let current_income = project_actor_income(world, &inputs, actor);
-        let mut quotes = Vec::new();
         let graph = world.trade_graph();
-        for (index, node_id) in graph.order.iter().enumerate() {
-            let node = &graph.nodes()[node_id];
-            if !self.viewer.observer() && !node.members.iter().any(|&p| self.explored(p)) {
-                continue;
-            }
-            if world.trade_seas(node_id).is_empty() {
-                continue;
-            }
-            let actor_power = inputs[index].power.get(actor).copied().unwrap_or_default();
-            let total: i128 = inputs[index].power.values().sum();
-            let current_share_permille = if total > 0 {
-                (actor_power * 1000 / total) as i64
-            } else {
-                0
-            };
-            let projected_node = trade_input(world, node_id, Some(fleet_id), Some(fleet));
-            let projected_actor = projected_node.power.get(actor).copied().unwrap_or_default();
-            let projected_total: i128 = projected_node.power.values().sum();
-            let projected_share_permille = if projected_total > 0 {
-                (projected_actor * 1000 / projected_total) as i64
-            } else {
-                0
-            };
-            let mut projected = base_inputs.clone();
-            projected[index] = projected_node;
-            let projected_income = project_actor_income(world, &projected, actor);
-            let merchant = world
-                .country(actor)
-                .is_some_and(|country| country.merchants.contains_key(node_id));
-            quotes.push(ProtectTradeNodeQuote {
-                node_id: node_id.clone(),
-                has_merchant: merchant,
-                current_node_power: raw_power_to_money(actor_power),
-                fleet_added_power: raw_power_to_money(
-                    projected_actor
-                        - base_inputs[index]
-                            .power
-                            .get(actor)
-                            .copied()
-                            .unwrap_or_default(),
-                ),
-                current_share_permille,
-                projected_share_permille,
-                projected_monthly_income_delta: projected_income - current_income,
-            });
-        }
-        Ok(quotes)
+        let destinations: Vec<_> = graph
+            .order
+            .iter()
+            .filter(|&id| {
+                graph.nodes()[id].members.iter().any(|&p| self.explored(p))
+                    && !world.trade_seas(id).is_empty()
+            })
+            .map(String::as_str)
+            .collect();
+        Ok(TradeLedger::default().protection_quotes(world, actor, fleet_id, &destinations))
     }
 }

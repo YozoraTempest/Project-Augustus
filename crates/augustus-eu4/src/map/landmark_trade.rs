@@ -37,10 +37,9 @@ pub(super) fn populate(
             else {
                 continue;
             };
-            let Some([x, z]) = map.province_anchor(province) else {
+            let Some(point) = map.trade_site(province) else {
                 continue;
             };
-            let point = [x as f32 + 0.5, z as f32 + 0.5];
             let name = name.read_string();
             hubs.insert(
                 name.clone(),
@@ -126,21 +125,5 @@ fn controls(edge: &Object<'_, '_>, width: f32, height: f32) -> Vec<[f32; 2]> {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::controls;
-    use crate::encoding::Eu4Tape;
-
-    #[test]
-    fn authored_trade_control_updates_the_map_point() {
-        let first = jomini::TextTape::from_slice(b"control = { 101 80 broken 4 4 72 }").unwrap();
-        let moved = jomini::TextTape::from_slice(b"control = { 102 80 broken 4 4 72 }").unwrap();
-        assert_eq!(
-            controls(&first.eu4_reader(), 100., 100.),
-            [[1., 20.], [4., 28.]]
-        );
-        assert_eq!(
-            controls(&moved.eu4_reader(), 100., 100.),
-            [[2., 20.], [4., 28.]]
-        );
-    }
-}
+#[path = "../../tests/unit/map/landmark_trade.rs"]
+mod tests;

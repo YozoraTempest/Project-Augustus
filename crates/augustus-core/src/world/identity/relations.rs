@@ -54,11 +54,28 @@ impl World {
     pub(super) fn migrate_relations(&mut self, m: &Move) {
         let d = &mut *self.diplomacy;
         m.edges(&mut d.alliances, true);
+        m.edges(&mut d.guarantees, false);
+        m.directed(&mut d.favors_milli);
+        m.directed(&mut d.scripted_trust_milli);
+        m.account(&mut d.trade_league_leaders);
+        d.trade_league_leaders
+            .retain(|_, owner| owner != &m.new.tag);
+        for owner in d.trade_league_leaders.values_mut() {
+            m.tag(owner);
+        }
+        d.diplomatic_offers
+            .retain(|_, offer| offer.actor != m.new.tag && offer.target != m.new.tag);
+        for offer in d.diplomatic_offers.values_mut() {
+            m.tag(&mut offer.actor);
+            m.tag(&mut offer.target);
+        }
         m.edges(&mut d.military_access, false);
         m.edges(&mut d.historical_friends, false);
         m.edges(&mut d.historical_rivals, false);
         m.symmetric(&mut d.alliance_cooldowns, |_, _| {});
         m.directed(&mut d.opinions);
+        m.directed(&mut d.rivals);
+        m.directed(&mut d.rival_bans);
         m.directed(&mut d.insult_cbs);
         m.directed(&mut d.insult_opinion_expirations);
         m.directed(&mut d.tributary_trust);

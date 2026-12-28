@@ -111,7 +111,7 @@ fn complex_world_moves_live_references_once() {
         ScopeTarget::Country("ZZZ".into())
     );
     assert!(w.script_state.country_flags["ZZZ"].contains("AAA"));
-    assert_eq!(w.country_identity("ZZZ").unwrap().color, Some([1, 2, 3]));
+    assert_eq!(w.country("ZZZ").unwrap().override_color, Some([1, 2, 3]));
     let change = w.take_change_log();
     assert_eq!(change.map_control_provinces, [1, 4].into());
     assert!(
@@ -327,11 +327,11 @@ fn colonial_and_presentation_state_round_trip() {
         3
     );
     let bytes = serde_json::to_vec(&w.capture_identity_lineage()).unwrap();
-    w.restore_country_name("ZZZ").unwrap();
+    w.change_province_name(1, "temporary").unwrap();
     w.restore_identity_lineage(serde_json::from_slice(&bytes).unwrap())
         .unwrap();
     assert_eq!(
-        w.country_identity("ZZZ").unwrap().name.as_deref(),
+        w.country("ZZZ").unwrap().override_name.as_deref(),
         Some("realm")
     );
     assert_eq!(w.province_name_override(1), Some("province"));
@@ -350,4 +350,119 @@ fn landless_belligerent_cannot_be_taken_over() {
     assert!(w.at_war("ZZZ", "CCC"));
     assert!(!w.at_war("AAA", "CCC"));
     assert!(w.take_identity_events().is_empty());
+}
+
+#[test]
+fn g10_known_endpoints_and_private_revisions() {
+    use crate::sync::{SeatFrame, SeatSyncTarget};
+    let mut w = world();
+    let frame = || SeatFrame {
+        date: date(),
+        humans: &["AAA", "BBB"],
+        events: &[],
+    };
+    let full = [0, 2, 2, 2, 2, 2];
+    let (baseline, mut observer) = w.extract_seat_baseline(
+        SeatSyncTarget::Observer {
+            focus: Some("AAA".into()),
+        },
+        &full,
+        frame(),
+    );
+    let e = baseline.initial.extensions().unwrap();
+    assert!(e.idea_version.is_empty() && e.formation_version.is_empty());
+    assert_eq!(e.identity_generations["AAA"], Some(1));
+    let (player, mut other) =
+        w.extract_seat_baseline(SeatSyncTarget::Country("BBB".into()), &full, frame());
+    let e = player.initial.extensions().unwrap();
+    assert_eq!(e.idea_version.keys().collect::<Vec<_>>(), ["BBB"]);
+    assert_eq!(e.formation_version.keys().collect::<Vec<_>>(), ["BBB"]);
+    let (_, mut hidden) = w.extract_seat_baseline(
+        SeatSyncTarget::Country("BBB".into()),
+        &[0, 0, 2, 0, 0, 0],
+        frame(),
+    );
+    let edge = w.change_tag_atomic("AAA", "ZZZ", date()).unwrap();
+    let changes = w.take_change_log();
+    let visible = w.extract_seat_delta(&mut observer, frame(), &changes, None);
+    let e = visible.extensions().unwrap();
+    assert_eq!(e.identity_generations["AAA"], None);
+    assert_eq!(
+        e.identity_links["AAA"],
+        Some(("ZZZ".into(), edge.new_instance.generation))
+    );
+    assert!(e.idea_version.is_empty() && e.formation_version.is_empty());
+    let one = w.extract_seat_delta(&mut other, frame(), &changes, None);
+    assert!(one.forgotten.contains("AAA"));
+    let e = one.extensions().unwrap();
+    assert!(e.identity_links.is_empty());
+    assert_eq!(e.identity_generations["AAA"], None);
+    assert_eq!(
+        e.identity_generations["ZZZ"],
+        Some(edge.new_instance.generation)
+    );
+    let none = w.extract_seat_delta(&mut hidden, frame(), &changes, None);
+    assert!(
+        none.extensions()
+            .is_none_or(|e| e.identity_links.is_empty() && e.identity_generations.is_empty())
+    );
+    let mut forged = baseline;
+    forged
+        .initial
+        .extensions_mut()
+        .idea_version
+        .insert("AAA".into(), Some(1));
+    assert!(
+        world()
+            .apply_authoritative_baseline(&world(), &forged)
+            .is_err()
+    );
+}
+
+#[test]
+fn formation_seat_rejects_queued_old_actor_even_after_revival() {
+    use crate::{
+        Command, CommandError, Simulation,
+        lockstep::{Host, Proposal},
+        script::{DecisionDef, EffectStmt, ScriptCatalog},
+    };
+    let mut catalog = ScriptCatalog::default();
+    catalog.decisions.insert(
+        "form".into(),
+        DecisionDef {
+            id: "form".into(),
+            title_key: String::new(),
+            desc_key: String::new(),
+            major: false,
+            potential: TriggerExpr::Always(true),
+            allow: TriggerExpr::Always(true),
+            effect: vec![EffectStmt::ChangeTag("ZZZ".into())],
+            ai_will_do: Default::default(),
+        },
+    );
+    let mut w = world().with_script_catalog(catalog);
+    let mut host = Host::local(&mut w, 1, Some("AAA")).unwrap();
+    let request = |sequence| Proposal {
+        seat: 1,
+        generation: 1,
+        sequence,
+        command: Command::EnactDecision {
+            country: "AAA".into(),
+            decision_id: "form".into(),
+        },
+    };
+    host.submit(1, request(1)).unwrap();
+    host.submit(1, request(2)).unwrap();
+    let (_, out) = host
+        .seal_local(&mut w, &mut Simulation::new(date()), vec![], false, None)
+        .unwrap();
+    assert!(out.receipts[0].result.is_ok(), "{out:?}");
+    assert_eq!(out.receipts[1].result, Err(CommandError::IdentityChanged));
+    assert_eq!(host.seats()[&1].country, "ZZZ");
+    assert_eq!(host.seat_for_peer(1), Some(1));
+    let p = w.provinces.get_mut(&4).unwrap();
+    p.owner = Some("AAA".into());
+    p.controller = p.owner.clone();
+    w.reindex_owned_land();
+    assert!(host.submit(1, request(3)).is_err());
 }

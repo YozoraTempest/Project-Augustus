@@ -31,6 +31,8 @@ pub struct Province {
     pub development: Development,
     pub buildings: BTreeSet<String>,
     pub construction: Option<Construction>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub great_projects: BTreeMap<String, crate::building::GreatProjectState>,
     /// 本省最后一次开工的编号。工程完工或取消时保留，避免旧确认指向新工程。
     #[serde(default)]
     pub construction_order_id: u32,
@@ -181,6 +183,7 @@ impl Province {
             development: Development::default(),
             buildings: BTreeSet::new(),
             construction: None,
+            great_projects: BTreeMap::new(),
             construction_order_id: 0,
             cores: BTreeSet::new(),
             core_grades: BTreeMap::new(),

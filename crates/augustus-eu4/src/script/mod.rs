@@ -2,6 +2,7 @@
 
 //! 复用 jomini 的脚本读取器，只解释当前功能需要的字段。
 use crate::encoding::{Eu4Tape, Utf8OrWindows1252};
+mod action_declarations;
 pub(crate) mod ages;
 pub(crate) mod celestial;
 mod church_aspects;
@@ -27,12 +28,14 @@ mod mercenaries;
 pub(crate) mod missions;
 pub(crate) mod papacy;
 pub(crate) mod parliament;
+mod peace_treaties;
 pub(crate) mod personalities;
 pub(crate) mod policies;
 pub mod revolution;
 pub(crate) mod rivalry;
 mod ruler_personalities;
 #[cfg(test)]
+#[path = "../../tests/unit/script.rs"]
 mod tests;
 pub mod trade_investments;
 pub mod trading_policies;
@@ -42,6 +45,7 @@ use crate::{
     Error,
     content::{ContentFile, ContentStack, LayerKind},
 };
+pub use action_declarations::{DiplomaticActionAlert, DiplomaticAlerts};
 use augustus_core::script::ScriptCatalog;
 pub(crate) use compiler::{Compiler, Field, Macros};
 pub use compiler::{ScriptDiagnostic, UnknownContext};
@@ -109,7 +113,7 @@ pub fn compile_script_catalog(stack: &ContentStack) -> (ScriptCatalog, Vec<Scrip
             .expect("empty defines table is valid")
         }
     };
-    let catalog = compile_with_macros(stack, &macros, &defines, &mut diagnostics);
+    let (catalog, _) = compile_with_macros(stack, &macros, &defines, &mut diagnostics);
     (catalog, diagnostics)
 }
 pub(crate) fn compile_with_macros(
@@ -117,8 +121,10 @@ pub(crate) fn compile_with_macros(
     macros: &Macros,
     defines: &crate::Defines,
     diagnostics: &mut Vec<ScriptDiagnostic>,
-) -> ScriptCatalog {
+) -> (ScriptCatalog, DiplomaticAlerts) {
+    let mut alerts = DiplomaticAlerts::default();
     let mut catalog = ScriptCatalog {
+        monarch_skill_bounds: effects::monarch_skill_bounds(defines, diagnostics),
         ruler_personalities: ruler_personalities::compile(stack, macros, defines, diagnostics),
         leader_traits: personalities::compile(stack, macros, defines, diagnostics),
         mercenaries: mercenaries::compile(stack, macros, defines, diagnostics),
@@ -126,7 +132,7 @@ pub(crate) fn compile_with_macros(
     };
     let dlcs = load_dlcs(stack, diagnostics, Some(&mut catalog.known_dlcs));
     let (government_rules, government_report) =
-        governments::compile(stack, macros, &dlcs, diagnostics);
+        governments::compile(stack, macros, &dlcs, defines, diagnostics);
     declarations(stack, "decisions", macros, diagnostics, |c, f| {
         decisions::compile(c, f, &mut catalog);
     });
@@ -154,6 +160,7 @@ pub(crate) fn compile_with_macros(
     let (mut faith_rules, mut faith_report) =
         faith_resources::compile(stack, macros, defines, diagnostics);
     let mut referenced_static = referenced_static_modifiers(&government_rules);
+    referenced_static.insert("over_extension".into());
     referenced_static.insert("over_governing_capacity_modifier".into());
     declarations(
         stack,
@@ -164,9 +171,34 @@ pub(crate) fn compile_with_macros(
             diplomatic_actions::compile(c, f, &mut catalog);
         },
     );
+    declarations(
+        stack,
+        "common/new_diplomatic_actions",
+        macros,
+        diagnostics,
+        |c, f| {
+            action_declarations::compile(c, f, &mut catalog, &mut alerts);
+        },
+    );
+    declarations(
+        stack,
+        "common/peace_treaties",
+        macros,
+        diagnostics,
+        |c, f| {
+            peace_treaties::compile(c, f, &mut catalog);
+        },
+    );
     for action in catalog.diplomatic_action_scripts.values() {
         collect_effect_modifier_names(&action.pre_effect, &mut referenced_static);
         collect_effect_modifier_names(&action.effect, &mut referenced_static);
+    }
+    for action in catalog.scripted_diplomatic_actions.values() {
+        collect_effect_modifier_names(&action.on_accept, &mut referenced_static);
+        collect_effect_modifier_names(&action.on_decline, &mut referenced_static);
+    }
+    for treaty in catalog.scripted_peace_treaties.values() {
+        collect_effect_modifier_names(&treaty.effect, &mut referenced_static);
     }
     // 两个换帝钩子可分别引用事件修正和静态修正，必须在静态声明筛选前收集。
     if dlcs.contains("Mandate of Heaven")
@@ -237,7 +269,7 @@ pub(crate) fn compile_with_macros(
     celestial::compile(stack, macros, defines, diagnostics, &mut catalog);
     catalog.tributary_rules = tributaries::compile(stack, macros, defines, diagnostics);
     parliament::compile(stack, macros, defines, diagnostics, &mut catalog);
-    catalog
+    (catalog, alerts)
 }
 
 fn collect_effect_modifier_names(
@@ -270,6 +302,7 @@ fn collect_effect_modifier_names(
             | EveryNeighborCountry { body, .. }
             | EveryNeighborProvince { body, .. }
             | EverySubjectCountry { body, .. }
+            | RelatedCountries { body, .. }
             | EveryElector { body, .. } => collect_effect_modifier_names(body, out),
             RandomList(items) => {
                 for (_, body) in items {
@@ -789,16 +822,6 @@ pub(crate) fn load_macros_and_institutions(
             );
         },
     );
-    for_file(
-        stack,
-        "common/opinion_modifiers",
-        diagnostics,
-        |_, fields, _| {
-            for f in fields {
-                macros.opinions.insert(f.key.clone(), f);
-            }
-        },
-    );
     for_file(stack, "common/advisortypes", diagnostics, |_, fields, _| {
         macros
             .advisor_types
@@ -809,6 +832,27 @@ pub(crate) fn load_macros_and_institutions(
             fields
                 .into_iter()
                 .filter(|f| f.get("category").is_some())
+                .map(|f| f.key),
+        );
+    });
+    for_file(
+        stack,
+        "common/subject_types",
+        diagnostics,
+        |_, fields, _| {
+            macros.subject_types.extend(
+                fields
+                    .into_iter()
+                    .filter(|f| !f.non_object && f.op == Operator::Equal && f.key != "default")
+                    .map(|f| f.key),
+            );
+        },
+    );
+    for_file(stack, "common/buildings", diagnostics, |_, fields, _| {
+        macros.buildings.extend(
+            fields
+                .into_iter()
+                .filter(|f| !f.non_object && f.op == Operator::Equal)
                 .map(|f| f.key),
         );
     });

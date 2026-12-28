@@ -14,6 +14,7 @@ uniform vec4 vProgress_MoveArmy;
 uniform vec4 vDesaturationLengths;
 uniform float fOffsetX;
 uniform vec3 vLightDir;
+uniform bool anchor_to_ground = false;
 
 struct ArrowInput { vec3 vPosition; vec2 vTexCoord; };
 struct ArrowVertex { vec4 vPosition; vec2 vTexCoord; vec3 vPos; };
@@ -30,6 +31,11 @@ vec4 mul(mat4 matrix, vec4 value) { return matrix * value; }
 void vertex() {
 	ArrowInput input = ArrowInput((MODEL_MATRIX * vec4(VERTEX, 1.)).xyz, UV.yx);
 	ArrowVertex projected = eu4_arrow_vertex(input, PROJECTION_MATRIX * VIEW_MATRIX);
+	// 舰队的箭尾和选中环使用同一水面高度，保留原版的经线偏移。
+	if (anchor_to_ground) {
+		projected.vPos.y = input.vPosition.y;
+		projected.vPosition = PROJECTION_MATRIX * VIEW_MATRIX * vec4(projected.vPos, 1.);
+	}
 	POSITION = projected.vPosition;
 	UV = projected.vTexCoord.yx;
 	arrow_position = projected.vPos;

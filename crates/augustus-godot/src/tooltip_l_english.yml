@@ -57,6 +57,8 @@ l_english:
  MODIFIER_DIP_TECH_COST_MODIFIER:0 "Diplomatic Technology Cost"
  MODIFIER_MIL_TECH_COST_MODIFIER:0 "Military Technology Cost"
  MODIFIER_MONTHLY_SPLENDOR:0 "Monthly Splendor"
+ LEDGER_GOVERNMENT_ABSOLUTISM:0 "Absolutism"
+ COUNTRY_REVOLUTIONARY_ZEAL_MODIFIER:0 "Revolutionary Zeal"
  AUG_SPLENDOR_MODIFIERS:0 "Modifiers"
  AUG_DISASTER_NO_MONTHLY:0 "No monthly progress"
  nationalism:0 "Separatism"

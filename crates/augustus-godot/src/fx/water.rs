@@ -1,6 +1,10 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
-use super::{Programs, hlsl_lower::without_comments, translate_expression};
+use super::{
+    Programs,
+    hlsl_lower::{replace_tokens, without_comments},
+    translate_expression,
+};
 
 impl Programs<'_> {
     /// 翻译边界效果的泡沫颜色和透明度，岸线几何及覆盖率由地图提供。
@@ -115,8 +119,13 @@ impl Programs<'_> {
             offset.split_once(')')?.0,
             &[("normal", "normal"), ("vRefractionScale", "scale")],
         )?;
+        let opacity = if effect == "water" {
+            sea_opacity(&pixel).unwrap_or_default()
+        } else {
+            String::new()
+        };
         Some(format!(
-            "vec3 eu4_{suffix}_waves(sampler2D noise, vec2 uv, float clock) {{\n\
+            "{opacity}vec3 eu4_{suffix}_waves(sampler2D noise, vec2 uv, float clock) {{\n\
              vec2 at = uv * {tile};\n\
              float speed = ({time_scale}) * {speed}, tick = {tick}, tile = {wave_tile};\n\
              vec2 time1 = {time1}, time2 = {time2}, uv1 = {uv1}, uv2 = {uv2};\n\
@@ -149,6 +158,12 @@ impl Programs<'_> {
         };
         let pixel = without_line_comments(self.effect(effect)?.pixel?);
         let (_, main) = pixel.split_once("PDX_COLOR")?;
+        let shadow = self
+            .layer_shadow_weight(main)
+            .map_or_else(String::new, |weight| {
+                let prefix = function.to_ascii_uppercase();
+                format!("#define {prefix}_SHADOW\nconst float {prefix}_WEIGHT = {weight};\n")
+            });
         let bias = assignment(main, "float fresnelBias", &[])?;
         let facing = assignment(
             main,
@@ -211,7 +226,7 @@ impl Programs<'_> {
             )
         })?;
         Some(format!(
-            "vec3 {function}(vec3 bed_color, vec3 tint, vec3 sky, vec3 eye_ray, vec3 normal, vec3 halfway, float map_width, float ice) {{\n\
+            "{shadow}vec3 {function}(vec3 bed_color, vec3 tint, vec3 sky, vec3 eye_ray, vec3 normal, vec3 halfway, float map_width, float ice, float shadow) {{\n\
              float bias = {bias};\n\
              float facing = {facing};\n\
              float fresnel = {fresnel};\n\
@@ -220,7 +235,7 @@ impl Programs<'_> {
              float gain = {gain};\n\
              float glint = {specular};\n\
              vec3 below = {refraction};\n\
-             vec3 color = {color};\n\
+             vec3 color = ({color}) * shadow;\n\
              return {compose};\n}}\n"
         ))
     }
@@ -328,6 +343,27 @@ impl Programs<'_> {
              return {result};\n}}\n"
         ))
     }
+}
+
+/// 读取海面像素入口的高度归一化、岸线渐变和最终透明度；缺少高度采样时保留矢量岸线。
+fn sea_opacity(pixel: &str) -> Option<String> {
+    let sample = replace_tokens(pixel, "tex2D(HeightTexture, Input.uv).x", "elevation");
+    let sample = sample.lines().find(|line| line.contains("elevation"))?;
+    let height = assignment(sample, "float waterHeight", &[("elevation", "elevation")])?;
+    let divisor = assignment(pixel, "waterHeight /", &[])?;
+    let bindings = [("waterHeight", "level")];
+    let level = assignment(pixel, "waterHeight", &bindings)?;
+    let output = pixel.rsplit_once("return float4")?.1.split_once(';')?.0;
+    let alpha = translate_expression(
+        output.trim().strip_suffix(')')?.rsplit_once(',')?.1,
+        &bindings,
+    )?;
+    Some(format!(
+        "#define SOURCE_SEA_OPACITY\nfloat eu4_sea_opacity(float elevation) {{\n\
+         float level = ({height}) / ({divisor});\n\
+         level = {level};\n\
+         return clamp({alpha}, 0.0, 1.0);\n}}\n"
+    ))
 }
 
 /// 丢掉行末注释，使改过排版的赋值仍按同一套表达式规则翻译。

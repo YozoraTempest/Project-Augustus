@@ -19,7 +19,7 @@ use crate::{
 };
 
 /// Save schema version used by every core save envelope.
-pub const SAVE_SCHEMA_VERSION: u32 = 24;
+pub const SAVE_SCHEMA_VERSION: u32 = 25;
 pub const GREAT_POWERS_SCHEMA_VERSION: u32 = 21;
 pub const REVOLUTION_SCHEMA_VERSION: u32 = 21;
 pub const REVOLUTIONARY_GUARD_SCHEMA_VERSION: u32 = 21;
@@ -118,6 +118,8 @@ pub(crate) struct WorldRestore {
     pub court: crate::CourtSyncSnapshot,
     pub church: crate::ChurchState,
     pub legacy_court: bool,
+    pub lineage: crate::identity::IdentitySyncSnapshot,
+    pub legacy_ideas: bool,
     pub identity: crate::identity::IdentityHistory,
     pub trade_centers: crate::TradeCentersAndPorts,
     pub rivalry: crate::rivalry::History,
@@ -152,6 +154,9 @@ pub struct SavedGame {
     church: crate::ChurchState,
     #[serde(skip)]
     legacy_court: bool,
+    lineage: crate::identity::IdentitySyncSnapshot,
+    #[serde(skip)]
+    legacy_ideas: bool,
     identity: crate::identity::IdentityHistory,
     trade_centers: crate::TradeCentersAndPorts,
     rivalry: crate::rivalry::History,
@@ -324,6 +329,8 @@ impl SavedGame {
             trading_policies: world.capture_trading_policies(),
             trade_propagation: world.capture_trade_propagation(),
             identity: world.capture_identity(),
+            lineage: world.capture_identity_lineage(),
+            legacy_ideas: false,
             trade_centers: world.capture_trade_centers_and_ports(),
             rivalry: world.capture_rivalry(),
             great_powers: world.capture_great_powers(),
@@ -449,6 +456,8 @@ impl SavedGame {
                 trading_policies: self.trading_policies,
                 trade_propagation: self.trade_propagation,
                 identity: self.identity,
+                lineage: self.lineage,
+                legacy_ideas: self.legacy_ideas,
                 trade_centers: self.trade_centers,
                 rivalry: self.rivalry,
                 great_powers: self.great_powers,
@@ -734,6 +743,12 @@ impl SaveCodec {
                             value["game"]["church"] = json!(crate::ChurchState::default());
                             value
                         }
+                        24 => {
+                            value["schema_version"] = json!(25);
+                            value["game"]["lineage"] =
+                                json!(crate::identity::IdentitySyncSnapshot::default());
+                            value
+                        }
                         _ => unreachable!(),
                     };
                 }
@@ -746,6 +761,7 @@ impl SaveCodec {
             )));
         }
         envelope.game.rules_selection = envelope.rules_selection.clone();
+        envelope.game.legacy_ideas = source_version < 25;
         envelope.game.legacy_court = source_version < 24;
         envelope.game.legacy_trade = source_version < TRADING_POLICIES_SCHEMA_VERSION;
         envelope.game.legacy_land = source_version < LAND_CONDITIONS_SCHEMA_VERSION;

@@ -858,6 +858,7 @@ impl World {
         target.field("monarch_rng", &self.monarch_rng)?;
         target.field("enabled_religions", &self.enabled_religions)?;
         target.field("identity", self.capture_identity())?;
+        target.field("lineage", &*self.lineage)?;
         target.field("trade_centers", self.capture_trade_centers_and_ports())?;
         if !self.rivalry.accounts.is_empty() {
             target.field("rivalry", self.capture_rivalry())?;
@@ -886,7 +887,7 @@ impl World {
         target.field("advisor_catalog", self.advisors.catalog.as_deref())?;
         target.field("rebel_rules", &self.rebel_rules)?;
         target.field("colony_rules", &*self.colony_rules)?;
-        target.field("mission_catalog", &*self.mission_catalog)?;
+        target.field("mission_catalog", self.mission_catalog())?;
         if self.rivalry.rules.slots > 0 {
             target.field("rivalry_rules", self.rivalry.rules.as_ref())?;
         }
@@ -924,7 +925,11 @@ impl World {
                 institutions.development_cap,
                 institutions.development_base,
                 &institutions.technology_groups,
+                &institutions.primitive_technology_groups,
                 &institutions.trade_centers,
+                &institutions.trade_center_tiers,
+                institutions.trade_center_downgrade_prestige_milli,
+                institutions.trade_center_inflation_cost,
             ),
         )?;
         let catalog = self.script_catalog.as_ref();

@@ -142,7 +142,9 @@ impl World {
             if priority <= score {
                 break;
             }
-            let Ok(order) = self.quote_covert(actor, &target, kind, selection, date) else {
+            let Ok(order) =
+                self.quote_visible_covert(actor, &target, kind, selection, date, &sight)
+            else {
                 continue;
             };
             let host = &order.expected.host;

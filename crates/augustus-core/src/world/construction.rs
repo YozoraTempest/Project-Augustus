@@ -14,8 +14,11 @@ use crate::events::{EventKind, EventSink, emit};
 
 use super::World;
 
+mod great_projects;
+
 impl World {
     pub fn with_construction_rules(mut self, rules: ConstructionRules) -> Self {
+        self.initialize_great_projects(&rules);
         self.buildings.rules = rules;
         self
     }
@@ -27,7 +30,7 @@ impl World {
         };
         let rules = &self.buildings.rules;
         let base = self.base_building_slots(id, province);
-        (1..=rules.slot_limit)
+        (1..=self.building_slot_limit(id))
             .map(|slot| {
                 let missing = Money::from(slot) - base;
                 if missing <= Money::ZERO {
@@ -74,6 +77,15 @@ impl World {
                 .flat_total
     }
 
+    fn building_slot_limit(&self, id: u32) -> u32 {
+        let rules = &self.buildings.rules;
+        if self.trade_center_level(id) > 0 {
+            rules.slot_limit.saturating_sub(rules.trade_center_slots)
+        } else {
+            rules.slot_limit
+        }
+    }
+
     fn building_slot_capacity(&self, id: u32, province: &Province) -> usize {
         let rules = &self.buildings.rules;
         let development = Money::from(province.development.total().unwrap_or_default());
@@ -82,7 +94,7 @@ impl World {
         u32::try_from(
             slots
                 .floor()
-                .clamp(Money::ZERO, Money::from(rules.slot_limit)),
+                .clamp(Money::ZERO, Money::from(self.building_slot_limit(id))),
         )
         .expect("bounded building slots") as usize
     }
@@ -252,6 +264,20 @@ impl World {
         })
     }
 
+    /// 为省份 `id` 的三类工程分配共同的入队顺序。同日下单也保留先后，清空后从一开始。
+    pub(super) fn next_site_order(&self, id: u32) -> u64 {
+        let building = self.province(id).and_then(|p| p.construction.as_ref());
+        building
+            .map_or(0, |b| b.site_order)
+            .max(
+                self.recruitment_queue(id)
+                    .last()
+                    .map_or(0, |r| r.site_order),
+            )
+            .max(self.ship_queue(id).last().map_or(0, |s| s.site_order))
+            .saturating_add(1)
+    }
+
     pub fn start_construction(
         &mut self,
         country: &str,
@@ -260,6 +286,7 @@ impl World {
         date: GameDate,
     ) -> Result<(), ConstructionError> {
         let quote = self.quote_construction(country, id, building, date)?;
+        let site_order = self.next_site_order(id);
         self.countries
             .get_mut(country)
             .expect("core_text")
@@ -268,6 +295,7 @@ impl World {
         let province = self.provinces.get_mut(&id).expect("core_text");
         province.construction_order_id += 1;
         province.construction = Some(Construction {
+            site_order,
             building: building.to_owned(),
             country: country.to_owned(),
             paid_cost: quote.cost,
@@ -357,6 +385,7 @@ impl World {
         date: GameDate,
         mut sink: Option<&mut EventSink>,
     ) {
+        self.complete_great_projects(date);
         let completed: Vec<_> = self
             .active_provinces
             .iter()

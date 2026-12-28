@@ -2,6 +2,7 @@
 extends RefCounted
 
 const Layout := preload("res://scenes/game/binders/eu4_diplomatic_layout.gd")
+const UiValue := preload("res://ui/runtime/ui_value.gd")
 
 const ENTRY := "countryactionentry"
 const FILTERS := [["", "DIPLOMACY_FILTER_ALL"], ["neighbor", "MSG_FILTER_NEIGHBOURS"],
@@ -163,8 +164,8 @@ func _paint() -> void:
 		view.set_text_in_any(row, ["country_name"], item.name)
 		for pair in [["country_opinion", "incoming"], ["country_opinion_2", "outgoing"]]:
 			var n := int(item[pair[1]])
-			var value := "0" if n == 0 else GameSession.assets.colorize_text("%+d" % n, "positive" if n > 0 else "negative")
-			view.set_text_in_any(row, [str(pair[0])], value)
+			var value := "0" if n == 0 else "%+d" % n
+			view.set_text_in_any(row, [str(pair[0])], UiValue.compare(value, n, 0, false, true))
 		if row.get_meta("opinion_tag", "") != item.tag:
 			row.set_meta("opinion_tag", item.tag)
 			var flag := view.get_control_in(row, "country_flag") as Button

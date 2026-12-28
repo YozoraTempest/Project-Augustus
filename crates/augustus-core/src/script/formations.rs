@@ -5,10 +5,25 @@ use super::*;
 pub type TagMigration = fn(&mut World, &str, &str, GameDate) -> Result;
 pub type SwapIdeas = fn(&mut World, &str, GameDate) -> Result;
 /// Identity and national ideas are installed by the host. Missing handlers fail the transaction.
-#[derive(Debug, Clone, Copy, Default)]
+#[derive(Debug, Clone, Copy)]
 pub struct FormationHooks {
     pub change_tag_atomic: Option<TagMigration>,
     pub swap_free_idea_group: Option<SwapIdeas>,
+}
+impl Default for FormationHooks {
+    fn default() -> Self {
+        Self {
+            change_tag_atomic: Some(|w, a, b, d| {
+                w.change_tag_atomic(a, b, d)
+                    .map(|_| ())
+                    .map_err(|_| ScriptError::Unavailable)
+            }),
+            swap_free_idea_group: Some(|w, t, _| {
+                w.swap_free_idea_group(t);
+                Ok(())
+            }),
+        }
+    }
 }
 impl World {
     pub fn with_formation_hooks(mut self, hooks: FormationHooks) -> Self {
@@ -75,12 +90,6 @@ impl Runner<'_> {
                         *target = ScopeTarget::Country(new.clone());
                     }
                 }
-                w.script_change(
-                    c,
-                    &SetCountryFlag(format!("augustus_was_tag_{t}")),
-                    self.date,
-                    None,
-                )?;
             }
             Inherit(r) => {
                 let Some(ScopeTarget::Country(other)) = c.resolve(w, r) else {
@@ -95,14 +104,8 @@ impl Runner<'_> {
                 .map_err(|_| ScriptError::Unavailable)?;
             }
             SetGovernmentRank(rank) => {
-                if !(1..=3).contains(rank) {
-                    return Err(ScriptError::Unavailable);
-                }
-                w.country_mut(&t)
-                    .and_then(|country| country.government.as_mut())
-                    .ok_or(ScriptError::Unavailable)?
-                    .base_rank = *rank;
-                w.change_log.country(D::GOVERNMENT | D::SCRIPT, &t);
+                w.set_government_rank(&t, *rank)
+                    .map_err(|_| ScriptError::Unavailable)?;
             }
             CompleteMission(id) => {
                 if !w.mission_catalog.missions.contains_key(id) {
@@ -139,36 +142,6 @@ impl Runner<'_> {
                     self.date,
                     None,
                 )?;
-            }
-            RestoreCountryName
-            | RestoreCountryColor
-            | OverrideCountryName(_)
-            | ChangeCountryColor(_) => {
-                let key = if matches!(e, RestoreCountryName | OverrideCountryName(_)) {
-                    "augustus_country_name_"
-                } else {
-                    "augustus_country_color_"
-                };
-                let flags: Vec<_> = w
-                    .script_state
-                    .country_flags
-                    .get(&t)
-                    .into_iter()
-                    .flatten()
-                    .filter(|f| f.starts_with(key))
-                    .cloned()
-                    .collect();
-                for flag in flags {
-                    w.script_change(c, &ClrCountryFlag(flag), self.date, None)?;
-                }
-                let value = match e {
-                    OverrideCountryName(value) => Some(value.clone()),
-                    ChangeCountryColor([r, g, b]) => Some(format!("{r}_{g}_{b}")),
-                    _ => None,
-                };
-                if let Some(value) = value {
-                    w.script_change(c, &SetCountryFlag(format!("{key}{value}")), self.date, None)?;
-                }
             }
             _ => return Err(ScriptError::Unavailable),
         }
@@ -252,7 +225,10 @@ mod tests {
     }
     #[test]
     fn formation_rejects_partial_commit() {
-        let mut w = world();
+        let mut w = world().with_formation_hooks(FormationHooks {
+            change_tag_atomic: None,
+            swap_free_idea_group: None,
+        });
         let body = [
             E::SetCountryFlag("early".into()),
             E::Inherit(ScopeRef::CountryTag("SCO".into())),
@@ -274,16 +250,7 @@ mod tests {
     }
     #[test]
     fn formation_follows_entity_but_not_literal() {
-        let mut w = world().with_formation_hooks(FormationHooks {
-            change_tag_atomic: Some(|w, old, new, date| {
-                assert_eq!(w.owned_land_provinces(old).count(), 2);
-                for id in [1, 2] {
-                    w.transfer_script_province(id, new, true, date, None);
-                }
-                Ok(())
-            }),
-            swap_free_idea_group: None,
-        });
+        let mut w = world();
         run(
             &mut w,
             &[

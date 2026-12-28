@@ -35,7 +35,12 @@ func _notification(what: int) -> void:
 static func fit_row_extent(items: VBoxContainer) -> void:
 	var bottom := 0.0
 	var right := 0.0
+	var cells := 0
+	var grid := items.has_meta("ui_list_cell_extent")
 	for cell: Control in items.get_children():
+		if not cell.visible:
+			continue
+		cells += 1
 		var wrapped := not cell.has_meta("_ui_list_row")
 		var row := cell.get_child(0) as Control if wrapped else cell
 		var row_transform := row.get_transform()
@@ -49,13 +54,23 @@ static func fit_row_extent(items: VBoxContainer) -> void:
 				var panel := child.get_theme_stylebox("panel")
 				height = minf(height, panel.get_margin(SIDE_TOP) + slots.get_minimum_size().y)
 			var bounds := (row_transform * child.get_transform()) * Rect2(Vector2.ZERO, Vector2(child.size.x, height))
-			bottom = maxf(bottom, bounds.end.y + (cell.position.y if wrapped else 0.0))
+			# 网格底图的透明外沿不增加格高；伸出的按钮和子列表仍须可达。
+			if not (grid and child is TextureRect and child.mouse_filter == Control.MOUSE_FILTER_IGNORE):
+				bottom = maxf(bottom, bounds.end.y + (cell.position.y if wrapped else 0.0))
 			right = maxf(right, bounds.end.x)
-	items.custom_minimum_size.y = ceilf(bottom)
 	var list := items.get_parent()
 	if list is UiBuilder.STOCK_LIST and right > 0.0:
+		# 页脚留给按钮。行本身放得下时只收紧行间空隙，真正超高则恢复声明间距并滚动。
+		if cells > 1 and is_finite(list._clip_height) and items.has_meta("ui_list_spacing"):
+			var gap := items.get_theme_constant("separation")
+			var declared := floori(float(items.get_meta("ui_list_spacing")))
+			var remaining: float = list._clip_height - (bottom - gap * (cells - 1))
+			var spacing := mini(declared, floori(remaining / (cells - 1))) if remaining >= 0 else declared
+			if spacing != gap:
+				items.add_theme_constant_override("separation", spacing)
 		list._row_right = ceilf(right)
 		list._place_bar()
+	items.custom_minimum_size.y = ceilf(bottom)
 
 
 ## 仅在横向列表实际有条目的一行内绘制并接收鼠标，空白不遮挡下方列表。
@@ -147,7 +162,7 @@ func _place_bar() -> void:
 	if scroll_mode in [SCROLL_MODE_DISABLED, SCROLL_MODE_SHOW_NEVER]:
 		_bar.hide()
 		return
-	if not is_visible_in_tree():
+	if not is_visible_in_tree() or _bar.page <= 0.0 or _bar.max_value <= _bar.min_value + _bar.page:
 		_bar.hide()
 	_bar.set_anchors_preset(PRESET_TOP_LEFT)
 	var minimum := _bar.get_combined_minimum_size()

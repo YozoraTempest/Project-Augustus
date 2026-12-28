@@ -6,6 +6,19 @@ use serde::{Deserialize, Serialize};
 
 use crate::GameDate;
 
+mod liberty;
+mod opinions;
+mod rivals;
+mod subject_types;
+mod subject_upgrades;
+mod war_goals;
+pub use liberty::LibertyRules;
+pub use opinions::{OpinionRule, OpinionRules};
+pub use rivals::RivalRules;
+pub use subject_types::{SubjectTargetPermissions, SubjectTypeRules};
+pub use subject_upgrades::{SubjectUpgradeError, SubjectUpgradeRules};
+pub use war_goals::{WarGoalFactors, WarGoalRules, WarGoalSide};
+
 pub const BASE_DIPLOMATS: usize = 2;
 pub const BASE_RELATION_SLOTS: usize = 4;
 pub const DIPLOMAT_RETURN_DAYS: u32 = 15;
@@ -20,7 +33,7 @@ pub(crate) const IMPROVE_MONTHLY_MILLI: i32 = 3_000;
 pub(crate) const IMPROVE_LIMIT_MILLI: i32 = 100_000;
 pub(crate) const IMPROVE_DECAY_MILLI: i32 = 3_000;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum OpinionModifierKind {
     GreatPower,
@@ -31,6 +44,10 @@ pub enum OpinionModifierKind {
     ScornfullyInsulted,
     TributaryBrokeFree,
     TributaryAbandoned,
+    Named {
+        id: String,
+        expires_on: Option<GameDate>,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -179,6 +196,16 @@ pub enum SubjectKind {
 }
 
 impl SubjectKind {
+    /// Canonical script ID for a relationship created from a coarse category.
+    pub const fn script_id(self) -> &'static str {
+        match self {
+            Self::Vassal => "vassal",
+            Self::March => "march",
+            Self::PersonalUnion => "personal_union",
+            Self::Colony => "colony",
+        }
+    }
+
     pub fn from_script_name(name: &str) -> Option<Self> {
         match name {
             "vassal" => Some(Self::Vassal),
@@ -196,12 +223,29 @@ impl SubjectKind {
 pub struct SubjectRelation {
     pub overlord: String,
     pub kind: SubjectKind,
+    #[serde(default)]
+    pub type_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub takes_diplo_slot: Option<bool>,
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub upgrades: BTreeSet<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub established_on: Option<GameDate>,
     #[serde(default)]
     pub tariff_delta_permille: i32,
     #[serde(default)]
     pub liberty_delta: i16,
+}
+
+impl SubjectRelation {
+    /// The exact script ID, or the canonical ID for older relations without one.
+    pub fn script_type_id(&self) -> &str {
+        if self.type_id.is_empty() {
+            self.kind.script_id()
+        } else {
+            &self.type_id
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -226,6 +270,16 @@ pub enum AnnexationCancelReason {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct DiplomacyRules {
+    pub peace: crate::PeaceRules,
+    pub liberty: LibertyRules,
+    pub opinions: OpinionRules,
+    pub normal_trust_equilibrium: i32,
+    pub rival_trust_equilibrium: i32,
+    pub subject_trust_equilibrium: i32,
+    pub war_goals: WarGoalRules,
+    pub rivals: RivalRules,
+    pub subject_types: BTreeMap<String, SubjectTypeRules>,
+    pub subject_upgrades: BTreeMap<String, SubjectUpgradeRules>,
     #[serde(default)]
     pub succession: crate::SuccessionRules,
     #[serde(skip)]
@@ -237,7 +291,10 @@ pub struct DiplomacyRules {
     pub diploannex_liberty_threshold: u8,
     pub autonomy_at_diplo_annex_milli: u32,
     pub min_subject_years: u16,
+    pub min_union_years: u16,
     pub annex_prestige_milli: i32,
+    pub break_marriage_prestige_milli: i32,
+    pub break_marriage_stability: i8,
     pub annex_min_opinion: i32,
     pub annex_dip_per_dev: u32,
     pub annex_min_cost_permille: i32,
@@ -253,6 +310,16 @@ pub struct DiplomacyRules {
 impl Default for DiplomacyRules {
     fn default() -> Self {
         Self {
+            peace: crate::PeaceRules::default(),
+            liberty: LibertyRules::default(),
+            opinions: OpinionRules::default(),
+            normal_trust_equilibrium: 50,
+            rival_trust_equilibrium: 30,
+            subject_trust_equilibrium: 70,
+            war_goals: WarGoalRules::default(),
+            rivals: RivalRules::default(),
+            subject_types: BTreeMap::new(),
+            subject_upgrades: BTreeMap::new(),
             covert: Default::default(),
             diploannex_liberty_threshold: 50,
             independence_cost_milli: Some(22_500),
@@ -262,7 +329,10 @@ impl Default for DiplomacyRules {
             autonomy_at_diplo_annex_milli: 60_000,
             succession: Default::default(),
             min_subject_years: 10,
+            min_union_years: 50,
             annex_prestige_milli: 5_000,
+            break_marriage_prestige_milli: -10_000,
+            break_marriage_stability: -1,
             // 好感以点计，费用以每发展度外交点计，折扣后至少支付原价的一成。
             annex_min_opinion: 190,
             annex_dip_per_dev: 8,
@@ -281,7 +351,7 @@ impl Default for DiplomacyRules {
 type Pair = (String, String);
 
 /// 同一个有序键既支持存档中的两段 String，也支持查询时借来的两个标签。
-/// 比较顺序与元组一致，只有联盟把双方按名称排序；意见和通行权保留方向。
+/// 比较顺序与元组一致。盟约和联姻按名称排序；单向关系保留双方顺序。
 trait PairRef {
     fn tags(&self) -> (&str, &str);
 }
@@ -329,6 +399,15 @@ pub struct DiplomacyState {
 
     #[serde(default)]
     pub(crate) alliances: BTreeSet<Pair>,
+    /// Trade league member -> leader; the leader is represented by the membership rows.
+    #[serde(
+        default,
+        skip_serializing_if = "BTreeMap::is_empty",
+        deserialize_with = "crate::unique_map::deserialize"
+    )]
+    pub(crate) trade_league_leaders: BTreeMap<String, String>,
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub(crate) guarantees: BTreeSet<Pair>,
     #[serde(
         default,
         with = "pair_entries",
@@ -348,11 +427,35 @@ pub struct DiplomacyState {
     pub(crate) last_tributary_offer: u64,
     #[serde(
         default,
+        skip_serializing_if = "BTreeMap::is_empty",
+        deserialize_with = "crate::unique_map::deserialize"
+    )]
+    pub(crate) diplomatic_offers: BTreeMap<u64, DiplomaticOffer>,
+    #[serde(default)]
+    pub(crate) last_diplomatic_offer: u64,
+    #[serde(
+        default,
         serialize_with = "pair_entries::serialize",
         deserialize_with = "pair_entries::deserialize_unique",
         skip_serializing_if = "BTreeMap::is_empty"
     )]
     pub(crate) tributary_trust: BTreeMap<Pair, i32>,
+    /// (欠人情国, 持有人情国)，单位千分点。
+    #[serde(
+        default,
+        serialize_with = "pair_entries::serialize",
+        deserialize_with = "pair_entries::deserialize_unique",
+        skip_serializing_if = "BTreeMap::is_empty"
+    )]
+    pub(crate) favors_milli: BTreeMap<Pair, i32>,
+    /// (观察国, 目标国) 相对当前关系基准的脚本信任偏移，单位千分点。
+    #[serde(
+        default,
+        serialize_with = "pair_entries::serialize",
+        deserialize_with = "pair_entries::deserialize_unique",
+        skip_serializing_if = "BTreeMap::is_empty"
+    )]
+    pub(crate) scripted_trust_milli: BTreeMap<Pair, i32>,
     #[serde(default)]
     pub(crate) subjects: BTreeMap<String, SubjectRelation>,
     #[serde(default, with = "pair_entries")]
@@ -375,6 +478,18 @@ pub struct DiplomacyState {
     pub(crate) historical_friends: BTreeSet<Pair>,
     #[serde(default)]
     pub(crate) historical_rivals: BTreeSet<Pair>,
+    #[serde(
+        default,
+        with = "pair_entries",
+        skip_serializing_if = "BTreeMap::is_empty"
+    )]
+    pub(crate) rivals: BTreeMap<Pair, GameDate>,
+    #[serde(
+        default,
+        with = "pair_entries",
+        skip_serializing_if = "BTreeMap::is_empty"
+    )]
+    pub(crate) rival_bans: BTreeMap<Pair, GameDate>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub(crate) permanent_claims: BTreeMap<String, BTreeSet<u32>>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
@@ -458,6 +573,81 @@ impl DiplomacyState {
             .contains(&alliance_tags(left, right) as &dyn PairRef)
     }
 
+    /// Records historical membership. Each country belongs to at most one league;
+    /// repeating the same leader/member pair is accepted.
+    pub fn add_opening_trade_league_member(&mut self, leader: &str, member: &str) -> bool {
+        if leader == member
+            || self.trade_league_leaders.contains_key(leader)
+            || self.trade_league_members(member).next().is_some()
+        {
+            return false;
+        }
+        self.trade_league_leaders
+            .entry(member.to_owned())
+            .or_insert_with(|| leader.to_owned())
+            == leader
+    }
+
+    /// Returns the country's league leader, including the country itself if it leads a league.
+    pub fn trade_league_leader(&self, country: &str) -> Option<&str> {
+        self.trade_league_leaders
+            .get(country)
+            .or_else(|| {
+                self.trade_league_leaders
+                    .values()
+                    .find(|leader| leader.as_str() == country)
+            })
+            .map(String::as_str)
+    }
+
+    /// Lists the given leader's members in tag order, excluding the leader itself.
+    pub fn trade_league_members<'a>(&'a self, leader: &'a str) -> impl Iterator<Item = &'a str> {
+        self.trade_league_leaders
+            .iter()
+            .filter_map(move |(member, tag)| (tag.as_str() == leader).then_some(member.as_str()))
+    }
+
+    /// Lists the other countries bound to defend this country by league membership.
+    pub fn trade_league_defenders<'a>(
+        &'a self,
+        defender: &'a str,
+    ) -> impl Iterator<Item = &'a str> {
+        self.trade_league_leader(defender)
+            .into_iter()
+            .flat_map(move |leader| {
+                std::iter::once(leader).chain(self.trade_league_members(leader))
+            })
+            .filter(move |&tag| tag != defender)
+    }
+
+    /// 记录两个不同国家的双向王室联姻，重复声明只记录一次。
+    pub fn add_royal_marriage(&mut self, left: &str, right: &str) {
+        if !self.married(left, right) {
+            self.add_historical_marriage(left, right, GameDate::new(1, 1, 1).unwrap());
+        }
+    }
+
+    /// 查询两个国家间是否有王室联姻，标签顺序不影响结果。
+    pub fn married(&self, left: &str, right: &str) -> bool {
+        self.succession
+            .marriages
+            .contains_key(&alliance_tags(left, right) as &dyn PairRef)
+    }
+
+    /// 记录一个国家对另一国独立的保障，不添加反向关系。
+    pub fn add_guarantee(&mut self, guarantor: &str, protected: &str) {
+        if guarantor != protected {
+            self.guarantees
+                .insert((guarantor.to_owned(), protected.to_owned()));
+        }
+    }
+
+    /// 查询保障国是否承诺保护指定国家。
+    pub fn guarantees(&self, guarantor: &str, protected: &str) -> bool {
+        self.guarantees
+            .contains(&(guarantor, protected) as &dyn PairRef)
+    }
+
     pub(crate) fn allies_of<'a>(&'a self, country: &'a str) -> impl Iterator<Item = &'a str> {
         self.alliances.iter().filter_map(move |(a, b)| {
             if a == country {
@@ -478,6 +668,41 @@ impl DiplomacyState {
     pub fn historical_rival(&self, observer: &str, target: &str) -> bool {
         self.historical_rivals
             .contains(&(observer, target) as &dyn PairRef)
+    }
+
+    /// 指定方向的现任宿敌。历史宿怨另计，不占用槽位。
+    pub fn rival(&self, observer: &str, target: &str) -> bool {
+        self.rival_since(observer, target).is_some()
+    }
+
+    pub fn rival_since(&self, observer: &str, target: &str) -> Option<GameDate> {
+        self.rivals
+            .get(&(observer, target) as &dyn PairRef)
+            .copied()
+    }
+
+    pub fn rival_banned_until(&self, observer: &str, target: &str) -> Option<GameDate> {
+        self.rival_bans
+            .get(&(observer, target) as &dyn PairRef)
+            .copied()
+    }
+
+    /// 敌对国是反向关系：对方将本国设为了宿敌。
+    pub fn enemy(&self, observer: &str, target: &str) -> bool {
+        self.rival(target, observer)
+    }
+
+    pub fn rivals_of<'a>(&'a self, tag: &'a str) -> impl Iterator<Item = &'a str> {
+        self.rivals
+            .range((tag.to_owned(), String::new())..)
+            .take_while(move |((actor, _), _)| actor == tag)
+            .map(|((_, target), _)| target.as_str())
+    }
+
+    pub fn enemies_of<'a>(&'a self, tag: &'a str) -> impl Iterator<Item = &'a str> {
+        self.rivals
+            .keys()
+            .filter_map(move |(actor, target)| (target == tag).then_some(actor.as_str()))
     }
 
     pub fn has_military_access(&self, grantee: &str, grantor: &str) -> bool {
@@ -534,6 +759,22 @@ impl DiplomacyState {
             .unwrap_or_default()
     }
 
+    /// 按国家标签读取 debtor 欠 creditor 的人情千分点，未记录时为 0。
+    pub fn favors_owed_milli(&self, debtor: &str, creditor: &str) -> i32 {
+        self.favors_milli
+            .get(&(debtor, creditor) as &dyn PairRef)
+            .copied()
+            .unwrap_or_default()
+    }
+
+    /// 按国家标签读取 observer 对 target 的脚本信任偏移千分点，未记录时为 0。
+    pub fn scripted_trust_delta_milli(&self, observer: &str, target: &str) -> i32 {
+        self.scripted_trust_milli
+            .get(&(observer, target) as &dyn PairRef)
+            .copied()
+            .unwrap_or_default()
+    }
+
     pub fn tributary_overlord(&self, tributary: &str) -> Option<&str> {
         self.tributary_overlords.get(tributary).map(String::as_str)
     }
@@ -549,6 +790,46 @@ impl DiplomacyState {
         kind: SubjectKind,
         established_on: Option<GameDate>,
     ) {
+        self.insert_subject(
+            overlord,
+            subject,
+            kind,
+            kind.script_id(),
+            None,
+            established_on,
+        );
+    }
+
+    /// Create an ordinary relation using the specific type loaded from the content.
+    pub fn add_subject_type_since(
+        &mut self,
+        overlord: &str,
+        subject: &str,
+        rules: &SubjectTypeRules,
+        established_on: Option<GameDate>,
+    ) {
+        if matches!(rules.type_id.as_str(), "" | "default" | "tributary_state") {
+            return;
+        }
+        self.insert_subject(
+            overlord,
+            subject,
+            rules.kind,
+            &rules.type_id,
+            Some(rules.takes_diplo_slot),
+            established_on,
+        );
+    }
+
+    fn insert_subject(
+        &mut self,
+        overlord: &str,
+        subject: &str,
+        kind: SubjectKind,
+        type_id: &str,
+        takes_diplo_slot: Option<bool>,
+        established_on: Option<GameDate>,
+    ) {
         if overlord == subject || self.subject_group_contains(overlord, subject) {
             return;
         }
@@ -560,6 +841,9 @@ impl DiplomacyState {
             subject.to_owned(),
             SubjectRelation {
                 overlord: overlord.to_owned(),
+                type_id: type_id.to_owned(),
+                takes_diplo_slot,
+                upgrades: BTreeSet::new(),
                 established_on,
                 tariff_delta_permille: 0,
                 liberty_delta: 0,
@@ -630,7 +914,10 @@ impl DiplomacyState {
             .chain(
                 self.subjects
                     .iter()
-                    .filter(|(_, tie)| tie.kind != SubjectKind::Colony)
+                    .filter(|(_, tie)| {
+                        tie.takes_diplo_slot
+                            .unwrap_or(tie.kind != SubjectKind::Colony)
+                    })
                     .flat_map(|(subject, tie)| {
                         let pair = (subject.as_str(), tie.overlord.as_str());
                         [pair, (pair.1, pair.0)]
@@ -639,7 +926,8 @@ impl DiplomacyState {
             .chain(
                 self.military_access
                     .iter()
-                    .map(|(grantee, grantor)| (grantee.as_str(), grantor.as_str())),
+                    .chain(&self.guarantees)
+                    .map(|(actor, target)| (actor.as_str(), target.as_str())),
             )
     }
 
@@ -741,6 +1029,11 @@ pub enum DiplomaticAction {
     OfferTributary,
     AskForTributary,
     BreakTributary,
+    BreakRoyalMarriage,
+    Guarantee,
+    RevokeGuarantee,
+    OfferMilitaryAccess,
+    RevokeMilitaryAccess,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -751,6 +1044,23 @@ pub struct TributaryOffer {
     pub action: DiplomaticAction,
     pub sent_on: GameDate,
     pub expires_on: GameDate,
+}
+
+/// The recipient only answers an existing offer. The sender and terms come from authority state.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DiplomaticOffer {
+    pub id: u64,
+    pub actor: String,
+    pub target: String,
+    pub kind: DiplomaticOfferKind,
+    pub sent_on: GameDate,
+    pub expires_on: GameDate,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum DiplomaticOfferKind {
+    Native(DiplomaticAction),
+    Scripted(String),
 }
 
 impl TributaryOffer {
@@ -764,7 +1074,7 @@ impl DiplomaticAction {
     pub fn script_id(self) -> Option<&'static str> {
         Some(match self {
             Self::RoyalMarriage => "royal_marriage",
-            Self::BreakMarriage => "break_marriage",
+            Self::BreakMarriage | Self::BreakRoyalMarriage => "break_marriage",
             Self::OfferAlliance => "allianceaction",
             Self::BreakAlliance => "break_alliance",
             Self::RequestMilitaryAccess => "milaccess",
@@ -774,6 +1084,8 @@ impl DiplomaticAction {
             Self::StartAnnexation => "annexationaction",
             Self::OfferTributary => "tributary_state_action",
             Self::AskForTributary => "ask_for_tributary_state_action",
+            Self::Guarantee => "guaranteeaction",
+            Self::OfferMilitaryAccess => "offermilaccess",
             _ => return None,
         })
     }
@@ -795,6 +1107,7 @@ impl DiplomaticAction {
                 | Self::DemandVassalization
                 | Self::OfferTributary
                 | Self::AskForTributary
+                | Self::OfferMilitaryAccess
         )
     }
 }
@@ -839,6 +1152,10 @@ pub enum DiplomacyError {
     TributaryUnavailable,
     #[error("no matching live tributary offer")]
     InvalidTributaryOffer,
+    #[error("no matching live diplomatic invitation")]
+    InvalidOffer,
+    #[error("this diplomatic invitation is already pending")]
+    PendingOffer,
     #[error("subject not annexable")]
     SubjectNotAnnexable,
     #[error("subject too young")]
@@ -886,6 +1203,18 @@ pub enum DiplomacyError {
     NotInCoalition,
     #[error("these countries are not allies")]
     NotAllied,
+    #[error("these countries already have a royal marriage")]
+    AlreadyMarried,
+    #[error("these countries do not have a royal marriage")]
+    NotMarried,
+    #[error("a government does not permit royal marriages")]
+    MarriageGovernment,
+    #[error("the actor is already guaranteeing the target's independence")]
+    AlreadyGuaranteeing,
+    #[error("the actor is not guaranteeing the target's independence")]
+    NotGuaranteeing,
+    #[error("the target already guarantees the actor's independence")]
+    ReverseGuarantee,
     #[error("military access is already granted")]
     AlreadyHasAccess,
     #[error("military access has not been granted")]
@@ -913,6 +1242,8 @@ impl DiplomacyError {
             Self::ScriptEffect(error) => error.error_code(),
             Self::TributaryUnavailable => "diplomacy.tributary_unavailable",
             Self::InvalidTributaryOffer => "diplomacy.invalid_tributary_offer",
+            Self::InvalidOffer => "diplomacy.invalid_offer",
+            Self::PendingOffer => "diplomacy.pending_offer",
             Self::SubjectNotAnnexable => "diplomacy.subject_not_annexable",
             Self::SubjectTooYoung => "diplomacy.subject_too_young",
             Self::OpinionTooLow => "diplomacy.opinion_too_low",
@@ -937,6 +1268,12 @@ impl DiplomacyError {
             Self::AlreadyInCoalition => "diplomacy_already_in_coalition",
             Self::NotInCoalition => "diplomacy_not_in_coalition",
             Self::NotAllied => "diplomacy_not_allied",
+            Self::AlreadyMarried => "diplomacy_already_married",
+            Self::NotMarried => "diplomacy_not_married",
+            Self::MarriageGovernment => "diplomacy_marriage_government",
+            Self::AlreadyGuaranteeing => "diplomacy_already_guaranteeing",
+            Self::NotGuaranteeing => "diplomacy_not_guaranteeing",
+            Self::ReverseGuarantee => "diplomacy_reverse_guarantee",
             Self::AlreadyHasAccess => "diplomacy_already_has_access",
             Self::NoAccess => "diplomacy_no_access",
             Self::AlreadyImproving => "diplomacy_already_improving",

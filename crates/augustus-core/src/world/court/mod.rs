@@ -412,4 +412,5 @@ impl CourtSyncSnapshot {
 }
 
 #[cfg(test)]
+#[path = "../../../tests/unit/world/court.rs"]
 mod tests;

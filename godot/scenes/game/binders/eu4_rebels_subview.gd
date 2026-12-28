@@ -13,7 +13,6 @@ const ACTIONS := {
 const DOMAINS := (AugustusSession.DIRTY_REBELS | AugustusSession.DIRTY_MONARCH_PWR
 	| AugustusSession.DIRTY_MILITARY | AugustusSession.DIRTY_MAP_CONTROL)
 const Progress := preload("res://ui/runtime/ui_progress.gd")
-const StockDialog := preload("res://scenes/save/stock_dialog.gd")
 
 var _view: UiView
 var _directory: String
@@ -155,11 +154,8 @@ func _select(id: int) -> void:
 func _dispatch(kind: String) -> void:
 	if _pending or not _models.has(_selected) or not _models[_selected][kind].enabled:
 		return
-	var model: Dictionary = _models[_selected]
 	_pending = true
 	_select(_selected)
-	var result := await GameSession.dispatch_command(kind, {"faction_id": _selected})
+	await GameSession.dispatch_command(kind, {"faction_id": _selected})
 	_pending = false
 	GameSession.ui_refresh.request(_subscription)
-	if not result.ok and _detail.is_visible_in_tree():
-		StockDialog.open(_detail, model.name, result.message)

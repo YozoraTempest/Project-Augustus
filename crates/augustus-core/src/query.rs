@@ -9,6 +9,7 @@ pub use administration::{AdministrationView, CompanyProvinceView, CompanyRegionP
 pub use commerce::*;
 mod ages;
 mod celestial;
+mod diplomacy;
 mod disasters;
 mod estates;
 mod faith;
@@ -23,6 +24,7 @@ pub mod revolution;
 pub mod rivalry;
 pub use ages::*;
 pub use celestial::*;
+pub use diplomacy::*;
 pub use disasters::*;
 pub use estates::*;
 pub use faith::*;
@@ -109,6 +111,13 @@ pub enum QueryRequest {
         target: String,
     },
     TributaryInbox,
+    RivalPicker {
+        current: String,
+    },
+    SubjectUpgrades,
+    ScriptedActions {
+        target: String,
+    },
     DiplomacyTarget {
         target: String,
     },
@@ -167,6 +176,8 @@ pub struct OwnedPeaceTerms {
     pub ducats_loans: u32,
     pub annul_alliances: Vec<String>,
     pub return_cores: Vec<(u32, String)>,
+    #[serde(default)]
+    pub special_terms: Vec<String>,
 }
 
 impl OwnedPeaceTerms {
@@ -183,6 +194,7 @@ impl OwnedPeaceTerms {
             ducats_loans: self.ducats_loans,
             annul_alliances: &self.annul_alliances,
             return_cores: &self.return_cores,
+            special_terms: &self.special_terms,
         }
     }
 }
@@ -207,6 +219,9 @@ pub enum QueryResponse {
     MandateDeclaration(MandateDeclaration),
     Succession(Box<SuccessionView>),
     TributaryInbox(Vec<TributaryNotice>),
+    RivalPicker(RivalPicker),
+    SubjectUpgrades(BTreeMap<String, Vec<SubjectUpgradeQuote>>),
+    ScriptedActions(Vec<crate::ScriptedActionQuote>),
     DiplomacyTarget(DiplomacyTarget),
     MacroDiplomacy(Vec<ActionQuote>),
     PeaceSheet(Box<Negotiation>),
@@ -322,8 +337,7 @@ pub struct DiplomacyTarget {
 }
 
 impl DiplomaticAction {
-    pub const ALL: [Self; 18] = [
-        Self::RoyalMarriage,
+    pub const ALL: [Self; 22] = [
         Self::BreakMarriage,
         Self::ClaimThrone,
         Self::AcceptSuccession,
@@ -341,6 +355,11 @@ impl DiplomaticAction {
         Self::OfferTributary,
         Self::AskForTributary,
         Self::BreakTributary,
+        Self::RoyalMarriage,
+        Self::Guarantee,
+        Self::RevokeGuarantee,
+        Self::OfferMilitaryAccess,
+        Self::RevokeMilitaryAccess,
     ];
 }
 
@@ -561,6 +580,29 @@ impl View<'_> {
                     cost: plan.cost,
                 })
             }
+            QueryRequest::RivalPicker { current } => {
+                QueryResponse::RivalPicker(self.rival_picker(current, policy)?)
+            }
+            QueryRequest::SubjectUpgrades => {
+                QueryResponse::SubjectUpgrades(self.subject_upgrades()?)
+            }
+            QueryRequest::ScriptedActions { target } => {
+                let actor = self.actor()?;
+                if actor == target || !self.known(target) || !world.is_playable_country(target) {
+                    return Err(QueryError::UnavailableTarget);
+                }
+                QueryResponse::ScriptedActions(
+                    world
+                        .script_catalog()
+                        .scripted_diplomatic_actions
+                        .keys()
+                        .map(|id| {
+                            world.quote_scripted_action(actor, target, id, self.date, self.humans)
+                        })
+                        .filter(|quote| quote.visible)
+                        .collect(),
+                )
+            }
             QueryRequest::Succession { target } => {
                 use crate::SuccessionOutcome::*;
                 let actor = self.actor()?;
@@ -634,22 +676,19 @@ impl View<'_> {
                 )
             }
             QueryRequest::DiplomacyTarget { target } => {
+                use crate::espionage::{CovertKind, CovertSelection};
+
                 let actor = self.actor()?;
                 if target == actor || !self.known(target) || !world.is_playable_country(target) {
                     return Err(QueryError::UnavailableTarget);
                 }
                 let coalition = world.diplomacy().coalition_members(target);
-                let claim_targets = world
-                    .owned_land_provinces(actor)
-                    .filter_map(|id| world.land_neighbors(id))
-                    .flat_map(|edges| edges.keys().copied())
-                    .collect::<BTreeSet<_>>()
-                    .into_iter()
-                    .filter(|&id| {
-                        self.controller() == Ok(actor)
-                            && self.explored(id)
-                            && world.claimable(actor, target, id, self.visibility)
-                    })
+                let may_quote = self.controller() == Ok(actor)
+                    && world.shadow_target.is_none()
+                    && self.known(world.spy_host(target));
+                let mut claim_targets: BTreeMap<_, _> = world
+                    .owned_land_provinces(target)
+                    .filter(|&id| may_quote && world.claimable(actor, target, id, self.visibility))
                     .filter_map(|id| {
                         Some((
                             id,
@@ -657,6 +696,24 @@ impl View<'_> {
                         ))
                     })
                     .collect();
+                // 同一受益国对同一目标的单省价格和外交条件相同，只试算一次。
+                if let Some((&province, _)) = claim_targets.first_key_value()
+                    && world
+                        .quote_visible_covert(
+                            actor,
+                            target,
+                            CovertKind::FabricateClaim,
+                            CovertSelection::Province {
+                                province,
+                                beneficiary: actor.into(),
+                            },
+                            self.date,
+                            self.visibility,
+                        )
+                        .is_err()
+                {
+                    claim_targets.clear();
+                }
                 let control = self.controls_celestial_diplomacy(actor);
                 QueryResponse::DiplomacyTarget(DiplomacyTarget {
                     tributary_exit: if control {
@@ -720,7 +777,7 @@ impl View<'_> {
                 let actor = self.actor()?;
                 let war_id = self.resolve_war(*war_id, actor, target)?;
                 let mut view = world
-                    .peace_negotiation_sheet(war_id, actor, target, *offer, self.date)
+                    .peace_sheet_for_seats(war_id, actor, target, *offer, self.date, self.humans)
                     .map_err(QueryError::Treaty)?;
                 view.sheet.white_peace.reason.clear();
                 let control = view
@@ -738,9 +795,7 @@ impl View<'_> {
                         ))
                     })
                     .collect();
-                let max_ducats_loans = (view.cost_cap_milli / crate::peace::DUCATS_LOAN_COST_MILLI)
-                    .min(i64::from(crate::peace::MAX_DUCATS_LOANS))
-                    as u32;
+                let max_ducats_loans = view.max_ducats_loans;
                 QueryResponse::PeaceSheet(Box::new(Negotiation {
                     war_id,
                     target: target.clone(),
@@ -768,7 +823,8 @@ impl View<'_> {
                 if terms.revolution.is_some() || !terms.covert.is_empty() {
                     self.controller()?;
                 }
-                if terms.take_mandate && (*war_id == 0 || !self.controls_celestial_diplomacy(actor))
+                if (terms.take_mandate && !self.controls_celestial_diplomacy(actor))
+                    || (*war_id == 0 && (terms.take_mandate || !terms.special_terms.is_empty()))
                 {
                     return Err(QueryError::UnavailableTarget);
                 }

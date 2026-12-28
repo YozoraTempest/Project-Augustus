@@ -538,8 +538,12 @@ impl World {
             .fleets()
             .iter()
             .filter_map(|(&id, fleet)| {
-                (fleet.retreating || (!fleet.condition.is_empty() && !opponents.contains_key(&id)))
-                    .then_some(id)
+                (fleet.retreating
+                    || (!opponents.contains_key(&id)
+                        && !fleet.condition.is_empty()
+                        && (self.port_sea(fleet.province).is_some()
+                            || fleet.condition.values().any(|ship| ship.morale < 1000))))
+                .then_some(id)
             })
             .collect();
         for id in ids {

@@ -114,6 +114,18 @@ impl World {
         let mut next = self.clone();
         next.migrate_country(&m);
         next.migrate_relations(&m);
+        next.reindex_subject_upgrade_ties();
+        next.reindex_opinion_expiry();
+        next.merchant_arrivals = std::mem::take(&mut next.merchant_arrivals)
+            .into_iter()
+            .filter_map(|(day, mut tag)| {
+                if tag == m.new.tag {
+                    return None;
+                }
+                m.tag(&mut tag);
+                Some((day, tag))
+            })
+            .collect();
         next.migrate_forces(&m);
         next.migrate_institutions(&m);
         next.migrate_scripts(&m);

@@ -25,6 +25,7 @@ var applied_bookmark := -1
 var custom_date := false
 var applied_custom_date := false
 var _default_opening_date := ""
+var _bookmark_view_id := 0
 var bookmarks: Array = []
 var _opening_shields := {}
 
@@ -41,7 +42,7 @@ signal map_names_changed(level: int)
 var _ink_job := -1
 var _label_dirty := false
 var _discard_country_job := false
-var _territory_changed := false
+var _restore_opening_names := false
 var cartographic_font: Font
 var map_font_atlas: Texture2D
 var _map_fallback := SystemFont.new()
@@ -55,11 +56,14 @@ var ui_tooltip_manager: UiTooltipManager
 var backend: AugustusSession
 var requested_mods: PackedStringArray = PackedStringArray()
 var active_mods: PackedStringArray = PackedStringArray()
+var ui_cursors := preload("res://ui/runtime/ui_cursors.gd").new()
 var game_directory := "":
 	set(value):
 		if game_directory == value:
 			return
 		game_directory = value
+		if assets != null:
+			ui_cursors.use_directory(value, assets)
 		if not value.is_empty() and DisplayServer.get_name() == "Windows":
 			var icon := value.path_join("assets/icon.ico")
 			if FileAccess.file_exists(icon):
@@ -98,6 +102,7 @@ func _ready() -> void:
 	assets = AugustusAssetBridge.new()
 	renderer.bind_session(session)
 	assets.bind_session(session)
+	AppSettings.gui_scale_changed.connect(ui_cursors.rescale)
 	ui_font_cache = UiFontCache.new(assets)
 	ui_tooltip_manager = UiTooltipManager.new(session, ui_font_cache)
 	add_child(ui_tooltip_manager)
@@ -113,6 +118,8 @@ func _ready() -> void:
 	elif game_directory.is_empty():
 		# 命令行优先。没有 --game-dir 时，开局页沿用启动器保存的安装目录。
 		game_directory = AppSettings.eu4_directory
+	else:
+		ui_cursors.use_directory(game_directory, assets)
 	index = arguments.find("--start-date")
 	if index >= 0 and index + 1 < arguments.size():
 		startup_date = arguments[index + 1]
@@ -144,7 +151,8 @@ func _ready() -> void:
 		mount_debug_console()
 
 
-func _process(_delta: float) -> void:
+func _process(delta: float) -> void:
+	ui_cursors.advance(delta)
 	_poll_labels()
 	_poll_scenario()
 	_poll_simulation()
@@ -155,6 +163,7 @@ func _process(_delta: float) -> void:
 
 
 func _exit_tree() -> void:
+	ui_cursors.clear()
 	if _debug_ipc_active:
 		stop_debug_ipc()
 
@@ -264,15 +273,19 @@ func _poll_simulation() -> void:
 		forest.refresh_provinces(changed)
 	if batch.get("control_changed", false):
 		world_changed.emit()
-	if batch.get("territory_changed", false):
+	var territory: bool = batch.get("territory_changed", false)
+	if territory:
 		territory_changed.emit()
-		_territory_changed = true
+	if territory or batch.get("country_names_changed", false):
+		_restore_opening_names = true
 		refresh_country_labels()
 	if batch.has("change"):
 		world_committed.emit(batch.change)
 	for reply: Dictionary in batch.get("replies", []):
 		_runtime_replied.emit(reply.request_id, reply)
 	if batch.has("room_world"):
+		if _sync_room_content():
+			batch["bookmarks_changed"] = true
 		_refresh_forest_ownership()
 		_restore_date_labels()
 		scenario_finished.emit("")
@@ -361,6 +374,26 @@ func dispatch_command(kind: String, args: Dictionary = {}) -> Dictionary:
 	return result
 
 
+func get_rival_picker(current: String) -> Dictionary:
+	return backend.get_rival_picker(current) if is_started() else {}
+
+
+func change_rival(current: String, next: String) -> Dictionary:
+	return await dispatch_command("change_rival", {"current": current, "next": next})
+
+
+func get_scripted_diplomacy(target: String) -> Dictionary:
+	return session.get_scripted_diplomacy(target) if is_started() else {}
+
+
+func send_scripted_action(target: String, id: String) -> Dictionary:
+	return await dispatch_command("send_scripted_action", {"target": target, "id": id})
+
+
+func upgrade_subject(subject: String, id: String, revoke: bool) -> Dictionary:
+	return await dispatch_command("upgrade_subject", {"subject": subject, "id": id, "revoke": revoke})
+
+
 func start_construction(province_id: int, building: String) -> String:
 	var result := await dispatch_command("start_construction", {"province_id": province_id, "building": building})
 	return result.message
@@ -424,11 +457,38 @@ func merge_armies(target: int, sources: PackedInt64Array) -> String:
 	return result.message
 
 
-func split_army(army_id: int, count: int) -> Dictionary:
-	var result := await dispatch_command("split_army", {"army_id": army_id, "count": count})
-	if result.ok:
+func split_units(orders: Array[Dictionary], naval: bool) -> PackedInt64Array:
+	var children := PackedInt64Array()
+	if not is_started():
+		return children
+	_sync_scene_pause()
+	var kind := "split_fleet" if naval else "split_army"
+	var outcome_key := "new_fleet_id" if naval else "new_army_id"
+	var pending: Dictionary[int, int] = {}
+	var results := PackedInt64Array()
+	for order in orders:
+		var queued: Dictionary = session.queue_player_command(kind, order)
+		if queued.ok:
+			pending[queued.request_id] = results.size()
+			results.append(0)
+	# 同轮先提交所有命令；不同编组的回执可以独立成功或失败。
+	while not pending.is_empty():
+		var pair: Array = await _runtime_replied
+		var request_id: int = pair[0]
+		if request_id == -1:
+			return children
+		if pending.has(request_id):
+			var reply: Dictionary = pair[1]
+			if reply.ok:
+				results[pending[request_id]] = reply.outcome.get(outcome_key, 0)
+			pending.erase(request_id)
+	for id in results:
+		if id > 0:
+			children.append(id)
+	if not children.is_empty():
+		world_changed.emit()
 		ui_feedback.play_cue("split_army_fleet")
-	return {"army_id": result.outcome.get("new_army_id", 0), "error": result.message}
+	return children
 
 
 func reorganize_army(source_id: int, right_indices: PackedInt32Array, target_id: int = 0) -> Dictionary:
@@ -456,10 +516,13 @@ func declare_war(quote: Dictionary, allies: PackedStringArray) -> String:
 
 
 func make_peace(tag: String, provinces: PackedInt64Array, ducats_loans: int = 0, war_id: int = 0,
-		offer: bool = false, annul_alliances := PackedStringArray(), return_cores := {}) -> String:
+		offer: bool = false, annul_alliances := PackedStringArray(), return_cores := {},
+		special_terms := PackedStringArray()) -> String:
 	var args := {"target": tag, "provinces": provinces, "ducats_loans": ducats_loans}
 	if war_id != 0 or offer or not annul_alliances.is_empty() or not return_cores.is_empty():
 		args.merge({"war_id": war_id, "offer": offer, "annul_alliances": annul_alliances, "return_cores": return_cores})
+	if not special_terms.is_empty():
+		args["special_terms"] = special_terms
 	var result := await dispatch_command("make_peace", args)
 	return result.message
 
@@ -558,6 +621,8 @@ func _poll_scenario() -> void:
 			if error.is_empty():
 				applied_bookmark = bookmark_index
 				applied_custom_date = custom_date
+				if _ink_date != session.get_start_date():
+					_restore_date_labels()
 			else:
 				bookmark_index = applied_bookmark
 				custom_date = applied_custom_date
@@ -639,11 +704,16 @@ func _set_opening_shields() -> void:
 
 ## 加载横幅盖住 HUD 的分帧组装；完整界面画出后恢复输入和镜头移动。
 func reveal_game_after_draw(scene: PackedScene, opening_map: ProvinceMapView, banner: UiRuntime) -> void:
+	banner.mouse_default_cursor_shape = Control.CURSOR_BUSY
 	var tree := get_tree()
 	var was_paused := tree.paused
 	if not session.is_network_game():
 		tree.paused = true
 	await opening_map.prepare_opening_visibility()
+	if not is_instance_valid(opening_map) or not opening_map.is_inside_tree() \
+			or not is_instance_valid(banner) or banner.is_queued_for_deletion():
+		tree.paused = was_paused
+		return
 	var game := scene.instantiate()
 	game.adopt_opening_map(opening_map)
 	banner.reparent(game, false)
@@ -651,8 +721,12 @@ func reveal_game_after_draw(scene: PackedScene, opening_map: ProvinceMapView, ba
 	await tree.scene_changed
 	if not game.opening_hud_built:
 		await game.opening_hud_ready
+	var has_display := DisplayServer.get_name() != "headless"
+	if has_display:
+		# 横幅退出后重新命中指针下的控件，不必等鼠标移动。
+		banner.tree_exited.connect(tree.root.update_mouse_cursor_state, CONNECT_DEFERRED | CONNECT_ONE_SHOT)
 	banner.queue_free()
-	if DisplayServer.get_name() != "headless":
+	if has_display:
 		await RenderingServer.frame_post_draw
 	tree.paused = was_paused
 
@@ -677,6 +751,7 @@ func _complete_opening(directory: String, error: String) -> String:
 		ui_feedback.use_directory(directory, assets)
 		renderer.bind_session(session)
 		assets.bind_session(session)
+		ui_cursors.use_directory(directory, assets)
 		_prepare_landscape()
 	return error
 
@@ -703,13 +778,14 @@ func load_saved_game(path: String) -> String:
 		applied_bookmark = -1
 		custom_date = false
 		applied_custom_date = false
-		_territory_changed = true
+		_restore_opening_names = true
 		_loaded = true
 		game_directory = session.get_game_directory()
 		active_mods = session.get_active_mods()
 		ui_feedback.use_directory(game_directory, assets)
 		renderer.bind_session(session)
 		assets.bind_session(session)
+		ui_cursors.use_directory(game_directory, assets)
 		_prepare_landscape()
 		if session.is_debug_tainted() and DisplayServer.get_name() != "headless":
 			mount_debug_console()
@@ -720,7 +796,9 @@ func load_saved_game(path: String) -> String:
 	return error
 
 
-func _prepare_landscape() -> void:
+func _refresh_bookmarks() -> void:
+	_bookmark_view_id = assets.content_identity(game_directory)
+	_bookmark_tiles.clear()
 	var bounds := session.get_date_bounds()
 	_default_opening_date = bounds.default
 	bookmarks.assign(assets.get_bookmarks().filter(func(item: Dictionary) -> bool:
@@ -728,6 +806,25 @@ func _prepare_landscape() -> void:
 	))
 	bookmarks.sort_custom(func(a: Dictionary, b: Dictionary) -> bool: return date_stamp(a.date) < date_stamp(b.date))
 	_set_opening_shields()
+
+
+func _sync_room_content() -> bool:
+	if assets.content_identity(game_directory) == _bookmark_view_id:
+		return false
+	active_mods = session.get_active_mods()
+	assets.bind_session(session)
+	renderer.bind_session(session)
+	ui_font_cache.use_directory(game_directory)
+	ui_feedback.use_directory(game_directory, assets)
+	ui_cursors.use_directory(game_directory, assets)
+	preload("res://ui/runtime/fx_shader.gd").clear_programs()
+	_refresh_bookmarks()
+	return true
+
+
+func _prepare_landscape() -> void:
+	preload("res://ui/runtime/fx_shader.gd").clear_programs()
+	_refresh_bookmarks()
 	sea_reflection = _load_reflection(game_directory, "map/terrain/reflection.dds")
 	relief = null
 	forest = null
@@ -743,7 +840,6 @@ func _prepare_landscape() -> void:
 	_glyphs.clear()
 	preview_palette = null
 	ink_tiles = [{}, {}]
-	_bookmark_tiles.clear()
 	ink_counts = [0,0]
 	_ink_date = session.get_start_date() if not is_started() else ""
 	_label_dirty = false
@@ -785,7 +881,7 @@ func _publish_labels(rows: Array, level: int) -> void:
 
 func _restore_date_labels() -> void:
 	var date := session.get_start_date()
-	if session.has_bookmark_labels(date):
+	if not is_started() and session.has_bookmark_labels(date):
 		_show_bookmark_labels(date)
 	else:
 		refresh_country_labels()
@@ -894,13 +990,21 @@ func clear_game() -> void:
 	lobby_chat = []
 	lobby_addresses = ""
 	lobby_code = ""
+	# 退房会换回入房前的世界，切换剧本本身不会触发领土变化。
+	var leaving_room := session.is_network_game()
+	var restore_names := _restore_opening_names or leaving_room
 	session.return_to_opening()
+	if leaving_room:
+		_sync_room_content()
+		bookmark_index = -1
+		applied_bookmark = -1
+		requested_date = ""
 	_cancel_runtime_receipts()
 	if _debug_console != null:
 		_debug_console.update_badge()
 	_refresh_forest_ownership()
-	if _territory_changed:
-		_territory_changed = false
+	if restore_names:
+		_restore_opening_names = false
 		_restore_date_labels()
 	_publish_world_reset()
 

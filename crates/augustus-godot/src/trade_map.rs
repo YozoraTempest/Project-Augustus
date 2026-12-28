@@ -176,10 +176,8 @@ impl TradeSource {
         let mut routes = Array::new();
         let map = world.map();
         let height = map.summary().height as f32;
-        let anchor = |id| {
-            map.province_anchor(id)
-                .map(|[x, y]| Vector2::new(x as f32 + 0.5, y as f32 + 0.5))
-        };
+        let width = map.summary().width as f32;
+        let anchor = |id: u32| map.trade_site(id).map(|[x, y]| Vector2::new(x, y));
         for (id, node) in &self.nodes {
             let Some(from) = anchor(node.location) else {
                 continue;
@@ -188,19 +186,54 @@ impl TradeSource {
                 let Some(to) = self.nodes.get(to_id).and_then(|node| anchor(node.location)) else {
                     continue;
                 };
-                let points = std::iter::once(from)
-                    .chain(control.iter().map(|p| Vector2::new(p.x, height - p.y)))
+                let mut points = std::iter::once(from)
+                    .chain(
+                        control
+                            .iter()
+                            .filter(|p| p.is_finite())
+                            .map(|p| Vector2::new(p.x.rem_euclid(width), height - p.y)),
+                    )
                     .chain(std::iter::once(to))
                     .collect::<Vec<_>>();
+                points.dedup();
+                if points.len() < 2 {
+                    continue;
+                }
                 let mut row = VarDictionary::new();
                 row.set("source", id.as_str());
                 row.set("target", to_id.as_str());
                 row.set("points", &PackedVector2Array::from(points.as_slice()));
+                row.set(
+                    "path",
+                    &PackedVector2Array::from(bake_route(&mut points, width).as_slice()),
+                );
                 routes.push(&row);
             }
         }
         routes
     }
+}
+
+/// 按地图宽度展开跨缝控制点，生成贸易线与船车共用的连续中心线；输入至少两个点。
+fn bake_route(points: &mut [Vector2], width: f32) -> Vec<Vector2> {
+    // EU4 1.37.5 的路线网格在 0x13F9F33 每段等分 20 次，与材质宽度无关。
+    const STEPS: usize = 20;
+    for i in 1..points.len() {
+        let dx = points[i - 1].x - points[i].x;
+        points[i].x += (dx / width).round() * width;
+    }
+    let last = points.len() - 1;
+    let mut path = Vec::with_capacity(last * STEPS + 1);
+    for i in 0..last {
+        let before = points[i.saturating_sub(1)];
+        let after = points[(i + 2).min(last)];
+        for step in 0..STEPS {
+            let t = step as f32 / STEPS as f32;
+            path.push(points[i].cubic_interpolate(points[i + 1], before, after, t));
+        }
+    }
+    path.push(points[last]);
+    path
 }
 
 impl TradeMap {
@@ -406,47 +439,5 @@ fn in_range(point: [u32; 2], core: [u32; 2], width: u32, range: f32) -> bool {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::{FxSource, in_range, route_strip_parameters};
-    use augustus_eu4::interface::fx::FxUnit;
-
-    #[test]
-    fn closest_core_range_wraps_across_the_map_seam() {
-        assert!(in_range([1, 20], [98, 24], 100, 5.0));
-        assert!(!in_range([1, 20], [98, 25], 100, 5.0));
-    }
-
-    #[test]
-    fn route_effect_scalars_follow_the_source() {
-        let source = FxSource {
-            path: "route.shader".into(),
-            units: vec![FxUnit {
-                path: "route.shader".into(),
-                text: r#"
-                    VertexShader = {
-                        MainCode Ribbon [[ Out.vScale = vInfo.y * 3.0f; ]]
-                    }
-                    PixelShader = {
-                        MainCode Terrain [[ (v.vTexCoord.x) * (0.75f / vInfo.y) ]]
-                        MainCode Arrows [[
-                            (1.0f) * (0.95f);
-                            (v.vTexCoord.x - vFoWOpacity_Time.y * 7.0f) * (0.25f / v.vScale)
-                        ]]
-                    }
-                    Effect TradeRoute { VertexShader = "Ribbon" PixelShader = "Terrain" }
-                    Effect TradeRouteTrade { VertexShader = "Ribbon" PixelShader = "Arrows" }
-                "#
-                .into(),
-            }],
-        };
-        assert_eq!(
-            route_strip_parameters(&source),
-            [
-                ("half_width", Some(4.5)),
-                ("terrain_repeat", Some(0.5)),
-                ("speed", Some(7.0)),
-                ("arrow_repeat", Some(0.25)),
-            ]
-        );
-    }
-}
+#[path = "../tests/unit/trade_map.rs"]
+mod tests;

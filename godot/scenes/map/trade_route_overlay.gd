@@ -5,7 +5,6 @@ const ROUTE_SHADER := preload("res://scenes/map/trade_route.gdshader")
 const SURFACE_SHADER := preload("res://scenes/map/trade_route_surface.gdshader")
 const MAP_FX := preload("res://scenes/map/map_fx_material.gd")
 const CAMERA_MOTION := preload("res://scenes/map/camera_motion.gd")
-const TRADE_MODELS := preload("res://scenes/map/settlement_trade.gd")
 # Stock strip width also provides the texture-only fallback for content without an FX file.
 const DEFAULT_WIDTH := 5.0
 var map: ProvinceMapView
@@ -55,7 +54,7 @@ func set_routes(routes: Array, arrow: Texture2D, terrain: Texture2D, normal: Tex
 	_width = float(_fx.get("half_width", DEFAULT_WIDTH * 0.5)) * 2.0
 	var width := float(map.map_sprite.texture.get_width())
 	for route: Dictionary in routes:
-		var points := TRADE_MODELS.bake_route(route.points, width, _width)
+		var points: PackedVector2Array = route.path
 		if points.size() < 2:
 			continue
 		var bounds := Rect2(points[0], Vector2.ZERO)

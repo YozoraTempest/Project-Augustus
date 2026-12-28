@@ -188,7 +188,7 @@ impl MechanicInteraction {
     pub fn military_purchase(&self, mechanic: &str) -> Option<(u32, i64)> {
         use crate::script::{CompareOp, Metric};
         let [
-            EffectStmt::AddMilPower(delta),
+            payment,
             EffectStmt::GovernmentPowerChange {
                 mechanic_id,
                 power_id,
@@ -201,7 +201,11 @@ impl MechanicInteraction {
         let TriggerExpr::And(conditions) = &self.trigger else {
             return None;
         };
-        let cost = delta.checked_neg()?;
+        let cost = match payment {
+            EffectStmt::MonarchPowerCost(crate::MonarchPowerKind::Mil, cost) => *cost,
+            EffectStmt::AddMilPower(delta) => delta.checked_neg()?,
+            _ => return None,
+        };
         (self.cost.is_none()
             && self.cost_type.as_ref() == Some(power_id)
             && mechanic == mechanic_id
@@ -801,6 +805,7 @@ impl<'a> SupportAnalyzer<'a> {
             | EveryNeighborCountry { limit, body }
             | EveryNeighborProvince { limit, body }
             | EverySubjectCountry { limit, body }
+            | RelatedCountries { limit, body, .. }
             | EveryElector { limit, body } => {
                 self.check_trigger(limit, &format!("{path}.limit"), SupportCategory::Trigger);
                 self.check_effects(body, &format!("{path}.body"));
@@ -1036,9 +1041,13 @@ fn analyze_power(a: &mut SupportAnalyzer<'_>, index: usize, power: &MechanicPowe
         a.push_key(key.clone());
     }
     if let Some(uncovered) = a.uncovered_power_keys {
-        for key in [
-            format!("monthly_{}", power.id),
-            format!("{}_gain_modifier", power.id),
+        let overextension = a.modifiers.and_then(|defs| defs.get("over_extension"));
+        for (key, suppressed) in [
+            (
+                format!("monthly_{}", power.id),
+                power.increases_with_global == Some(false),
+            ),
+            (format!("{}_gain_modifier", power.id), false),
         ] {
             // A catalog-wide reference (custom ideas, monuments, etc.) does not
             // invalidate the linked self-decay on the base Prussian power.
@@ -1050,10 +1059,19 @@ fn analyze_power(a: &mut SupportAnalyzer<'_>, index: usize, power: &MechanicPowe
                             v.power_id == power.id && v.kind == PowerModifierValueKind::Monthly
                         })
                 });
+            if overextension.is_some_and(|def| def.invalid_keys.contains(&key)) {
+                a.gap(
+                    SupportGapCode::InvalidModifier,
+                    SupportCategory::Modifier,
+                    format!("{base}.over_extension"),
+                    Some(key.clone()),
+                );
+                a.push_key(key.clone());
+            }
             if uncovered.contains(&key) {
                 a.gap(
                     SupportGapCode::UnverifiedSource,
-                    if linked_decay {
+                    if suppressed || linked_decay {
                         SupportCategory::Coverage
                     } else {
                         SupportCategory::Declaration

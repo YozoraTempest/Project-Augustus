@@ -122,6 +122,8 @@ impl World {
                 date.day(),
             ),
             female: false,
+            culture: self.countries[tag].primary_culture.clone(),
+            religion: self.countries[tag].religion.clone(),
         }
     }
     /// Death scripts see the outgoing ruler. Resolve against the post-script pool.

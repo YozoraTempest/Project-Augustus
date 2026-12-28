@@ -5,7 +5,6 @@ signal close_requested
 
 const SOURCE := "interface/countryideasview.gui"
 const ROOT := "countryideasview"
-const StockDialog := preload("res://scenes/save/stock_dialog.gd")
 const PREFIX := "countryideaview_"
 const PICKER := PREFIX + "ideagroupunlock"
 const GROUP := PREFIX + "ideagroupitem"
@@ -457,8 +456,6 @@ func _dispatch(command: String, args: Dictionary) -> void:
 		if command == "buy_idea": GameSession.ui_feedback.play_cue("bought_new_idea")
 		if command == "select_idea_group":
 			_choosing = false
-	else:
-		StockDialog.open_notice(self, _text("HEADER_IDEAS"), result.message)
 	_present(_data)
 
 

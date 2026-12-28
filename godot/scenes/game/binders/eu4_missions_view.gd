@@ -81,7 +81,6 @@ func _mount(source: Dictionary, origin: Vector2) -> void:
 			child.hide()
 	var host := view.mount_clipped_list_template(LIST + "_entry", LIST)
 	_grid = view.get_control_in(host, GRID) as GridContainer
-	_grid.set_meta("ui_mount_budget_usec", 6000)
 	_list = view.get_control(LIST)
 	_grid_top = _grid.position.y
 	_list.get_v_scroll_bar().value_changed.connect(_draw_tiers)
@@ -130,7 +129,8 @@ func _draw_tiers(_offset := 0.0) -> void:
 		return
 	_window = Vector2i(first, end)
 	_grid.position.y = _grid_top + first * stride
-	_runtime.view.bind_grid(GRID, ENTRY, _cells.slice(first * _grid.columns, end * _grid.columns), "cell", _bind_cell)
+	_runtime.view.bind_grid(GRID, ENTRY, _cells.slice(first * _grid.columns, end * _grid.columns),
+		"cell", _bind_cell, _read_cell)
 	var host := _grid.get_parent() as Control
 	host.custom_minimum_size.y = _grid_top + (stride * count - gap if stride > 0.0 else _grid.get_combined_minimum_size().y)
 
@@ -144,7 +144,10 @@ func _matches(change: Dictionary) -> bool:
 
 
 func _refresh(_change: Dictionary) -> void:
-	var model := GameSession.session.get_country_missions()
+	GameSession.ui_refresh.reads.read_source(self, self, GameSession.session.read_country_missions, _present)
+
+
+func _present(model: Dictionary) -> void:
 	var missions: Array = model.get("missions", [])
 	if _grid == null:
 		_runtime.view.bind_keyed_list(LIST, ENTRY, missions, "mission_id", _bind_fallback)
@@ -177,16 +180,30 @@ func _refresh(_change: Dictionary) -> void:
 			clear_highlight()
 
 
+static func _read_cell(source: Dictionary) -> Dictionary:
+	var item := source.duplicate()
+	var mission: Dictionary = item.mission
+	var links := {}
+	for arrow: String in ARROWS:
+		links[arrow] = arrow in item.arrows
+	item.links = links
+	if not mission.is_empty():
+		item.locked = mission.status == "prerequisite"
+		item.completed = mission.status == "completed"
+		item.reward_frame = 3 if item.completed else (2 if mission.can_complete else 1)
+	return item
+
+
 func _bind_cell(row: Control, item: Dictionary, _fresh: bool) -> void:
 	var view := _row_view(row)
 	var mission: Dictionary = item.mission
 	for child in row.get_children():
 		var key: String = child.get_meta("eu4_name", "")
-		child.visible = key in item.arrows if key in ARROWS else not mission.is_empty()
+		child.visible = item.links.get(key, not mission.is_empty())
 	if mission.is_empty():
 		return
 	view.set_text("mission_title", mission.title)
-	var locked: bool = mission.status == "prerequisite"
+	var locked: bool = item.locked
 	var icon := view.get_control("mission_icon") as TextureRect
 	icon.texture = _runtime.font_cache.texture_for(mission.art_key)
 	icon.material = GameSession.ui_feedback.disabled_material() if locked or mission.branching else null
@@ -196,7 +213,7 @@ func _bind_cell(row: Control, item: Dictionary, _fresh: bool) -> void:
 	if shield.visible:
 		shield.texture = _flags.get_flag(_directory, GameSession.get_player_country(), shield.get_meta("eu4_sprite"))
 		Layout.fit_intrinsic_art(shield, shield.texture)
-	var completed: bool = mission.status == "completed"
+	var completed: bool = item.completed
 	var frame := view.get_control("mission_entry_icon") as TextureRect
 	frame.visible = not completed
 	var base: String = frame.get_meta("eu4_sprite")
@@ -205,7 +222,7 @@ func _bind_cell(row: Control, item: Dictionary, _fresh: bool) -> void:
 	var button := view.get_control(BUTTON) as BaseButton
 	button.self_modulate = Color.WHITE if completed else Color.TRANSPARENT
 	view.set_visible("mission_entry_rewards_glow", mission.can_complete)
-	view.set_sprite_frame(REWARDS, 3 if completed else (2 if mission.can_complete else 1))
+	view.set_sprite_frame(REWARDS, item.reward_frame)
 	view.set_visible("mission_entry_conditions", false)
 	_bind_action(view, button, mission)
 	_bind_hover(view, CONDITIONS, mission, "mission.conditions")

@@ -76,6 +76,33 @@ impl World {
         self
     }
 
+    // 历史公司声明已通过资格检查。开局退州时，同一地区的本国正式核心改为领地核心。
+    pub(in crate::world) fn remove_inferred_opening_state(&mut self, tag: &str, area: &str) {
+        let states = &mut self.land_conditions.states;
+        let Some(areas) = states.get_mut(tag) else {
+            return;
+        };
+        if areas.remove(area).is_none() {
+            return;
+        }
+        if areas.is_empty() {
+            states.remove(tag);
+        }
+        for id in &self.owned_land[tag] {
+            if self
+                .script_geography
+                .get(id)
+                .and_then(|g| g.area.as_deref())
+                == Some(area)
+            {
+                let province = self.provinces.get_mut(id).unwrap();
+                if province.core_grade(tag) == Some(CoreGrade::Full) {
+                    province.set_core_grade(tag, Some(CoreGrade::Territorial));
+                }
+            }
+        }
+    }
+
     pub(in crate::world) fn ensure_capital_states(&mut self) {
         for (tag, ids) in self.owned_land.iter() {
             if let Some(id) = self.countries[tag].capital
@@ -418,9 +445,12 @@ impl World {
         }
         for (id, (old, new)) in changes.owners {
             if old != new
-                && let Some(tag) = old.as_deref()
+                && let Some(previous) = old.as_deref()
             {
-                self.lose_trade_site(tag, id);
+                if self.provinces[&id].conversion.is_some() {
+                    self.clear_conversion(id, previous);
+                }
+                self.lose_trade_site(previous, id);
             }
             let target = new.as_deref().map(|tag| self.owner_core_target(tag, id));
             let p = self.provinces.get_mut(&id).unwrap();
@@ -443,5 +473,5 @@ impl World {
 }
 
 #[cfg(test)]
-#[path = "administration/tests.rs"]
+#[path = "../../tests/unit/world/administration.rs"]
 mod tests;

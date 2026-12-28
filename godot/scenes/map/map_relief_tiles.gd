@@ -65,12 +65,13 @@ static func _prepare(index: int, prepared: Array[Array], tiles: Vector2i, cells:
 	prepared[index] = tile
 
 
-## 分块供离屏视口使用，主地图仍绘制完整网格。
-static func attach(parent: MeshInstance3D, tiles: Array[ArrayMesh]) -> void:
+## 主地图和投影共用原始三角面，各相机按自己的范围剔除屏幕外的块。
+static func attach(parent: MeshInstance3D, tiles: Array[ArrayMesh], material: Material, layer := 1) -> void:
 	for mesh: ArrayMesh in tiles:
 		var tile := MeshInstance3D.new()
 		tile.mesh = mesh
+		tile.material_override = material
+		tile.layers = layer
 		tile.extra_cull_margin = parent.extra_cull_margin
 		tile.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-		tile.hide()
 		parent.add_child(tile)

@@ -12,7 +12,7 @@ impl World {
             .flat_map(|armies| armies.values())
     }
 
-    pub(in crate::world) fn all_armies(&self) -> impl Iterator<Item = &Army> {
+    pub(crate) fn all_armies(&self) -> impl Iterator<Item = &Army> {
         self.army_rows()
             .values()
             .chain(self.naval.cargo.values().flat_map(|armies| armies.values()))

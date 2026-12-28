@@ -99,6 +99,10 @@ pub fn graphics_parameters(graphics: &GraphicsDefines) -> VarDictionary {
     result.set("detailed_cutoff", graphics.detailed_cutoff);
     result.set("refraction_cutoff", graphics.refraction_cutoff);
     result.set("arrow_speed", graphics.arrow_speed);
+    result.set(
+        "naval_unit_movement_speed",
+        graphics.naval_unit_movement_speed,
+    );
     let [min_height, max_height] = graphics.camera_height;
     result.set("camera_height", Vector2::new(min_height, max_height));
     let [r, g, b, a] = graphics.selection_border_color;
@@ -580,8 +584,8 @@ impl SurfaceImages {
         Ok(Self {
             settlements,
             border_lines: Pixels {
-                width: dimensions.0.div_ceil(4),
-                height: dimensions.1.div_ceil(4),
+                width: dimensions.0.div_ceil(crate::border_field::CELL_SIZE),
+                height: dimensions.1.div_ceil(crate::border_field::CELL_SIZE),
                 channels: 4,
                 bytes: field.grid,
             },

@@ -8,9 +8,15 @@ type P = [f32; 2];
 type Edge = (u32, u32);
 const SEA_WAR_LINK: u32 = 1 << 31;
 const OUTER_SEA_WAR_LINK: u32 = 1 << 30;
+// 每条索引的低 23 位是起始段，中间 7 位是后续段数，最高两位仍表示海雾范围。
+const SEGMENT_BITS: u32 = 23;
+const RUN_LIMIT: u32 = 1 << (30 - SEGMENT_BITS);
+pub(crate) const CELL_SIZE: u32 = 2;
 const SURFACE_RADIUS: f32 = 2.2;
 const SEA_WAR_RADIUS: f32 = 9.;
 const JUNCTION_ANGLE: f32 = 4.;
+const SIDE_ID_LIMIT: u32 = 1 << 15;
+const SIDE_ID_BIAS: u32 = 0x0080_0000;
 struct Pair {
     edges: Vec<Edge>,
     samples: [usize; 2],
@@ -38,6 +44,34 @@ fn nearest(p: P, a: P, b: P) -> P {
         b,
         (dot(sub(p, a), v) / dot(v, v).max(1e-12)).clamp(0., 1.),
     )
+}
+
+/// 线段端点为 `a`、`b`，长度为 `len`；线段距图块 `[lo, hi]` 不超过 `radius` 时返回真。
+fn reaches_tile(a: P, b: P, len: f32, lo: P, hi: P, radius: f32) -> bool {
+    let gap = [0, 1].map(|i| (lo[i] - a[i].max(b[i])).max(a[i].min(b[i]) - hi[i]).max(0.));
+    let radius2 = radius * radius;
+    if dot(gap, gap) > radius2 {
+        return false;
+    }
+    let v = sub(b, a);
+    let normal = [-v[1], v[0]];
+    let reach = dot(normal.map(f32::abs), sub(hi, lo)) * 0.5;
+    let offset = dot(normal, sub(lerp(lo, hi, 0.5), a)).abs();
+    if offset > reach + radius * len {
+        return false;
+    }
+    if gap == [0., 0.] && offset <= reach {
+        return true;
+    }
+    [a, b].into_iter().any(|p| {
+        let d = sub(p, [p[0].clamp(lo[0], hi[0]), p[1].clamp(lo[1], hi[1])]);
+        dot(d, d) <= radius2
+    }) || [lo, [lo[0], hi[1]], [hi[0], lo[1]], hi]
+        .into_iter()
+        .any(|p| {
+            let d = sub(p, nearest(p, a, b));
+            dot(d, d) <= radius2
+        })
 }
 
 /// 保留偏离原折线不超过 tolerance 的最少转折；环的首尾仍是同一点。
@@ -97,7 +131,7 @@ fn rounded(path: &[P], sea: bool) -> Vec<P> {
     out
 }
 
-/// 参数是同行优先的省份编号、政治图RGBA字节和宽高；输出每个 4×4 图块的线段索引及带两侧取样点的真实线段。
+/// 参数是同行优先的省份编号、政治图 RGBA 字节和宽高；输出精细网格及带两侧编号和取样点的线段。
 pub(crate) fn bake(
     ids: &[u32],
     political: &[u8],
@@ -137,11 +171,20 @@ pub(crate) fn bake(
         }
     }
     let (gw, gh) = (w.div_ceil(4), h.div_ceil(4));
+    let wrap = w as f32;
+    // 为 GPU 上的回绕和投影保留浮点舍入余量。
+    let roundoff = 16. * f32::EPSILON * w.max(h) as f32;
     let mut tiles = vec![Vec::<u32>::new(); gw * gh];
     let mut segments = Vec::new();
     let mut groups: Vec<_> = groups.into_iter().collect();
     groups.sort_unstable_by_key(|(k, _)| *k);
     for ((id_a, id_b), pair) in groups {
+        // 偏移后整段位模式都是正规有限浮点数；零保留给超出 15 位的编号。
+        let side_ids = if id_b < SIDE_ID_LIMIT {
+            f32::from_bits(SIDE_ID_BIAS + ((id_b << 15) | id_a))
+        } else {
+            0.
+        };
         let [mut left, mut right] = pair.samples.map(|i| {
             [
                 ((i % w) as f32 + 0.5) / w as f32,
@@ -239,14 +282,14 @@ pub(crate) fn bake(
                     }
                     let index = (segments.len() / 48) as u32;
                     let margin = if sea { SEA_WAR_RADIUS } else { SURFACE_RADIUS };
-                    // 第三纹素存两端切线角及从折线起点到线段起点的距离。
+                    // 第三纹素存切线角、沿线距离和两个静态省份编号。
                     for float in [
                         a,
                         b,
                         left,
                         right,
                         [tangent_angle(j), tangent_angle(j + 1)],
-                        [distance, 0.],
+                        [distance, side_ids],
                     ]
                     .into_iter()
                     .flatten()
@@ -291,22 +334,84 @@ pub(crate) fn bake(
             }
         }
     }
-    let mut grid = Vec::with_capacity(gw * gh * 4);
+    if segments.len() / 48 > 1 << SEGMENT_BITS {
+        return Err("省界线段数量超过纹理索引范围".into());
+    }
+    // 4×4 粗格共用候选表，上传前再筛成 2×2 小格，避免为每个小格分配临时向量。
+    let cell = CELL_SIZE as usize;
+    let columns = w.div_ceil(cell);
+    let rows = h.div_ceil(cell);
+    let mut grid = Vec::with_capacity(columns * rows * 4);
     let mut links = Vec::new();
-    for tile in tiles {
+    for i in 0..columns * rows {
         let first = links.len() / 4;
-        if first > 0xff_ffff || tile.len() > 255 {
+        let mut run = 0;
+        let mut length = 0;
+        let mut banks: &[u8] = &[];
+        let x = (i % columns) * cell;
+        let y = (i / columns) * cell;
+        let end_x = (x + cell).min(w) as f32;
+        let end_y = (y + cell).min(h) as f32;
+        for &link in &tiles[y / 4 * gw + x / 4] {
+            let at = (link & 0x3fff_ffff) as usize * 48;
+            let [ax, ay, bx, by] = std::array::from_fn(|i| {
+                let from = at + i * 4;
+                f32::from_le_bytes(segments[from..from + 4].try_into().unwrap())
+            });
+            let a = [ax, ay];
+            let b = [bx, by];
+            let axis = sub(b, a);
+            let len = dot(axis, axis).sqrt();
+            let margin = if link & SEA_WAR_LINK != 0 {
+                SEA_WAR_RADIUS
+            } else {
+                SURFACE_RADIUS
+            };
+            // 只在日期变更线两侧检查回绕副本，末列按实际地图宽度截断。
+            let reaches = |offset| {
+                reaches_tile(
+                    a,
+                    b,
+                    len,
+                    [x as f32 + offset, y as f32],
+                    [end_x + offset, end_y],
+                    margin + roundoff,
+                )
+            };
+            let radius = margin + roundoff;
+            if reaches(0.)
+                || (x as f32 <= radius && reaches(wrap))
+                || (end_x + radius >= wrap && reaches(-wrap))
+            {
+                // 两岸取样点相同才属于同一对省份。按原序合并连续段，三岔、海雾外圈和跨块缺口均保留。
+                let sides = &segments[at + 16..at + 32];
+                if length < RUN_LIMIT && link == run + length && sides == banks {
+                    length += 1;
+                } else {
+                    if length > 0 {
+                        links.extend_from_slice(
+                            &(run | ((length - 1) << SEGMENT_BITS)).to_le_bytes(),
+                        );
+                    }
+                    run = link;
+                    length = 1;
+                    banks = sides;
+                }
+            }
+        }
+        if length > 0 {
+            links.extend_from_slice(&(run | ((length - 1) << SEGMENT_BITS)).to_le_bytes());
+        }
+        let count = links.len() / 4 - first;
+        if first > 0xff_ffff || count > 255 {
             return Err("省界分块索引过大".into());
         }
         grid.extend_from_slice(&[
             (first & 255) as u8,
             ((first >> 8) & 255) as u8,
             (first >> 16) as u8,
-            tile.len() as u8,
+            count as u8,
         ]);
-        for line in tile {
-            links.extend_from_slice(&line.to_le_bytes());
-        }
     }
     for (bytes, stride) in [(&mut links, 1024 * 4), (&mut segments, 1024 * 16)] {
         bytes.resize(bytes.len().max(1).div_ceil(stride) * stride, 0);
@@ -317,3 +422,7 @@ pub(crate) fn bake(
         segments,
     })
 }
+
+#[cfg(test)]
+#[path = "../tests/unit/border_field.rs"]
+mod tests;

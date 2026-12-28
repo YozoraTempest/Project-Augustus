@@ -4811,7 +4811,7 @@ fervor_stability = {
 fervor_war = {
     cost = 8
     trigger = {}
-    effect = { land_morale = 0.1 naval_morale = 0.1 spy_action_cost_modifier = -0.05 }
+    effect = { land_morale = 0.1 naval_morale = 0.1 unknown_fervor_effect = -0.05 }
 }
 fervor_closed = {
     cost = 3
@@ -5005,7 +5005,7 @@ fn faith_resources_query_projects_authoritative_state_and_isolates_seats() {
     assert_eq!(war.expected, None);
     assert!(war.gaps.iter().any(|gap| {
         gap.code == FaithSupportGapCode::UnsupportedEffect
-            && gap.key.as_deref() == Some("spy_action_cost_modifier")
+            && gap.key.as_deref() == Some("unknown_fervor_effect")
     }));
     let bad_trigger = view
         .focuses

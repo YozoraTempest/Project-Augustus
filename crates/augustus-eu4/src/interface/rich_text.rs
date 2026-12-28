@@ -140,20 +140,9 @@ fn concept(input: &str) -> Option<(RichSegment, &str)> {
 }
 
 fn color(code: char, colors: &InterfaceColors) -> Option<Rgb> {
-    colors.resolve(code.encode_utf8(&mut [0; 4])).or_else(|| {
-        // Match the legacy palette when the content defines no override.
-        let (r, g, b) = match code {
-            'Y' | 'y' => (0xd4, 0xaf, 0x37),
-            'R' => (0xc4, 0x45, 0x36),
-            'G' => (0x6f, 0xbf, 0x73),
-            'B' => (0x6a, 0xa8, 0xd6),
-            'W' => (0xf4, 0xf1, 0xea),
-            'g' => (0xa0, 0xa7, 0xb0),
-            'b' => (0x1c, 0x1a, 0x17),
-            _ => return None,
-        };
-        Some(Rgb { r, g, b })
-    })
+    colors
+        .resolve(code.encode_utf8(&mut [0; 4]))
+        .or_else(|| super::localisation::fallback_color(code))
 }
 
 pub fn escape_bbcode_plain(text: &str) -> String {

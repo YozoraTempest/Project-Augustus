@@ -51,12 +51,23 @@ fn ordered(session: &AugustusSession, mut data: Value) -> VarDictionary {
     json_dict(&data)
 }
 pub(super) fn overview(session: &AugustusSession, province: i64, area: String) -> VarDictionary {
+    let national = province == 0 && area.is_empty();
     let request = Q::Administration {
         province: u32::try_from(province).ok().filter(|&id| id != 0),
         area: (!area.is_empty()).then_some(area),
     };
     match read(session, request).as_deref() {
-        Some(R::Administration(view)) => ordered(session, json!(view)),
+        Some(R::Administration(view)) => {
+            let mut data = json!(view);
+            if national
+                && let Some(opening) = session.world.as_ref()
+                && let Some(text) =
+                    tooltip::capacity_tooltip(view, &|key| tooltip::english(opening, key))
+            {
+                data["capacity_tooltip"] = Value::String(text);
+            }
+            ordered(session, data)
+        }
         _ => VarDictionary::new(),
     }
 }

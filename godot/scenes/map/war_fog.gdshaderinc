@@ -23,16 +23,26 @@ uint province_at(vec2 uv) {
 
 ivec2 entry_texel(int i) {return ivec2(i % 1024,i / 1024);}
 
+uvec2 boundary_provinces(float encoded, vec4 sides) {
+    uint bits = floatBitsToUint(encoded);
+    if (bits == 0u) return uvec2(province_at(sides.xy),province_at(sides.zw));
+    // 第三纹素的 W 按 border_field.rs 的位布局保存两侧编号。
+    uint ids = bits - 0x00800000u;
+    return uvec2(ids & 0x7fffu,ids >> 15u);
+}
+
 ivec4 boundary_tile(vec2 p) {
-    ivec2 tile = clamp(ivec2(floor(p*.25)),ivec2(0),textureSize(border_lines,0)-ivec2(1));
+    ivec2 tile = clamp(ivec2(floor(p*.5)),ivec2(0),textureSize(border_lines,0)-ivec2(1));
     return ivec4(round(texelFetch(border_lines,tile,0)*255.));
 }
 
-int boundary_segment_index(int slot, bool wide_war, out bool broad_sea) {
+// 相邻线段共用两岸省份，起点和结尾均为纹素索引。外圈只参与海雾。
+ivec2 boundary_run(int slot, bool wide_war, out bool broad_sea) {
     uint link = unpack_id(texelFetch(border_links,entry_texel(slot),0));
     broad_sea = wide_war && (link & 0x80000000u)!=0u;
-    // 外圈只参与近景海雾，不进普通省界绘制。
-    return !broad_sea && (link & 0x40000000u)!=0u ? -1 : int(link & 0x3fffffffu)*3;
+    if (!broad_sea && (link & 0x40000000u)!=0u) return ivec2(-1);
+    int start = int(link & 0x007fffffu)*3;
+    return ivec2(start, start + (1 + int((link >> 23u) & 127u))*3);
 }
 
 float boundary_distance(int index, vec2 p, out vec2 q, out vec2 axis, out float axis2, out float along) {
@@ -90,7 +100,7 @@ float war_disk_edge(float d, float along, float len, float radius2) {
     return (d*span/radius2-(d >= 0. ? angle : -angle))/TAU;
 }
 
-void war_add_edge(inout WarCoverage fog, vec2 q, vec2 axis, float axis2, uint id_a, uint id_b, bool broad_sea) {
+void war_add_edge(inout WarCoverage fog, vec2 q, vec2 axis, float axis2, float a, float b, bool broad_sea) {
     // 不足 0.002 个地图单位的偏移，避开三岔顶点的张角奇点。
     q += vec2(.00049,.00129);
     float len = sqrt(axis2);
@@ -101,8 +111,6 @@ void war_add_edge(inout WarCoverage fog, vec2 q, vec2 axis, float axis2, uint id
     float dist2 = d*d + end*end;
     bool close = dist2 < WAR_RADIUS2;
     if (!close && !broad_sea) return;
-    float a = war_fog_level(id_a);
-    float b = war_fog_level(id_b);
     // 端点等距时选最贴近查询方向的边，找出三岔处实际所在的扇区。
     float ray = -abs(end);
     if (close && (dist2 < fog.nearest-1e-5 || (abs(dist2-fog.nearest) <= 1e-5 && ray > fog.best_ray))) {
@@ -133,17 +141,24 @@ float settlement_war_coverage(vec2 uv, float sea_blend) {
     float fog_shore = 2.2;
     for (int i=0;i<header.a;i++) {
         bool broad_sea;
-        int index = boundary_segment_index(first+i,sea_blend>0.,broad_sea);
-        if (index < 0) continue;
-        vec2 q, axis;
-        float axis2, along;
-        float dist = boundary_distance(index,p,q,axis,axis2,along);
-        if (dist>2.2 && (!broad_sea || dist>=9.)) continue;
-        vec4 sides = texelFetch(border_segments,entry_texel(index+1),0);
-        if ((sides.y<0.)!=(sides.w<0.)) fog_shore = min(fog_shore,dist);
+        ivec2 run = boundary_run(first+i,sea_blend>0.,broad_sea);
+        if (run.x < 0) continue;
+        vec4 sides = texelFetch(border_segments,entry_texel(run.x+1),0);
+        bool shore = (sides.y<0.)!=(sides.w<0.);
         sides = abs(sides);
         sides.xz = fract(sides.xz);
-        war_add_edge(fog,q,axis,axis2,province_at(sides.xy),province_at(sides.zw),broad_sea);
+        float encoded = texelFetch(border_segments,entry_texel(run.x+2),0).w;
+        uvec2 provinces = boundary_provinces(encoded,sides);
+        float a = war_fog_level(provinces.x);
+        float b = war_fog_level(provinces.y);
+        for (int index=run.x; index<run.y; index+=3) {
+            vec2 q, axis;
+            float axis2, along;
+            float dist = boundary_distance(index,p,q,axis,axis2,along);
+            if (dist>2.2 && (!broad_sea || dist>=9.)) continue;
+            if (shore) fog_shore = min(fog_shore,dist);
+            war_add_edge(fog,q,axis,axis2,a,b,broad_sea);
+        }
     }
     return war_finish(fog,uv,sea_blend*smoothstep(.4,2.2,fog_shore));
 }

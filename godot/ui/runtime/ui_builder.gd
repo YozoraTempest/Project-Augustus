@@ -134,6 +134,7 @@ func build_node(data: Dictionary, parent: Control) -> Control:
 			diagnostics.append("已跳过控件：" + kind)
 			return null
 	_apply_meta(control, data)
+	_record_data_sources(control, data)
 	if not inline_bar.is_empty():
 		# 保留父框的声明布局，把逻辑名称留给负责输入的 Range。
 		control.set_meta("eu4_name", "")
@@ -151,7 +152,7 @@ func build_node(data: Dictionary, parent: Control) -> Control:
 		_save_layout(control, data, parent)
 	else:
 		_apply_flow_size(control, mode, parent)
-	control.clip_contents = control is ScrollContainer or layout.clipping
+	control.clip_contents = control is ScrollContainer or control.has_meta("ui_stock_text_scroll") or layout.clipping
 	control.visible = layout.visible
 	_apply_theme_token(control, _string(data.style.theme_token))
 	if data.interaction.pass_through == true:
@@ -175,7 +176,37 @@ func build_node(data: Dictionary, parent: Control) -> Control:
 			parts[role] = build_node(inline_bar[role], control)
 		var scrollbar: Variant = load("res://ui/runtime/ui_horizontal_scrollbar.gd")
 		scrollbar.mount(control, true, 1.0, Callable(), parts)
+	if control.has_meta("ui_has_data") or child_parent.has_meta("ui_has_data"):
+		control.set_meta("ui_has_data", true)
+		parent.set_meta("ui_has_data", true)
 	return control
+
+## 在装配时复用已翻译的结果。含动态字段时保留原文，供每次替换时还原颜色和图标。
+func _record_data_sources(control: Control, data: Dictionary) -> void:
+	if control.has_meta("ui_scripted_widget"):
+		control.set_meta("ui_has_data", true)
+	var key := _string(data.style.text)
+	if key.is_empty() and control.tooltip_text.is_empty() and not control.has_meta("ui_text_tooltip"):
+		return
+	var text := ""
+	if not key.is_empty():
+		if control is RichTextLabel:
+			text = control.get_parsed_text()
+		elif control is Button or control is LineEdit:
+			text = control.text
+	var fields := preload("res://ui/runtime/ui_dynamic_fields.gd")
+	var dynamic_text := not fields.tokens([text]).is_empty()
+	var tip: Array = control.get_meta("ui_text_tooltip", [control.tooltip_text, ""])
+	var dynamic_tip := not fields.tokens(tip).is_empty()
+	if not (dynamic_text or dynamic_tip):
+		return
+	if dynamic_text and assets != null and assets.backend != null:
+		var source := str(assets.backend.localisation_source(key))
+		if not fields.tokens([source]).is_empty():
+			text = source
+	control.set_meta("ui_data_sources", [text if dynamic_text else "",
+		tip[0] if dynamic_tip else "", tip[1] if dynamic_tip else ""])
+	control.set_meta("ui_has_data", true)
 
 static func grid_capacity(host: Control) -> int:
 	if host is GridContainer:
@@ -273,9 +304,7 @@ func _text(data: Dictionary) -> RichTextLabel:
 	label.fit_content = flow_layout
 	label.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	label.autowrap_mode = TextServer.AUTOWRAP_OFF if flow_layout else TextServer.AUTOWRAP_WORD_SMART
-	var bar_type := _extension_text(data.extensions, "scrollbartype")
-	if not bar_type.is_empty():
-		label.set_meta("ui_stock_text_bar_type", bar_type.to_lower())
+	var bar_type := _extension_text(data.extensions, "scrollbartype").to_lower()
 	label.add_theme_font_size_override("normal_font_size", _font_size(_string(data.style.font)))
 	_attach_bitmap_font(label, _string(data.style.font))
 	UiRichText.set_source(label, _string(data.style.text), assets, true)
@@ -283,19 +312,40 @@ func _text(data: Dictionary) -> RichTextLabel:
 		# 行顶对齐字盒顶，字形再按基线落下。写了居中才在字盒宽度里居中。
 		label.vertical_alignment = VERTICAL_ALIGNMENT_TOP
 	_apply_format(label, _string(data.style.text_align))
+	if not bar_type.is_empty():
+		label.set_meta("ui_stock_text_bar_type", bar_type)
+		if data.interaction.pass_through != true:
+			enable_stock_text_scroll(label)
 	return label
 
 
 func enable_stock_text_scroll(label: RichTextLabel) -> void:
-	label.set_meta("ui_stock_text_scroll", true)
-	label.scroll_active = true
-	label.mouse_filter = Control.MOUSE_FILTER_STOP
-	label.mouse_force_pass_scroll_events = false
+	if label == null:
+		return
 	var bar := label.get_v_scroll_bar()
+	if bar.has_meta("ui_stock_text_scroll"):
+		return
+	bar.set_meta("ui_stock_text_scroll", true)
+	label.set_meta("ui_stock_text_scroll", true)
+	# RichTextLabel 按实际排版自动显隐，不用重排或猜测末行高度。
+	label.fit_content = false
+	label.scroll_active = true
+	label.clip_contents = true
+	label.mouse_force_pass_scroll_events = false
+	# 未溢出的文字仍可覆盖在按钮上，不占用下层的点击区。
+	var update_input := func() -> void:
+		if not label.has_meta("ui_tooltip_ref") and not label.has_meta("ui_text_tooltip"):
+			label.mouse_filter = Control.MOUSE_FILTER_STOP if bar.visible else Control.MOUSE_FILTER_IGNORE
+	bar.visibility_changed.connect(update_input)
+	update_input.call()
 	bar.mouse_filter = Control.MOUSE_FILTER_STOP
 	bar.mouse_force_pass_scroll_events = false
-	_skin_stock_scrollbar(bar, label.get_meta("ui_stock_text_bar_type", "standardtext_slider"), true)
-	UiScrollbar.watch_text_viewport(label)
+	var bar_type: String = label.get_meta("ui_stock_text_bar_type", "standardtext_slider")
+	if bar_type == "standardlistbox_invisible":
+		bar.self_modulate.a = 0.0
+		bar.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	else:
+		_skin_stock_scrollbar(bar, bar_type, true)
 
 
 func _button(data: Dictionary) -> Button:
@@ -503,6 +553,29 @@ func _edit_box(data: Dictionary) -> LineEdit:
 	return edit
 
 
+## 原生面板保留容器的自动显隐与滚动范围，横向可滚时也使用同一套声明。
+static func stock_scroll(cache: UiFontCache, allow_horizontal := true, bar_type := "standardlistbox_slider") -> ScrollContainer:
+	var scroll := ScrollContainer.new()
+	if not allow_horizontal:
+		scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
+	if bar_type == "standardlistbox_invisible":
+		scroll.vertical_scroll_mode = ScrollContainer.SCROLL_MODE_SHOW_NEVER
+		if allow_horizontal:
+			scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_SHOW_NEVER
+		return scroll
+	var builder := UiBuilder.new()
+	builder.assets = cache
+	if cache == null or cache.backend == null:
+		var tree := Engine.get_main_loop() as SceneTree
+		var game := tree.root.get_node_or_null("GameSession") if tree != null else null
+		if game != null:
+			builder.assets = game.ui_font_cache
+	builder._skin_stock_scrollbar(scroll.get_v_scroll_bar(), bar_type)
+	if allow_horizontal:
+		builder.skin_stock_horizontal_scrollbar(scroll.get_h_scroll_bar(), bar_type)
+	return scroll
+
+
 func _list(data: Dictionary, mode: Dictionary, items: Dictionary) -> ScrollContainer:
 	var source_type := _string(data.source_type).to_lower()
 	var stock := source_type in ["listboxtype", "smoothlistboxtype"]
@@ -510,7 +583,11 @@ func _list(data: Dictionary, mode: Dictionary, items: Dictionary) -> ScrollConta
 	var horizontal := stock and _extension_text(extensions, "horizontal").to_lower() in ["1", "1.0", "true", "yes"]
 	var bar_type := _extension_text(extensions, "scrollbartype").to_lower()
 	var external_bar := stock and bar_type not in ["", "standardlistbox_invisible"]
-	var scroll: ScrollContainer = STOCK_LIST.new() if external_bar else ScrollContainer.new()
+	var scroll: ScrollContainer
+	if stock:
+		scroll = STOCK_LIST.new() if external_bar else ScrollContainer.new()
+	else:
+		scroll = stock_scroll(assets, false, "standardlistbox_slider" if bar_type.is_empty() else bar_type)
 	scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
 	if horizontal:
 		scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_AUTO
@@ -529,12 +606,14 @@ func _list(data: Dictionary, mode: Dictionary, items: Dictionary) -> ScrollConta
 			else:
 				scroll.vertical_scroll_mode = ScrollContainer.SCROLL_MODE_SHOW_NEVER
 		else:
-			var stock_scroll := scroll as STOCK_LIST
+			var stock_list := scroll as STOCK_LIST
 			var offset := _extension_object(extensions, "offset")
-			stock_scroll.bar_offset = Vector2(_axis(offset, "x"), _axis(offset, "y"))
-			stock_scroll.bar_left = _extension_text(extensions, "scrollbar_side").to_lower() == "left"
-			stock_scroll.horizontal = horizontal
-			if not horizontal:
+			stock_list.bar_offset = Vector2(_axis(offset, "x"), _axis(offset, "y"))
+			stock_list.bar_left = _extension_text(extensions, "scrollbar_side").to_lower() == "left"
+			stock_list.horizontal = horizontal
+			if horizontal:
+				skin_stock_horizontal_scrollbar(scroll.get_h_scroll_bar(), bar_type)
+			else:
 				_skin_stock_scrollbar(scroll.get_v_scroll_bar(), bar_type)
 	var host: BoxContainer = HBoxContainer.new() if horizontal else VBoxContainer.new()
 	var spacing := _number(mode.get("gap", items.get("spacing")))
@@ -555,28 +634,65 @@ func _list(data: Dictionary, mode: Dictionary, items: Dictionary) -> ScrollConta
 	scroll.add_child(host)
 	return scroll
 
-func _skin_stock_scrollbar(bar: VScrollBar, bar_type: String, use_declared_step := false) -> void:
-	if assets == null or assets.backend == null or assets._directory.is_empty():
-		return
+func _stock_bar_definition(bar_type: String) -> Dictionary:
+	if assets == null or assets.backend == null or assets._directory.is_empty() \
+			or bar_type == "standardlistbox_invisible":
+		return {}
 	var loaded := assets.backend.load_ui_document(assets._directory, "interface/core.gui")
 	if not loaded.ok:
-		return
+		return {}
 	var definitions: Array = []
 	for node: Dictionary in loaded.document.roots:
 		_collect_named(node, bar_type, definitions)
-	if definitions.is_empty():
+	return definitions[0] if not definitions.is_empty() else {}
+
+
+func _track_border(children: Array, track_name: String) -> Variant:
+	for child: Dictionary in children:
+		if child.name == track_name:
+			return _sprite_info(_sprite_name(child)).get("border_size")
+	return null
+
+
+## 横向溢出保留 Godot 的范围、拖动与显隐，使用当前内容声明的滚动条贴图。
+func skin_stock_horizontal_scrollbar(bar: HScrollBar, bar_type: String) -> void:
+	var definition := _stock_bar_definition(bar_type)
+	if definition.is_empty():
 		return
-	var definition: Dictionary = definitions[0]
+	var fields: Array = definition.extensions
+	var horizontal := _extension_text(fields, "horizontal").to_lower() in ["1", "1.0", "true", "yes"]
+	var arrows_only := bar_type == "standardlistbox_noslider"
+	var left_key := "leftbutton" if horizontal or arrows_only else "rightbutton"
+	var right_key := "rightbutton" if horizontal or arrows_only else "leftbutton"
+	var left := _list_bar_texture(definition.children, _extension_text(fields, left_key))
+	var right := _list_bar_texture(definition.children, _extension_text(fields, right_key))
+	var thumb := _list_bar_texture(definition.children, _extension_text(fields, "slider"))
+	var track_name := _extension_text(fields, "track")
+	var track := _list_bar_texture(definition.children, track_name)
+	var declared: Variant = _track_border(definition.children, track_name)
+	var border := Vector2(_axis(declared, "x"), _axis(declared, "y"))
+	var scrollbar: Variant = load("res://ui/runtime/ui_horizontal_scrollbar.gd")
+	scrollbar.skin_overflow(bar, left, right, thumb, track, border, not horizontal, arrows_only)
+
+func _skin_stock_scrollbar(bar: VScrollBar, bar_type: String, text_scroll := false) -> void:
+	var definition := _stock_bar_definition(bar_type)
+	if definition.is_empty():
+		return
 	var fields: Array = definition.extensions
 	var knob := _list_bar_texture(definition.children, _extension_text(fields, "slider"))
-	var track := _list_bar_texture(definition.children, _extension_text(fields, "track"))
+	var track_name := _extension_text(fields, "track")
+	var track := _list_bar_texture(definition.children, track_name)
 	var decrement := _extension_text(fields, "rightbutton" if bar_type != "standardlistbox_noslider" else "leftbutton")
 	var increment := _extension_text(fields, "leftbutton" if bar_type != "standardlistbox_noslider" else "rightbutton")
 	var up := _list_bar_texture(definition.children, decrement)
 	var down := _list_bar_texture(definition.children, increment)
 	if up == null or down == null:
 		return
-	if use_declared_step:
+	if bar.custom_step < 0.0:
+		bar.custom_step = 1.0
+	if text_scroll:
+		if bar_type != "standardlistbox_noslider" and (knob == null or track == null):
+			return
 		var step := _number(_extension_text(fields, "stepsize"))
 		if step > 0.0:
 			bar.custom_step = step
@@ -595,12 +711,9 @@ func _skin_stock_scrollbar(bar: VScrollBar, bar_type: String, use_declared_step 
 	slider.mouse_filter = Control.MOUSE_FILTER_PASS
 	slider.scrollable = false
 	slider.step = 1
-	var rail := StyleBoxTexture.new()
-	rail.texture = track
+	var rail := _texture_style(track, _track_border(definition.children, track_name))
 	for side in [SIDE_LEFT, SIDE_RIGHT]:
-		rail.set_texture_margin(side, track.get_width() / 2.0)
-	for side in [SIDE_TOP, SIDE_BOTTOM]:
-		rail.set_texture_margin(side, 4)
+		rail.set_content_margin(side, track.get_width() / 2.0)
 	slider.add_theme_stylebox_override("slider", rail)
 	for state in ["grabber_area", "grabber_area_highlight"]:
 		slider.add_theme_stylebox_override(state, empty)
@@ -672,9 +785,11 @@ func _apply_meta(control: Control, data: Dictionary) -> void:
 		control.set_meta("ui_tooltip_ref", {"tooltip_id": data.interaction.tooltip_ref, "scope_args": {}})
 	var delayed_key := _string(data.interaction.get("delayed_tooltip_key"))
 	var tooltip_key := _string(data.interaction.tooltip_key)
-	if data.interaction.pass_through != true and not tooltip_key.is_empty() and not delayed_key.is_empty() and assets != null and assets.backend != null:
-		var text := str(assets.backend.localisation_source(tooltip_key))
+	if data.interaction.pass_through != true and not delayed_key.is_empty() and assets != null and assets.backend != null:
+		var text := str(assets.backend.localisation_source(tooltip_key)) if not tooltip_key.is_empty() else ""
 		var delayed := str(assets.backend.localisation_source(delayed_key))
+		if not delayed.strip_edges().is_empty():
+			control.set_meta("ui_declared_tooltip_detail", delayed)
 		if not text.is_empty() and not delayed.strip_edges().is_empty():
 			control.set_meta("ui_text_tooltip", [text, delayed])
 			control.tooltip_text = ""
@@ -859,6 +974,19 @@ func _baseline_reference(orientation: String, box: Vector2) -> Vector2:
 
 static func _axis(value: Variant, axis: String) -> float:
 	return _number(value.get(axis)) if value is Dictionary else 0.0
+
+
+## 居中数字的 borderSize 只移动排版起点，文字仍占用声明的整段 maxWidth。
+static func fit_centered_number(label: RichTextLabel) -> void:
+	if label == null or label.horizontal_alignment != HORIZONTAL_ALIGNMENT_CENTER:
+		return
+	var data: Dictionary = label.get_meta("ui_layout_data", {})
+	if data.is_empty():
+		return
+	var width := _axis(data.layout.mode.max_size, "x")
+	if width > 0.0:
+		label.size.x = width
+		label.autowrap_mode = TextServer.AUTOWRAP_OFF
 
 
 func _frame_number(data: Dictionary) -> int:

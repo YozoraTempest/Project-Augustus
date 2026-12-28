@@ -87,6 +87,42 @@ fn can_write_country(body: &[EffectStmt]) -> bool {
 }
 
 impl World {
+    /// 从开局日生效的剧本声明安装贸易公司。必须在推断直属州之后、分配商人之前调用。
+    ///
+    /// `members` 将省份 ID 映射到公司所属国；`investments` 的每条记录依次为省份 ID、
+    /// 投资国和投资 ID。`date` 用于结算各区的初始控制。开局直接建立现状，不执行加入钩子或购买。
+    pub fn install_opening_companies(
+        &mut self,
+        members: &BTreeMap<u32, String>,
+        investments: &[(u32, String, String)],
+        date: GameDate,
+    ) {
+        if self.shadow_target.is_some() || !self.trade_company_rules().enabled {
+            return;
+        }
+        for (&id, tag) in members {
+            if self.is_in_trade_company(id) || self.company_eligible(tag, id, true).is_err() {
+                continue;
+            }
+            let area = self.area_of(id).unwrap().to_owned();
+            let region = self.trade_company_region(id).unwrap().to_owned();
+            self.remove_inferred_opening_state(tag, &area);
+            self.companies.replace(
+                id,
+                Some(CompanyProvince {
+                    id,
+                    owner: tag.clone(),
+                    region,
+                    member: true,
+                    reentry_on: None,
+                    penalty_until: None,
+                }),
+            );
+        }
+        self.install_opening_company_investments(investments, date);
+        self.settle_all_company_regions(BTreeSet::new(), date);
+    }
+
     pub fn capture_trade_companies(&self) -> TradeCompanyState {
         TradeCompanyState {
             revision: self.companies.revision,
@@ -110,6 +146,24 @@ impl World {
         investments: Vec<crate::CompanyInvestment>,
         date: GameDate,
     ) -> Result<(), E> {
+        let mut next = self.clone();
+        next.restore_company_rows(state, investments, date, self, None)?;
+        next.check_restored_company_controls(date)?;
+        self.companies = next.companies;
+        Ok(())
+    }
+
+    /// 在候选世界中按存档日 `date` 装入成员和投资，出错时调用方丢弃候选世界。
+    /// 整档恢复用 `opening_date` 核对 `content` 的开局历史；局内替换沿用本局历史。
+    /// 返回成功后，须等贸易中心等级恢复再调用 `check_restored_company_controls`。
+    pub(in crate::world) fn restore_company_rows(
+        &mut self,
+        state: TradeCompanyState,
+        investments: Vec<crate::CompanyInvestment>,
+        date: GameDate,
+        content: &World,
+        opening_date: Option<GameDate>,
+    ) -> Result<(), E> {
         if !self.trade_company_rules().enabled
             && (!state.provinces.is_empty() || !state.controls.is_empty())
         {
@@ -126,7 +180,7 @@ impl World {
                 || self.province(row.id).and_then(|p| p.owner.as_ref()) != Some(&row.owner)
                 || (row.member
                     && (row.reentry_on.is_some()
-                        || self.company_eligible(&row.owner, row.id).is_err()))
+                        || self.company_eligible(&row.owner, row.id, false).is_err()))
                 || (!row.member && row.reentry_on.is_none() && row.penalty_until.is_none())
                 || [row.reentry_on, row.penalty_until]
                     .into_iter()
@@ -137,26 +191,44 @@ impl World {
             }
             restored.replace(row.id, Some(row));
         }
-        let mut next = self.clone();
-        next.companies = restored.into();
+        restored.investments.opening = content
+            .companies
+            .investments
+            .opening
+            .as_ref()
+            .filter(|(start, _)| opening_date.is_none_or(|date| date == *start))
+            .cloned();
+        self.companies = restored.into();
         if !investments.is_empty() {
-            next.restore_company_investments(investments)?;
+            self.restore_company_investments(investments)?;
         }
-        if !next.valid_company_controls(date) {
-            return Err(E::InvalidState);
-        }
-        self.companies = next.companies;
         self.index_company_regions();
         Ok(())
     }
 
-    fn company_eligible(&self, tag: &str, id: u32) -> Result<(), E> {
+    pub(in crate::world) fn check_restored_company_controls(
+        &self,
+        date: GameDate,
+    ) -> Result<(), E> {
+        self.valid_company_controls(date)
+            .then_some(())
+            .ok_or(E::InvalidState)
+    }
+
+    fn company_eligible(&self, tag: &str, id: u32, opening: bool) -> Result<(), E> {
         let rules = self.trade_company_rules();
         if !rules.enabled {
             return Err(E::Disabled);
         }
         match self.land_status(tag, id) {
             LandStatus::Territory => {}
+            LandStatus::State
+                if opening
+                    && self
+                        .country(tag)
+                        .and_then(|c| c.capital)
+                        .and_then(|id| self.area_of(id))
+                        != self.area_of(id) => {}
             LandStatus::State => return Err(E::State),
             LandStatus::UnknownGeography => return Err(E::Geography),
             _ => return Err(E::Ownership),
@@ -204,7 +276,7 @@ impl World {
         add: bool,
         date: GameDate,
     ) -> Result<(), E> {
-        self.company_eligible(tag, id)?;
+        self.company_eligible(tag, id, false)?;
         if self.is_in_trade_company(id) == add {
             return Err(E::Unchanged);
         }
@@ -314,7 +386,7 @@ impl World {
             .values()
             .filter(|row| {
                 self.provinces[&row.id].owner.as_ref() != Some(&row.owner)
-                    || (row.member && self.company_eligible(&row.owner, row.id).is_err())
+                    || (row.member && self.company_eligible(&row.owner, row.id, false).is_err())
             })
             .cloned()
             .collect();

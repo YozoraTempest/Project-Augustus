@@ -20,6 +20,7 @@ pub(crate) fn compile(
     stack: &ContentStack,
     macros: &Macros,
     dlcs: &BTreeSet<String>,
+    defines: &crate::Defines,
     diagnostics: &mut Vec<ScriptDiagnostic>,
 ) -> (GovernmentRules, GovernmentAssemblyReport) {
     let mut rules = GovernmentRules::default();
@@ -172,6 +173,7 @@ pub(crate) fn compile(
     for rank in parsed_ranks {
         rules.ranks.insert(rank.rank, rank);
     }
+    rank_upgrades(&mut rules, defines, diagnostics);
 
     for (legacy_id, government, legacy_government) in mapping_candidates {
         if let (Some(government), Some(legacy_government)) = (government, legacy_government) {
@@ -196,6 +198,61 @@ pub(crate) fn compile(
         .collect();
     rules.hook_support = support;
     (rules, report)
+}
+
+fn rank_upgrades(
+    rules: &mut GovernmentRules,
+    defines: &crate::Defines,
+    diagnostics: &mut Vec<ScriptDiagnostic>,
+) {
+    let mut value = |key: &str, scale: i64| -> Option<i64> {
+        let n = defines
+            .money("NCountry", key)
+            .inspect_err(|error| {
+                diagnostics.push(ScriptDiagnostic::File {
+                    path: defines.source_path("NCountry", key).into(),
+                    message: error.to_string(),
+                })
+            })
+            .ok()??
+            .checked_mul(scale.into())?;
+        if !n.fract().is_zero() {
+            return None;
+        }
+        n.try_into().ok()
+    };
+    rules.max_rank = value("MAX_GOV_RANK", 1).and_then(|n| u8::try_from(n).ok());
+    let Some(max) = rules.max_rank else { return };
+    let mut upgrade = |rank: u8| {
+        let suffix = match rank {
+            2 => "2",
+            3 => "3",
+            _ => "X",
+        };
+        let min_development = if rank > 3 {
+            let base = value("MIN_DEVELOPMENT_FOR_GOV_RANK_3", 1)?;
+            let step = value("ADDITIONAL_MIN_DEVELOPMENT_FOR_GOV_RANK_X", 1)?;
+            base.checked_add(step.checked_mul(i64::from(rank - 3))?)?
+        } else {
+            value(&format!("MIN_DEVELOPMENT_FOR_GOV_RANK_{suffix}"), 1)?
+        };
+        Some(augustus_core::GovernmentRankUpgrade {
+            min_development: min_development.try_into().ok()?,
+            min_prestige_milli: value(&format!("MIN_PRESTIGE_FOR_GOV_RANK_{suffix}"), 1000)?
+                .try_into()
+                .ok()?,
+            prestige_gain_milli: value(&format!("PRESTIGE_GAIN_FOR_GOV_RANK_{suffix}"), 1000)?
+                .try_into()
+                .ok()?,
+        })
+    };
+    for &rank in rules.ranks.keys() {
+        if (2..=max).contains(&rank)
+            && let Some(rule) = upgrade(rank)
+        {
+            rules.rank_upgrades.insert(rank, rule);
+        }
+    }
 }
 
 fn validate(rules: &mut GovernmentRules, report: &mut GovernmentAssemblyReport) {

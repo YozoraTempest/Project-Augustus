@@ -15,8 +15,8 @@ use crate::{
 pub(crate) mod fingerprint;
 pub use fingerprint::{StateFingerprint, content_fingerprint};
 
-pub const PROTOCOL_VERSION: u32 = 24;
-pub const RULES_VERSION: u32 = 23;
+pub const PROTOCOL_VERSION: u32 = 25;
+pub const RULES_VERSION: u32 = 24;
 pub const RANDOM_VERSION: u32 = 1;
 pub type SeatId = u32;
 pub type PeerId = u32;
@@ -248,14 +248,15 @@ impl FrameState {
     ) -> Result<FrameOutcome, FrameError> {
         self.validate(frame, simulation)?;
         let date = simulation.clock().date();
-        let command_humans = self
-            .seats
-            .values()
-            .filter(|s| s.peer.is_some())
-            .map(|s| s.country.as_str())
-            .collect::<Vec<_>>();
+        let mut cursor = world.identity_events().len();
         let mut receipts = Vec::with_capacity(frame.commands.len());
         for input in &frame.commands {
+            let command_humans = self
+                .seats
+                .values()
+                .filter(|s| s.peer.is_some())
+                .map(|s| s.country.as_str())
+                .collect::<Vec<_>>();
             let moving = match input.command {
                 Command::MoveArmy { army_id, .. } | Command::AppendArmyWaypoint { army_id, .. } => {
                     Some(army_id)
@@ -269,17 +270,25 @@ impl FrameState {
                     .and_then(|army| army.movement.as_ref())
             }
             let before = moving.and_then(|id| movement(world, id)).cloned();
-            let result = world
-                .execute_with_seats(
-                    input.command.clone(),
-                    date,
-                    sink.as_deref_mut(),
-                    self.ai_enabled.then_some(&command_humans),
-                )
-                .map(|outcome| {
-                    let moved = moving.is_some_and(|id| before.as_ref() != movement(world, id));
-                    (outcome, moved)
-                });
+            let result = if self.seats[&input.seat].country != input.command.actor_country() {
+                Err(CommandError::IdentityChanged)
+            } else {
+                world
+                    .execute_order(
+                        input.command.clone(),
+                        date,
+                        sink.as_deref_mut(),
+                        self.ai_enabled.then_some(&command_humans),
+                        None,
+                        // 禁用 AI 只改变脚本判定，和约仍由实际在席的对手确认。
+                        &command_humans,
+                    )
+                    .map(|outcome| {
+                        let moved = moving.is_some_and(|id| before.as_ref() != movement(world, id));
+                        (outcome, moved)
+                    })
+            };
+            self.follow_identities(world, &mut cursor);
             self.water.insert(input.seat, input.sequence);
             receipts.push(CommandReceipt {
                 seat: input.seat,
@@ -311,6 +320,7 @@ impl FrameState {
         } else {
             0
         };
+        self.follow_identities(world, &mut cursor);
         self.last_frame = frame.number;
         Ok(FrameOutcome {
             frame: frame.number,
@@ -319,6 +329,19 @@ impl FrameState {
         })
     }
 
+    fn follow_identities(&mut self, world: &World, cursor: &mut usize) {
+        let events = world.identity_events();
+        for crate::WorldEvent::IdentityChanged(edge) in &events[*cursor..] {
+            for seat in self
+                .seats
+                .values_mut()
+                .filter(|s| s.country == edge.old_instance.tag)
+            {
+                seat.country.clone_from(&edge.new_instance.tag);
+            }
+        }
+        *cursor = events.len();
+    }
     fn checkpoint(&self, world: &World, simulation: &Simulation) -> Result<Checkpoint, FrameError> {
         ensure_replayable(world)?;
         let clock = simulation.clock();
@@ -420,6 +443,13 @@ impl Host {
 
     /// 验证独立认证的 `peer` 和连续输入号，返回该提案将进入的帧号。
     pub fn submit(&mut self, peer: PeerId, proposal: Proposal) -> Result<u64, FrameError> {
+        let number = self.check_submission(peer, &proposal)?;
+        self.pending.push(proposal);
+        Ok(number)
+    }
+
+    /// 用已认证的 `PeerId` 核对 `Proposal` 的席位、世代与连续序号，返回候选帧号，不入队。
+    pub fn check_submission(&self, peer: PeerId, proposal: &Proposal) -> Result<u64, FrameError> {
         self.state.generation_is(proposal.generation)?;
         let seat = self
             .state
@@ -435,10 +465,8 @@ impl Host {
             .rev()
             .find(|input| input.seat == proposal.seat)
             .map_or(self.state.water[&proposal.seat], |input| input.sequence);
-        self.state.check_input(&proposal, seen)?;
-        let number = next_number(self.state.last_frame)?;
-        self.pending.push(proposal);
-        Ok(number)
+        self.state.check_input(proposal, seen)?;
+        next_number(self.state.last_frame)
     }
 
     /// 封好并执行一帧；规则失败写入回执，整帧结构错误时保留待封提案。

@@ -28,9 +28,6 @@ pub enum MarriageEnd {
 }
 
 impl DiplomacyState {
-    pub fn married(&self, a: &str, b: &str) -> bool {
-        self.succession.marriages.contains_key(&alliance_key(a, b))
-    }
     pub fn senior_union_with(&self, a: &str, b: &str) -> bool {
         self.subject(b)
             .is_some_and(|s| s.kind == SubjectKind::PersonalUnion && s.overlord == a)
@@ -57,6 +54,7 @@ impl A {
             self,
             Self::RoyalMarriage
                 | Self::BreakMarriage
+                | Self::BreakRoyalMarriage
                 | Self::ClaimThrone
                 | Self::AcceptSuccession
                 | Self::DeclineSuccession
@@ -133,13 +131,13 @@ impl World {
         for (a, b, x) in actions {
             let q = self.quote_diplomatic_action_with_seats(&a, &b, x, date, Some(humans));
             if q.allowed && q.accepted {
-                let _ = self.apply_diplomatic_action_with_seats(
-                    a,
-                    b,
+                let _ = self.issue_diplomatic_action(
+                    (&a, &b),
                     x,
                     date,
-                    sink.as_deref_mut(),
                     Some(humans),
+                    humans,
+                    sink.as_deref_mut(),
                 );
             }
         }
@@ -149,7 +147,7 @@ impl World {
         self.person_id(t, crate::court::Role::Ruler)
             .map(|id| MonarchIdentityKey::Person(id.0))
     }
-    pub(super) fn initialize_marriages(&mut self) {
+    pub(in crate::world) fn initialize_marriages(&mut self) {
         for (a, b) in self
             .diplomacy
             .succession
@@ -217,11 +215,15 @@ impl World {
             })
     }
     pub fn marriage_cost(&self, reason: MarriageEnd) -> (i32, i8) {
-        let r = &self.diplomacy_rules.succession;
+        let (prestige, stability) = self.marriage_cost_milli(reason);
+        (prestige / 1000, stability)
+    }
+    fn marriage_cost_milli(&self, reason: MarriageEnd) -> (i32, i8) {
+        let r = &self.diplomacy_rules;
         match reason {
-            MarriageEnd::Voluntary => (r.break_prestige, r.break_stability),
-            MarriageEnd::Exempt => (r.break_prestige, 0),
-            MarriageEnd::War => (0, r.break_stability),
+            MarriageEnd::Voluntary => (r.break_marriage_prestige_milli, r.break_marriage_stability),
+            MarriageEnd::Exempt => (r.break_marriage_prestige_milli, 0),
+            MarriageEnd::War => (0, r.break_marriage_stability),
             _ => (0, 0),
         }
     }
@@ -232,11 +234,11 @@ impl World {
             let (p, s) = if reason == MarriageEnd::War {
                 (0, 0)
             } else {
-                self.marriage_cost(reason)
+                self.marriage_cost_milli(reason)
             };
             if let Some(c) = self.country_mut(a) {
-                c.add_prestige_milli(p * 1000);
-                c.stability = (c.stability + s).clamp(-3, 3);
+                c.add_prestige_milli(p);
+                c.stability = c.stability.saturating_add(s).clamp(-3, 3);
             }
             let state = &mut self.diplomacy.succession;
             let proposer = m.proposer.clone();
@@ -251,24 +253,26 @@ impl World {
                 date,
             );
             for t in [a, b] {
-                self.change_log
-                    .country(D::SUCCESSION | D::DIPLOMACY | D::MODIFIERS | D::HRE, t);
+                self.change_log.country(
+                    D::SUCCESSION | D::DIPLOMACY | D::MODIFIERS | D::HRE | D::MONARCH_PWR,
+                    t,
+                );
             }
         }
     }
     pub(super) fn check_dynastic(&self, a: &str, b: &str, x: A, date: GameDate) -> Result<(), E> {
         let ok = match x {
             A::RoyalMarriage => {
-                self.dynastic_independent(a)
-                    && self.dynastic_independent(b)
-                    && !self.at_war(a, b)
-                    && !self.diplomacy.married(a, b)
-                    && self.group(a).is_some_and(|g| Some(g) == self.group(b))
-                    && [a, b]
-                        .iter()
-                        .all(|t| self.government_flag_at(t, "royal_marriage", date) == Some(true))
+                self.religion_rules.faiths.is_empty()
+                    || self.group(a).is_some_and(|g| Some(g) == self.group(b))
             }
-            A::BreakMarriage => self.diplomacy.married(a, b),
+            A::BreakMarriage | A::BreakRoyalMarriage => {
+                return self
+                    .diplomacy
+                    .married(a, b)
+                    .then_some(())
+                    .ok_or(E::NotMarried);
+            }
             A::ClaimThrone => {
                 self.can_claim(a, b)
                     && !self.at_war(a, b)
@@ -292,12 +296,16 @@ impl World {
         b: &str,
         x: A,
         date: GameDate,
+        sink: Option<&mut crate::EventSink>,
     ) -> Result<D, E> {
         match x {
             A::RoyalMarriage => {
                 self.diplomacy.add_historical_marriage(a, b, date);
                 self.initialize_marriages();
                 self.military_hook(crate::script::OnAction::RoyalMarriage, a, Some(b), date);
+                for tag in [a, b] {
+                    self.change_log.country(D::MONARCH_PWR, tag);
+                }
                 for (home, foreign) in [(a, b), (b, a)] {
                     if self.country(home).is_some_and(|c| c.consort.is_none())
                         && self.monarch_rng.next_bounded(100)
@@ -305,6 +313,14 @@ impl World {
                         && let Some(parent) = self.country(foreign).and_then(|c| c.monarch.as_ref())
                     {
                         let dynasty = parent.dynasty.clone();
+                        let culture = parent
+                            .culture
+                            .clone()
+                            .or_else(|| self.countries[foreign].primary_culture.clone());
+                        let religion = parent
+                            .religion
+                            .clone()
+                            .or_else(|| self.countries[foreign].religion.clone());
                         let female = !self
                             .country(home)
                             .and_then(|c| c.monarch.as_ref())
@@ -322,21 +338,42 @@ impl World {
                                 1,
                             ),
                             female,
+                            culture,
+                            religion,
                         };
-                        self.country_mut(home).unwrap().consort = Some(consort);
+                        self.appoint(
+                            home,
+                            crate::court::Role::Consort,
+                            consort,
+                            crate::court::Appointment {
+                                since: Some(date),
+                                ..Default::default()
+                            },
+                        );
                     }
                 }
             }
-            A::BreakMarriage => self.end_marriage(
-                a,
-                b,
-                if self.papacy.controller.as_deref() == Some(a) {
+            A::BreakMarriage | A::BreakRoyalMarriage => {
+                let from = self.country(a).unwrap().stability;
+                let reason = if self.papacy.controller.as_deref() == Some(a) {
                     MarriageEnd::Exempt
                 } else {
                     MarriageEnd::Voluntary
-                },
-                date,
-            ),
+                };
+                self.end_marriage(a, b, reason, date);
+                self.add_named_opinion(b, a, "break_marriage", date, date, None);
+                let to = self.country(a).unwrap().stability;
+                if from != to {
+                    crate::events::emit(sink, date, || crate::EventKind::StabilityChanged {
+                        country: a.to_owned(),
+                        from,
+                        to,
+                    });
+                }
+                self.clamp_country_army_morale(a);
+                self.change_log
+                    .country(D::MILITARY | D::SCRIPT | D::TREASURY, a);
+            }
             A::ClaimThrone => {
                 let monarch = self.monarch_identity(b).ok_or(E::InvalidDynasticAction)?;
                 let r = &self.diplomacy_rules.succession;

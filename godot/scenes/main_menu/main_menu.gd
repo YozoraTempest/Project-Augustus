@@ -27,6 +27,13 @@ var _moving: Array[Control] = []
 var _status_anchor: Control
 var _social_panel: Control
 var _social_background: Control
+var _has_loading_tip := false
+var _entering_after_load := false
+
+
+func adopt_opening(loader: Control) -> void:
+	_entering_after_load = true
+	_has_loading_tip = loader.keep_tip(self, _show_bottom_panels)
 
 
 func _ready() -> void:
@@ -38,6 +45,8 @@ func _ready() -> void:
 		return
 	_show_menu_map()
 	_dress_from_eu4()
+	if _has_loading_tip and _status_anchor in _moving:
+		GameSession.ui_feedback.prepare_panel_pipelines(_status_anchor)
 	resized.connect(_fit_menu)
 	AppSettings.gui_scale_changed.connect(_fit_menu)
 	if _status_anchor != null:
@@ -47,11 +56,22 @@ func _ready() -> void:
 		_show_error(GameSession.room_error)
 		GameSession.room_error = ""
 	_set_entry(0.0)
+	if _entering_after_load:
+		GameSession.ui_feedback.play_cue("click")
 	var reveal := create_tween()
 	reveal.tween_interval(ENTRY_HOLD)
 	reveal.tween_method(_set_entry, 0.0, 1.0, ENTRY_TRAVEL)
 	for panel: Control in _moving:
-		UiRuntime.set_window_shown(panel, true)
+		if panel != _status_anchor and panel != _social_panel:
+			UiRuntime.set_window_shown(panel, true)
+	if not _has_loading_tip:
+		_show_bottom_panels()
+
+
+func _show_bottom_panels() -> void:
+	for panel: Control in [_status_anchor, _social_panel]:
+		if panel in _moving:
+			UiRuntime.set_window_shown(panel, true)
 
 
 func _start_game(online := false) -> void:

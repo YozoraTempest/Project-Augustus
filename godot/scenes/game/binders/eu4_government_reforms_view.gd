@@ -50,17 +50,17 @@ var _logged_desc: Dictionary = {}
 var _dialog: Window
 
 
-func setup(directory: String) -> void:
+func setup(directory: String, origin := Vector2.INF) -> void:
 	mouse_filter = Control.MOUSE_FILTER_IGNORE
 	set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 	_directory = directory
 	_runtime = UiRuntime.new()
-	_runtime.responsive = true
+	_runtime.responsive = origin == Vector2.INF
 	add_child(_runtime)
 	var loaded := GameSession.assets.load_ui_document(directory, SOURCE) if not directory.is_empty() else {}
 	if loaded.get("ok", false) and loaded.get("document", {}) is Dictionary \
 			and not loaded.document.is_empty():
-		_original = _mount_original(loaded.document)
+		_original = _mount_original(loaded.document, Vector2.ZERO if _runtime.responsive else origin)
 	if not _original:
 		_mount_fallback()
 	_view = _runtime.view
@@ -73,19 +73,31 @@ func setup(directory: String) -> void:
 	if _window != null:
 		UiRuntime.set_window_shown(_window, false)
 		_refresh_id = _runtime.watch_refresh(self, _window, _matches, _refresh)
+	if _original:
+		_runtime.layout_resolution_changed.connect(_update_row_capacity)
 
 
-func _mount_original(source: Dictionary) -> bool:
+func _update_row_capacity(_resolution: Vector2) -> void:
+	var per_row := roundi(_runtime.position_marker(ROW_MARKER).x)
+	if per_row > 0 and per_row != _per_row:
+		_per_row = per_row
+		_layout_key = []
+		if is_shown() and not _data.is_empty():
+			_present_original(_data)
+
+
+func _mount_original(source: Dictionary, origin: Vector2) -> bool:
 	var templates: Dictionary = source.get("templates", {})
 	if not templates.has_all([ROOT, REFORM_ENTRY] + LEVEL_TEMPLATES):
 		return false
 	var markers := UiBuilder.direct_markers(source.roots)
 	if not markers.has(ROW_MARKER):
 		return false
-	_per_row = int(round(UiBuilder.marker_position(markers[ROW_MARKER], Vector2(1920, 1080)).x))
+	_per_row = roundi(UiBuilder.marker_position(markers[ROW_MARKER], get_viewport_rect().size).x)
 	if _per_row <= 0:
 		return false
 	var window: Dictionary = templates[ROOT].duplicate(true)
+	Layout.shift(window, -origin)
 	var document: Dictionary = source.duplicate()
 	document.roots = markers.values() + [window]
 	document.coordinate_space = "baseline_1080"
@@ -109,8 +121,6 @@ func _mount_original(source: Dictionary) -> bool:
 		_expand_button.focus_mode = Control.FOCUS_NONE
 		_expand_button.mouse_filter = Control.MOUSE_FILTER_STOP
 		_expand_button.mouse_default_cursor_shape = Control.CURSOR_ARROW
-		GameSession.ui_tooltip_manager.set_text_tooltip(
-			_expand_button, _t("AUG_GOV_EXPAND_ADMIN_DISABLED"))
 	view.note_read_source("get_government_overview", [
 		"government_type_icon", "government_type", "reform_upgrades_available", "reform_upgrades_next",
 		"reform_progress", "reform_progress_label", LIST, EXPAND,
@@ -149,11 +159,15 @@ func _mount_fallback() -> void:
 		panel.mouse_filter = Control.MOUSE_FILTER_STOP
 
 
+func is_shown() -> bool:
+	return _window != null and UiRuntime.is_window_shown(_window)
+
+
 func toggle() -> void:
 	if _window == null:
 		return
 	if UiRuntime.is_window_shown(_window):
-		close()
+		close_requested.emit()
 	else:
 		open()
 
@@ -184,13 +198,13 @@ func handle_key(event: InputEvent) -> bool:
 		return false
 	if event.is_action_pressed("ui_cancel") or (
 			event is InputEventKey and event.pressed and not event.echo and event.keycode == KEY_ESCAPE):
-		close()
+		close_requested.emit()
 		return true
 	return false
 
 
 func layout(extent: Vector2, factor: float) -> void:
-	if _original and _runtime != null:
+	if _original and _runtime != null and _runtime.responsive:
 		_runtime.fit_window(extent, factor)
 
 
@@ -229,6 +243,9 @@ func _refresh(change: Dictionary) -> void:
 
 func _present(data: Dictionary) -> void:
 	_administration.bind(self, _expand_button, GameSession.session.get_administration(0, ""), ["expand_administration"], _refresh.bind({}))
+	if _expand_button != null:
+		_expand_button.disabled = _expand_button.disabled or _pending
+		_expand_button.focus_mode = Control.FOCUS_NONE if _expand_button.disabled else Control.FOCUS_ALL
 	if _original:
 		_present_original(data)
 	else:
@@ -250,8 +267,8 @@ func _present_original(data: Dictionary) -> void:
 	var type_label := str(data.get("government_type_name", ""))
 	if type_label.is_empty():
 		type_label = _t("AUG_GOV_UNKNOWN_KIND") if kind.is_empty() else kind
-	_set_text("government_type", type_label)
 	var rank_name := str(data.get("rank_name", ""))
+	_set_text("government_type", rank_name if not rank_name.is_empty() else type_label)
 	var type_tip := _join_lines([type_label, rank_name])
 	for slot: String in ["government_type", "government_type_icon"]:
 		_set_tip(slot, type_tip)
@@ -399,12 +416,15 @@ func _update_tier_row(entry: Dictionary, tier: Dictionary) -> void:
 			continue
 		# 原版每行列表框声明为 500×500；仅内容行参与命中，避免遮挡后续层与按钮。
 		listbox.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		var items := listbox.get_node_or_null("Items") as Control
+		if items != null:
+			items.mouse_filter = Control.MOUSE_FILTER_IGNORE
 		var start := row_index * _per_row
 		var end := mini(start + _per_row, visible.size())
 		var slice: Array = visible.slice(start, end) if start < end else []
 		_view.bind_keyed_list(slot, REFORM_ENTRY, slice, "id", _bind_reform_candidate, row)
 	var selected: Variant = tier.get("selected")
-	_update_selected_details(row, selected if selected is Dictionary else {})
+	_update_selected_details(row, selected if selected is Dictionary else {}, tier)
 
 
 func _bind_reform_candidate(row: Control, item: Dictionary) -> void:
@@ -417,11 +437,14 @@ func _bind_reform_candidate(row: Control, item: Dictionary) -> void:
 	var reform_id := str(item.get("id", ""))
 	var icon_key := str(item.get("icon_key", ""))
 	var icon := _view.get_control_in(row, "reform_icon") as TextureRect
-	var frame := _view.get_control_in(row, "reform_selected_frame") as CanvasItem
+	var frame := _view.get_control_in(row, "reform_selected_frame")
 	var button := _view.get_control_in(row, "reform_button") as BaseButton
 	var texture := _reform_icon_texture(reform_id, icon_key)
+	var selected := bool(item.get("selected", false))
+	var enabled := bool(item.get("can_select", false)) and not _pending and not _capacity_exceeded
 	if icon != null:
 		icon.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		icon.material = null if selected or enabled else GameSession.ui_feedback.disabled_material()
 		if texture != null:
 			icon.texture = texture
 			icon.visible = true
@@ -431,9 +454,8 @@ func _bind_reform_candidate(row: Control, item: Dictionary) -> void:
 			icon.visible = false
 	if frame != null:
 		frame.mouse_filter = Control.MOUSE_FILTER_IGNORE
-		frame.visible = bool(item.get("selected", false))
+		frame.visible = selected
 	var tip := str(item.get("tooltip", ""))
-	var enabled := bool(item.get("can_select", false)) and not _pending and not _capacity_exceeded
 	if button != null:
 		button.disabled = not enabled
 		button.focus_mode = Control.FOCUS_ALL if enabled else Control.FOCUS_NONE
@@ -454,23 +476,25 @@ func _bind_reform_candidate(row: Control, item: Dictionary) -> void:
 	GameSession.ui_tooltip_manager.set_text_tooltip(row, tip)
 
 
-func _update_selected_details(row: Control, selected: Dictionary) -> void:
+func _update_selected_details(row: Control, selected: Dictionary, tier: Dictionary) -> void:
 	var has_selection := not selected.is_empty()
 	var title := _view.get_control_in(row, "selected_reform_title")
 	var desc := _view.get_control_in(row, "selected_reform_description")
-	var name_text := str(selected.get("name", "")) if has_selection else ""
-	var desc_text := str(selected.get("desc", "")) if has_selection else ""
+	var name_text := str(selected.get("name", tier.get("status_title", "")))
+	var desc_text := str(selected.get("desc", tier.get("status_description", "")))
+	var lock_tip := str(tier.get("lock_reason_text", ""))
+	var detail_tip := desc_text if lock_tip.is_empty() else lock_tip
 	var modifier_rows: Array = _list(selected.get("modifier_rows", [])) if has_selection else []
 	if title != null:
 		_view.set_control_text(title, name_text)
 		GameSession.ui_tooltip_manager.set_text_tooltip(
-			title, str(selected.get("tooltip", "")) if has_selection else "")
+			title, str(selected.get("tooltip", detail_tip)))
 	if desc != null:
 		_view.set_control_text(desc, desc_text)
-		GameSession.ui_tooltip_manager.set_text_tooltip(desc, desc_text)
+		GameSession.ui_tooltip_manager.set_text_tooltip(desc, desc_text if has_selection else detail_tip)
 		# 原版 entry_* 的说明槽(271,56)与修正图标/数值槽(265..477,49..115)声明矩形重叠；
 		# 有修正时保留说明文本但让修正槽显示，无修正时才显示说明。
-		desc.visible = has_selection and modifier_rows.is_empty()
+		desc.visible = not desc_text.is_empty() and modifier_rows.is_empty()
 	if has_selection and bool(selected.get("desc_missing", false)):
 		var id := str(selected.get("id", ""))
 		if not _logged_desc.has(id):
@@ -478,16 +502,26 @@ func _update_selected_details(row: Control, selected: Dictionary) -> void:
 			push_warning("Government reform description missing: id=%s key=%s_desc" % [id, id])
 	for index in range(1, MODIFIER_SLOTS + 1):
 		var desc_control := _view.get_control_in(row, "modifier_desc_%d" % index)
-		var icon_control := _view.get_control_in(row, "modifier_icon_%d" % index)
+		var icon_control := _view.get_control_in(row, "modifier_icon_%d" % index) as TextureRect
 		var entry: Dictionary = {}
 		if index - 1 < modifier_rows.size() and modifier_rows[index - 1] is Dictionary:
 			entry = modifier_rows[index - 1]
 		var full_text := str(entry.get("text", ""))
 		if desc_control != null:
+			desc_control.visible = not entry.is_empty()
 			_view.set_control_text(desc_control, str(entry.get("value_text", "")))
 			GameSession.ui_tooltip_manager.set_text_tooltip(desc_control, full_text)
 		if icon_control != null:
-			GameSession.ui_tooltip_manager.set_text_tooltip(icon_control, full_text)
+			icon_control.visible = not entry.is_empty()
+			if icon_control.visible:
+				var key := str(entry.key)
+				var texture := _sprite_texture("GFX_idea_" + key)
+				if texture == null:
+					var file := "gfx/interface/ideas_EU4/%s.dds" % key
+					texture = _runtime.font_cache.texture_from_path(_directory.path_join(file))
+				icon_control.texture = texture if texture != null else _sprite_texture("GFX_idea_unknown")
+				Layout.fit_intrinsic_art(icon_control, icon_control.texture)
+				GameSession.ui_tooltip_manager.set_text_tooltip(icon_control, full_text)
 
 
 func _reform_icon_texture(reform_id: String, icon_key: String) -> Texture2D:
@@ -614,10 +648,6 @@ func _on_candidate_pressed(row: Control) -> void:
 	if item.is_empty():
 		return
 	if not bool(item.get("can_select", false)):
-		var reason := str(item.get("disabled_reason_text", ""))
-		if reason.is_empty():
-			reason = str(item.get("tooltip", ""))
-		_show_notice(str(item.get("confirm_title", _t("AUG_GOV_TITLE"))), reason)
 		return
 	_confirm_and_dispatch(item)
 
@@ -671,35 +701,13 @@ func _dispatch_reform(item: Dictionary) -> void:
 	_pending = true
 	_present(_data)
 	var epoch := int(GameSession.session.get_ui_read_version().epoch)
-	var result: Dictionary = await GameSession.dispatch_command("enact_government_reform", args)
+	await GameSession.dispatch_command("enact_government_reform", args)
 	if epoch != int(GameSession.session.get_ui_read_version().epoch):
 		_pending = false
 		return
 	_pending = false
-	if not bool(result.get("ok", false)):
-		var title := str(item.get("confirm_title", ""))
-		if title.is_empty():
-			title = _t("AUG_GOV_TITLE")
-		_show_notice(title, str(result.get("message", "")))
 	if UiRuntime.is_window_shown(_window):
 		_refresh({})
-
-
-func _show_notice(title: String, message: String) -> void:
-	if message.is_empty():
-		return
-	var original_dialog := StockDialog.open(self, title, message)
-	if original_dialog != null:
-		_track_dialog(original_dialog)
-		return
-	var dialog := AcceptDialog.new()
-	dialog.title = title
-	dialog.dialog_text = message
-	add_child(dialog)
-	_track_dialog(dialog)
-	dialog.confirmed.connect(dialog.queue_free)
-	dialog.canceled.connect(dialog.queue_free)
-	dialog.popup_centered()
 
 
 func _track_dialog(dialog: Window) -> void:

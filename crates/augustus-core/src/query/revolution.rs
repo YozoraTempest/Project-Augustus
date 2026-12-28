@@ -35,6 +35,8 @@ pub struct RevolutionOverview {
     pub sources: Vec<RevolutionSource>,
     pub phase: Field<RevolutionPhase>,
     pub target: Field<Option<CountryInstance>>,
+    pub revolutionary: Field<bool>,
+    pub domestic_spread: Field<bool>,
     pub authority: Field<EffectiveAuthority>,
     pub zeal: Field<MilliPoints>,
     pub maximum_zeal: Field<MilliPoints>,
@@ -176,8 +178,28 @@ impl View<'_> {
             }
             QueryRequest::RevolutionOverview => {
                 let (mode, value) = w.effective_authority(tag);
-                let share = w.revolution_coverage(tag).states;
-                let coverage = if share.eligible != 0 && w.owned_land_provinces(tag).all(visible) {
+                let enabled = w.revolution_enabled();
+                let revolutionary = enabled && w.is_revolutionary(tag) == Some(true);
+                let totals = w.revolution_coverage(tag);
+                let share = totals.states;
+                let disclosed = w.owned_land_provinces(tag).all(visible);
+                let domestic_spread = if !enabled || h.center.phase() == RevolutionPhase::Ended {
+                    Field::Known(false)
+                } else if !disclosed {
+                    Field::Unknown
+                } else {
+                    // 传播初期可能还没有一个完成的直属州；属地和本国革命中心也能触发显示。
+                    Field::Known(
+                        revolutionary
+                            || w.revolution_target().is_some_and(|t| t.tag == tag)
+                            || totals.nationwide.completed != 0
+                            || w.owned_land_provinces(tag).any(|id| {
+                                h.center.current().is_some_and(|c| c.province == id)
+                                    || w.revolution_progress(id) != Progress::ZERO
+                            }),
+                    )
+                };
+                let coverage = if share.eligible != 0 && disclosed {
                     Field::Known(
                         Progress::try_from(MilliPoints(
                             (share.completed * 100000 / share.eligible) as i32,
@@ -190,6 +212,8 @@ impl View<'_> {
                 QueryResponse::RevolutionOverview(Box::new(RevolutionOverview {
                     sources: vec![],
                     phase: Field::Known(h.center.phase()),
+                    revolutionary: Field::Known(revolutionary),
+                    domestic_spread,
                     target: if w.revolution_target().is_none_or(|t| self.known(&t.tag)) {
                         Field::Known(w.revolution_target().cloned())
                     } else {
@@ -294,27 +318,5 @@ impl View<'_> {
     }
 }
 #[cfg(test)]
-mod f08_rows {
-    use super::*;
-
-    #[test]
-    fn province_pages_count_only_disclosed_rows_and_keep_progress_redacted() {
-        let row = |province, progress| ProvinceRevolution {
-            province,
-            center: Field::Unknown,
-            source: Field::Hidden,
-            progress,
-            remaining_days: Field::Hidden,
-        };
-        let rows = vec![
-            row(12, Field::Hidden),
-            row(2, Field::Known(Progress::ZERO)),
-            row(8, Field::Unknown),
-        ];
-        let page = VisiblePage::<ProvinceRevolution>::from_visible(rows.clone(), 0, 2);
-        assert_eq!(page.visible_count, 3);
-        assert_eq!(page.rows, [rows[1].clone(), rows[2].clone()]);
-        let last = VisiblePage::<ProvinceRevolution>::from_visible(rows, 2, 2);
-        assert_eq!(last.rows, [row(12, Field::Hidden)]);
-    }
-}
+#[path = "../../tests/unit/query/revolution/f08_rows.rs"]
+mod f08_rows;

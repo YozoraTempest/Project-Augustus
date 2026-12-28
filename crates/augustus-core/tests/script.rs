@@ -1136,6 +1136,8 @@ fn script_mechanics_world(
         dynasty: None,
         birth_date: Some(GameDate::new(1420, 1, 1).unwrap()),
         female: false,
+        culture: None,
+        religion: None,
     });
     let bbb = Country::new("BBB");
     let ccc = Country::new("CCC");
@@ -3734,6 +3736,8 @@ fn faith_mechanic_world(interactions: Vec<augustus_core::MechanicInteraction>) -
         dynasty: None,
         birth_date: Some(GameDate::new(1420, 1, 1).unwrap()),
         female: false,
+        culture: None,
+        religion: None,
     });
     let mut province = Province::new(ProvinceKind::Land);
     province.owner = Some("AAA".into());

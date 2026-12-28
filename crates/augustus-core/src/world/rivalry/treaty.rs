@@ -37,11 +37,13 @@ impl World {
             return Err(invalid);
         }
         let Some(q) = t.rivalry else { return Ok(0) };
-        if q.winner != self.country_instance(a)
+        if self.rivalry.rules.slots == 0
+            || q.winner != self.country_instance(a)
             || q.loser != self.country_instance(b)
             || !self.active_instance(&q.winner)
             || !self.active_instance(&q.loser)
             || t.offer
+            || !t.special_terms.is_empty()
             || !t.covert.is_empty()
             || t.revolution.is_some()
             || t.independence
@@ -69,24 +71,26 @@ impl World {
             _ => Err(invalid),
         }
     }
+    pub(in crate::world) fn humiliate_rival(&mut self, a: &str, b: &str, date: GameDate) {
+        self.script_country_change(
+            a,
+            &crate::script::EffectStmt::SetCountryFlag("humiliated_rival".into()),
+            date,
+        );
+        self.rival_event(a, "humiliated_rival");
+        self.rival_event(b, "humiliated_by_rival");
+    }
+
     pub(in crate::world) fn apply_rival_treaty(&mut self, t: &Treaty, date: GameDate) {
         let (a, b) = (&t.winner.tag, &t.loser.tag);
         let r = self.rivalry.rules.clone();
         match &t.term {
-            Term::End(x) => self.force_end_rivalry(
+            Term::End(x) => self.force_end_rivalry_until(
                 b,
                 &x.tag,
                 date.checked_add_months(12 * r.forced_years).unwrap(),
             ),
-            Term::Humiliate => {
-                self.script_country_change(
-                    a,
-                    &crate::script::EffectStmt::SetCountryFlag("humiliated_rival".into()),
-                    date,
-                );
-                self.rival_event(a, "humiliated_rival");
-                self.rival_event(b, "humiliated_by_rival");
-            }
+            Term::Humiliate => self.humiliate_rival(a, b, date),
             Term::ShowStrength => {
                 for k in [Adm, Dip, Mil] {
                     self.country_mut(a).unwrap().monarch_power.gain(k, r.gain);

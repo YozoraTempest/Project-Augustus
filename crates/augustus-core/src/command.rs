@@ -66,6 +66,12 @@ pub enum Command {
         country: String,
         expected: GameDate,
     },
+    PietyAction {
+        country: String,
+        legalism: bool,
+        expected: GameDate,
+        revision: u64,
+    },
     StartSpyNetwork {
         country: String,
         expected: crate::espionage::CovertConfirmation,
@@ -268,6 +274,10 @@ pub enum Command {
         country: String,
         province: u32,
     },
+    SetAutomaticMissionaries {
+        country: String,
+        count: u32,
+    },
     AddTradeCompanyProvince {
         country: String,
         expected: crate::TradeCompanyQuote,
@@ -308,6 +318,16 @@ pub enum Command {
         country: String,
         province: u32,
         action: AutonomyAction,
+    },
+    ChangeTradeCenter {
+        country: String,
+        province: u32,
+        upgrade: bool,
+    },
+    UpgradeGreatProject {
+        country: String,
+        province: u32,
+        project: String,
     },
     StartConstruction {
         country: String,
@@ -359,6 +379,10 @@ pub enum Command {
         country: String,
         fleet: u32,
         destination: u32,
+    },
+    RecruitFleetExplorer {
+        country: String,
+        fleet: u32,
     },
     EmbarkArmy {
         country: String,
@@ -419,7 +443,7 @@ pub enum Command {
     },
     AssignAdmiral {
         country: String,
-        fleet_id: u32,
+        fleet: u32,
         admiral: Option<u32>,
     },
     DismissAdmiral {
@@ -428,6 +452,18 @@ pub enum Command {
     },
     RecruitGeneral {
         country: String,
+    },
+    RecruitOfficer {
+        country: String,
+        kind: crate::LeaderKind,
+    },
+    AppointCourtGeneral {
+        country: String,
+        heir: bool,
+    },
+    DismissOfficer {
+        country: String,
+        id: u32,
     },
     AssignGeneral {
         country: String,
@@ -483,6 +519,32 @@ pub enum Command {
         actor: String,
         target: String,
         action: DiplomaticAction,
+    },
+    DiplomaticMission {
+        actor: String,
+        target: String,
+        action: DiplomaticAction,
+    },
+    SendScriptedAction {
+        actor: String,
+        target: String,
+        id: String,
+    },
+    RespondDiplomaticOffer {
+        actor: String,
+        offer_id: u64,
+        accept: bool,
+    },
+    ChangeRival {
+        actor: String,
+        current: String,
+        next: String,
+    },
+    UpgradeSubject {
+        actor: String,
+        subject: String,
+        id: String,
+        revoke: bool,
     },
     OfferAlliance {
         actor: String,
@@ -632,6 +694,8 @@ pub enum Command {
         ducats_loans: u32,
         annul_alliances: Vec<String>,
         return_cores: Vec<(u32, String)>,
+        #[serde(default)]
+        special_terms: Vec<String>,
     },
     MakePeaceTreaty {
         proposer: String,
@@ -651,6 +715,11 @@ pub enum Command {
         proposer: String,
         target: String,
         provinces: Vec<u32>,
+    },
+    RespondPeace {
+        actor: String,
+        offer_id: u64,
+        accept: bool,
     },
     EnactGovernmentReform {
         country: String,
@@ -712,6 +781,14 @@ pub enum Command {
         country: String,
         expected: crate::AdvisorQuote,
     },
+    RemoveAdvisorCandidate {
+        country: String,
+        expected: crate::AdvisorQuote,
+    },
+    PromoteAdvisor {
+        country: String,
+        expected: crate::AdvisorQuote,
+    },
     EnactCelestialDecree {
         country: String,
         expected: crate::CelestialDecreeQuote,
@@ -727,9 +804,18 @@ pub enum Command {
         node: String,
         assignment: crate::MerchantAssignment,
     },
+    CancelFleetMovement {
+        country: String,
+        fleet: u32,
+        origin: u32,
+    },
     ExpandAdministration {
         country: String,
         expected: crate::ExpandAdministrationQuote,
+    },
+    UpgradeGovernmentRank {
+        country: String,
+        expected: crate::GovernmentRankQuote,
     },
 }
 
@@ -831,10 +917,12 @@ impl Command {
             | Self::CancelCultureConversion { country, .. }
             | Self::StartConversion { country, .. }
             | Self::CancelConversion { country, .. }
+            | Self::SetAutomaticMissionaries { country, .. }
             | Self::ExpandAdministration { country, .. }
             | Self::BuyTradeCompanyInvestment { country, .. }
             | Self::SetTradingPolicy { country, .. }
             | Self::ClaimDefenderOfFaith { country, .. }
+            | Self::PietyAction { country, .. }
             | Self::StartSpyNetwork { country, .. }
             | Self::RecallSpyNetwork { country, .. }
             | Self::StartCounterespionage { country, .. }
@@ -851,6 +939,8 @@ impl Command {
             | Self::StartCoring { country, .. }
             | Self::CancelCoring { country, .. }
             | Self::ChangeAutonomy { country, .. }
+            | Self::ChangeTradeCenter { country, .. }
+            | Self::UpgradeGreatProject { country, .. }
             | Self::StartConstruction { country, .. }
             | Self::BuildShip { country, .. }
             | Self::CastImperialVote { country, .. }
@@ -880,6 +970,8 @@ impl Command {
             | Self::RevokeEstatePrivilege { country, .. }
             | Self::GrantEstatePrivilege { country, .. }
             | Self::MoveFleet { country, .. }
+            | Self::CancelFleetMovement { country, .. }
+            | Self::RecruitFleetExplorer { country, .. }
             | Self::EmbarkArmy { country, .. }
             | Self::LandArmy { country, .. }
             | Self::MergeFleets { country, .. }
@@ -902,6 +994,9 @@ impl Command {
             | Self::AssignAdmiral { country, .. }
             | Self::DismissAdmiral { country, .. }
             | Self::RecruitGeneral { country, .. }
+            | Self::RecruitOfficer { country, .. }
+            | Self::AppointCourtGeneral { country, .. }
+            | Self::DismissOfficer { country, .. }
             | Self::AssignGeneral { country, .. }
             | Self::HireMercenary { country, .. }
             | Self::StopArmy { country, .. }
@@ -924,6 +1019,12 @@ impl Command {
             | Self::AskForTributary { actor, .. }
             | Self::BreakTributary { actor, .. }
             | Self::RespondTributary { actor, .. }
+            | Self::ChangeRival { actor, .. }
+            | Self::DiplomaticMission { actor, .. }
+            | Self::SendScriptedAction { actor, .. }
+            | Self::RespondDiplomaticOffer { actor, .. }
+            | Self::UpgradeSubject { actor, .. }
+            | Self::RespondPeace { actor, .. }
             | Self::DynasticAction { actor, .. }
             | Self::OfferAlliance { actor, .. }
             | Self::BreakAlliance { actor, .. }
@@ -952,6 +1053,7 @@ impl Command {
             | Self::MakePeaceWithDucats { proposer, .. }
             | Self::MakePeace { proposer, .. } => proposer,
             Self::EnactGovernmentReform { country, .. }
+            | Self::UpgradeGovernmentRank { country, .. }
             | Self::UseGovernmentInteraction { country, .. }
             | Self::ChangeChurchAspect { country, .. }
             | Self::SetFervorFocus { country, .. }
@@ -961,6 +1063,8 @@ impl Command {
             | Self::EnactCelestialReform { country, .. }
             | Self::HireAdvisor { country, .. }
             | Self::DismissAdvisor { country, .. }
+            | Self::RemoveAdvisorCandidate { country, .. }
+            | Self::PromoteAdvisor { country, .. }
             | Self::EnactCelestialDecree { country, .. }
             | Self::StrengthenGovernment { country, .. }
             | Self::SetPolicy { country, .. } => country,
@@ -1005,6 +1109,8 @@ impl From<crate::great_powers::influence_debt::ActionError> for CommandError {
 }
 #[derive(Debug, thiserror::Error, PartialEq, Eq)]
 pub enum CommandError {
+    #[error("country identity changed, request a new quote")]
+    IdentityChanged,
     #[error("rivalry.unavailable")]
     Rivalry,
     #[error("great_power.{0:?}")]
@@ -1055,6 +1161,10 @@ pub enum CommandError {
     Defender(#[from] crate::religion::resources::DefenderOfFaithError),
     #[error(transparent)]
     Diplomacy(#[from] DiplomacyError),
+    #[error("{0}")]
+    Rival(&'static str),
+    #[error(transparent)]
+    SubjectUpgrade(#[from] crate::SubjectUpgradeError),
     #[error(transparent)]
     Construction(#[from] ConstructionError),
     #[error(transparent)]
@@ -1115,6 +1225,8 @@ impl CommandError {
             Self::Estate(error) => error.error_code(),
             Self::Unavailable => "command.unavailable",
             Self::Diplomacy(error) => error.error_code(),
+            Self::Rival(key) => key,
+            Self::SubjectUpgrade(error) => error.error_code(),
             Self::Age(e) => e.error_code(),
             Self::Institution(e) => e.error_code(),
             Self::Politics(error) => error.error_code(),
@@ -1127,6 +1239,7 @@ impl CommandError {
             Self::Defender(_) => "faith.defender",
             Self::TradeCompany(_) => "trade.company",
             Self::Construction(error) => error.error_code(),
+            Self::IdentityChanged => "country.identity_changed",
             Self::Rivalry => "rivalry.unavailable",
             Self::GreatPower(_) => "great_power.unavailable",
             Self::Revolution(_) => "revolution.unavailable",
@@ -1180,6 +1293,18 @@ impl World {
         humans: Option<&[&str]>,
         ledger: Option<&mut crate::world::TradeLedger>,
     ) -> Result<CommandOutcome, CommandError> {
+        self.execute_order(command, date, sink, humans, ledger, &[])
+    }
+
+    pub(crate) fn execute_order(
+        &mut self,
+        command: Command,
+        date: GameDate,
+        sink: Option<&mut EventSink>,
+        humans: Option<&[&str]>,
+        ledger: Option<&mut crate::world::TradeLedger>,
+        players: &[&str],
+    ) -> Result<CommandOutcome, CommandError> {
         let previous = self.change_log().revision;
         let mut ledger = ledger;
         let local = match &command {
@@ -1200,7 +1325,8 @@ impl World {
             }
             _ => None,
         };
-        let outcome = self.apply_command(command, date, sink, humans, ledger.as_deref_mut());
+        let outcome =
+            self.apply_command(command, date, sink, humans, ledger.as_deref_mut(), players);
         if outcome.is_ok()
             && let Some(ids) = local
         {
@@ -1240,6 +1366,7 @@ impl World {
         sink: Option<&mut EventSink>,
         humans: Option<&[&str]>,
         ledger: Option<&mut crate::world::TradeLedger>,
+        players: &[&str],
     ) -> Result<CommandOutcome, CommandError> {
         use crate::DirtyDomains as D;
         match command {
@@ -1253,6 +1380,14 @@ impl World {
             }
             Command::DismissAdvisor { country, expected } => {
                 self.change_advisor(&country, date, expected, false)?;
+                Ok(CommandOutcome::Applied)
+            }
+            Command::RemoveAdvisorCandidate { country, expected } => {
+                self.remove_advisor_candidate(&country, date, expected)?;
+                Ok(CommandOutcome::Applied)
+            }
+            Command::PromoteAdvisor { country, expected } => {
+                self.promote_advisor(&country, date, expected)?;
                 Ok(CommandOutcome::Applied)
             }
             Command::EnactCelestialDecree { country, expected } => {
@@ -1357,6 +1492,7 @@ impl World {
             | Command::ResolveEventOption { .. }
             | Command::TriggerCustomGui { .. }
             | Command::EnactGovernmentReform { .. }
+            | Command::UpgradeGovernmentRank { .. }
             | Command::UseGovernmentInteraction { .. }
             | Command::ChangeChurchAspect { .. }
             | Command::SetFervorFocus { .. }
@@ -1529,6 +1665,10 @@ impl World {
                 self.cancel_conversion(&country, province, date)?;
                 Ok(CommandOutcome::Applied)
             }
+            Command::SetAutomaticMissionaries { country, count } => {
+                self.set_automatic_missionaries(&country, count, date)?;
+                Ok(CommandOutcome::Applied)
+            }
             Command::ExpandAdministration { country, expected } => {
                 self.expand_administration(&country, expected, date)?;
                 Ok(CommandOutcome::Applied)
@@ -1557,6 +1697,22 @@ impl World {
                     return Err(CommandError::Unavailable);
                 }
                 self.claim_defender_of_faith(&country, date)?;
+                Ok(CommandOutcome::Applied)
+            }
+            Command::PietyAction {
+                country,
+                legalism,
+                expected,
+                revision,
+            } => {
+                if date != expected
+                    || self
+                        .faith_resources(&country)
+                        .is_none_or(|s| s.revision() != revision)
+                {
+                    return Err(CommandError::Unavailable);
+                }
+                self.apply_piety_action(&country, legalism, date)?;
                 Ok(CommandOutcome::Applied)
             }
             Command::StartSpyNetwork { country, expected } => {
@@ -1657,6 +1813,22 @@ impl World {
                 );
                 Ok(CommandOutcome::Applied)
             }
+            Command::ChangeTradeCenter {
+                country,
+                province,
+                upgrade,
+            } => {
+                self.change_trade_center(&country, province, upgrade, date)?;
+                Ok(CommandOutcome::Applied)
+            }
+            Command::UpgradeGreatProject {
+                country,
+                province,
+                project,
+            } => {
+                self.upgrade_great_project(&country, province, &project, date)?;
+                Ok(CommandOutcome::Applied)
+            }
             Command::StartConstruction {
                 country,
                 province,
@@ -1750,6 +1922,14 @@ impl World {
                 destination,
             } => {
                 self.move_fleet(&country, fleet, destination, date)?;
+                Ok(CommandOutcome::Applied)
+            }
+            Command::CancelFleetMovement {
+                country,
+                fleet,
+                origin,
+            } => {
+                self.cancel_fleet_movement(&country, fleet, origin, date)?;
                 Ok(CommandOutcome::Applied)
             }
             Command::EmbarkArmy {
@@ -1866,6 +2046,10 @@ impl World {
                 self.change_log.army(D::MILITARY, army_id, &country);
                 Ok(CommandOutcome::Applied)
             }
+            Command::RecruitFleetExplorer { country, fleet } => {
+                self.recruit_fleet_explorer(&country, fleet)?;
+                Ok(CommandOutcome::Applied)
+            }
             Command::RecruitAdmiral { country } => {
                 self.recruit_leader(&country, true, date)?;
                 emit(sink, date, || EventKind::ForcesChanged { country });
@@ -1873,7 +2057,7 @@ impl World {
             }
             Command::AssignAdmiral {
                 country,
-                fleet_id,
+                fleet: fleet_id,
                 admiral,
             } => {
                 self.assign_admiral(&country, fleet_id, admiral)?;
@@ -1892,6 +2076,18 @@ impl World {
             Command::HireMercenary { country, expected } => {
                 self.hire_mercenary(&country, &expected, date)?;
                 emit(sink, date, || EventKind::ForcesChanged { country });
+                Ok(CommandOutcome::Applied)
+            }
+            Command::RecruitOfficer { country, kind } => {
+                self.recruit_officer(&country, kind, date)?;
+                Ok(CommandOutcome::Applied)
+            }
+            Command::AppointCourtGeneral { country, heir } => {
+                self.appoint_court_general(&country, heir, date)?;
+                Ok(CommandOutcome::Applied)
+            }
+            Command::DismissOfficer { country, id } => {
+                self.dismiss_officer(&country, id)?;
                 Ok(CommandOutcome::Applied)
             }
             Command::AssignGeneral {
@@ -1970,36 +2166,63 @@ impl World {
                     .army(D::MILITARY | D::TREASURY, army_id, &country);
                 Ok(CommandOutcome::Applied)
             }
+            Command::DiplomaticMission {
+                actor,
+                target,
+                action,
+            } => {
+                self.issue_diplomatic_action(
+                    (&actor, &target),
+                    action,
+                    date,
+                    humans,
+                    players,
+                    sink,
+                )?;
+                Ok(CommandOutcome::Applied)
+            }
+            Command::SendScriptedAction { actor, target, id } => {
+                self.issue_scripted_action((&actor, &target), &id, date, humans, players, sink)?;
+                Ok(CommandOutcome::Applied)
+            }
+            Command::RespondDiplomaticOffer {
+                actor,
+                offer_id,
+                accept,
+            } => {
+                self.respond_diplomatic_offer(&actor, offer_id, accept, date, humans, sink)?;
+                Ok(CommandOutcome::Applied)
+            }
             Command::OfferTributary { actor, target } => {
-                self.apply_diplomatic_action_with_seats(
-                    actor,
-                    target,
+                self.issue_diplomatic_action(
+                    (&actor, &target),
                     DiplomaticAction::OfferTributary,
                     date,
-                    sink,
                     humans,
+                    players,
+                    sink,
                 )?;
                 Ok(CommandOutcome::Applied)
             }
             Command::AskForTributary { actor, target } => {
-                self.apply_diplomatic_action_with_seats(
-                    actor,
-                    target,
+                self.issue_diplomatic_action(
+                    (&actor, &target),
                     DiplomaticAction::AskForTributary,
                     date,
-                    sink,
                     humans,
+                    players,
+                    sink,
                 )?;
                 Ok(CommandOutcome::Applied)
             }
             Command::BreakTributary { actor, target } => {
-                self.apply_diplomatic_action_with_seats(
-                    actor,
-                    target,
+                self.issue_diplomatic_action(
+                    (&actor, &target),
                     DiplomaticAction::BreakTributary,
                     date,
-                    sink,
                     humans,
+                    players,
+                    sink,
                 )?;
                 Ok(CommandOutcome::Applied)
             }
@@ -2009,6 +2232,31 @@ impl World {
                 accept,
             } => {
                 self.respond_tributary(&actor, offer_id, accept, date, humans, sink)?;
+                if accept {
+                    self.prune_invalid_rivals();
+                }
+                Ok(CommandOutcome::Applied)
+            }
+            Command::ChangeRival {
+                actor,
+                current,
+                next,
+            } => {
+                self.change_rival(&actor, &current, &next, date)
+                    .map_err(CommandError::Rival)?;
+                Ok(CommandOutcome::Applied)
+            }
+            Command::UpgradeSubject {
+                actor,
+                subject,
+                id,
+                revoke,
+            } => {
+                if revoke {
+                    self.revoke_subject_upgrade(&actor, &subject, &id, date, humans, sink)?;
+                } else {
+                    self.apply_subject_upgrade(&actor, &subject, &id, date, humans, sink)?;
+                }
                 Ok(CommandOutcome::Applied)
             }
             Command::DynasticAction {
@@ -2019,149 +2267,145 @@ impl World {
                 if !action.is_dynastic() {
                     return Err(DiplomacyError::InvalidDynasticAction.into());
                 }
-                let mut sink = sink;
-                self.apply_diplomatic_action_with_seats(
-                    actor.clone(),
-                    target.clone(),
+                self.issue_diplomatic_action(
+                    (&actor, &target),
                     action,
                     date,
-                    sink.as_deref_mut(),
                     humans,
+                    players,
+                    sink,
                 )?;
-                if !action.succession_response() {
-                    emit(sink, date, || EventKind::DynastyChanged { actor, target });
-                }
                 Ok(CommandOutcome::Applied)
             }
             Command::OfferAlliance { actor, target } => {
-                self.apply_diplomatic_action_with_seats(
-                    actor,
-                    target,
+                self.issue_diplomatic_action(
+                    (&actor, &target),
                     DiplomaticAction::OfferAlliance,
                     date,
-                    sink,
                     humans,
+                    players,
+                    sink,
                 )?;
                 Ok(CommandOutcome::Applied)
             }
             Command::BreakAlliance { actor, target } => {
-                self.apply_diplomatic_action_with_seats(
-                    actor,
-                    target,
+                self.issue_diplomatic_action(
+                    (&actor, &target),
                     DiplomaticAction::BreakAlliance,
                     date,
-                    sink,
                     humans,
+                    players,
+                    sink,
                 )?;
                 Ok(CommandOutcome::Applied)
             }
             Command::RequestMilitaryAccess { actor, target } => {
-                self.apply_diplomatic_action_with_seats(
-                    actor,
-                    target,
+                self.issue_diplomatic_action(
+                    (&actor, &target),
                     DiplomaticAction::RequestMilitaryAccess,
                     date,
-                    sink,
                     humans,
+                    players,
+                    sink,
                 )?;
                 Ok(CommandOutcome::Applied)
             }
             Command::CancelMilitaryAccess { actor, target } => {
-                self.apply_diplomatic_action_with_seats(
-                    actor,
-                    target,
+                self.issue_diplomatic_action(
+                    (&actor, &target),
                     DiplomaticAction::CancelMilitaryAccess,
                     date,
-                    sink,
                     humans,
+                    players,
+                    sink,
                 )?;
                 Ok(CommandOutcome::Applied)
             }
             Command::SendImproveRelations { actor, target } => {
-                self.apply_diplomatic_action_with_seats(
-                    actor,
-                    target,
+                self.issue_diplomatic_action(
+                    (&actor, &target),
                     DiplomaticAction::SendImproveRelations,
                     date,
-                    sink,
                     humans,
+                    players,
+                    sink,
                 )?;
                 Ok(CommandOutcome::Applied)
             }
             Command::RecallDiplomat { actor, target } => {
-                self.apply_diplomatic_action_with_seats(
-                    actor,
-                    target,
+                self.issue_diplomatic_action(
+                    (&actor, &target),
                     DiplomaticAction::RecallDiplomat,
                     date,
-                    sink,
                     humans,
+                    players,
+                    sink,
                 )?;
                 Ok(CommandOutcome::Applied)
             }
             Command::DemandVassalization { actor, target } => {
-                self.apply_diplomatic_action_with_seats(
-                    actor,
-                    target,
+                self.issue_diplomatic_action(
+                    (&actor, &target),
                     DiplomaticAction::DemandVassalization,
                     date,
-                    sink,
                     humans,
+                    players,
+                    sink,
                 )?;
                 Ok(CommandOutcome::Applied)
             }
             Command::ReleaseSubject { actor, target } => {
-                self.apply_diplomatic_action_with_seats(
-                    actor,
-                    target,
+                self.issue_diplomatic_action(
+                    (&actor, &target),
                     DiplomaticAction::ReleaseSubject,
                     date,
-                    sink,
                     humans,
+                    players,
+                    sink,
                 )?;
                 Ok(CommandOutcome::Applied)
             }
             Command::StartAnnexation { actor, target } => {
-                self.apply_diplomatic_action_with_seats(
-                    actor,
-                    target,
+                self.issue_diplomatic_action(
+                    (&actor, &target),
                     DiplomaticAction::StartAnnexation,
                     date,
-                    sink,
                     humans,
+                    players,
+                    sink,
                 )?;
                 Ok(CommandOutcome::Applied)
             }
             Command::CancelAnnexation { actor, target } => {
-                self.apply_diplomatic_action_with_seats(
-                    actor,
-                    target,
+                self.issue_diplomatic_action(
+                    (&actor, &target),
                     DiplomaticAction::CancelAnnexation,
                     date,
-                    sink,
                     humans,
+                    players,
+                    sink,
                 )?;
                 Ok(CommandOutcome::Applied)
             }
             Command::SendInsult { actor, target } => {
-                self.apply_diplomatic_action_with_seats(
-                    actor,
-                    target,
+                self.issue_diplomatic_action(
+                    (&actor, &target),
                     DiplomaticAction::SendInsult,
                     date,
-                    sink,
                     humans,
+                    players,
+                    sink,
                 )?;
                 Ok(CommandOutcome::Applied)
             }
             Command::SendScornfulInsult { actor, target } => {
-                self.apply_diplomatic_action_with_seats(
-                    actor,
-                    target,
+                self.issue_diplomatic_action(
+                    (&actor, &target),
                     DiplomaticAction::SendScornfulInsult,
                     date,
-                    sink,
                     humans,
+                    players,
+                    sink,
                 )?;
                 Ok(CommandOutcome::Applied)
             }
@@ -2248,7 +2492,7 @@ impl World {
                 node,
                 assignment,
             } => {
-                self.set_merchant(&country, node, assignment)?;
+                self.order_merchant(&country, None, node, assignment, date)?;
                 Ok(CommandOutcome::Applied)
             }
             Command::ReassignMerchant {
@@ -2257,7 +2501,7 @@ impl World {
                 node,
                 assignment,
             } => {
-                self.reassign_merchant(&country, &source, node, assignment)?;
+                self.order_merchant(&country, Some(source), node, Some(assignment), date)?;
                 Ok(CommandOutcome::Applied)
             }
             Command::SetArmyMaintenance {
@@ -2295,6 +2539,14 @@ impl World {
                 self.leave_coalition(country, target, date, sink)?;
                 Ok(CommandOutcome::Applied)
             }
+            Command::RespondPeace {
+                actor,
+                offer_id,
+                accept,
+            } => {
+                self.respond_peace(&actor, offer_id, accept, (date, humans), sink)?;
+                Ok(CommandOutcome::Applied)
+            }
             Command::ConcludeRivalryPeace {
                 proposer,
                 war_id,
@@ -2306,8 +2558,8 @@ impl World {
                 }
                 self.make_peace_observed(
                     Some(war_id),
-                    &proposer,
-                    &treaty.loser.tag,
+                    (&proposer, &treaty.loser.tag),
+                    players,
                     crate::PeaceTerms {
                         rivalry: Some(&treaty),
                         ..Default::default()
@@ -2343,8 +2595,8 @@ impl World {
                 }
                 self.make_peace_observed(
                     Some(war_id),
-                    &proposer,
-                    &target,
+                    (&proposer, &target),
+                    players,
                     terms.as_terms(),
                     (date, humans),
                     sink,
@@ -2352,7 +2604,7 @@ impl World {
                 Ok(CommandOutcome::Applied)
             }
             Command::ConcludeCovertPeace { proposer, expected } => {
-                self.sign_covert_peace(&proposer, &expected, date, humans, sink)?;
+                self.sign_covert_peace(&proposer, &expected, date, humans, players, sink)?;
                 Ok(CommandOutcome::Applied)
             }
             Command::DemandUnion {
@@ -2362,8 +2614,8 @@ impl World {
             } => self
                 .make_peace_observed(
                     Some(war_id),
-                    &proposer,
-                    &target,
+                    (&proposer, &target),
+                    players,
                     crate::PeaceTerms {
                         covert: &[],
                         form_union: true,
@@ -2382,8 +2634,8 @@ impl World {
             } => self
                 .make_peace_observed(
                     Some(war_id),
-                    &proposer,
-                    &target,
+                    (&proposer, &target),
+                    players,
                     crate::PeaceTerms {
                         covert: &[],
                         take_mandate: true,
@@ -2397,8 +2649,8 @@ impl World {
             Command::DemandIndependence { proposer, target } => self
                 .make_peace_observed(
                     None,
-                    &proposer,
-                    &target,
+                    (&proposer, &target),
+                    players,
                     crate::PeaceTerms {
                         covert: &[],
                         independence: true,
@@ -2418,11 +2670,12 @@ impl World {
                 ducats_loans,
                 annul_alliances,
                 return_cores,
+                special_terms,
             } => self
                 .make_peace_observed(
                     Some(war_id),
-                    &proposer,
-                    &target,
+                    (&proposer, &target),
+                    players,
                     crate::PeaceTerms {
                         rivalry: None,
                         revolution: None,
@@ -2435,6 +2688,7 @@ impl World {
                         ducats_loans,
                         annul_alliances: &annul_alliances,
                         return_cores: &return_cores,
+                        special_terms: &special_terms,
                     },
                     (date, humans),
                     sink,
@@ -2451,8 +2705,8 @@ impl World {
             } => self
                 .make_peace_observed(
                     None,
-                    &proposer,
-                    &target,
+                    (&proposer, &target),
+                    players,
                     crate::PeaceTerms {
                         rivalry: None,
                         revolution: None,
@@ -2465,6 +2719,7 @@ impl World {
                         ducats_loans,
                         annul_alliances: &annul_alliances,
                         return_cores: &return_cores,
+                        special_terms: &[],
                     },
                     (date, humans),
                     sink,
@@ -2479,8 +2734,8 @@ impl World {
             } => self
                 .make_peace_observed(
                     None,
-                    &proposer,
-                    &target,
+                    (&proposer, &target),
+                    players,
                     crate::PeaceTerms {
                         provinces: &provinces,
                         ducats_loans,
@@ -2498,8 +2753,8 @@ impl World {
             } => self
                 .make_peace_observed(
                     None,
-                    &proposer,
-                    &target,
+                    (&proposer, &target),
+                    players,
                     crate::PeaceTerms {
                         provinces: &provinces,
                         ..Default::default()

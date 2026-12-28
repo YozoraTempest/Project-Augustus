@@ -4,9 +4,10 @@ use super::{
     query_cache::{read, stamped},
     *,
 };
+use crate::text_role::Role;
 use augustus_core::{
     CelestialBlock, CelestialClause, CelestialDeclaration, CelestialModifier, CelestialReformQuote,
-    CelestialScope, CelestialSource, ModifierSource,
+    CelestialScope, CelestialSource, ModifierSource, StrengthenResource as Resource,
     query::{CelestialIncome, CelestialSeatView, CelestialView, QueryRequest, QueryResponse},
     script::{Evaluator, ScopeContext, TriBool},
 };
@@ -83,13 +84,18 @@ pub(super) fn command(
         }
         "strengthen_government" => {
             let expected = private.strengthen.as_ref().ok()?;
-            (expected.country == country
-                && expected.date == view.as_of
-                && &json_dict(&stamped(session, expected, json!({}))?) == args)
-                .then(|| Command::StrengthenGovernment {
-                    country,
-                    expected: expected.clone(),
-                })
+            if expected.country != country
+                || expected.date != view.as_of
+                || &json_dict(&stamped(session, expected, json!({}))?) != args
+            {
+                return None;
+            }
+            let expected = expected.clone();
+            Some(if expected.resource == Resource::RevolutionaryZeal {
+                Command::StrengthenRevolutionaryZeal { country, expected }
+            } else {
+                Command::StrengthenGovernment { country, expected }
+            })
         }
         _ => None,
     }
@@ -262,26 +268,52 @@ pub(super) fn overview(session: &AugustusSession, details: bool) -> Option<VarDi
                 income(w, month)
             ));
         }
+    }
+    if let Some(private) = &view.private
+        && private.strengthen != Err(CelestialBlock::NoMeritocracy)
+    {
         let mut action = json!({"title":label(w,"STRENGTHEN_GOVERNMENT")});
-        match &private.strengthen {
-            Ok(q) => {
-                let effect = format!(
-                    "{} {} {}",
-                    label(w, "GAIN"),
-                    q.gain.normalize(),
-                    label(w, "meritocracy")
-                );
-                let fields = [("COST", q.cost.to_string()), ("EFFECT", effect)];
-                let values = fields.each_ref().map(|(k, v)| (*k, v.as_str()));
-                action["tip"] =
-                    json!(eu4_text(w, "STR_GOV_DO_IT", &values).or_else(|| eu4_text(
-                        w,
-                        "AUG_CELESTIAL_STRENGTHEN",
-                        &values
-                    ))?);
+        match (&private.strengthen, private.revolutionary_zeal) {
+            (Ok(q), _) => {
+                let cost = q.cost.to_string();
+                let gain = q.gain.normalize().to_string();
+                let tip = if q.resource == Resource::RevolutionaryZeal
+                    && let Some(payment) =
+                        eu4_text(w, "MIL_POWER_COST_EFFECT", &[("AMOUNT", &cost)])
+                    && let Some(effect) = eu4_text(w, "COUNTRY_ZEAL_GAIN", &[("ZEAL", &gain)])
+                {
+                    format!("{}\n{effect}", payment.trim_end())
+                } else {
+                    let (key, resource) = match q.resource {
+                        Resource::Legitimacy => ("STR_LEGITIMACY", "legitimacy"),
+                        Resource::RepublicanTradition => ("STR_REPUBLIC", "republican_tradition"),
+                        Resource::Devotion => ("STR_DEVOITION", "devotion"),
+                        Resource::HordeUnity => ("STR_HORDE_UNITY", "horde_unity"),
+                        Resource::Meritocracy => ("STR_MERITOCRACY", "meritocracy"),
+                        Resource::RevolutionaryZeal => {
+                            ("COUNTRY_ZEAL_GAIN", "COUNTRY_REVOLUTIONARY_ZEAL_MODIFIER")
+                        }
+                    };
+                    let effect = eu4_text(w, key, &[("VAL", &gain), ("ZEAL", &gain)])
+                        .unwrap_or_else(|| format!("+{gain} {}", label(w, resource)));
+                    let values = [("COST", cost.as_str()), ("EFFECT", effect.as_str())];
+                    eu4_text(w, "STR_GOV_DO_IT", &values)
+                        .or_else(|| eu4_text(w, "AUG_CELESTIAL_STRENGTHEN", &values))?
+                };
+                action["tip"] = json!(tip);
                 action["order"] = stamped(session, q, json!({}))?;
             }
-            Err(block) => {
+            (
+                Err(CelestialBlock::FullGovernmentResource(Resource::RevolutionaryZeal)),
+                Some(zeal),
+            ) => {
+                action["tip"] = json!(format!(
+                    "{}: {}",
+                    label(w, "MODIFIER_MAX_REVOLUTIONARY_ZEAL"),
+                    tooltip::points_milli(zeal.0.into())
+                ));
+            }
+            (Err(block), _) => {
                 let hint = private.shortfall.as_ref().and_then(|s| {
                     eu4_text(
                         w,
@@ -319,13 +351,9 @@ pub(super) fn overview(session: &AugustusSession, details: bool) -> Option<VarDi
                     _ => monarch.name.clone(),
                 })
                 .unwrap_or_else(|| w.display_name(holder));
-            result["emperor"] = json!(english(w, "CELESTIAL_EMPEROR").map_or_else(
-                || monarch.clone(),
-                |text| tooltip::fill_eu4(
-                    &text.replace("$EMPERORNAME|Y$", &format!("§Y{monarch}§!")),
-                    &[("EMPERORNAME", &monarch)],
-                ),
-            ));
+            result["emperor"] = json!(
+                eu4_text(w, "CELESTIAL_EMPEROR", &[("EMPERORNAME", &monarch)]).unwrap_or(monarch)
+            );
             let shields: Vec<_> = if local {
                 state.direct_tributaries(holder).collect()
             } else {
@@ -362,14 +390,10 @@ pub(super) fn overview(session: &AugustusSession, details: bool) -> Option<VarDi
                         .map(|next| next.credited)
                 });
             if let Some(value) = projected {
-                let text = format!("{value:+.2}");
-                result["growth"] = json!(if value > Money::ZERO {
-                    format!("§G{text}§!")
-                } else if value < Money::ZERO {
-                    format!("§R{text}§!")
-                } else {
-                    text
-                });
+                result["growth"] = json!(
+                    Role::compare(value, Money::ZERO, false, Role::Plain)
+                        .paint(format_args!("{value:+.2}"))
+                );
             }
             if local
                 && view.focus != *holder

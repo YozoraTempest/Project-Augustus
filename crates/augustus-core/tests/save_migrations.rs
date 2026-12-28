@@ -153,7 +153,7 @@ fn restore(world: &World, save: Value) -> RestoredGame {
 }
 
 #[test]
-fn m7c_v1_to_v24() {
+fn m7d_v1_to_v25() {
     let w = template();
     let old = historical(&w, 1);
     let upgraded = restore(&w, old.clone());
@@ -690,6 +690,8 @@ fn imperial_content() -> World {
         dynasty: None,
         birth_date: GameDate::new(1420, 1, 1),
         female: false,
+        culture: None,
+        religion: None,
     });
     let mut province = template().province(1).unwrap().clone();
     province.hre = true;
@@ -2425,7 +2427,11 @@ mod government_persistence {
                     (previous_schema_without_government(progressed_save), None)
                 } else {
                     let mut old = progressed_save;
-                    v18::remove_v24_fields(&mut old);
+                    if version < 24 {
+                        v18::remove_v24_fields(&mut old);
+                    } else {
+                        old["game"].as_object_mut().unwrap().remove("lineage");
+                    }
                     if version < 22 {
                         for k in ["identity", "rivalry", "trade_centers"] {
                             old["game"].as_object_mut().unwrap().remove(k);
@@ -4191,7 +4197,7 @@ fn m7_v21_inherits_generations_and_selection_but_rejects_future_fields() {
     }
     old["game"]["great_powers"]["generations"] = json!({"AAA":4});
     let upgraded = decode(&old).unwrap();
-    assert_eq!(upgraded.schema_version, 24);
+    assert_eq!(upgraded.schema_version, SAVE_SCHEMA_VERSION);
     assert_eq!(upgraded.rules_selection, selection);
     assert!(upgraded.debug_tainted);
     let restored = upgraded.game.clone().restore(&w).unwrap().world;
@@ -4239,7 +4245,7 @@ fn m7_v22_regular_forces_reject_future_military_fields() {
     v18::remove_v24_fields(&mut old);
     let decode = |v: &Value| SaveCodec::decode_json(&serde_json::to_vec(v).unwrap());
     let current = decode(&old).unwrap();
-    assert_eq!(current.schema_version, 24);
+    assert_eq!(current.schema_version, SAVE_SCHEMA_VERSION);
     let restored = current.game.restore(&w).unwrap().world;
     assert!(restored.capture_mercenaries().is_empty() && restored.capture_blockades().is_empty());
     assert_eq!(restored.generals(), w.generals());
@@ -4269,5 +4275,49 @@ fn m7_v22_regular_forces_reject_future_military_fields() {
         let mut bad = old.clone();
         bad["game"][domain][id] = json!({"1":{(key):null}});
         assert!(decode(&bad).unwrap_err().to_string().contains(key));
+    }
+}
+
+#[test]
+fn m7d_v24_rejects_identity_and_receipt_fields_before_migration() {
+    let w = template();
+    let mut old = json!(augustus_core::SaveEnvelope {
+        schema_version: 24,
+        rules_selection: Default::default(),
+        module_id: "eu4".into(),
+        content_root: "mini".into(),
+        opening_date: opening(),
+        debug_tainted: false,
+        game: augustus_core::SavedGame::capture(
+            &w,
+            &augustus_core::Simulation::new(opening()),
+            "AAA"
+        )
+    });
+    old["game"].as_object_mut().unwrap().remove("lineage");
+    let restored = restore(&w, old.clone());
+    assert!(!restored.world.was_tag("AAA", "BBB"));
+    for (path, key) in [
+        ("/game", "lineage"),
+        ("/game/script", "price_changes"),
+        ("/game/countries/0", "is_former_colonial_nation"),
+        ("/game/countries/0", "override_name"),
+        ("/game/countries/0", "override_color"),
+    ] {
+        let mut bad = old.clone();
+        bad.pointer_mut(path).unwrap()[key] = Value::Null;
+        assert!(
+            SaveCodec::decode_json(&serde_json::to_vec(&bad).unwrap()).is_err(),
+            "{key}"
+        );
+    }
+    for mut bad in [old.clone(), old].into_iter().enumerate() {
+        if bad.0 == 0 {
+            bad.1["game"]["countries"][0]["idea_groups"] =
+                json!([{"group":"a","purchased":1,"paid":[1]}]);
+        } else {
+            bad.1["game"]["advisors"] = json!({"AAA":[{"scripted":[]}]});
+        }
+        assert!(SaveCodec::decode_json(&serde_json::to_vec(&bad.1).unwrap()).is_err());
     }
 }

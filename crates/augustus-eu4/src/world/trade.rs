@@ -18,6 +18,9 @@ pub(super) fn load(content: &ContentRoot) -> Result<TradeGraph, Error> {
         Err(error) => return Err(error),
     };
     let mut nodes = BTreeMap::new();
+    let mut declaration_order = Vec::new();
+    let mut locations = BTreeMap::new();
+    let mut inland = BTreeSet::new();
     for path in files {
         let file = content.read(path)?;
         let tape = script::parse(&file)?;
@@ -25,8 +28,26 @@ pub(super) fn load(content: &ContentRoot) -> Result<TradeGraph, Error> {
             let id = key.read_string();
             let bad = || Error::invalid(&file.path, format!("invalid trade node {id}"));
             let mut node = TradeNode::default();
-            for (key, _, value) in value.read_object().map_err(|_| bad())?.fields() {
+            let mut is_inland = false;
+            locations.remove(&id);
+            for (key, operator, value) in value.read_object().map_err(|_| bad())?.fields() {
                 match key.read_str().as_ref() {
+                    "inland" => {
+                        script::equal(&file, operator, "inland")?;
+                        is_inland = value
+                            .read_scalar()
+                            .map_err(|_| bad())?
+                            .to_bool()
+                            .map_err(|_| bad())?;
+                    }
+                    "location" => {
+                        let province = value
+                            .read_str()
+                            .map_err(|_| bad())?
+                            .parse()
+                            .map_err(|_| bad())?;
+                        locations.insert(id.clone(), province);
+                    }
                     "members" => {
                         for province in value.read_array().map_err(|_| bad())?.values() {
                             node.members.insert(
@@ -52,10 +73,23 @@ pub(super) fn load(content: &ContentRoot) -> Result<TradeGraph, Error> {
                     _ => {}
                 }
             }
+            if is_inland {
+                inland.insert(id.clone());
+            } else {
+                inland.remove(&id);
+            }
+            declaration_order.push(id.clone());
             nodes.insert(id, node);
         }
     }
-    TradeGraph::new(nodes).map_err(|error| Error::invalid(content.path(), error))
+    TradeGraph::new(nodes)
+        .map(|graph| {
+            graph
+                .with_declaration_order(declaration_order)
+                .with_locations(locations)
+                .with_inland_nodes(inland)
+        })
+        .map_err(|error| Error::invalid(content.path(), error))
 }
 
 /// 按开局贸易图和产值为有领土的国家安排商人，已有历史委派时保留原样。
@@ -181,75 +215,5 @@ fn opening_routes<'a>(
 mod test_fixtures;
 
 #[cfg(test)]
-mod tests {
-    use super::test_fixtures::military_rules;
-    use super::*;
-    use augustus_core::{Country, EconomyRules, Province, ProvinceKind};
-
-    #[test]
-    fn opening_steers_reachable_trade_home_and_keeps_explicit_orders() {
-        let mut country = Country::new("AAA");
-        country.capital = Some(1);
-        let mut neighbor = Country::new("BBB");
-        neighbor.capital = Some(5);
-        neighbor
-            .merchants
-            .insert("remote".into(), MerchantAssignment::Collect);
-        let provinces = [
-            (1, "AAA", 10),
-            (2, "AAA", 5),
-            (3, "AAA", 5),
-            (4, "BBB", 20),
-            (5, "BBB", 10),
-        ]
-        .into_iter()
-        .map(|(id, owner, goods)| {
-            let mut province = Province::new(ProvinceKind::Land);
-            province.development.tax = Some(1);
-            province.development.production = Some(goods);
-            province.development.manpower = Some(1);
-            province.owner = Some(owner.into());
-            (id, province)
-        })
-        .collect();
-        let node = |id: Option<u32>, outgoing: &[&str]| TradeNode {
-            members: id.into_iter().collect(),
-            outgoing: outgoing.iter().map(|&id| id.to_owned()).collect(),
-        };
-        let graph = TradeGraph::new(BTreeMap::from([
-            ("home".into(), node(Some(1), &[])),
-            ("port".into(), node(Some(2), &["home", "sink"])),
-            ("river".into(), node(Some(3), &["home", "sink"])),
-            ("remote".into(), node(Some(4), &["home", "sink"])),
-            ("sink".into(), node(Some(5), &[])),
-        ]))
-        .unwrap();
-        let mut world = World::new(
-            [country, neighbor],
-            provinces,
-            1..=5,
-            [],
-            military_rules(),
-            [],
-        )
-        .unwrap()
-        .with_economy_rules(EconomyRules {
-            merchant_power: Money::ONE,
-            home_merchant_income_bonus: Money::new(1, 1),
-            ..EconomyRules::default()
-        })
-        .with_trade_graph(graph);
-        seed_opening(&mut world, &["AAA".into(), "BBB".into()].into());
-        let steer = MerchantAssignment::Steer {
-            target: "home".into(),
-        };
-        assert_eq!(
-            world.country("AAA").unwrap().merchants,
-            BTreeMap::from([("port".into(), steer.clone()), ("river".into(), steer)]),
-        );
-        assert_eq!(
-            world.country("BBB").unwrap().merchants,
-            BTreeMap::from([("remote".into(), MerchantAssignment::Collect)]),
-        );
-    }
-}
+#[path = "../../tests/unit/world/trade.rs"]
+mod tests;

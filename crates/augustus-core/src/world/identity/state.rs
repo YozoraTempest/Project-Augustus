@@ -20,8 +20,7 @@ pub enum WorldEvent {
 #[derive(Default, Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CountryIdentity {
     pub is_former_colonial_nation: bool,
-    pub name: Option<String>,
-    pub color: Option<[u8; 3]>,
+
     pub definition_id: Option<String>,
 }
 
@@ -113,6 +112,9 @@ impl World {
         self.change_log.mark(D::ALL);
         Ok(())
     }
+    pub(crate) fn identity_events(&self) -> &[WorldEvent] {
+        &self.identity_events
+    }
     pub fn take_identity_events(&mut self) -> Vec<WorldEvent> {
         std::mem::take(&mut self.identity_events)
     }
@@ -154,23 +156,23 @@ impl World {
             self.change_log.country(D::IDENTITY, tag);
         }
     }
-    fn presentation_mut(&mut self, tag: &str) -> Result<&mut CountryIdentity, IdentityError> {
+    fn presentation_mut(&mut self, tag: &str) -> Result<&mut crate::Country, IdentityError> {
         if !self.owned_land.contains_key(tag) {
             return Err(IdentityError::Inactive);
         }
         self.change_log.country(D::IDENTITY | D::MAP_CONTROL, tag);
-        Ok(self.lineage.countries.entry(tag.into()).or_default())
+        self.country_mut(tag).ok_or(IdentityError::Unknown)
     }
     pub fn override_country_name(&mut self, tag: &str, name: &str) -> Result<(), IdentityError> {
-        self.presentation_mut(tag)?.name = Some(name.into());
+        self.presentation_mut(tag)?.override_name = Some(name.into());
         Ok(())
     }
     pub fn restore_country_name(&mut self, tag: &str) -> Result<(), IdentityError> {
-        self.presentation_mut(tag)?.name = None;
+        self.presentation_mut(tag)?.override_name = None;
         Ok(())
     }
     pub fn change_country_color(&mut self, tag: &str, color: [u8; 3]) -> Result<(), IdentityError> {
-        self.presentation_mut(tag)?.color = Some(color);
+        self.presentation_mut(tag)?.override_color = Some(color);
         Ok(())
     }
     pub fn province_name_override(&self, id: u32) -> Option<&str> {

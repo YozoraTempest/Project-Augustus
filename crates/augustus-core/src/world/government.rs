@@ -11,6 +11,8 @@ use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
 
+mod rank;
+
 use crate::script::{EffectStmt, Evaluator, ScopeContext, TriBool, TriggerExpr};
 use crate::{
     ConditionalGate, DirtyDomains as D, GameDate, GovernmentDef, GovernmentRules,
@@ -184,10 +186,17 @@ fn effective_rank_for_definition(
     } else {
         government.base_rank
     };
+    fixed_rank_for(rules, government, definition).unwrap_or(base_rank)
+}
+
+fn fixed_rank_for(
+    rules: &GovernmentRules,
+    government: &GovernmentPublic,
+    definition: Option<&GovernmentDef>,
+) -> Option<u8> {
     ordered_reform_layers(rules, government, definition, ReformLayerPurpose::FixedRank)
         .filter_map(|reform| reform.fixed_rank.filter(|fixed| *fixed > 0))
         .last()
-        .unwrap_or(base_rank)
 }
 
 /// 按当前状态构造一份最小、自洽的履历，用于旧档兼容回填与缺失行兜底。
@@ -848,6 +857,14 @@ pub enum GovernmentReformBlock {
     InvalidEffect,
     InvalidScope,
     InvariantViolation,
+    RankUndefined,
+    RankMaximum,
+    RankFixed,
+    RankSubject,
+    RankHre,
+    RankHreElector,
+    RankDevelopment,
+    RankPrestige,
 }
 
 impl GovernmentReformBlock {
@@ -890,6 +907,14 @@ impl GovernmentReformBlock {
             Self::InvalidEffect => "government.invalid_effect",
             Self::InvalidScope => "government.invalid_scope",
             Self::InvariantViolation => "government.invariant_violation",
+            Self::RankUndefined => "government.rank_undefined",
+            Self::RankMaximum => "government.rank_maximum",
+            Self::RankFixed => "government.rank_fixed",
+            Self::RankSubject => "government.rank_subject",
+            Self::RankHre => "government.rank_hre",
+            Self::RankHreElector => "government.rank_hre_elector",
+            Self::RankDevelopment => "government.rank_development",
+            Self::RankPrestige => "government.rank_prestige",
         }
     }
 }

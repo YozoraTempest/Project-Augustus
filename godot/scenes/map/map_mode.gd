@@ -13,15 +13,21 @@ enum Surface {
 	POLITICAL,
 	INSTITUTIONS,
 	TRADE,
+	INSTITUTION_DETAIL,
 	THEMATIC,
 }
 
-var active_key: String = "political"
-var surface: Surface = Surface.POLITICAL
+var institution_detail := ""
+
+var active_key: String = "political":
+	get: return "institutions" if not institution_detail.is_empty() else active_key
+var surface: Surface = Surface.POLITICAL:
+	get: return Surface.INSTITUTION_DETAIL if not institution_detail.is_empty() else surface
 var return_key: String = "political"
 
 
 func enter(key: String, next: Surface) -> void:
+	institution_detail = ""
 	if next != Surface.TRADE and next != Surface.INSTITUTIONS:
 		return_key = key
 	active_key = key

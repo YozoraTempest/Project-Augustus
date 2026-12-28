@@ -155,6 +155,7 @@ impl World {
         let general = (def.general || f.leader.is_some()).then(|| {
             let gid = self.military.next_general_id;
             self.military.next_general_id += 1;
+            let max_pips = self.military_rules.leader_max_pips;
             let mut pip = || self.rebels.rng.next_bounded(4) as u8;
             self.military.generals.insert(
                 gid,
@@ -163,21 +164,25 @@ impl World {
                     personality: None,
                     commissioned: None,
                     country: REBEL_TAG.into(),
-                    fire: pip(),
-                    shock: pip(),
-                    maneuver: pip(),
-                    siege: pip() / 2,
+                    fire: pip().min(max_pips),
+                    shock: pip().min(max_pips),
+                    maneuver: pip().min(max_pips),
+                    siege: (pip() / 2).min(max_pips),
+                    history: None,
                 },
             );
             gid
         });
         let aid = self.military.next_army_id;
         self.military.next_army_id += 1;
+        let country_number = self.available_army_numbers(REBEL_TAG).next().unwrap();
         self.military.armies.insert(
             aid,
             Army {
                 id: aid,
                 country: REBEL_TAG.into(),
+                country_number,
+                home_province: p,
                 province: p,
                 regiments,
                 movement: None,

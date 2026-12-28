@@ -17,13 +17,14 @@ fn parameters(defines: &Defines, diagnostics: &mut Vec<ScriptDiagnostic>) -> Cel
             message: e.to_string(),
         });
     };
-    let mut diplomacy = |key: &str| {
+    let mut number = |section: &str, key: &str| {
         defines
-            .money("NDiplomacy", key)
-            .inspect_err(|e| error("NDiplomacy", key, e))
+            .money(section, key)
+            .inspect_err(|e| error(section, key, e))
             .ok()
             .flatten()
     };
+    let mut diplomacy = |key: &str| number("NDiplomacy", key);
     CelestialParameters {
         default_mandate: diplomacy("CELESTIAL_EMPIRE_DEFAULT_INFLUENCE"),
         mandate_threshold: diplomacy("CELESTIAL_EMPIRE_MODIFIER_THRESHOLD"),
@@ -46,14 +47,17 @@ fn parameters(defines: &Defines, diagnostics: &mut Vec<ScriptDiagnostic>) -> Cel
         reform_cost: diplomacy("CELESTIAL_EMPIRE_REFORM_COST"),
         reform_stability_cost: diplomacy("CELESTIAL_EMPIRE_REFORM_STABILITY_COST"),
         reform_min_mandate: diplomacy("CELESTIAL_EMPIRE_REFORM_MIN_VALUE"),
+        strengthen_government_meritocracy: number("NCountry", "STRENGTHEN_GOVERNMENT_MERITOCRACY"),
+        strengthen_government_legitimacy: number("NCountry", "STRENGTHEN_GOVERNMENT_LEGITIMACY"),
+        strengthen_government_republican_tradition: number(
+            "NCountry",
+            "STRENGTHEN_GOVERNMENT_REPUBLICAN_TRADITION",
+        ),
+        strengthen_government_devotion: number("NCountry", "STRENGTHEN_GOVERNMENT_DEVOTION"),
+        strengthen_government_horde_unity: number("NCountry", "STRENGTHEN_GOVERNMENT_HORDE_UNITY"),
         strengthen_government_cost: defines
             .u32("NCountry", "PS_STRENGTHEN_GOVERNMENT")
             .inspect_err(|e| error("NCountry", "PS_STRENGTHEN_GOVERNMENT", e))
-            .ok()
-            .flatten(),
-        strengthen_government_meritocracy: defines
-            .money("NCountry", "STRENGTHEN_GOVERNMENT_MERITOCRACY")
-            .inspect_err(|e| error("NCountry", "STRENGTHEN_GOVERNMENT_MERITOCRACY", e))
             .ok()
             .flatten(),
     }
