@@ -25,10 +25,11 @@ const EXILE: ExileRules<'static> = ExileRules {
 };
 impl World {
     pub fn revolution_court(&self, tag: &str) -> Option<&Court> {
-        self.revolution
-            .history
-            .courts
-            .get(&self.revolution_instance(tag))
+        let courts = &self.revolution.history.courts;
+        if courts.is_empty() {
+            return None;
+        }
+        courts.get(&self.revolution_instance(tag))
     }
     pub(in crate::world::revolution) fn ensure_court(&mut self, tag: &str) {
         let id = self.revolution_instance(tag);

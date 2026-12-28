@@ -151,10 +151,19 @@ impl World {
         key: ModifierKey,
         out: &mut ModifierAccumulator,
     ) {
+        let rules = &self.rivalry.rules;
+        if key != ModifierKey::TradeEfficiency
+            && !rules
+                .proportional
+                .iter()
+                .chain(&rules.threshold25)
+                .any(|(k, _)| *k == key)
+        {
+            return;
+        }
         let Some(r) = self.rival_account(a) else {
             return;
         };
-        let rules = &self.rivalry.rules;
         if key == ModifierKey::TradeEfficiency {
             let count = r
                 .embargoes

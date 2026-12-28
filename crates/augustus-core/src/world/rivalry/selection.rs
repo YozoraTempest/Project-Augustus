@@ -290,7 +290,7 @@ impl World {
             };
             let missing = open.min(choices.len());
             if ai {
-                choices.sort_by_key(|(d, b)| {
+                choices.sort_by_cached_key(|(d, b)| {
                     (
                         self.diplomacy.allies_of(b).count()
                             + usize::from(

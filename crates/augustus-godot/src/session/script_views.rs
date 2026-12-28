@@ -958,6 +958,7 @@ impl Scripts<'_> {
             .pending_events
             .iter()
             .filter(|p| p.target_country == self.actor)
+            .map(std::ops::Deref::deref)
     }
 
     pub(super) fn events(

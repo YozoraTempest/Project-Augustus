@@ -485,6 +485,13 @@ impl<'a> Evaluator<'a> {
         self.humans.is_some_and(|h| !h.contains(&t))
     }
 
+    fn trading_power(&self, node: &str) -> crate::trade::TradeNodePower {
+        match self.income.and_then(|cache| cache.ledger) {
+            Some(ledger) => ledger.node_power(self.world, node),
+            None => self.world.trade_node_power(node),
+        }
+    }
+
     fn node_power(&self, province: u32, tag: &str) -> Option<(i64, bool)> {
         match self.cache {
             Some(cache) => cache.node_power(self.world, province, tag),
@@ -536,6 +543,17 @@ impl<'a> Evaluator<'a> {
             return TriBool::Unknown;
         }
         // 单一国家旗标不读取 ROOT、FROM 或事件目标，避免为每个商人分配三份标签。
+        if let TriggerExpr::Not(inner) = expr
+            && let TriggerExpr::Or(flags) = inner.as_ref()
+            && let [
+                TriggerExpr::HasCountryFlag(left),
+                TriggerExpr::HasCountryFlag(right),
+            ] = flags.as_slice()
+        {
+            let state = &self.world.script_state;
+            return (!state.has_country_flag(actor, left) && !state.has_country_flag(actor, right))
+                .into();
+        }
         match expr {
             TriggerExpr::HasCountryFlag(flag) => {
                 return self.world.script_state.has_country_flag(actor, flag).into();
@@ -1328,7 +1346,7 @@ impl<'a> Evaluator<'a> {
                 votes > 0 && counts.values().all(|&n| n < votes)
             }
             StrongestTradePower(r) => match c.current {
-                Target::TradeNode(n) => w.trade_node_power(n).for_country(other(r)?)?.1,
+                Target::TradeNode(n) => self.trading_power(n).for_country(other(r)?)?.1,
                 _ => self.node_power(id?, other(r)?)?.1,
             },
             HasDiscovered(r) => {
@@ -1367,14 +1385,8 @@ impl<'a> Evaluator<'a> {
             EndGameTagsBlocked => !s.global_flags.contains("augustus_allow_end_game_tags"),
             HasCustomIdeas => s.has_country_flag(tag?, "augustus_custom_ideas"),
             FormerColonialNation => w.is_former_colonial_nation(tag?),
-            AdvisorSkill(kind, level) => w
-                .advisor_quotes(tag?, self.date)?
-                .iter()
-                .any(|q| q.employed && q.kind == *kind && q.skill >= *level),
-            Advisor(kind, employed) => w
-                .advisor_quotes(tag?, self.date)?
-                .iter()
-                .any(|q| q.kind == *kind && (!employed || q.employed)),
+            AdvisorSkill(kind, level) => w.has_advisor(tag?, self.date, kind, true, *level)?,
+            Advisor(kind, employed) => w.has_advisor(tag?, self.date, kind, *employed, 0)?,
             HasEstateInfluenceModifier(estate, modifier) => w
                 .estates()
                 .countries
@@ -1662,7 +1674,14 @@ impl<'a> Evaluator<'a> {
                     |capital: u32| w.script_geography.get(&capital)?.continent.as_deref();
                 continent(country()?.capital?)? != continent(w.country(overlord)?.capital?)?
             }
-            IsInDeficit => w.country_monthly_budget(tag?)?.balance() < Money::ZERO,
+            IsInDeficit => {
+                let tag = tag?;
+                let budget = match self.income.and_then(|cache| cache.ledger) {
+                    Some(ledger) => w.monthly_budget_with_trade(tag, || ledger.income(w, tag)),
+                    None => w.country_monthly_budget(tag),
+                }?;
+                budget.balance() < Money::ZERO
+            }
             IsMigratoryTribe => w.government_flag_at(tag?, "allow_migration", self.date)?,
             IsPrimitive => {
                 let rules = w.institution_rules();
@@ -1977,7 +1996,7 @@ impl<'a> Evaluator<'a> {
             TradeShare(r) => {
                 let actor = c.resolve(w, r)?.country()?;
                 match target {
-                    Target::TradeNode(node) => w.trade_node_power(node).for_country(actor)?.0,
+                    Target::TradeNode(node) => self.trading_power(node).for_country(actor)?.0,
                     _ => self.node_power(p?, actor)?.0,
                 }
             }

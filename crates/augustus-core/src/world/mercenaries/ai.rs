@@ -21,7 +21,7 @@ impl World {
         &mut self,
         tag: &str,
         date: GameDate,
-        balance: Money,
+        balance: impl Fn(&World) -> Money,
     ) -> Option<u32> {
         if self.script_catalog.mercenaries.is_empty()
             || self.wars_of(tag).next().is_none()
@@ -60,8 +60,9 @@ impl World {
             .filter_map(|id| self.quote_mercenary(tag, id, capital, date).ok())
             .filter(|q| {
                 (!q.counts || u64::from(q.units.iter().sum::<u32>()) <= free)
-                    && q.cost + (q.monthly - balance).max(Money::ZERO) * Money::from(12) <= treasury
                     && date.days_until(q.task.completes_on) <= 60
+                    && q.cost + (q.monthly - balance(self)).max(Money::ZERO) * Money::from(12)
+                        <= treasury
             })
             .min_by_key(|q| (q.task.completes_on, q.cost))?;
         self.hire_mercenary(tag, &quote, date).ok()?;

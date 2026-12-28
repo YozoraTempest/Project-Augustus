@@ -1051,7 +1051,7 @@ impl View<'_> {
                     .filter(|&i| i < 32)
                     .fold(0, |mask, i| mask | (1 << i));
                 PendingChoice {
-                    event: p.clone(),
+                    event: (**p).clone(),
                     legal_option_mask,
                 }
             })
@@ -3525,7 +3525,11 @@ impl World {
             self.change_log.country(D::ESTATES, tag);
         }
         if let Some(pending) = &lists.pending_events {
-            self.script_state.pending_events = pending.iter().map(|p| p.event.clone()).collect();
+            self.script_state.pending_events = pending
+                .iter()
+                .map(|p| p.event.clone().into())
+                .collect::<Vec<_>>()
+                .into();
             self.change_log.country(D::SCRIPT, tag);
         }
         if let Some(history) = &lists.own_government_history {

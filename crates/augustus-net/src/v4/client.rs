@@ -14,7 +14,7 @@ use crate::{
 };
 use augustus_core::{
     Command, GameDate, MonthlyBudget, World, WorldChangeLog,
-    lockstep::{PeerId, Proposal, content_fingerprint},
+    lockstep::{PeerId, Proposal, StateFingerprint, content_fingerprint},
     sync::*,
 };
 use std::{
@@ -46,11 +46,42 @@ struct Assembly {
     total: usize,
     data: Vec<u8>,
 }
+/// 仅包含由本地开局生成的只读数据。断线后不能复用旧席位、影子世界或未确认命令。
+pub struct ClientOpening {
+    world: World,
+    dict: WireDictionary,
+    content: StateFingerprint,
+}
+
+impl ClientOpening {
+    fn new(world: World) -> Result<Self> {
+        let dict = WireDictionary::new(&world)?;
+        let content = content_fingerprint(&world).map_err(io::Error::other)?;
+        Ok(Self {
+            world,
+            dict,
+            content,
+        })
+    }
+
+    pub fn connect(
+        self,
+        link: V4Link,
+        manifest: RulesManifest,
+        local: &crate::lobby::RoomRules,
+    ) -> crate::Result<ShadowClient> {
+        manifest.rules.check(local)?;
+        let mut client = ShadowClient::from_opening(self, link);
+        client.negotiated_revision = Some(manifest.scenario_rev);
+        client.link.send(Message::RulesReady(manifest))?;
+        Ok(client)
+    }
+}
+
 pub struct ShadowClient {
-    opening: World,
+    opening: ClientOpening,
     pub negotiated_revision: Option<u64>,
     shadow: Option<World>,
-    dict: WireDictionary,
     link: V4Link,
     assembly: Option<Assembly>,
     pub peer: Option<PeerId>,
@@ -114,20 +145,22 @@ impl ShadowClient {
         manifest: RulesManifest,
         local: &crate::lobby::RoomRules,
     ) -> crate::Result<Self> {
-        manifest.rules.check(local)?;
-        let mut client = Self::new(opening, link)?;
-        client.negotiated_revision = Some(manifest.scenario_rev);
-        client.link.send(Message::RulesReady(manifest))?;
-        Ok(client)
+        ClientOpening::new(opening)?.connect(link, manifest, local)
+    }
+
+    pub fn into_opening(self) -> ClientOpening {
+        self.opening
     }
 
     pub fn new(opening: World, link: V4Link) -> Result<Self> {
-        let dict = WireDictionary::new(&opening)?;
-        Ok(Self {
+        Ok(Self::from_opening(ClientOpening::new(opening)?, link))
+    }
+
+    fn from_opening(opening: ClientOpening, link: V4Link) -> Self {
+        Self {
             opening,
             negotiated_revision: None,
             shadow: None,
-            dict,
             link,
             assembly: None,
             peer: None,
@@ -143,7 +176,7 @@ impl ShadowClient {
             authoritative_budget: None,
             pending_option_masks: BTreeMap::new(),
             target: None,
-        })
+        }
     }
     pub fn shadow(&self) -> Option<&World> {
         self.shadow.as_ref()
@@ -161,7 +194,7 @@ impl ShadowClient {
             versions: Versions::default(),
             token,
             last_event_seq,
-            content: content_fingerprint(&self.opening).map_err(io::Error::other)?,
+            content: self.opening.content.clone(),
         })
     }
     /// Replace the immutable bookmark when the lobby changes scenario.
@@ -174,8 +207,11 @@ impl ShadowClient {
         if !scenario.content.diff_domains(&content).is_empty() {
             return Err(io::Error::other("content_mismatch"));
         }
-        self.dict = WireDictionary::new(&opening)?;
-        self.opening = opening;
+        self.opening = ClientOpening {
+            dict: WireDictionary::new(&opening)?,
+            world: opening,
+            content: content.clone(),
+        };
         self.action(Action::Loaded {
             scenario_rev: scenario.scenario_rev,
             content,
@@ -349,10 +385,12 @@ impl ShadowClient {
                         if a.data.len() != a.total {
                             return Err(invalid());
                         }
-                        let b = codec::decode_baseline(&self.dict, &a.data)?;
-                        let shadow = self.shadow.get_or_insert_with(|| self.opening.clone());
+                        let b = codec::decode_baseline(&self.opening.dict, &a.data)?;
+                        let shadow = self
+                            .shadow
+                            .get_or_insert_with(|| self.opening.world.clone());
                         shadow
-                            .apply_authoritative_baseline(&self.opening, &b)
+                            .apply_authoritative_baseline(&self.opening.world, &b)
                             .map_err(|_| invalid())?;
                         self.applied(a.tick, a.clock, b.initial, true, &mut out)?;
                         out.baselines += 1;
@@ -367,14 +405,14 @@ impl ShadowClient {
                     if server_tick <= self.server_tick || self.assembly.is_some() {
                         return Err(invalid());
                     }
-                    let d = codec::decode_delta(&self.dict, &data)?;
+                    let d = codec::decode_delta(&self.opening.dict, &data)?;
                     if self.target.as_ref() != Some(&d.target) {
                         return Err(invalid());
                     }
                     self.shadow
                         .as_mut()
                         .ok_or_else(invalid)?
-                        .apply_authoritative_patch(&self.opening, &d)
+                        .apply_authoritative_patch(&self.opening.world, &d)
                         .map_err(|_| invalid())?;
                     self.applied(server_tick, clock, d, false, &mut out)?;
                     out.deltas += 1;

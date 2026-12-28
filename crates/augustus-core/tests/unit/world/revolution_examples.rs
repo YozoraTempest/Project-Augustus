@@ -170,7 +170,7 @@ pub fn choose(w: &mut World, id: &str, index: usize, day: GameDate) {
         .clone();
     w.script_command(
         Command::ResolveEventOption {
-            country: p.target_country,
+            country: p.target_country.clone(),
             instance_id: p.instance_id,
             option_index: index,
         },

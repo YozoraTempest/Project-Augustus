@@ -119,7 +119,7 @@ impl World {
         std::mem::take(&mut self.identity_events)
     }
     pub fn was_tag(&self, tag: &str, query_tag: &str) -> bool {
-        if !self.owned_land.contains_key(tag) {
+        if self.lineage.history.is_empty() || !self.owned_land.contains_key(tag) {
             return false;
         }
         let current = self.country_instance(tag);

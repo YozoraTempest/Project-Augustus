@@ -296,7 +296,7 @@ impl World {
             if result.is_ok() {
                 ledger.transaction_committed(self, earlier.revision, tag, effects);
             }
-            self.commit_change_log(earlier);
+            self.commit_change_log(earlier, Some(ledger));
         }
         result
     }

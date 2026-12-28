@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
 use super::ScopeTarget;
+use crate::world::snapshot::Shared;
 use crate::{GameDate, combat::RandomStream};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
@@ -71,17 +72,17 @@ pub struct ScriptState {
     #[serde(default, skip_serializing_if = "CountryRows::is_empty")]
     pub country_flags: CountryRows<BTreeSet<String>>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    pub province_flags: BTreeMap<u32, BTreeSet<String>>,
+    pub province_flags: Shared<BTreeMap<u32, BTreeSet<String>>>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    pub country_modifiers: BTreeMap<String, Vec<TimedModifier>>,
+    pub country_modifiers: Shared<BTreeMap<String, Vec<TimedModifier>>>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    pub province_modifiers: BTreeMap<u32, Vec<TimedModifier>>,
+    pub province_modifiers: Shared<BTreeMap<u32, Vec<TimedModifier>>>,
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     pub fired_unique_events: BTreeSet<String>,
     #[serde(default, skip_serializing_if = "CountryRows::is_empty")]
     pub enacted_decisions: CountryRows<BTreeSet<String>>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub pending_events: Vec<PendingEvent>,
+    pub pending_events: Shared<Vec<Shared<PendingEvent>>>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub scheduled_events: Vec<ScheduledEvent>,
     #[serde(default = "default_next_id")]
@@ -198,7 +199,7 @@ impl Default for ScriptState {
             province_modifiers: Default::default(),
             fired_unique_events: Default::default(),
             enacted_decisions: Default::default(),
-            pending_events: vec![],
+            pending_events: Shared::default(),
             scheduled_events: vec![],
             next_event_instance_id: 1,
             next_scheduled_seq: 1,

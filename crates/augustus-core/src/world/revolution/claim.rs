@@ -13,7 +13,8 @@ impl World {
         self.revolution.history.target.holder()
     }
     pub fn is_revolution_target(&self, tag: &str) -> bool {
-        self.revolution_target() == Some(&self.revolution_instance(tag))
+        self.revolution_target()
+            .is_some_and(|target| target.tag == tag && target == &self.revolution_instance(tag))
     }
 
     /// 根据已重放的国家历史，在 `date` 当日登记首个仍有土地和革命政体的声明国。

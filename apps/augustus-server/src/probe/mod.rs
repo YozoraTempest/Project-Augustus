@@ -195,11 +195,7 @@ impl Session {
             "probe".into(),
         );
         lobby.limited_ledger = limited;
-        let save = opening
-            .save
-            .as_ref()
-            .map(|s| serde_json::from_slice(&serde_json::to_vec(s)?))
-            .transpose()?;
+        let save = opening.save.clone();
         let mut room = AuthorityRoom::new(lobby, &opening.world, save, RoomOptions::default())?;
         let (mut fast, trace) = join(&mut room, &opening.world, own, record)?;
         let (mut other, other_trace) = second
@@ -243,6 +239,12 @@ impl Session {
         }
         Ok(())
     }
+    fn advance_if_due(&mut self) -> Result<()> {
+        if self.next.elapsed() >= FAST_DAY {
+            self.day()?;
+        }
+        Ok(())
+    }
     // The authority never waits for a client tick or acknowledgement.
     fn day(&mut self) -> Result<()> {
         self.next += FAST_DAY;
@@ -258,6 +260,8 @@ impl Session {
             }
             thread::sleep(left.min(Duration::from_millis(2)));
         }
+        // Match the dedicated server: a late tick starts a new interval.
+        self.next = Instant::now();
         if !self.room.advance(FAST_DAY)? {
             return Err("calendar stalled".into());
         }
@@ -320,31 +324,33 @@ fn verify(room: &AuthorityRoom, c: &ShadowClient, world: &World, tag: &str) -> R
 }
 
 fn timed(o: &Opening, slow: bool) -> Result<(f64, f64, usize)> {
-    let mut s = Session::new(o, slow.then_some("ENG"), false, false)?;
+    // 两轮均保留 ENG 人类席位。只切换收包频率，避免把 AI 接管、额外视野
+    // 和第二份国家账本的投影成本计入慢客造成的阻塞。
+    let mut s = Session::new(o, Some("ENG"), false, false)?;
+    let interval = Duration::from_millis(if slow { 250 } else { 2 });
     let end = s.date().checked_add_days(180).ok_or("invalid end date")?;
-    let worker = s.other.take().map(|mut c| {
-        thread::spawn(move || {
-            let mut packets = 0;
-            let mut baselines = 0;
-            let started = Instant::now();
-            let deadline = started + Duration::from_secs(60);
-            while c.date != Some(end) {
-                thread::sleep(Duration::from_millis(250));
-                let p = poll(&mut c).map_err(|e| e.to_string())?;
-                baselines += p.baselines;
-                packets += p.deltas;
-                if baselines != 0 || Instant::now() > deadline {
-                    return Err(format!(
-                        "slow client resync or timeout ({}ms, baselines={}, packets={}, date={:?})",
-                        started.elapsed().as_millis(),
-                        baselines,
-                        packets,
-                        c.date
-                    ));
-                }
+    let mut c = s.other.take().ok_or("missing ENG")?;
+    let worker = thread::spawn(move || {
+        let mut packets = 0;
+        let mut baselines = 0;
+        let started = Instant::now();
+        let deadline = started + Duration::from_secs(60);
+        while c.date != Some(end) {
+            thread::sleep(interval);
+            let p = poll(&mut c).map_err(|e| e.to_string())?;
+            baselines += p.baselines;
+            packets += p.deltas;
+            if baselines != 0 || Instant::now() > deadline {
+                return Err(format!(
+                    "ENG resync or timeout ({}ms, baselines={}, packets={}, date={:?})",
+                    started.elapsed().as_millis(),
+                    baselines,
+                    packets,
+                    c.date
+                ));
             }
-            Ok((c, packets, baselines, started.elapsed()))
-        })
+        }
+        Ok((c, packets, baselines, started.elapsed()))
     });
     let start = Instant::now();
     s.next = start;
@@ -363,34 +369,36 @@ fn timed(o: &Opening, slow: bool) -> Result<(f64, f64, usize)> {
         "v1 slow={slow} host={host:.3}s fast={fast:.3}s month_ms={}",
         json!(months)
     );
-    let mut packets = 0;
-    if let Some(w) = worker {
-        while !w.is_finished() {
-            s.room.poll()?;
-            thread::sleep(Duration::from_millis(1));
-        }
-        let (client, count, baselines, elapsed) = w.join().map_err(|_| "slow client panic")??;
-        eprintln!(
-            "v1 slow packets={count} baselines={baselines} elapsed={:.3}s",
-            elapsed.as_secs_f64()
-        );
-        packets = count;
-        verify(&s.room, &client, &o.world, "ENG")?;
+    while !worker.is_finished() {
+        s.room.poll()?;
+        thread::sleep(Duration::from_millis(1));
     }
+    let (client, packets, baselines, elapsed) = worker.join().map_err(|_| "ENG client panic")??;
+    eprintln!(
+        "v1 ENG slow={slow} packets={packets} baselines={baselines} elapsed={:.3}s",
+        elapsed.as_secs_f64()
+    );
+    verify(&s.room, &client, &o.world, "ENG")?;
     verify(&s.room, &s.fast, &o.world, "FRA")?;
     Ok((host, fast, packets))
 }
 
 fn flow(o: &Opening) -> Result<Value> {
-    let (h0, f0, _) = timed(o, false)?;
-    let (h, f, n) = timed(o, true)?;
+    // ABBA 两组反序配对，抵消连续长测中主机负载的线性漂移。保留所有轮次。
+    let a = timed(o, false)?;
+    let b = timed(o, true)?;
+    let c = timed(o, true)?;
+    let d = timed(o, false)?;
+    let (h0, f0) = ((a.0 + d.0) / 2.0, (a.1 + d.1) / 2.0);
+    let (h, f) = ((b.0 + c.0) / 2.0, (b.1 + c.1) / 2.0);
+    let slow_packets = [b.2, c.2];
     let diff = |a: f64, b: f64| 100.0 * (a / b - 1.0).abs();
     let (dh, df) = (diff(h, h0), diff(f, f0));
     Ok(json!({
-        "pass":dh<3.0 && df<3.0 && (1..135).contains(&n),
+        "pass":dh<3.0 && df<3.0 && slow_packets.iter().all(|n| (1..135).contains(n)),
         "days":180, "host_s":[h0,h], "fast_s":[f0,f],
         "host_diff_pct":dh, "fast_diff_pct":df,
-        "slow_packets":n, "disconnects":0, "visible_match":true
+        "runs":[a,b,c,d], "control_packets":a.2.max(d.2), "slow_packets":b.2.max(c.2), "disconnects":0, "visible_match":true
     }))
 }
 
@@ -407,7 +415,7 @@ fn resume(o: &Opening) -> Result<Value> {
         c.token.ok_or("missing token")?,
         c.last_event_seq,
     );
-    drop(c);
+    let opening = c.into_opening();
     for _ in 0..40 {
         s.day()?;
     }
@@ -417,28 +425,29 @@ fn resume(o: &Opening) -> Result<Value> {
     let start = Instant::now();
     let (socket, server) = sockets()?;
     s.room.attach(V4Link::new(server, true)?);
-    // Rebuilding the client's dictionary and preparing Resume must not block the host.
-    let world = o.world.clone();
+    // 重新协商房间规则，不复用断线时的可见状态。
     let local = o.scenario.rules()?;
     let reconnect = thread::spawn(move || {
         let link = V4Link::new(socket, false)?;
         let manifest = ShadowClient::fetch_rules(&link, RulesAccess::Resume(token), || Ok(()))
             .map_err(|e| std::io::Error::other(e.to_string()))?;
-        let mut c = ShadowClient::with_rules(world, link, manifest, &local)
+        let mut c = opening
+            .connect(link, manifest, &local)
             .map_err(|e| std::io::Error::other(e.to_string()))?;
         c.resume(token, seq)?;
         std::io::Result::Ok(c)
     });
     let offline_end = s.date();
+    // 前 65 日是逐日驱动。进入实时重连后，从本次连接开始计时，
+    // 避免把已经完成的慢日结再次当作待追赶的游戏日。
+    s.next = start;
     while !reconnect.is_finished() {
         if start.elapsed() >= RECOVERY_LIMIT {
             return Err("resume client setup timed out".into());
         }
         s.room.poll()?;
         poll(&mut s.fast)?;
-        if s.next.elapsed() >= FAST_DAY {
-            s.day()?;
-        }
+        s.advance_if_due()?;
         thread::sleep(Duration::from_millis(1));
     }
     let mut c = reconnect.join().map_err(|_| "resume thread failed")??;
@@ -450,13 +459,19 @@ fn resume(o: &Opening) -> Result<Value> {
         if bases > 0 && c.server_tick == s.room.tick() && c.state.is_some() {
             break;
         }
-        if s.next.elapsed() >= FAST_DAY {
-            s.day()?;
-        }
+        s.advance_if_due()?;
         thread::sleep(Duration::from_millis(1));
     }
     let elapsed = start.elapsed();
     let advanced = offline_end.days_until(s.date());
+    if bases == 0 || c.server_tick != s.room.tick() || c.state.is_none() {
+        return Err(format!(
+            "resume timed out after {elapsed:?}, baselines={bases}, client_tick={}, host_tick={}",
+            c.server_tick,
+            s.room.tick()
+        )
+        .into());
+    }
     verify(&s.room, &c, &o.world, "ENG")?;
     let command = c.send_command(Command::MoveArmy {
         country: "ENG".into(),

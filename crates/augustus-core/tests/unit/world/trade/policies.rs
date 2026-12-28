@@ -483,3 +483,84 @@ fn trade_propagation_reserves_one_node_and_converts_only_for_the_new_holder() {
         Some("leaf")
     );
 }
+
+#[test]
+fn ledger_policy_review_tracks_same_day_share_and_flag_changes() {
+    let mut rules = rules();
+    rules.default_policy = Some("maximize_profit".into());
+    rules
+        .policies
+        .get_mut("improve_inland_routes")
+        .unwrap()
+        .potential = Some(T::Not(Box::new(T::Or(vec![
+        T::HasCountryFlag("disabled".into()),
+        T::HasCountryFlag("upgraded".into()),
+    ]))));
+    let mut world = market(50, rules);
+    world
+        .set_trading_policy("AAA", "bay", "improve_inland_routes", day(), true)
+        .unwrap();
+    let mut ledger = crate::world::TradeLedger::default();
+    let share = |w: &World, ledger: &crate::world::TradeLedger| {
+        let cached = ledger.node_power(w, "bay");
+        let direct = w.trade_node_power("bay");
+        for actor in ["AAA", "BBB", "CCC"] {
+            assert_eq!(cached.for_country(actor), direct.for_country(actor));
+        }
+        cached.for_country("AAA").unwrap().0
+    };
+    let previous = share(&world, &ledger);
+    for flag in ["disabled", "upgraded"] {
+        let mut flagged = world
+            .clone()
+            .with_initial_country_flags([("AAA".into(), [flag.into()].into())].into());
+        flagged.review_trading_policies(day(), Some((&mut ledger, 0)));
+        assert_eq!(
+            flagged.trading_policy("AAA", "bay"),
+            Some("maximize_profit")
+        );
+    }
+    let revision = world.change_log().revision;
+    for id in 40..=50 {
+        world.transfer_debug_province(id, "BBB", false, day(), None);
+    }
+    assert!(share(&world, &ledger) < previous);
+    ledger.land_committed(&world, revision, &(40..=50).collect::<Vec<_>>());
+    assert!(share(&world, &ledger) < previous);
+    world.review_trading_policies(day(), Some((&mut ledger, revision)));
+    assert_eq!(world.trading_policy("AAA", "bay"), Some("maximize_profit"));
+}
+
+#[test]
+fn local_review_rechecks_a_changed_merchant_and_global_share_nodes() {
+    let mut rules = rules();
+    rules.default_policy = Some("maximize_profit".into());
+    rules.policies.get_mut("hostile_trading").unwrap().potential =
+        Some(T::Not(Box::new(T::HasCountryFlag("disabled".into()))));
+    let mut w = market(60, rules);
+    w.set_trading_policy("AAA", "bay", "improve_inland_routes", day(), true)
+        .unwrap();
+    w.set_trading_policy("CCC", "hill", "hostile_trading", day(), true)
+        .unwrap();
+    let mut ledger = crate::world::TradeLedger::default();
+    let previous = w.change_log.revision;
+    w.review_trading_policies(day(), Some((&mut ledger, previous)));
+    let mut w = w.with_initial_country_flags([("CCC".into(), ["disabled".into()].into())].into());
+    let earlier = w.take_change_log();
+    w.change_log.country(D::SCRIPT, "CCC");
+    let nodes = ledger
+        .review
+        .as_ref()
+        .unwrap()
+        .affected(&w, day(), earlier.revision)
+        .unwrap();
+    assert_eq!(nodes, ["bay".into(), "hill".into()].into());
+    let mut reference = w.clone();
+    reference.reconcile_trading_policies(day());
+    w.commit_change_log(earlier, Some(&mut ledger));
+    assert_eq!(
+        w.capture_trading_policies(),
+        reference.capture_trading_policies()
+    );
+    assert_eq!(w.trading_policy("CCC", "hill"), Some("maximize_profit"));
+}

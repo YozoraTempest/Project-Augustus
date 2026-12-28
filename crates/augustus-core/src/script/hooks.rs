@@ -118,7 +118,7 @@ impl OnAction {
 
 impl Runner<'_> {
     fn hook_event(&mut self, c: &ScopeContext, d: &EventDef) -> Result {
-        let Some((tag, province)) = self.hook_target(c, d) else {
+        let Some((tag, province)) = self.hook_target(c, d, self.eval()) else {
             return Ok(());
         };
         self.fire(
@@ -131,24 +131,43 @@ impl Runner<'_> {
         )
     }
 
-    fn hook_target(&self, c: &ScopeContext, d: &EventDef) -> Option<(String, Option<u32>)> {
-        let tag = c.root.owner(self.world)?.to_owned();
+    fn hook_target(
+        &self,
+        c: &ScopeContext,
+        d: &EventDef,
+        eval: Evaluator<'_>,
+    ) -> Option<(String, Option<u32>)> {
+        if self.world.script_state.fired_unique_events.contains(&d.id) {
+            return None;
+        }
+        let tag = c.root.owner(self.world)?;
         let province = match d.kind {
             ScopeKind::Country => None,
             ScopeKind::Province => Some(c.root.province()?),
         };
-        let mut target = context(province, &tag, c.from.country());
-        target.event_targets.clone_from(&c.event_targets);
-        let eligible = !self.world.script_state.fired_unique_events.contains(&d.id)
-            && self
-                .world
-                .company_event_trigger(&tag, &d.id, self.date)
-                .or_else(|| {
-                    self.world
-                        .revolution_event_trigger(&tag, &d.id, province, self.date)
-                })
-                .unwrap_or_else(|| self.eval().eval_bool(&target, &d.trigger));
-        eligible.then_some((tag, province))
+        let eligible = self
+            .world
+            .company_event_trigger(tag, &d.id, self.date)
+            .or_else(|| {
+                self.world
+                    .revolution_event_trigger(tag, &d.id, province, self.date)
+            })
+            .unwrap_or_else(|| {
+                // 国家脉冲的每个候选都使用相同的根作用域；跨作用域事件仍须重建目标。
+                if province.is_none()
+                    && c.root.country() == Some(tag)
+                    && c.current == c.root
+                    && c.from.country().is_some()
+                    && c.prev.is_none()
+                    && c.depth == 0
+                {
+                    return eval.eval_bool(c, &d.trigger);
+                }
+                let mut target = context(province, tag, c.from.country());
+                target.event_targets.clone_from(&c.event_targets);
+                eval.eval_bool(&target, &d.trigger)
+            });
+        eligible.then(|| (tag.to_owned(), province))
     }
 
     pub(super) fn after_transfer(&mut self, id: u32, previous: Option<&str>, depth: u8) -> Result {
@@ -163,7 +182,17 @@ impl Runner<'_> {
         )
     }
 
-    pub(super) fn dispatch(&mut self, hook: OnAction, mut c: ScopeContext, depth: u8) -> Result {
+    pub(super) fn dispatch(&mut self, hook: OnAction, c: ScopeContext, depth: u8) -> Result {
+        self.dispatch_with_ledger(hook, c, depth, None)
+    }
+
+    pub(super) fn dispatch_with_ledger(
+        &mut self,
+        hook: OnAction,
+        mut c: ScopeContext,
+        depth: u8,
+        ledger: Option<&TradeLedger>,
+    ) -> Result {
         if depth > MAX_SCOPE_DEPTH {
             return Err(ScriptError::StepLimit);
         }
@@ -171,7 +200,7 @@ impl Runner<'_> {
         let Some(actions) = catalog.on_actions.get(hook.key()) else {
             return Ok(());
         };
-        for action in actions {
+        for (position, action) in actions.iter().enumerate() {
             self.step()?;
             match action {
                 HookAction::Effects(body) => {
@@ -213,22 +242,26 @@ impl Runner<'_> {
                     }
                 }
                 HookAction::RandomEvents(table) => {
-                    let weights: Vec<_> = table
-                        .iter()
-                        .map(|(weight, id)| {
-                            if id == "0" {
-                                return *weight;
-                            }
-                            let Some(d) = catalog.events.get(id) else {
-                                return 0;
-                            };
-                            if self.hook_target(&c, d).is_some() {
-                                *weight
-                            } else {
-                                0
-                            }
-                        })
-                        .collect();
+                    // 只有第一张随机表仍保证与事务前的只读账本一致。
+                    let prices = ledger.filter(|_| position == 0);
+                    let weights: Vec<_> = self.eval().with_trade_ledger(prices, |eval| {
+                        table
+                            .iter()
+                            .map(|(weight, id)| {
+                                if id == "0" {
+                                    return *weight;
+                                }
+                                let Some(d) = catalog.events.get(id) else {
+                                    return 0;
+                                };
+                                if self.hook_target(&c, d, eval).is_some() {
+                                    *weight
+                                } else {
+                                    0
+                                }
+                            })
+                            .collect()
+                    });
                     if let Some(i) = self.weighted(&weights)
                         && table[i].1 != "0"
                         && let Some(d) = catalog.events.get(&table[i].1)

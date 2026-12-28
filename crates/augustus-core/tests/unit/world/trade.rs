@@ -1185,7 +1185,7 @@ fn trade_income_follows_another_countrys_privilege_merchant_and_land_changes() {
         )
         .unwrap();
     ledger.transaction_committed(&world, earlier.revision, "BBB", &[]);
-    world.commit_change_log(earlier);
+    world.commit_change_log(earlier, Some(&mut ledger));
     let granted = read(&ledger, &world);
     assert!(granted < original);
     let previous = world.change_log().revision;

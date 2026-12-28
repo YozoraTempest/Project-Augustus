@@ -2009,16 +2009,10 @@ impl World {
     }
 
     fn faith_modifier_key_relevant(&self, key: ModifierKey) -> bool {
-        let catalog_ptr = std::sync::Arc::as_ptr(&self.script_catalog) as usize;
-        if let Some((cached_ptr, keys)) = self.modifier_keys.faith.get()
-            && *cached_ptr == catalog_ptr
-        {
-            return keys.contains(&key);
-        }
-        let keys = faith_modifier_keys_for(&self.script_catalog.faith_rules);
-        let relevant = keys.contains(&key);
-        let _ = self.modifier_keys.faith.set((catalog_ptr, keys));
-        relevant
+        self.modifier_keys
+            .faith
+            .get_or_init(|| faith_modifier_keys_for(&self.script_catalog.faith_rules))
+            .contains(&key)
     }
 
     pub(super) fn write_faith_state(&mut self, tag: &str, new_state: FaithResourceState) -> bool {

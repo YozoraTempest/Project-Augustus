@@ -181,6 +181,7 @@ pub struct ClientSyncQueue {
     queued_ticks: u32,
     // Exact outstanding ticks prevent duplicate or stale ACKs opening the window.
     outstanding: VecDeque<u64>,
+    backlogged: bool,
     sync_tick: Option<u64>,
     pub last_acked_tick: u64,
     pub last_event_seq: u64,
@@ -227,6 +228,7 @@ impl ClientSyncQueue {
         self.sent_members.clear();
         self.sync_tick = Some(tick);
         self.outstanding.clear();
+        self.backlogged = false;
         self.queued_ticks = 0;
         let pending = self.pending.take();
         if drop_events {
@@ -380,12 +382,20 @@ impl ClientSyncQueue {
             return Ok(false);
         }
         self.last_acked_tick = tick;
+        // A full send window with unsent ticks means the peer is falling behind.
+        // Release the current batch, then coalesce until it drains the window.
+        let saturated = self.in_flight() == 1 && self.pending.is_some();
         self.flush(dict, link, None)?;
+        if saturated {
+            self.backlogged = true;
+        } else if self.outstanding.is_empty() {
+            self.backlogged = false;
+        }
         Ok(true)
     }
     fn flush(&mut self, dict: &WireDictionary, link: &V4Link, raw: Option<Vec<u8>>) -> Result<()> {
         if !self.resyncing()
-            && self.in_flight() < 2
+            && self.in_flight() < if self.backlogged { 1 } else { 2 }
             && let Some(p) = self.pending.take()
         {
             let data = match raw {

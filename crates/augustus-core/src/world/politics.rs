@@ -629,15 +629,23 @@ impl World {
     }
 
     fn autonomy_floor(&self, id: u32, province: &Province) -> u32 {
+        self.autonomy_floor_with(id, province, || {
+            self.province_modifiers(id, province, ModifierKey::MinLocalAutonomy)
+        })
+    }
+
+    pub(super) fn autonomy_floor_with(
+        &self,
+        id: u32,
+        province: &Province,
+        modifiers: impl FnOnce() -> ModifierAccumulator,
+    ) -> u32 {
         let Some(owner) = province.owner.as_deref() else {
             return 0;
         };
         let floor =
             self.administrative_floor(self.land_status(owner, id), province.core_grade(owner));
-        let delta = self
-            .province_modifiers(id, province, ModifierKey::MinLocalAutonomy)
-            .finish()
-            .flat_total;
+        let delta = modifiers().finish().flat_total;
         (Money::from(floor) + delta * Money::from(1000))
             .round()
             .clamp(Money::ZERO, Money::from(MAX_AUTONOMY_MILLI))
@@ -947,6 +955,10 @@ impl World {
         let a = self
             .province_effective_autonomy_milli(id)
             .unwrap_or_default();
+        Self::autonomy_factor_for(a, coefficient)
+    }
+
+    pub(super) fn autonomy_factor_for(a: u32, coefficient: i64) -> Money {
         Money::ONE + Self::autonomy_adjustment(a, coefficient).max(-Money::ONE)
     }
 

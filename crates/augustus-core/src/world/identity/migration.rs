@@ -162,6 +162,8 @@ impl World {
             .insert(b.clone(), m.new.generation);
         let mut live = self.countries[a].clone();
         let mut template = Country::new(a);
+        // 旧标签仍参与月结。其领土和兵源全部迁往新标签，留下零容量的空池。
+        template.manpower = Some(crate::ManpowerPool::full(0));
         template.primary_culture = live.primary_culture.clone();
         template.religion = live.religion.clone();
         template.dynamic_meta = live.dynamic_meta.take();

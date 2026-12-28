@@ -220,7 +220,7 @@ struct ModifierKeys {
     imperial: std::sync::OnceLock<BTreeSet<ModifierKey>>,
     papal: std::sync::OnceLock<BTreeSet<ModifierKey>>,
     estate: std::sync::OnceLock<estates::EstateModifierIndex>,
-    faith: std::sync::OnceLock<(usize, BTreeSet<ModifierKey>)>,
+    faith: std::sync::OnceLock<BTreeSet<ModifierKey>>,
 }
 
 #[derive(Debug, Clone)]
@@ -1213,7 +1213,7 @@ impl World {
         self.collect_government_modifiers(tag, key, modifiers);
         self.collect_mechanic_modifiers(tag, key, modifiers);
         let sources = self.modifier_sources(key);
-        if sources.age || self.revolution_enabled() {
+        if sources.age {
             self.collect_age_modifiers(tag, key, modifiers);
         }
         self.collect_timed_country_modifiers(tag, key, modifiers);
@@ -1395,9 +1395,13 @@ impl World {
 
     /// Merge the current transaction's writes into the earlier day log. Both
     /// logs use the same revision sequence started by `take_change_log`.
-    pub(crate) fn commit_change_log(&mut self, mut earlier: WorldChangeLog) {
+    pub(crate) fn commit_change_log(
+        &mut self,
+        mut earlier: WorldChangeLog,
+        ledger: Option<&mut TradeLedger>,
+    ) {
         if let Some(date) = self.modifier_date.max(self.trading_policies.date) {
-            self.reconcile_trading_policies(date);
+            self.review_trading_policies(date, ledger.map(|ledger| (ledger, earlier.revision)));
         }
         let delta = self.take_change_log();
         earlier.revision = delta.revision;

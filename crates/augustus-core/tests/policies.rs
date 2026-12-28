@@ -4468,6 +4468,11 @@ fn abandon_idea_group_requires_art_of_war_and_reconciles() {
     for swap in [false, true] {
         let mut formed = w.clone();
         formed.change_tag_atomic("AAA", "ZZZ", opening()).unwrap();
+        assert_eq!(formed.country_manpower("AAA").unwrap().available, 0);
+        assert_eq!(formed.country_manpower("ZZZ"), w.country_manpower("AAA"));
+        let mut next_month = formed.clone();
+        augustus_core::Simulation::new(opening()).advance_days(&mut next_month, 32, None);
+        assert_eq!(next_month.country_manpower("AAA").unwrap().available, 0);
         if swap {
             formed.swap_free_idea_group("ZZZ");
         }
