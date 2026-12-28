@@ -1485,6 +1485,9 @@ impl World {
                         remainder_micro: balance.remainder_micro,
                     }
                 }
+                (Some(_), None) if interaction.military_purchase(mechanic_id).is_some() => {
+                    InteractionPaymentExpectation::None
+                }
                 (None, None) => InteractionPaymentExpectation::None,
                 _ => {
                     missing.push("unsupported_cost".into());

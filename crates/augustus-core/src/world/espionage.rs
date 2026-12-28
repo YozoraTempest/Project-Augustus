@@ -61,14 +61,16 @@ impl World {
         let counter = self
             .spy_slot(&key.host, &key.actor, SpyMission::Counterespionage)
             .is_some();
-        self.espionage.rules.rates(
-            self.espionage
-                .modifiers
-                .get(key)
-                .copied()
-                .unwrap_or_default(),
-            counter,
-        )
+        let mut m = self
+            .espionage
+            .modifiers
+            .get(key)
+            .copied()
+            .unwrap_or_default();
+        m.offence_permille += self.country_rate(&key.actor, crate::ModifierKey::SpyOffence) as i32;
+        m.defence_permille +=
+            self.country_rate(&key.host, crate::ModifierKey::GlobalSpyDefence) as i32;
+        self.espionage.rules.rates(m, counter)
     }
 
     fn spy_pair_exists(&self, actor: &str, host: &str) -> bool {

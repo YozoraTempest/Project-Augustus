@@ -21,11 +21,14 @@ mod espionage;
 mod estates;
 mod faith;
 pub use church::*;
+pub mod abandon_ideas;
 mod government;
 pub mod great_powers;
 mod hre;
 mod ideas;
 pub mod identity;
+#[cfg(test)]
+mod modifier_consumption;
 mod papacy;
 mod reformation;
 pub mod rivalry;

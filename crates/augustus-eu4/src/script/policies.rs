@@ -1840,3 +1840,51 @@ pub(crate) fn link_minimal(rules: &mut PolicyRules, report: &mut PolicyAssemblyR
     link(rules, report, None, None);
     report.catalog_incomplete = true;
 }
+
+#[test]
+fn d4_policy_keys_have_typed_consumers_and_correct_units() {
+    use augustus_core::{ModifierValue, Money};
+    for key in [
+        "movement_speed",
+        "land_attrition",
+        "reinforce_speed",
+        "shock_damage",
+        "fire_damage",
+        "ship_durability",
+        "capture_ship_chance",
+        "cavalry_cost",
+        "infantry_cost",
+        "global_regiment_cost",
+        "naval_maintenance_modifier",
+        "global_ship_cost",
+        "global_ship_recruit_speed",
+        "recover_navy_morale_speed",
+        "sunk_ship_morale_hit_recieved",
+        "vassal_forcelimit_bonus",
+        "hostile_attrition",
+        "religious_unity",
+        "spy_offence",
+        "global_spy_defence",
+        "missionaries",
+        "church_loyalty_modifier",
+        "nobles_loyalty_modifier",
+        "heir_chance",
+        "church_power_modifier",
+        "local_prosperity_growth",
+        "local_monthly_devastation",
+        "development_cost_in_primary_culture",
+    ] {
+        let (raw, expected) = match key {
+            "missionaries" => ("1", ModifierValue::Flat(Money::ONE)),
+            "hostile_attrition" | "local_prosperity_growth" | "local_monthly_devastation" => {
+                ("0.5", ModifierValue::Flat(Money::new(5, 1)))
+            }
+            _ => ("0.05", ModifierValue::Permille(50)),
+        };
+        let (target, value) = parse_modifier_value(key, raw).unwrap();
+        assert_eq!(value, expected, "{key}");
+        assert!(PolicyConsumer::for_modifier(target).is_some(), "{key}");
+    }
+    assert!(parse_modifier_value("missionaries", "0.5").is_none());
+    assert!(parse_modifier_key("spy_action_cost_modifier").is_none());
+}

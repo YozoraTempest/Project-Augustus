@@ -182,6 +182,39 @@ pub struct MechanicInteraction {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub unsupported_keys: Vec<String>,
 }
+impl MechanicInteraction {
+    /// In a power purchase, cost_type identifies the resource received. The
+    /// matched trigger and effect already check and spend the monarch points.
+    pub fn military_purchase(&self, mechanic: &str) -> Option<(u32, i64)> {
+        use crate::script::{CompareOp, Metric};
+        let [
+            EffectStmt::AddMilPower(delta),
+            EffectStmt::GovernmentPowerChange {
+                mechanic_id,
+                power_id,
+                change: crate::PowerChange::AddMilli(gain),
+            },
+        ] = self.effect.as_slice()
+        else {
+            return None;
+        };
+        let TriggerExpr::And(conditions) = &self.trigger else {
+            return None;
+        };
+        let cost = delta.checked_neg()?;
+        (self.cost.is_none()
+            && self.cost_type.as_ref() == Some(power_id)
+            && mechanic == mechanic_id
+            && *gain > 0
+            && cost > 0
+            && conditions.contains(&TriggerExpr::Compare(
+                Metric::MilPower,
+                CompareOp::Ge,
+                i64::from(cost),
+            )))
+        .then_some((cost as u32, *gain))
+    }
+}
 
 /// 一个政府机制声明。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -1007,10 +1040,24 @@ fn analyze_power(a: &mut SupportAnalyzer<'_>, index: usize, power: &MechanicPowe
             format!("monthly_{}", power.id),
             format!("{}_gain_modifier", power.id),
         ] {
+            // A catalog-wide reference (custom ideas, monuments, etc.) does not
+            // invalidate the linked self-decay on the base Prussian power.
+            // Retain the uncovered source in the catalog for diagnostics.
+            let linked_decay = key == "monthly_militarized_society"
+                && power.modifiers.iter().any(|m| {
+                    m.kind == PowerModifierKind::Scaled
+                        && m.power_values.iter().any(|v| {
+                            v.power_id == power.id && v.kind == PowerModifierValueKind::Monthly
+                        })
+                });
             if uncovered.contains(&key) {
                 a.gap(
                     SupportGapCode::UnverifiedSource,
-                    SupportCategory::Declaration,
+                    if linked_decay {
+                        SupportCategory::Coverage
+                    } else {
+                        SupportCategory::Declaration
+                    },
                     format!("{base}.generated_keys"),
                     Some(key.clone()),
                 );
@@ -1228,7 +1275,7 @@ fn analyze_interaction(
                 Some(format!("power_calibration_pending:{cost_type}")),
             );
         }
-        if interaction.cost.is_none() {
+        if interaction.cost.is_none() && interaction.military_purchase(&def.id).is_none() {
             a.gap(
                 SupportGapCode::MissingCostAmount,
                 SupportCategory::Cost,

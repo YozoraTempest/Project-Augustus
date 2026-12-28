@@ -101,3 +101,12 @@ msgstr "Protecting Trade: {node}"
 
 msgid "AUG_FLEET_HAS_NO_LIGHT_SHIPS"
 msgstr "This fleet has no light ships."
+
+msgid "AUG_ABANDON_IDEAS"
+msgstr "Abandon %s and recover %d %s?"
+
+msgid "AUG_ABANDON_STANDARD"
+msgstr "%d ideas use the standard price because their purchase cost was not recorded."
+
+msgid "AUG_ABANDON_GROUP"
+msgstr "Abandon %s"
