@@ -86,6 +86,7 @@ const EFFECTS: &[(ModifierKey, &str)] = &[
     (LandMaintenanceModifier, "land_maintenance_modifier"),
     (Discipline, "discipline"),
     (InfantryPower, "infantry_power"),
+    (InfantryCost, "infantry_cost"),
     (CavalryPower, "cavalry_power"),
     (ArtilleryPower, "artillery_power"),
     (ManpowerRecoverySpeed, "manpower_recovery_speed"),

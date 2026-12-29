@@ -83,10 +83,9 @@ static func describe(data: Dictionary) -> String:
 
 
 static func submit(item: Dictionary, province: int) -> Dictionary:
-	var args := {"province_id": province, "kind": item.kind_id}
+	var args := {"province_id": province, "kind": item.kind_id, "expected": item.expected}
 	if item.get("class") == CLASS:
 		args["class"] = CLASS
-		args["expected"] = item.expected
 		return await GameSession.dispatch_command("start_guard_recruitment", args)
 	return await GameSession.dispatch_command("start_recruitment", args)
 
