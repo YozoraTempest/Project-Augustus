@@ -2125,7 +2125,8 @@ impl AugustusSession {
                     }
                 }
                 "missions" => {
-                    for mission in state.country_mission_tree(tag, date) {
+                    let players = [tag];
+                    for mission in Evaluator::new(state, date, Some(&players)).mission_tree(tag) {
                         if mission.status == MissionStatus::Available {
                             let title =
                                 world.display_name(&format!("{}_title", mission.mission_id));

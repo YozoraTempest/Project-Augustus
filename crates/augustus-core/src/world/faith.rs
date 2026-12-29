@@ -677,49 +677,6 @@ impl World {
         Ok(())
     }
 
-    /// 以模拟国教校验某项资源的授权与规则资格；不读取实际行，供只读预检使用。
-    pub(crate) fn check_faith_resource_for_religion(
-        &self,
-        tag: &str,
-        religion: &str,
-        kind: FaithResourceKind,
-    ) -> Result<(), FaithBlock> {
-        if self.country(tag).is_none() {
-            return Err(FaithBlock::UnknownCountry);
-        }
-        if !self.is_playable_country(tag) {
-            return Err(FaithBlock::Inactive);
-        }
-        let rules = &self.script_catalog.faith_rules;
-        let Some(feature) = rules.feature(religion) else {
-            if rules.features.is_empty() || self.religion_rules.faiths.contains_key(religion) {
-                return Err(FaithBlock::Inactive);
-            }
-            return Err(FaithBlock::UnknownReligion);
-        };
-        if feature.has_switch_conflict() {
-            return Err(FaithBlock::UnsupportedRule);
-        }
-        match feature.switch_state(kind) {
-            FaithSwitchState::Yes => {}
-            FaithSwitchState::Missing | FaithSwitchState::No => return Err(FaithBlock::Inactive),
-            FaithSwitchState::Invalid => return Err(FaithBlock::UnsupportedRule),
-        }
-        if feature.active_resource() != Some(kind) {
-            return Err(FaithBlock::UnsupportedRule);
-        }
-        if !self.enabled_religions.contains(religion) {
-            return Err(FaithBlock::Inactive);
-        }
-        if feature.support.status == FaithSupportStatus::Blocked {
-            return Err(FaithBlock::UnsupportedRule);
-        }
-        if valid_bounds(rules, kind).is_none() {
-            return Err(FaithBlock::UnsupportedRule);
-        }
-        Ok(())
-    }
-
     /// 按真实历史记录安装开局信仰状态：`revision = 0`，不发事件、不执行取得钩子。
     ///
     /// 调用者必须先完成最终国教、启用集合与领土索引的装配；旧存档不经过这里。

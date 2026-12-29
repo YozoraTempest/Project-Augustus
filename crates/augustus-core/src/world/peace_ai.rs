@@ -521,7 +521,7 @@ impl World {
                     let mut eval = crate::script::Evaluator::new(self, date, Some(humans));
                     eval.trade_rank = Some(&rank);
                     eval.discovery = Some(&discovery);
-                    let missions = eval.available_ai_missions(tag);
+                    let missions = eval.ai_mission_candidates(tag);
                     (!missions.is_empty()).then(|| (tag.to_owned(), missions))
                 },
             )

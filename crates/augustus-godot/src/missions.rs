@@ -4,7 +4,7 @@ use super::script_views::Scripts;
 use crate::text_role::Role;
 use augustus_core::{
     GameDate, MissionDef, MissionLock, MissionNode, MissionStatus, World,
-    script::{ScopeContext, TriggerExpr},
+    script::{Evaluator, ScopeContext, TriggerExpr},
 };
 use augustus_eu4::world::OpeningWorld;
 use godot::{builtin::vdict, prelude::*};
@@ -165,7 +165,8 @@ pub(super) fn tooltip(
 
 pub(super) fn read(world: &World, player: &str, date: GameDate) -> Tree {
     let catalog = world.mission_catalog();
-    let tree = world.country_mission_tree(player, date);
+    let players = [player];
+    let tree = Evaluator::new(world, date, Some(&players)).mission_tree(player);
     let mut rows = Vec::with_capacity(tree.len());
     for m in &tree {
         let def = &catalog.missions[m.mission_id];

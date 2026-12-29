@@ -15515,7 +15515,9 @@ fn mod_decisions_keep_dormant_macro_diagnostics_out_of_replay_and_ai() {
                     potential = { NOT = { has_country_flag = harbor_open } }
                     effect = {
                         if = { limit = { always = yes } set_country_flag = harbor_open }
-                        else_if = { limit = { undocumented_trigger = yes }
+                        else_if = { limit = { undocumented_trigger = yes has_active_policy = absent_policy }
+                            add_piety = 1
+                            add_government_reform = absent_reform
                             set_government_rank = 3
                             change_tag = ENG
                             undocumented_write = yes
