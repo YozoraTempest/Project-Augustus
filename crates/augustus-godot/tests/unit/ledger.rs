@@ -3,7 +3,7 @@
 use super::*;
 use augustus_core::{
     query::{LedgerPage, LedgerPageKind, LedgerPolicy, QueryRequest, QueryResponse},
-    sync::SeatSyncTarget,
+    sync::{SeatFrame, SeatSyncTarget},
 };
 use augustus_eu4::content::{ContentLayer, LayerKind, MountSource};
 
@@ -14,6 +14,10 @@ fn opening_ledger_follows_same_day_war_and_keeps_fixed_tax_once() {
         (
             "history/provinces/3 - Gale.txt",
             "owner = FRA controller = ENG add_core = FRA base_tax = 8 base_production = 6 base_manpower = 5 trade_goods = reed",
+        ),
+        (
+            "decisions/restore.txt",
+            "country_decisions = { restore = { effect = { white_peace = FRA } } }",
         ),
         (
             "common/static_modifiers/border.txt",
@@ -45,13 +49,22 @@ fn opening_ledger_follows_same_day_war_and_keeps_fixed_tax_once() {
     let mut w = game.state().clone();
     let mut cache = LedgerCache::default();
     let date = game.start_date();
-    for annual in [44, 41] {
-        if annual == 41 {
-            w.declare_war("ENG", "FRA", date).unwrap();
-        }
+    let mut check = |w: &World, annual| {
         let tax = Money::from(annual) / Money::from(12);
+        assert_eq!(w.monthly_taxes(["ENG"])[0].1, tax);
+        let (seat, _) = w.extract_seat_baseline(
+            SeatSyncTarget::Country("ENG".into()),
+            &[2; 7],
+            SeatFrame {
+                date,
+                humans: &["ENG"],
+                events: &[],
+            },
+        );
+        // 席位给出下一笔千分位实收，首次月结前余量为零。
+        assert_eq!(seat.initial.budget.unwrap().tax, tax.trunc_with_scale(3));
         let local = cache.snapshot(
-            (&w, game.names()),
+            (w, game.names()),
             &HashMap::new(),
             "ENG",
             date,
@@ -80,5 +93,18 @@ fn opening_ledger_follows_same_day_war_and_keeps_fixed_tax_once() {
                 .tax,
             tax
         );
-    }
+    };
+    check(&w, 44);
+    w.declare_war("ENG", "FRA", date).unwrap();
+    check(&w, 41);
+    w.execute(
+        augustus_core::Command::EnactDecision {
+            country: "ENG".into(),
+            decision_id: "restore".into(),
+        },
+        date,
+    )
+    .unwrap();
+    assert_eq!(w.province(3).unwrap().controller.as_deref(), Some("FRA"));
+    check(&w, 36);
 }

@@ -372,4 +372,7 @@ fn occupied_tax_follows_capture_and_recovery_through_monthly_settlement() {
     sim.advance_days(&mut w, 90, None);
     assert_eq!(w.province(3).unwrap().controller.as_deref(), Some("FRA"));
     assert_eq!(tax(&w), Money::from(8));
+    for (_, tax) in w.monthly_taxes(["FRA", "ENG"]) {
+        assert_eq!(tax, Money::new(29125, 3) / Money::from(12));
+    }
 }
