@@ -66,6 +66,7 @@ pub(crate) fn parse_modifier_key(key: &str) -> Option<ModifierKey> {
         "colonists" => Colonists,
         "global_colonial_growth" => GlobalColonialGrowth,
         "range" => ColonialRange,
+        "colony_cost_modifier" => ColonyCostModifier,
         "may_explore" => MayExplore,
         "has_marines" => HasMarines,
         "colonist_placement_chance" => ColonistPlacementChance,

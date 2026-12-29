@@ -220,13 +220,17 @@ impl World {
         let per_point = match key {
             ModifierKey::AdvisorCost => Some(self.economy_rules.advisor_cost_per_inflation),
             ModifierKey::InfantryCost => self.economy_rules.infantry_cost_per_inflation,
+            ModifierKey::ColonyCostModifier => self.economy_rules.colony_cost_per_inflation,
             _ => None,
         };
         if let Some(coefficient) = per_point
             && let Some(country) = self.country(tag)
         {
             let finances = &country.finances;
-            let rate = if key == ModifierKey::InfantryCost {
+            let rate = if matches!(
+                key,
+                ModifierKey::InfantryCost | ModifierKey::ColonyCostModifier
+            ) {
                 finances.truncated_inflation_permille(coefficient)
             } else {
                 finances.inflation_permille(coefficient)

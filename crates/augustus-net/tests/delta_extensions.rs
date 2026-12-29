@@ -378,8 +378,8 @@ fn slow_seat_sends_only_known_removals_and_discards_revoked_details() {
 
 #[test]
 fn current_protocol_preserves_nonzero_state_bills_and_company_only_changes() {
-    assert_eq!(augustus_core::lockstep::PROTOCOL_VERSION, 38);
-    assert_eq!(augustus_core::lockstep::RULES_VERSION, 37);
+    assert_eq!(augustus_core::lockstep::PROTOCOL_VERSION, 43);
+    assert_eq!(augustus_core::lockstep::RULES_VERSION, 42);
     let stack = ContentStack::single_base(concat!(
         env!("CARGO_MANIFEST_DIR"),
         "/../../tests/fixtures/mini_eu4"
@@ -388,6 +388,7 @@ fn current_protocol_preserves_nonzero_state_bills_and_company_only_changes() {
     let mut d = delta();
     let mut budget = game.state().country_monthly_budget("FRA").unwrap();
     budget.state_maintenance = Money::new(12345, 3);
+    budget.colony_maintenance = Money::new(6792, 3);
     d.budget = Some(budget);
     d.own.get_or_insert_default().merchant_journeys = Some(vec![augustus_core::MerchantJourney {
         travel: augustus_core::TimedTask::new(d.date, d.date.checked_add_days(3).unwrap()).unwrap(),

@@ -90,13 +90,17 @@ impl World {
             .filter(|c| c.owner == tag)
             .count() as u32
     }
+    fn monthly_colony_unit_cost(&self, tag: &str) -> Money {
+        Money::from(2) * Money::new(self.country_factor(tag, K::ColonyCostModifier), 3)
+    }
     pub fn colony_maintenance(&self, tag: &str) -> Money {
         let count = self.colony_count(tag);
         if count == 0 {
             return Money::ZERO;
         }
         let excess = count.saturating_sub(self.colonist_capacity(tag));
-        Money::from(2 * (u64::from(count) + (1..=excess).map(|n| u64::from(n).pow(2)).sum::<u64>()))
+        let surcharge = (1..=excess).map(|n| u64::from(n).pow(2)).sum::<u64>();
+        self.monthly_colony_unit_cost(tag) * Money::from(u64::from(count) + surcharge)
     }
     pub(super) fn owned_core(&self, tag: &str, id: u32) -> bool {
         self.is_city(id)
@@ -245,7 +249,7 @@ impl World {
             .count() as u32;
         if self.colony_count(tag) + pending >= capacity
             || self.forecast_country_monthly_budget(tag, date)?.balance()
-                < Money::from(2 * (pending + 1))
+                < self.monthly_colony_unit_cost(tag) * Money::from(pending + 1)
         {
             return None;
         }

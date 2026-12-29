@@ -49,6 +49,7 @@ const EFFECTS: &[(ModifierKey, &str)] = &[
     (LocalUnrest, "local_unrest"),
     (Colonists, "colonists"),
     (GlobalColonialGrowth, "global_colonial_growth"),
+    (ColonyCostModifier, "colony_cost_modifier"),
     (ColonialRange, "range"),
     (ColonistPlacementChance, "colonist_placement_chance"),
     (NativeUprisingChance, "native_uprising_chance"),

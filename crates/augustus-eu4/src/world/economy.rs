@@ -46,7 +46,7 @@ fn filtered_modifier_values(
     Ok(rates)
 }
 
-// 国家年税、步兵通胀、厌战与占领修正按段替换，经济基础按键扩展，均按可见层从低到高装配。
+// 国家年税、通胀、厌战与占领修正按段替换，经济基础按键扩展，均按可见层从低到高装配。
 fn load_layered_modifiers(content: &ContentRoot, rules: &mut EconomyRules) -> Result<(), Error> {
     for file in content.ordered_text_files("common/static_modifiers") {
         let file = file?;
@@ -79,11 +79,12 @@ fn load_layered_modifiers(content: &ContentRoot, rules: &mut EconomyRules) -> Re
                     static_modifiers::country(&block, name) == Some(StaticBinding::Modifier(key))
                 })?;
                 if block == "inflation" {
-                    rules.infantry_cost_per_inflation = match rates.get(&ModifierKey::InfantryCost)
-                    {
+                    let per_point = |key| match rates.get(&key) {
                         Some(ModifierValue::Permille(rate)) => Some(*rate),
                         _ => None,
                     };
+                    rules.infantry_cost_per_inflation = per_point(ModifierKey::InfantryCost);
+                    rules.colony_cost_per_inflation = per_point(ModifierKey::ColonyCostModifier);
                     continue;
                 }
                 rules.unrest_per_war_exhaustion = match rates.get(&ModifierKey::GlobalUnrest) {
