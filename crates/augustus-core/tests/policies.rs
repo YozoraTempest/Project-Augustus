@@ -4627,6 +4627,17 @@ fn policy_advisor_quotes_charges_and_restoration_follow_primary_culture() {
     let build = |primary: Option<&str>, rate| {
         let mut country = Country::new("AAA");
         country.primary_culture = primary.map(str::to_owned);
+        country.monarch = Some(augustus_core::CourtPerson {
+            name: "Mira".into(),
+            adm: 2,
+            dip: 2,
+            mil: 2,
+            dynasty: None,
+            birth_date: Some(date(1420, 1, 1)),
+            female: true,
+            culture: Some("river".into()),
+            religion: Some("sun".into()),
+        });
         country.accepted_cultures.insert("river".into());
         country.religion = Some("sun".into());
         let mut grant = definition_with_modifier(
@@ -4766,9 +4777,38 @@ fn policy_advisor_quotes_charges_and_restoration_follow_primary_culture() {
         country: "AAA".into(),
         expected,
     };
+    let mut ruler_match = world.clone();
     assert!(world.execute(hire(old), day).is_err());
     world.execute(hire(q.clone()), day).unwrap();
     assert_eq!(before - cash(&world), q.hiring);
+    let peer = offer(&ruler_match, "river");
+    assert_eq!(peer.hiring, full * Money::from(16));
+    ruler_match.execute(hire(peer), day).unwrap();
+    assert_eq!(before - cash(&ruler_match), full * Money::from(16));
+    let peer = offer(&ruler_match, "river");
+    assert!(peer.can_promote);
+    assert_eq!(peer.promotion_cost, Some(full * Money::from(7)));
+    ruler_match
+        .execute(
+            Command::PromoteAdvisor {
+                country: "AAA".into(),
+                expected: peer,
+            },
+            day,
+        )
+        .unwrap();
+    assert_eq!(before - cash(&ruler_match), full * Money::from(23));
+    Simulation::new(day).advance_days(&mut ruler_match, 20, None);
+    assert_eq!(
+        ruler_match
+            .country("AAA")
+            .unwrap()
+            .finances
+            .last_settlement()
+            .unwrap()
+            .advisor_salaries,
+        full * Money::from(4)
+    );
     let employed = offer(&world, "coast");
     let next = reduced * Money::from(4);
     assert_eq!(employed.promoted_monthly, Some(next));
