@@ -16,7 +16,7 @@ use crate::politics::{CoreGrade, CoreOrder, CoreQuote, CoreTarget, CoreTransitio
 use crate::script::LandStatus;
 
 pub(super) fn war_exhaustion_domains() -> D {
-    D::MODIFIERS | D::SCRIPT | D::REBELS | D::PROVINCE_ECO
+    D::MODIFIERS | D::SCRIPT | D::REBELS | D::PROVINCE_ECO | D::MANPOWER | D::MILITARY
 }
 
 impl Country {
@@ -312,6 +312,7 @@ impl World {
         reason: super::prosperity::administration::LandChangeReason,
     ) {
         let changes = self.land_changes(reason);
+        let stocks = self.sailors_before_ports(changes.port_owners(self));
         self.owned_land.clear();
         self.extra_territory = Default::default();
         self.non_core_development.clear();
@@ -362,6 +363,7 @@ impl World {
         }
         self.prune_landless_tributaries();
         self.apply_land_changes(changes);
+        self.settle_port_stocks(stocks);
         for (id, country) in legacy_orders {
             let target = self.owner_core_target(&country, id);
             if let Some(order) = &mut self.provinces.get_mut(&id).unwrap().coring {

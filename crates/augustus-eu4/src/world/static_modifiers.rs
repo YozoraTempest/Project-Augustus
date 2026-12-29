@@ -23,6 +23,12 @@ pub fn resolve_binding(block: &str, field: &str, scope: ModifierScope) -> Option
     use StaticBinding::*;
     if scope == ModifierScope::Province {
         return match (block, field) {
+            ("occupied" | "devastation", "local_manpower_modifier") => {
+                Some(Modifier(LocalManpowerModifier))
+            }
+            ("occupied" | "devastation", "local_sailors_modifier") => {
+                Some(Modifier(LocalSailorsModifier))
+            }
             ("occupied", "local_tax_modifier") => Some(Modifier(LocalTaxModifier)),
             (
                 "occupied" | "under_siege" | "devastation" | "prosperity",
@@ -40,6 +46,7 @@ pub fn resolve_binding(block: &str, field: &str, scope: ModifierScope) -> Option
         ("inflation", InfantryCost | ColonyCostModifier) | ("war_exhaustion", GlobalUnrest) => {
             Modifier(key)
         }
+        ("war_exhaustion", ManpowerRecoverySpeed | SailorsRecoverySpeed) => Modifier(key),
         ("war_exhaustion", _) => Unsupported,
         ("subject_nation", _) => Modifier(key),
         ("base_values", GlobalMissionaryStrength) if field == "local_missionary_strength" => {

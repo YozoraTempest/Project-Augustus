@@ -75,23 +75,31 @@ impl World {
     pub fn ship_queue(&self, port: u32) -> &[ShipOrder] {
         self.naval.orders.get(&port).map_or(&[], Vec::as_slice)
     }
+    /// A port contributes to its owner even when another country collects its taxes.
+    pub fn province_sailors(&self, id: u32) -> Option<u32> {
+        let p = self.province(id)?;
+        p.owner.as_ref()?;
+        if self.port_sea(id).is_none() {
+            return Some(0);
+        }
+        let factor = self.autonomy_factor(id, self.autonomy_curve(id).sailors);
+        let rate = self
+            .province_modifiers(id, p, crate::ModifierKey::LocalSailorsModifier)
+            .finish()
+            .permille_total;
+        Some(
+            self.naval_rules
+                .port_sailors_with_factor(p.development, factor, rate),
+        )
+    }
+
     pub fn sailors(&self, tag: &str) -> (u32, u32) {
         let ports = self
             .owned_land
             .get(tag)
             .into_iter()
             .flatten()
-            .filter(|&&id| self.port_sea(id).is_some())
-            .map(|id| {
-                let p = &self.provinces[id];
-                let factor = self.autonomy_factor(*id, self.autonomy_curve(*id).sailors);
-                let rate = self
-                    .province_modifiers(*id, p, crate::ModifierKey::LocalSailorsModifier)
-                    .finish()
-                    .permille_total;
-                self.naval_rules
-                    .port_sailors_with_factor(p.development, factor, rate)
-            })
+            .filter_map(|&id| self.province_sailors(id))
             .fold(0u32, u32::saturating_add);
         // 各港先结算本地修正。全国平值按人加入一次，再对总额应用全国比例。
         let flat = self.country_flat(tag, crate::ModifierKey::GlobalSailors);
@@ -103,6 +111,45 @@ impl World {
         // 省略行只代表港口原有的满额库存，新增容量靠月度恢复填充。
         let available = self.naval.sailors.get(tag).copied().unwrap_or(ports);
         (available.min(capacity), capacity)
+    }
+
+    // An absent stock row denotes a full pool. Read it before the first port changes,
+    // then write the capped balance once per owner after the entire batch.
+    pub(super) fn sailors_before_ports<'a>(
+        &self,
+        tags: impl Iterator<Item = &'a str>,
+    ) -> Vec<(String, u32)> {
+        tags.collect::<BTreeSet<_>>()
+            .into_iter()
+            .map(|tag| (tag.to_owned(), self.sailors(tag).0))
+            .collect()
+    }
+
+    pub(super) fn settle_port_stocks(&mut self, stocks: Vec<(String, u32)>) {
+        for (tag, available) in stocks {
+            self.preserve_sailors(&tag, available);
+            self.change_log
+                .country(D::MANPOWER | D::MILITARY | D::BLOCKADES, &tag);
+        }
+    }
+
+    pub(super) fn sailors_before_occupation<'a>(
+        &self,
+        tags: impl Iterator<Item = &'a str>,
+    ) -> Vec<(String, u32)> {
+        if !self
+            .economy_rules
+            .occupied_modifiers
+            .contains_key(&crate::ModifierKey::LocalSailorsModifier)
+        {
+            return Vec::new();
+        }
+        self.sailors_before_ports(tags.filter(|tag| {
+            self.owned_land_provinces(tag).any(|id| {
+                let p = &self.provinces[&id];
+                self.port_sea(id).is_some() && p.controller != p.owner
+            })
+        }))
     }
 
     fn has_global_sailor_modifier(&self, tag: &str) -> bool {
@@ -124,6 +171,16 @@ impl World {
         ];
         let mut affected = BTreeSet::new();
         for rules in [self.economy_rules(), next] {
+            let key = crate::ModifierKey::LocalSailorsModifier;
+            if rules.occupied_modifiers.contains_key(&key)
+                || rules.devastation_permille.contains_key(&key)
+            {
+                affected.extend(self.naval_rules.ports.keys().filter_map(|id| {
+                    let p = self.provinces.get(id)?;
+                    (p.controller != p.owner || self.land_conditions.devastation.contains_key(id))
+                        .then_some(p.owner.as_ref()?)
+                }));
+            }
             if keys
                 .iter()
                 .any(|key| rules.base_modifiers.contains_key(key))

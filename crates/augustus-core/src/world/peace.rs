@@ -1982,6 +1982,8 @@ impl World {
                 &defenders
             }
         });
+        let stocks =
+            self.sailors_before_occupation(attackers.iter().chain(&defenders).map(String::as_str));
         if let Some((side, withdrawn)) = scope.separate.zip(withdrawn) {
             self.war_state
                 .remove_participants(scope.war_id, side, withdrawn);
@@ -1989,6 +1991,7 @@ impl World {
             self.war_state.remove(scope.war_id);
             self.naval.blockade_participation.remove(&scope.war_id);
         }
+        self.settle_port_stocks(stocks);
         // 历史战争中的宗属双方可能都没有签字；另和时只恢复退出组与敌方的共享视野。
         for attacker in &attackers {
             for defender in &defenders {

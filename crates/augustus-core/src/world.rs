@@ -1391,11 +1391,26 @@ impl World {
         }
     }
     fn set_province_controller(&mut self, id: u32, controller: &str) {
+        if self.port_sea(id).is_some()
+            && self
+                .economy_rules
+                .occupied_modifiers
+                .contains_key(&ModifierKey::LocalSailorsModifier)
+            && let Some(owner) = self.provinces[&id].owner.clone()
+        {
+            self.change_sailor_capacity(&owner, |w| w.update_province_controller(id, controller));
+        } else {
+            self.update_province_controller(id, controller);
+        }
+    }
+
+    fn update_province_controller(&mut self, id: u32, controller: &str) {
         let province = self.provinces.get_mut(&id).unwrap();
         self.rebels.besiegers.remove(&id);
         self.rebels.province_occupiers.remove(&id);
         self.rebels.occupied_since.remove(&id);
         let domains = DirtyDomains::REBELS
+            | DirtyDomains::MANPOWER
             | DirtyDomains::MODIFIERS
             | DirtyDomains::MAP_CONTROL
             | DirtyDomains::TRADE

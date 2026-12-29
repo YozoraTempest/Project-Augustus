@@ -1101,7 +1101,14 @@ impl World {
         self.end_marriage(attacker, defender, crate::MarriageEnd::War, date);
         let id = war.id();
         let independence = war.casus_belli() == CasusBelli::ColonialIndependence;
+        let stocks = self.sailors_before_occupation(
+            war.attackers()
+                .keys()
+                .chain(war.defenders().keys())
+                .map(String::as_str),
+        );
         self.war_state.insert(war);
+        self.settle_port_stocks(stocks);
         if independence {
             self.sync_shared_sight(attacker, defender);
             for (actor, enemy) in [(attacker, defender), (defender, attacker)] {
@@ -1446,6 +1453,16 @@ impl World {
         date: GameDate,
         mut sink: Option<&mut EventSink>,
     ) {
+        let stocks = self.sailors_before_occupation(
+            group
+                .keys()
+                .chain(
+                    self.war_state.active[&war_id]
+                        .participants(side.opposite())
+                        .keys(),
+                )
+                .map(String::as_str),
+        );
         for (country, participant) in group {
             let role = participant.role;
             self.war_state
@@ -1463,6 +1480,7 @@ impl World {
                     .to_owned(),
             });
         }
+        self.settle_port_stocks(stocks);
         for country in self.war_state.active[&war_id]
             .participants(side.opposite())
             .keys()
