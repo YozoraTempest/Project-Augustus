@@ -331,7 +331,9 @@ impl QueryCache {
             || req.is_administration()
             || matches!(
                 req,
-                QueryRequest::Commerce(_)
+                QueryRequest::LedgerPage {
+                    page: augustus_core::query::LedgerPageKind::Economy
+                } | QueryRequest::Commerce(_)
                     | QueryRequest::Celestial
                     | QueryRequest::GovernmentOverview
                     | QueryRequest::GovernmentSummary

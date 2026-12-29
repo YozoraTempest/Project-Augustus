@@ -644,3 +644,111 @@ fn war_exhaustion_survives_seat_updates_and_identity_changes() {
     assert_eq!(w.province(1).unwrap().owner.as_deref(), Some("RIV"));
     check(&w);
 }
+
+#[test]
+fn occupied_tax_uses_only_the_winning_province_block_during_war() {
+    let (province, _p) = layer(
+        "border",
+        &[(
+            "history/provinces/3 - Gale.txt",
+            "owner = FRA controller = ENG add_core = FRA base_tax = 8 base_production = 6 base_manpower = 5 trade_goods = reed",
+        )],
+    );
+    let (low, _l) = layer(
+        "low",
+        &[
+            (
+                "common/static_modifiers/z.txt",
+                "occupied = { local_tax_modifier = -0.25 }",
+            ),
+            (
+                "common/static_modifiers/shared.txt",
+                "occupied = { local_tax_modifier = -0.75 }",
+            ),
+        ],
+    );
+    for (field, expected) in [
+        ("local_tax_modifier = -0.625", Some(-625)),
+        ("local_tax_modifier = 0.125", Some(125)),
+        ("local_tax_modifier = -2", Some(-2000)),
+        ("local_tax_modifier = 0", Some(0)),
+        ("local_tax_modifier = invalid", None),
+        ("", None),
+    ] {
+        let (mut high, _h) = layer(
+            "high",
+            &[
+                (
+                    "common/static_modifiers/a.txt",
+                    &format!(
+                        "occupied = {{ local_tax_modifier = 0.5 }} occupied = {{ {field} trade_goods_size_modifier = -1 }}"
+                    ),
+                ),
+                (
+                    "common/static_modifiers/shared.txt",
+                    "base_values = { global_manpower = 12 global_tax_modifier = 0.25 } all_nations = { land_forcelimit = 6 global_tax_income = 12 } development = { land_forcelimit = 0.1 }",
+                ),
+            ],
+        );
+        for (layers, rate, base) in [
+            (
+                vec![province.clone(), low.clone(), high.clone()],
+                expected,
+                10,
+            ),
+            (
+                vec![province.clone(), high.clone(), low.clone()],
+                Some(-250),
+                8,
+            ),
+            (
+                {
+                    high.replace_paths.push(DIR.into());
+                    vec![province.clone(), low.clone(), high]
+                },
+                expected,
+                10,
+            ),
+        ] {
+            let content = stack(&layers);
+            let game = opening(&content).unwrap();
+            let mut w = game.state().clone();
+            let date = game.start_date();
+            assert_eq!(w.province(3).unwrap().controller.as_deref(), Some("ENG"));
+            assert_eq!(w.province_annual_tax(3), Some(Money::from(base)));
+            let production = w.province_monthly_production(3);
+            w.declare_war("ENG", "FRA", date).unwrap();
+            let tax =
+                (Money::from(base) + Money::new(rate.unwrap_or_default() * 8, 3)).max(Money::ZERO);
+            assert_eq!(w.province_annual_tax(3), Some(tax));
+            assert_eq!(w.province_monthly_production(3), production);
+            let detail = w
+                .province_modifier_breakdown(3, ModifierKey::LocalTaxModifier)
+                .unwrap();
+            assert_eq!(
+                detail
+                    .entries
+                    .iter()
+                    .filter(|e| e.source == ModifierSource::Occupied)
+                    .map(|e| e.value)
+                    .collect::<Vec<_>>(),
+                rate.map(ModifierValue::Permille)
+                    .into_iter()
+                    .collect::<Vec<_>>()
+            );
+            let rows = audit::report(&scan::scan(&content).unwrap(), Some(&w));
+            let winners: Vec<_> = rows
+                .iter()
+                .filter(|b| b["name"] == "occupied")
+                .flat_map(|b| b["fields"].as_array().unwrap())
+                .filter(|f| f["effective"] == true)
+                .collect();
+            assert_eq!(winners.len(), usize::from(rate.is_some()));
+            if let Some(row) = winners.first() {
+                assert_eq!(row["scope"], "Province");
+                assert_eq!(row["status"], "已装配");
+                assert_eq!(row["sample"]["matching_entries"], 1);
+            }
+        }
+    }
+}

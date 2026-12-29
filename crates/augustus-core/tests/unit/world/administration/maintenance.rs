@@ -282,3 +282,87 @@ fn economy_state_bills_conserve_treasury_and_remainder_across_reload() {
     assert_eq!(next.last_payment, Some(Money::new(176, 3)));
     assert_eq!(next.annual_remainder, Money::new(336, 5));
 }
+
+#[test]
+fn occupied_tax_keeps_owner_local_rates_and_controller_income_separate() {
+    use crate::{ModifierKey::*, ModifierSource};
+    use augustus_engine::modifier::ModifierValue::Permille;
+    let mut w = opening(false, StateMaintenanceRules::default());
+    let p = w.provinces.get_mut(&2).unwrap();
+    p.local_autonomy_milli = 20_000;
+    p.buildings.insert("hall".into());
+    let mut rules = w.economy_rules().clone();
+    rules.all_nations_tax = Some(Money::from(12));
+    rules
+        .occupied_modifiers
+        .insert(LocalTaxModifier, Permille(-400));
+    for (tag, key, amount) in [
+        ("AAA", LocalTaxModifier, 100),
+        ("BBB", GlobalTaxModifier, 300),
+    ] {
+        rules.opening_modifiers.insert(
+            tag.into(),
+            vec![(key, ModifierSource::BaseRule, Permille(amount))],
+        );
+    }
+    let mut w = w.with_economy_rules(rules);
+    let occupied = |w: &World| {
+        w.province_modifier_breakdown(2, LocalTaxModifier)
+            .unwrap()
+            .entries
+            .into_iter()
+            .any(|e| e.source == ModifierSource::Occupied)
+    };
+    let tax = |w: &World| w.province_annual_tax(2).unwrap();
+    w.set_province_controller(2, "BBB");
+    assert!(!occupied(&w));
+    assert_eq!(tax(&w), Money::new(76, 1));
+    w.declare_war("BBB", "AAA", start()).unwrap();
+    assert!(occupied(&w));
+    // 5 × (1 + .3 + .1 + .5 − .4) × .8
+    assert_eq!(tax(&w), Money::from(6));
+    let monthly = w.country_monthly_budget("BBB").unwrap();
+    assert_eq!(
+        monthly.tax,
+        (Money::new(65, 1) + Money::from(6 + 12)) / Money::from(12)
+    );
+    assert_eq!(w.monthly_taxes(["BBB"])[0].1, monthly.tax);
+    let crate::world::economy::RecruitBudget::Available { monthly_tax, .. } =
+        w.recruit_budgets(["BBB"])[0].1
+    else {
+        panic!("expected a recruit budget")
+    };
+    assert_eq!(monthly_tax, monthly.tax);
+    assert_eq!(
+        w.projected_monthly_income("BBB"),
+        Some(monthly.total_income())
+    );
+    assert_eq!(
+        w.prepare_monthly_budgets()["BBB"].monthly().tax,
+        monthly.tax
+    );
+    assert!(w.declare_war("BBB", "AAA", start()).is_err());
+    assert_eq!(tax(&w), Money::from(6));
+    let mut colony = w.clone();
+    colony.colonies.active_colonies.insert(
+        2,
+        crate::ColonyProgress {
+            owner: "AAA".into(),
+            population: 100,
+            started_on: start(),
+            native_uprising_cooldown: None,
+            trade_good_revealed: false,
+        },
+    );
+    assert!(!occupied(&colony));
+    assert_eq!(tax(&colony), Money::ZERO);
+    let mut transferred = w.clone();
+    transferred.transfer_debug_province(2, "BBB", true, start(), None);
+    assert!(!occupied(&transferred));
+    w.set_province_controller(2, crate::REBEL_TAG);
+    assert!(!occupied(&w));
+    assert_eq!(w.province_tax_country(2), None);
+    w.provinces.get_mut(&2).unwrap().controller = None;
+    assert!(!occupied(&w));
+    assert_eq!(w.province_tax_country(2), Some("AAA"));
+}

@@ -73,11 +73,11 @@ fn subject_tax_ends_on_release_and_income_effect_uses_current_budget() {
     let game = opening(&[
         (
             "common/static_modifiers/z.txt",
-            "base_values = { global_tax_income = 1 } all_nations = { land_forcelimit = 6 global_tax_income = 7.5 } subject_nation = { global_tax_income = -4 }",
+            "base_values = { global_tax_income = 1 vassal_income = 0.2 } all_nations = { land_forcelimit = 6 global_tax_income = 7.5 } subject_nation = { global_tax_income = -4 }",
         ),
         (
             "common/subject_types/fees.txt",
-            "default = { modifier_subject = { modifier = subject_nation } } vassal = { copy_from = default takes_diplo_slot = yes }",
+            "default = { modifier_subject = { modifier = subject_nation } } vassal = { copy_from = default takes_diplo_slot = yes pays_overlord = 1 relative_power_class = 0 }",
         ),
         (
             "history/diplomacy/fees.txt",
@@ -95,6 +95,30 @@ fn subject_tax_ends_on_release_and_income_effect_uses_current_budget() {
     assert_eq!(flat(&w, "ENG"), Money::new(45, 1));
     let before = w.country("ENG").unwrap().finances.treasury();
     let budget = w.country_monthly_budget("ENG").unwrap();
+    assert_eq!(budget.vassal_fee, budget.tax * Money::new(2, 1));
+    assert_eq!(
+        w.country_monthly_budget("FRA").unwrap().vassal_income,
+        budget.vassal_fee
+    );
+    let mut settled = w.clone();
+    Simulation::new(date).advance_days(&mut settled, 20, None);
+    let bill = settled
+        .country("ENG")
+        .unwrap()
+        .finances
+        .last_settlement()
+        .unwrap();
+    assert_eq!(bill.vassal_fee, bill.tax * Money::new(2, 1));
+    assert_eq!(
+        settled
+            .country("FRA")
+            .unwrap()
+            .finances
+            .last_settlement()
+            .unwrap()
+            .vassal_income,
+        bill.vassal_fee
+    );
     w.execute(
         Command::EnactDecision {
             country: "ENG".into(),
@@ -231,5 +255,188 @@ fn subject_type_inheritance_controls_the_monthly_tax_penalty() {
             Money::new(tax, 3),
             "{id}"
         );
+    }
+}
+
+#[test]
+fn occupied_tax_follows_capture_and_recovery_through_monthly_settlement() {
+    let game = opening(&[
+        (
+            "common/static_modifiers/z.txt",
+            "war_exhaustion = { global_unrest = 1.25 local_tax_modifier = -1 }
+             occupied = { local_tax_modifier = -0.375 global_unrest = 9 trade_goods_size_modifier = -1 local_monthly_devastation = 0.25 } under_siege = { local_monthly_devastation = 0.125 } all_nations = { land_forcelimit = 6 global_tax_income = 5.125 }",
+        ),
+        (
+            "decisions/border.txt",
+            "country_decisions = {
+                levy = { effect = { add_years_of_income = 1 } }
+                strain = { effect = { add_war_exhaustion = 2 } }
+                fatigue = { effect = { add_war_exhaustion = 5 } }
+            }",
+        ),
+    ]);
+    let date = game.start_date();
+    let mut w = game.state().clone();
+    let mut sim = Simulation::new(date);
+    let army = |w: &World, tag: &str| w.armies().values().find(|a| a.country == tag).unwrap().id();
+    let eng = army(&w, "ENG");
+    let fra = army(&w, "FRA");
+    w.declare_war("ENG", "FRA", date).unwrap();
+    // 安排行军使占领恰好发生在月初，当天月账先于控制权转移。
+    let due = GameDate::new(1445, 2, 1).unwrap();
+    let march = w
+        .quote_movement("ENG", eng, 3, date)
+        .unwrap()
+        .days_remaining(date);
+    let duration = march + augustus_core::OCCUPATION_PHASE_DAYS - 1;
+    sim.advance_days(&mut w, date.days_until(due) as u32 - duration, None);
+    w.move_army("ENG", eng, 3, sim.clock().date()).unwrap();
+    sim.advance_days(&mut w, duration - 1, None);
+    let tax = |w: &World| w.province_annual_tax(3).unwrap();
+    assert!(w.province(3).unwrap().occupation.is_some());
+    let eve = sim.clock().date();
+    let unrest = w.province_unrest(3, eve).unwrap();
+    for (country, decision_id) in [("FRA", "strain"), ("ENG", "fatigue")] {
+        w.execute(
+            Command::EnactDecision {
+                country: country.into(),
+                decision_id: decision_id.into(),
+            },
+            eve,
+        )
+        .unwrap();
+        assert_eq!(
+            w.province_unrest(3, eve).unwrap(),
+            unrest + Money::new(25, 1)
+        );
+    }
+    assert_eq!(w.country("ENG").unwrap().war_exhaustion_milli, 5000);
+    let check_sources = |w: &World, date, occupied: bool| {
+        use augustus_core::{ModifierScope, ModifierSource, ModifierValue};
+        let unrest = w.province_unrest_breakdown(3, date).unwrap();
+        let local = w
+            .province_modifier_breakdown(3, ModifierKey::LocalTaxModifier)
+            .unwrap();
+        let contributions = |entries: &[augustus_core::ModifierEntry]| {
+            entries
+                .iter()
+                .filter(|e| {
+                    matches!(
+                        e.source,
+                        ModifierSource::WarExhaustion | ModifierSource::Occupied
+                    )
+                })
+                .map(|e| (e.source.clone(), e.scope, e.value))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            contributions(&unrest.entries),
+            [(
+                ModifierSource::WarExhaustion,
+                ModifierScope::Country,
+                ModifierValue::Flat(Money::new(25, 1))
+            )]
+        );
+        assert_eq!(
+            contributions(&local.entries),
+            occupied
+                .then_some((
+                    ModifierSource::Occupied,
+                    ModifierScope::Province,
+                    ModifierValue::Permille(-375)
+                ))
+                .into_iter()
+                .collect::<Vec<_>>()
+        );
+    };
+    check_sources(&w, eve, false);
+    assert_eq!(tax(&w), Money::from(8));
+    let prior = w
+        .forecast_country_monthly_budget("ENG", sim.clock().date())
+        .unwrap();
+    w.take_change_log();
+    sim.advance_days(&mut w, 1, None);
+    let settled = w
+        .country("ENG")
+        .unwrap()
+        .finances
+        .last_settlement()
+        .unwrap();
+    assert_eq!(settled.settled_on, due);
+    assert_eq!(settled.tax, prior.tax);
+    assert!(w.change_log().map_control_provinces.contains(&3));
+    assert_eq!(w.province(3).unwrap().controller.as_deref(), Some("ENG"));
+    assert_eq!(tax(&w), Money::from(5));
+    check_sources(&w, due, true);
+    assert_eq!(
+        w.country_monthly_budget("ENG").unwrap().tax,
+        Money::new(34125, 3) / Money::from(12)
+    );
+    assert_eq!(
+        w.country_monthly_budget("FRA").unwrap().tax,
+        Money::new(21125, 3) / Money::from(12)
+    );
+    assert_eq!(w.province_devastation(3), Some(Money::new(125, 3)));
+    let mut decision = w.clone();
+    let cash = decision.country("ENG").unwrap().finances.treasury();
+    decision
+        .execute(
+            Command::EnactDecision {
+                country: "ENG".into(),
+                decision_id: "levy".into(),
+            },
+            due,
+        )
+        .unwrap();
+    assert_eq!(
+        decision.country("ENG").unwrap().finances.treasury() - cash,
+        w.country_monthly_budget("ENG").unwrap().total_income() * Money::from(12)
+    );
+    use augustus_core::sync::{SeatFrame, SeatSyncTarget};
+    for tag in ["ENG", "FRA"] {
+        let now = sim.clock().date();
+        let (seat, _) = w.extract_seat_baseline(
+            SeatSyncTarget::Country(tag.into()),
+            &[2; 7],
+            SeatFrame {
+                date: now,
+                humans: &["ENG", "FRA"],
+                events: &[],
+            },
+        );
+        assert_eq!(
+            seat.initial.budget,
+            w.forecast_country_monthly_budget(tag, now)
+        );
+    }
+    let restored = augustus_core::SavedGame::capture(&w, &sim, "ENG")
+        .restore(game.state())
+        .unwrap();
+    let mut loaded = restored.world;
+    let mut clock = restored.simulation;
+    let before = w.country("ENG").unwrap().finances.treasury();
+    let forecast = w
+        .forecast_country_monthly_budget("ENG", sim.clock().date())
+        .unwrap();
+    let days = due.days_until(due.checked_add_months(1).unwrap()) as u32;
+    sim.advance_days(&mut w, days, None);
+    clock.advance_days(&mut loaded, days, None);
+    let finances = &w.country("ENG").unwrap().finances;
+    let bill = finances.last_settlement().unwrap();
+    assert_eq!(bill.tax, forecast.tax);
+    assert_eq!(finances.treasury() - before, bill.balance());
+    assert_eq!(finances, &loaded.country("ENG").unwrap().finances);
+    check_sources(&loaded, clock.clock().date(), true);
+    assert_eq!(w.province_devastation(3), Some(Money::new(375, 3)));
+    let now = sim.clock().date();
+    w.move_army("ENG", eng, 5, now).unwrap();
+    sim.advance_days(&mut w, 30, None);
+    w.move_army("FRA", fra, 3, sim.clock().date()).unwrap();
+    sim.advance_days(&mut w, 90, None);
+    assert_eq!(w.province(3).unwrap().controller.as_deref(), Some("FRA"));
+    assert_eq!(tax(&w), Money::from(8));
+    check_sources(&w, sim.clock().date(), false);
+    for (_, tax) in w.monthly_taxes(["FRA", "ENG"]) {
+        assert_eq!(tax, Money::new(29125, 3) / Money::from(12));
     }
 }

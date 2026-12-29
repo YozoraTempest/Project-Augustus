@@ -13,6 +13,7 @@ pub(super) struct Sources {
     pub idea: bool,
     pub politics: bool,
     pub economy: bool,
+    pub occupied: bool,
     pub religion: bool,
     pub technology: bool,
     pub colony: bool,
@@ -153,6 +154,9 @@ impl World {
             .flat_map(|m| m.keys().copied()),
         ) {
             include(key, |s| s.politics = true);
+        }
+        for &key in rules.occupied_modifiers.keys() {
+            include(key, |s| s.occupied = true);
         }
         if rules.all_nations_tax.is_some() {
             include(GlobalTaxIncome, |s| s.economy = true);

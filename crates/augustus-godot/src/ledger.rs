@@ -194,8 +194,12 @@ fn provinces(s: &World, economy: bool) -> HashMap<&str, ProvinceRollup> {
             let recipient = map
                 .entry(p.controller.as_deref().unwrap_or(owner))
                 .or_default();
-            recipient.tax += s.province_monthly_tax(id).unwrap_or_default();
             recipient.production += s.province_monthly_production(id).unwrap_or_default();
+        }
+    }
+    if economy {
+        for (tag, tax) in s.monthly_taxes(map.keys().copied()) {
+            map.get_mut(tag).unwrap().tax = tax;
         }
     }
     map
@@ -969,3 +973,7 @@ fn remote(world: &OpeningWorld, page: &LedgerPage, revision: u64) -> Page {
     };
     Page { revision, rows }
 }
+
+#[cfg(test)]
+#[path = "../tests/unit/ledger.rs"]
+mod tests;

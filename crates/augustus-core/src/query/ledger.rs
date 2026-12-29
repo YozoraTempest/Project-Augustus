@@ -453,8 +453,12 @@ fn provinces(
         let controller = p.controller.as_deref().unwrap_or(owner);
         if economy && include(controller) && s.is_city(id) {
             let recipient = map.entry(controller).or_default();
-            recipient.tax += s.province_monthly_tax(id).unwrap_or_default();
             recipient.production += s.province_monthly_production(id).unwrap_or_default();
+        }
+    }
+    if economy {
+        for (tag, tax) in s.monthly_taxes(map.keys().copied()) {
+            map.get_mut(tag).unwrap().tax = tax;
         }
     }
     map
@@ -527,8 +531,13 @@ fn economy(tag: &str, s: &World, p: &ProvinceRollup, f: &Forces, trade: Money) -
             + s.colony_maintenance(tag)
             + s.missionary_maintenance(tag)
             + ((f.army + extra) * ratio + naval_upkeep + interest) / Money::from(12);
-        let tax = p.tax + s.country_flat(tag, ModifierKey::GlobalTaxIncome) / Money::from(12);
-        (tax + p.production + trade, tax, p.production, trade, cost)
+        (
+            p.tax + p.production + trade,
+            p.tax,
+            p.production,
+            trade,
+            cost,
+        )
     };
     EconomyStats {
         income,
