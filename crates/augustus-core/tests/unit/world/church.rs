@@ -367,7 +367,7 @@ fn m7c_church_roundtrip() {
         .checkpoint(&w, &crate::Simulation::new(date()))
         .unwrap();
     let mut old = serde_json::to_value(&checkpoint).unwrap();
-    for protocol in [27, 28] {
+    for protocol in [27, 28, 29, 30] {
         old["protocol"] = protocol.into();
         let previous: Checkpoint = serde_json::from_value(old.clone()).unwrap();
         assert!(matches!(

@@ -17,8 +17,8 @@ fn default_versions_keep_tcp_and_reject_old_combinations() {
     assert_eq!(versions.schema, SAVE_SCHEMA_VERSION);
     let previous = Versions {
         transport: 4,
-        protocol: 28,
-        rules: 27,
+        protocol: 30,
+        rules: 29,
         rng: 1,
         schema: 26,
     };

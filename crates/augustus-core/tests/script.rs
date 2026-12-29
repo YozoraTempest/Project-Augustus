@@ -2727,7 +2727,7 @@ fn faith_script_effects_commit_clip_reset_and_rollback() {
 }
 
 #[test]
-fn faith_pulse_index_gates_newly_reachable_events_and_keeps_old_events() {
+fn faith_pulses_and_ai_decisions_reject_selected_unknown_writes() {
     use augustus_core::{Country, Faith, Province, ProvinceKind, ReligionRules};
 
     let (_, rules) = script_faith_rules();
@@ -2887,8 +2887,8 @@ fn faith_pulse_index_gates_newly_reachable_events_and_keeps_old_events() {
         .cloned()
         .unwrap_or_default();
     assert!(flags.contains("clean_fired"), "{flags:?}");
-    assert!(flags.contains("old_fired"), "{flags:?}");
-    assert!(flags.contains("legacy_fired"), "{flags:?}");
+    assert!(!flags.contains("old_fired"), "{flags:?}");
+    assert!(!flags.contains("legacy_fired"), "{flags:?}");
     assert!(flags.contains("ai_clean_fired"), "{flags:?}");
     // 新词的残缺/未知分支或未支持伴随写不能借新触发词被放出。
     assert!(!flags.contains("broken_tried"), "{flags:?}");
@@ -3774,7 +3774,7 @@ fn faith_mechanic_world(interactions: Vec<augustus_core::MechanicInteraction>) -
 }
 
 #[test]
-fn faith_government_interaction_preflight_rolls_back_payment_and_state() {
+fn faith_interaction_checks_selected_writes_and_rolls_back_payment() {
     use augustus_core::FaithResourceKind as Kind;
     use augustus_core::SupportGapCode;
 
@@ -3783,7 +3783,16 @@ fn faith_government_interaction_preflight_rolls_back_payment_and_state() {
         faith_interaction(
             "convert_karma",
             vec![
-                E::ChangeReligion("buddhist".into()),
+                E::If {
+                    branches: vec![(
+                        T::Always(false),
+                        vec![
+                            E::UnsupportedNamed("unavailable_ritual".into()),
+                            E::InvalidGovernmentEffect("bad_reform".into()),
+                        ],
+                    )],
+                    otherwise: vec![E::ChangeReligion("buddhist".into())],
+                },
                 E::AddFaithResource {
                     kind: Kind::Karma,
                     delta_micro: 100_000,
@@ -3808,6 +3817,12 @@ fn faith_government_interaction_preflight_rolls_back_payment_and_state() {
             }],
         ),
     ]);
+    assert!(
+        !world
+            .script_catalog()
+            .interaction_support("faith_mech", "convert_karma")
+            .supported
+    );
     let mixed = world
         .quote_government_interaction("AAA", "faith_mech", "mixed_declared", date, None)
         .unwrap();
@@ -6124,4 +6139,238 @@ fn policy_mission_and_custom_gui_preflight_revalidates_and_rolls_back() {
         )
         .unwrap_err();
     assert_eq!(gui_locked.error_code(), "script.unavailable");
+}
+
+#[test]
+fn custom_gui_runs_only_selected_effects_and_preserves_the_random_stream() {
+    use augustus_core::script::CustomGuiDef;
+    let delayed = E::ScheduleEvent {
+        kind: ScopeKind::Country,
+        id: "arrival".into(),
+        days: 2,
+        random: 17,
+    };
+    let prefix = vec![
+        E::AddTreasury(-100),
+        E::SetCountryFlag("departed".into()),
+        E::Random {
+            chance_milli: 1000,
+            body: vec![E::AddPrestige(100)],
+        },
+        delayed,
+    ];
+    let run = |effect: Vec<E>, succeeds: bool| {
+        let mut catalog = ScriptCatalog::default();
+        catalog.events.insert(
+            "arrival".into(),
+            scheduled_event("arrival", vec![], vec![], true),
+        );
+        let def = CustomGuiDef {
+            widget_name: "voyage".into(),
+            kind: ScopeKind::Country,
+            visible: T::Always(true),
+            enabled: T::Always(true),
+            frames: vec![],
+            label_key: None,
+            hint_key: None,
+            picture_key: None,
+            effect,
+        };
+        catalog.custom_guis.insert("voyage".into(), def.clone());
+        let mut w = world().with_script_catalog(catalog);
+        let before = serde_json::json!(w.script_state());
+        let treasury = w.country("AAA").unwrap().finances.treasury();
+        let (_, visible, enabled) = Evaluator::new(&w, opening(), None)
+            .custom_gui_status("AAA", &def, None, None)
+            .unwrap();
+        assert!(visible);
+        assert_eq!(enabled, succeeds, "{:?}", def.effect);
+        assert_eq!(serde_json::json!(w.script_state()), before);
+        let result = w.execute(
+            Command::TriggerCustomGui {
+                country: "AAA".into(),
+                widget_name: "voyage".into(),
+                scope_country: None,
+                scope_province: None,
+            },
+            opening(),
+        );
+        assert_eq!(result.is_ok(), succeeds, "{result:?}");
+        if succeeds {
+            assert_eq!(w.script_state().scheduled_events.len(), 1);
+            assert_eq!(w.country("AAA").unwrap().prestige_milli, 100);
+            assert!(
+                w.script_state()
+                    .country_flags
+                    .get("AAA")
+                    .unwrap()
+                    .contains("departed")
+            );
+        } else {
+            assert_eq!(serde_json::json!(w.script_state()), before);
+            assert_eq!(w.country("AAA").unwrap().finances.treasury(), treasury);
+        }
+        w
+    };
+    let control = run(prefix.clone(), true);
+    let weighted = |base_milli| {
+        E::RandomList(vec![(
+            WeightSpec {
+                base_milli,
+                modifiers: vec![Factor {
+                    factor_milli: 500,
+                    trigger: T::Unsupported,
+                }],
+            },
+            vec![E::Unsupported],
+        )])
+    };
+    let mut empty = prefix.clone();
+    empty.extend([
+        weighted(0),
+        E::RandomOwnedProvince {
+            limit: T::Always(false),
+            body: vec![E::Unsupported],
+        },
+    ]);
+    assert_eq!(
+        serde_json::json!(run(empty, true).script_state()),
+        serde_json::json!(control.script_state())
+    );
+    for invalid in [
+        weighted(1000),
+        E::UnsupportedNamed("unimplemented_write".into()),
+        E::Scope(ScopeRef::Prev, vec![E::AddTreasury(1)]),
+        E::Scope(
+            ScopeRef::ProvinceId(1),
+            vec![E::SetCountryFlag("wrong".into())],
+        ),
+        E::If {
+            branches: vec![(T::Unsupported, vec![])],
+            otherwise: vec![E::AddPrestige(1)],
+        },
+        E::EveryOwnedProvince {
+            limit: T::Unsupported,
+            body: vec![],
+        },
+    ] {
+        let mut broken = prefix.clone();
+        broken.push(invalid);
+        run(broken.clone(), false);
+        broken.extend([
+            E::ChangeTag("BBB".into()),
+            E::SetGovernmentRank(3),
+            E::InvalidFaithEffect("bad".into()),
+            E::UnsupportedGovernment("bad".into()),
+        ]);
+        let alternative = run(
+            vec![E::If {
+                branches: vec![
+                    (T::And(vec![T::Unsupported, T::Always(false)]), broken),
+                    (T::Or(vec![T::Unsupported, T::Always(true)]), prefix.clone()),
+                    (T::Unsupported, vec![E::Unsupported]),
+                ],
+                otherwise: vec![E::Unsupported],
+            }],
+            true,
+        );
+        assert!(
+            !alternative
+                .script_catalog()
+                .audit_custom_gui("voyage")
+                .unwrap()
+                .is_supported()
+        );
+        assert_eq!(
+            serde_json::json!(alternative.script_state()),
+            serde_json::json!(control.script_state())
+        );
+    }
+}
+
+#[test]
+fn nested_formation_follows_selected_entities_but_keeps_literal_tags() {
+    use ScopeRef::*;
+    use augustus_core::script::CustomGuiDef;
+    let mark = |target, key: &str| E::Scope(target, vec![E::SetCountryFlag(key.into())]);
+    let effect = vec![
+        E::Scope(
+            From,
+            vec![
+                E::SaveEventTargetAs("sender".into()),
+                E::SaveGlobalEventTargetAs("saved".into()),
+            ],
+        ),
+        E::EveryCountry {
+            limit: T::Always(true),
+            body: vec![E::If {
+                branches: vec![(
+                    T::Tag("AAA".into()),
+                    vec![
+                        E::Scope(
+                            From,
+                            vec![
+                                E::Scope(
+                                    Root,
+                                    vec![E::Scope(Prev, vec![E::ChangeTag("BBB".into())])],
+                                ),
+                                mark(Prev, "previous"),
+                                mark(This, "inside"),
+                            ],
+                        ),
+                        mark(This, "outside"),
+                    ],
+                )],
+                otherwise: vec![E::SetCountryFlag("later".into())],
+            }],
+        },
+        mark(Root, "root"),
+        mark(From, "from"),
+        mark(EventTarget("sender".into()), "local"),
+        mark(GlobalEventTarget("saved".into()), "global"),
+        mark(CountryTag("CCC".into()), "literal"),
+    ];
+    let mut catalog = ScriptCatalog::default();
+    catalog.custom_guis.insert(
+        "journey".into(),
+        CustomGuiDef {
+            widget_name: "journey".into(),
+            kind: ScopeKind::Country,
+            visible: T::Always(true),
+            enabled: T::Always(true),
+            frames: vec![],
+            label_key: None,
+            hint_key: None,
+            picture_key: None,
+            effect,
+        },
+    );
+    let mut w = world()
+        .with_age_rules(common::age_rules(), opening())
+        .with_script_catalog(catalog);
+    w.execute(
+        Command::TriggerCustomGui {
+            country: "CCC".into(),
+            scope_country: Some("AAA".into()),
+            scope_province: None,
+            widget_name: "journey".into(),
+        },
+        opening(),
+    )
+    .unwrap();
+    assert_eq!(w.province(2).unwrap().owner.as_deref(), Some("BBB"));
+    for (tag, expected) in [
+        ("AAA", &["outside", "previous", "root"][..]),
+        ("BBB", &["from", "global", "inside", "later", "local"][..]),
+        ("CCC", &["literal"][..]),
+    ] {
+        assert_eq!(
+            w.script_state().country_flags[tag]
+                .iter()
+                .map(String::as_str)
+                .collect::<Vec<_>>(),
+            expected,
+            "{tag}"
+        );
+    }
 }

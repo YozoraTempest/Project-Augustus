@@ -204,8 +204,8 @@ impl Runner<'_> {
             self.step()?;
             match action {
                 HookAction::Effects(body) => {
-                    // Independent subscribers share a hook. Check only the selected arm of each
-                    // top-level conditional, so dormant DLC effects cannot veto a transfer.
+                    // Independent subscribers share the hook. An unknown guard
+                    // selects none of its arms. Errors inside a selected arm propagate.
                     for stmt in body {
                         if let EffectStmt::If {
                             branches,
@@ -213,20 +213,9 @@ impl Runner<'_> {
                         } = stmt
                         {
                             self.step()?;
-                            let mut selected = otherwise.as_slice();
-                            for (limit, branch) in branches {
-                                match self.eval().eval_tri(&c, limit) {
-                                    TriBool::True => {
-                                        selected = branch;
-                                        break;
-                                    }
-                                    TriBool::False => {}
-                                    TriBool::Unknown => {
-                                        selected = &[];
-                                        break;
-                                    }
-                                }
-                            }
+                            let selected =
+                                self.eval()
+                                    .select_branch(&c, branches, otherwise, |_| Ok(&[]))?;
                             self.run(&mut c, selected, depth + 1)?;
                         } else {
                             self.run(&mut c, std::slice::from_ref(stmt), depth)?;

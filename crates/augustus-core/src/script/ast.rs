@@ -17,8 +17,7 @@ pub fn policy_definition_executable(def: &crate::PolicyDef) -> bool {
 
 /// 已知但本期不执行的信仰相关效果键。
 ///
-/// 这些键继续编译为保留名称的 `UnsupportedNamed`，在通用脚本路径保持既有容错；
-/// 静态审计会把它们识别为信仰写链并阻断新近可达的事件与决议。
+/// 全树审计保留这些键的名称。执行时只有实际命中的未知写入才返回错误。
 pub const KNOWN_UNSUPPORTED_FAITH_EFFECTS: &[&str] = &[
     "add_active_fervor",
     "add_cardinal",
@@ -1032,6 +1031,32 @@ fn monarch_power_cost_key(kind: crate::MonarchPowerKind) -> &'static str {
 }
 
 impl EffectStmt {
+    /// The body needs a runtime target, condition or draw. Declaration checks
+    /// must not interpret a nested write as an unconditional one.
+    pub(crate) fn has_scoped_body(&self) -> bool {
+        use EffectStmt::*;
+        matches!(
+            self,
+            Scope(..)
+                | If { .. }
+                | Random { .. }
+                | RandomList(_)
+                | While { .. }
+                | Iterate { .. }
+                | GeoEffect { .. }
+                | EveryProvince { .. }
+                | EveryOwnedProvince { .. }
+                | RandomOwnedProvince { .. }
+                | EveryCountry { .. }
+                | RandomCountry { .. }
+                | EveryNeighborCountry { .. }
+                | EveryNeighborProvince { .. }
+                | EverySubjectCountry { .. }
+                | RelatedCountries { .. }
+                | EveryElector { .. }
+        )
+    }
+
     /// 递归列出效果树中的未支持状态写入键，供改革钩子安全阻断与诊断使用。
     pub fn unsupported_writes(&self, out: &mut Vec<String>) {
         use EffectStmt::*;
@@ -2523,28 +2548,15 @@ impl CustomGuiScriptAudit {
 
 /// 仅从语法常量推断触发条件；不做任何世界态求值。
 pub fn static_trigger_value(trigger: &TriggerExpr) -> Option<bool> {
-    catalog_trigger_value(trigger, None)
-}
-
-// Only a known DLC with an explicit selection is constant for the mounted rules.
-fn catalog_trigger_value(trigger: &TriggerExpr, catalog: Option<&ScriptCatalog>) -> Option<bool> {
     use TriggerExpr::*;
     match trigger {
-        HasDlc(id) => {
-            let catalog = catalog?;
-            if catalog.enabled_dlcs.contains(id) {
-                Some(true)
-            } else {
-                catalog.known_dlcs.contains(id).then_some(false)
-            }
-        }
         Always(value) => Some(*value),
-        Not(inner) => catalog_trigger_value(inner, catalog).map(|value| !value),
-        ScriptDescription(_, inner) | HiddenTrigger(inner) => catalog_trigger_value(inner, catalog),
+        Not(inner) => static_trigger_value(inner).map(|value| !value),
+        ScriptDescription(_, inner) | HiddenTrigger(inner) => static_trigger_value(inner),
         And(terms) => {
             let mut value = Some(true);
             for term in terms {
-                match catalog_trigger_value(term, catalog) {
+                match static_trigger_value(term) {
                     Some(false) => return Some(false),
                     Some(true) => {}
                     None => value = None,
@@ -2555,7 +2567,7 @@ fn catalog_trigger_value(trigger: &TriggerExpr, catalog: Option<&ScriptCatalog>)
         Or(terms) => {
             let mut value = Some(false);
             for term in terms {
-                match catalog_trigger_value(term, catalog) {
+                match static_trigger_value(term) {
                     Some(true) => return Some(true),
                     Some(false) => {}
                     None => value = None,
@@ -3073,18 +3085,7 @@ impl<'a> ScriptAuditor<'a> {
                 for (index, (limit, body)) in branches.iter().enumerate() {
                     let branch_path = format!("{path}.if[{index}]");
                     self.check_trigger(limit, section, &format!("{branch_path}.limit"), depth + 1);
-                    let available = catalog_trigger_value(limit, Some(self.catalog));
-                    if available != Some(false) {
-                        self.check_effects(
-                            body,
-                            section,
-                            &format!("{branch_path}.body"),
-                            depth + 1,
-                        );
-                    }
-                    if available == Some(true) {
-                        return;
-                    }
+                    self.check_effects(body, section, &format!("{branch_path}.body"), depth + 1);
                 }
                 self.check_effects(otherwise, section, &format!("{path}.else"), depth + 1);
             }
@@ -3123,9 +3124,7 @@ impl<'a> ScriptAuditor<'a> {
             | RelatedCountries { limit, body, .. }
             | EveryElector { limit, body } => {
                 self.check_trigger(limit, section, &format!("{path}.limit"), depth + 1);
-                if static_trigger_value(limit) != Some(false) {
-                    self.check_effects(body, section, &format!("{path}.body"), depth + 1);
-                }
+                self.check_effects(body, section, &format!("{path}.body"), depth + 1);
             }
             ScheduleEvent { kind, id, .. } => {
                 self.scheduled_events.insert(id.clone());
@@ -3312,9 +3311,6 @@ impl<'a> ScriptAuditor<'a> {
         );
         for (index, option) in event.options.iter().enumerate() {
             let option_path = format!("{base}.option[{index}]");
-            if static_trigger_value(&option.trigger) == Some(false) {
-                continue;
-            }
             self.check_trigger(
                 &option.trigger,
                 nested,

@@ -236,7 +236,9 @@ impl World {
                 }
                 let mut unknown = Vec::new();
                 for effect in &rule.effect {
-                    effect.unsupported_writes(&mut unknown);
+                    if !effect.has_scoped_body() {
+                        effect.unsupported_writes(&mut unknown);
+                    }
                 }
                 if !unknown.is_empty() {
                     return None;

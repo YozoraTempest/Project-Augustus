@@ -284,26 +284,14 @@ fn faith_preflight_effects(
         income: IncomeCache::default(),
         cache: None,
         government_removal_stack: Vec::new(),
-        government_action_executed: false,
-        unsupported_government_action: false,
         mechanic_endpoint_stack: Vec::new(),
-        preflight_mode: true,
-        faith_strict: true,
         migrations: Vec::new(),
-        formation_strict: false,
-        policy_strict: false,
         released_liberty: BTreeMap::new(),
     };
     for slice in slices {
         runner.run(&mut scope, slice, 0)?;
     }
     Ok(())
-}
-
-fn effects_have_policy_lexeme(effects: &[EffectStmt]) -> bool {
-    effects
-        .iter()
-        .any(EffectStmt::references_domestic_lexeme::<true>)
 }
 
 fn policy_error_for_gap(gap: &ScriptSupportGap) -> ScriptError {
@@ -393,14 +381,8 @@ fn policy_preflight_effects(
         income: IncomeCache::default(),
         cache: None,
         government_removal_stack: Vec::new(),
-        government_action_executed: false,
-        unsupported_government_action: false,
         mechanic_endpoint_stack: Vec::new(),
-        preflight_mode: true,
-        faith_strict: false,
         migrations: Vec::new(),
-        formation_strict: false,
-        policy_strict: true,
         released_liberty: BTreeMap::new(),
     };
     for slice in slices {
@@ -530,7 +512,6 @@ impl Evaluator<'_> {
             }
             self.world
                 .stage_country_action(self.date, self.humans, |runner| {
-                    runner.formation_strict = true;
                     let mut scope = c.clone();
                     runner.run(&mut scope, &o.effect, 0)?;
                     runner.run(&mut scope, &def.after, 0)
@@ -620,35 +601,13 @@ impl Evaluator<'_> {
         if !visible || !self.eval_bool(&c, &def.enabled) {
             return Ok((c, visible, false));
         }
-        let mut enabled = true;
-        let faith_relevant = def.references_faith_lexeme();
-        let policy_relevant = def.references_domestic_lexeme::<true>();
-        if faith_relevant || policy_relevant {
-            let catalog = &self.world.script_catalog;
-            enabled = catalog
-                .audit_custom_gui(&def.widget_name)
-                .is_some_and(|audit| audit.is_supported())
-                && (!faith_relevant
-                    || faith_preflight_effects(
-                        self.world,
-                        catalog,
-                        self.date,
-                        self.humans,
-                        &c,
-                        &[def.effect.as_slice()],
-                    )
-                    .is_ok())
-                && (!policy_relevant
-                    || policy_preflight_effects(
-                        self.world,
-                        catalog,
-                        self.date,
-                        self.humans,
-                        &c,
-                        &[def.effect.as_slice()],
-                    )
-                    .is_ok());
-        }
+        let enabled = def.effect.is_empty()
+            || self
+                .world
+                .stage_country_action(self.date, self.humans, |runner| {
+                    runner.run(&mut c.clone(), &def.effect, 0)
+                })
+                .is_ok();
         Ok((c, visible, enabled))
     }
 }
@@ -814,171 +773,6 @@ pub(crate) fn government_tree_preflight(catalog: &ScriptCatalog, effects: &[Effe
     Ok(())
 }
 
-/// 交互命令在扣费前递归核对效果树、政府钩子与动态端点的可执行性。
-pub(crate) fn interaction_effects_preflight(
-    catalog: &ScriptCatalog,
-    effects: &[EffectStmt],
-) -> Result {
-    if effects_have_faith_lexeme(effects) {
-        let audit = catalog.audit_effects(effects);
-        if let Some(code) = audit.first_block() {
-            return Err(faith_support_error(code));
-        }
-    }
-    if effects_have_policy_lexeme(effects) {
-        let audit = catalog.audit_effects(effects);
-        if let Some(gap) = audit.gaps.iter().find(|gap| gap.code.is_blocking()) {
-            return Err(policy_error_for_gap(gap));
-        }
-    }
-    fn walk(
-        catalog: &ScriptCatalog,
-        effect: &EffectStmt,
-        depth: u8,
-        visiting: &mut Vec<String>,
-    ) -> Result {
-        if depth > 8 {
-            return Err(ScriptError::StepLimit);
-        }
-        preflight_effect(catalog, effect)?;
-        let rules = &catalog.government_rules;
-        match effect {
-            EffectStmt::Scope(_, body) => {
-                for nested in body {
-                    walk(catalog, nested, depth + 1, visiting)?;
-                }
-            }
-            EffectStmt::If {
-                branches,
-                otherwise,
-            } => {
-                for (limit, body) in branches {
-                    preflight_trigger(catalog, limit)?;
-                    for nested in body {
-                        walk(catalog, nested, depth + 1, visiting)?;
-                    }
-                }
-                for nested in otherwise {
-                    walk(catalog, nested, depth + 1, visiting)?;
-                }
-            }
-            EffectStmt::Random { body, .. }
-            | EffectStmt::While { body, .. }
-            | EffectStmt::Iterate { body, .. }
-            | EffectStmt::GeoEffect { body, .. }
-            | EffectStmt::EveryProvince { body, .. }
-            | EffectStmt::EveryOwnedProvince { body, .. }
-            | EffectStmt::RandomOwnedProvince { body, .. }
-            | EffectStmt::EveryCountry { body, .. }
-            | EffectStmt::RandomCountry { body, .. }
-            | EffectStmt::EveryNeighborCountry { body, .. }
-            | EffectStmt::EveryNeighborProvince { body, .. }
-            | EffectStmt::EverySubjectCountry { body, .. }
-            | EffectStmt::RelatedCountries { body, .. }
-            | EffectStmt::EveryElector { body, .. } => {
-                for nested in body {
-                    walk(catalog, nested, depth + 1, visiting)?;
-                }
-            }
-            EffectStmt::RandomList(items) => {
-                for (weights, body) in items {
-                    for factor in &weights.modifiers {
-                        preflight_trigger(catalog, &factor.trigger)?;
-                    }
-                    for nested in body {
-                        walk(catalog, nested, depth + 1, visiting)?;
-                    }
-                }
-            }
-            EffectStmt::GovernmentPowerChange {
-                mechanic_id,
-                power_id,
-                ..
-            } => {
-                let def = rules
-                    .mechanic(mechanic_id)
-                    .ok_or(ScriptError::Mechanic(MechanicBlock::UnknownMechanic))?;
-                if def.is_ambiguous_power(power_id) {
-                    return Err(ScriptError::Mechanic(MechanicBlock::AmbiguousPower));
-                }
-                let power = def
-                    .power(power_id)
-                    .ok_or(ScriptError::Mechanic(MechanicBlock::UnknownPower))?;
-                for (edge, endpoint) in [
-                    ("max", &power.on_max_reached),
-                    ("min", &power.on_min_reached),
-                ] {
-                    if endpoint.is_empty() {
-                        continue;
-                    }
-                    let key = format!("endpoint:{mechanic_id}:{power_id}:{edge}");
-                    if visiting.contains(&key) {
-                        return Err(ScriptError::Mechanic(MechanicBlock::Cycle));
-                    }
-                    visiting.push(key);
-                    for nested in endpoint {
-                        walk(catalog, nested, depth + 1, visiting)?;
-                    }
-                    visiting.pop();
-                }
-            }
-            EffectStmt::AddGovernmentReform(id) => {
-                let support = rules
-                    .reform_hook_support(id)
-                    .ok_or(ScriptError::Mechanic(MechanicBlock::UnsupportedEffect))?;
-                if !support.effect_supported {
-                    return Err(ScriptError::Mechanic(MechanicBlock::UnsupportedEffect));
-                }
-                let Some(reform) = rules.reform(id) else {
-                    return Err(ScriptError::Mechanic(MechanicBlock::UnsupportedEffect));
-                };
-                let key = format!("add_reform:{id}");
-                if !visiting.contains(&key) {
-                    visiting.push(key);
-                    for nested in &reform.effect {
-                        walk(catalog, nested, depth + 1, visiting)?;
-                    }
-                    visiting.pop();
-                }
-            }
-            EffectStmt::RemoveGovernmentReform(id) => {
-                let Some(reform) = rules.reform(id) else {
-                    return Err(ScriptError::Mechanic(MechanicBlock::UnsupportedEffect));
-                };
-                let support = rules
-                    .reform_hook_support(id)
-                    .ok_or(ScriptError::Mechanic(MechanicBlock::UnsupportedEffect))?;
-                if !support.removed_effect_supported || !support.post_removed_effect_supported {
-                    return Err(ScriptError::Mechanic(MechanicBlock::UnsupportedEffect));
-                }
-                let key = format!("remove_reform:{id}");
-                if !visiting.contains(&key) {
-                    visiting.push(key);
-                    for nested in &reform.removed_effect {
-                        walk(catalog, nested, depth + 1, visiting)?;
-                    }
-                    for nested in &reform.post_removed_effect {
-                        walk(catalog, nested, depth + 1, visiting)?;
-                    }
-                    visiting.pop();
-                }
-            }
-            EffectStmt::ChangeGovernment(kind)
-                if kind == "native_sponsor_scope" || rules.government(kind).is_none() =>
-            {
-                return Err(ScriptError::Mechanic(MechanicBlock::UnsupportedEffect));
-            }
-            _ => {}
-        }
-        Ok(())
-    }
-    let mut visiting = Vec::new();
-    for effect in effects {
-        walk(catalog, effect, 0, &mut visiting)?;
-    }
-    Ok(())
-}
-
 pub(crate) fn weighted(
     rng: &mut augustus_engine::rng::RandomStream,
     weights: &[u64],
@@ -1018,14 +812,8 @@ struct Runner<'a> {
     cache: Option<EvaluationCache<'a>>,
     sink: Option<&'a mut EventSink>,
     government_removal_stack: Vec<String>,
-    government_action_executed: bool,
-    unsupported_government_action: bool,
     mechanic_endpoint_stack: Vec<(String, String, String, PowerEdge)>,
-    preflight_mode: bool,
-    faith_strict: bool,
     migrations: Vec<(String, String)>,
-    formation_strict: bool,
-    policy_strict: bool,
     // 跨嵌套作用域保留同一效果链中先独立、再建属的国家意愿。
     released_liberty: BTreeMap<String, u8>,
 }
@@ -1127,15 +915,6 @@ impl Runner<'_> {
         if let Some(cache) = &mut self.cache {
             *cache = EvaluationCache::default();
         }
-    }
-
-    fn ensure_no_unsupported_companion(&self) -> Result {
-        if self.unsupported_government_action {
-            return Err(ScriptError::from(crate::GovernmentError::from(
-                crate::GovernmentReformBlock::CompanionUnsupported,
-            )));
-        }
-        Ok(())
     }
 
     fn run_mechanic_endpoint(
@@ -1681,42 +1460,6 @@ impl Runner<'_> {
             .unwrap_or(0)
             .checked_add(1)
             .ok_or(MechanicError::Overflow)?;
-        interaction_effects_preflight(&catalog, &interaction.effect).map_err(
-            |error| match error {
-                ScriptError::Mechanic(_) | ScriptError::Policy(_) => error,
-                _ => ScriptError::Mechanic(MechanicBlock::UnsupportedEffect),
-            },
-        )?;
-        let faith_interaction = effects_have_faith_lexeme(&interaction.effect);
-        if faith_interaction {
-            faith_preflight_effects(
-                &*self.world,
-                &catalog,
-                self.date,
-                self.humans,
-                &ScopeContext::country(country),
-                &[interaction.effect.as_slice()],
-            )
-            .map_err(|error| match error {
-                ScriptError::Mechanic(_) => error,
-                _ => ScriptError::Mechanic(MechanicBlock::UnsupportedEffect),
-            })?;
-        }
-        let policy_interaction = effects_have_policy_lexeme(&interaction.effect);
-        if policy_interaction {
-            policy_preflight_effects(
-                &*self.world,
-                &catalog,
-                self.date,
-                self.humans,
-                &ScopeContext::country(country),
-                &[interaction.effect.as_slice()],
-            )
-            .map_err(|error| match error {
-                ScriptError::Mechanic(_) | ScriptError::Policy(_) => error,
-                _ => ScriptError::Mechanic(MechanicBlock::UnsupportedEffect),
-            })?;
-        }
         let payment_edge = match &current.payment {
             InteractionPaymentExpectation::Power {
                 power_id,
@@ -1760,13 +1503,14 @@ impl Runner<'_> {
             self.run_mechanic_endpoint(country, mechanic_id, &power_id, edge, 0)?;
         }
         let mut c = ScopeContext::country(country);
-        if faith_interaction {
-            self.faith_strict = true;
-        }
-        if policy_interaction {
-            self.policy_strict = true;
-        }
-        self.run(&mut c, &interaction.effect, 0)?;
+        self.run(&mut c, &interaction.effect, 0)
+            .map_err(|error| match error {
+                ScriptError::Faith(_)
+                | ScriptError::Government(crate::GovernmentError::Block(
+                    crate::GovernmentReformBlock::UnsupportedEffect,
+                )) => ScriptError::Mechanic(MechanicBlock::UnsupportedEffect),
+                _ => error,
+            })?;
         if self.world.change_log.revision <= effect_revision {
             return Err(MechanicError::NoObservableEffect {
                 mechanic: mechanic_id.to_owned(),
@@ -1944,14 +1688,7 @@ impl Runner<'_> {
         {
             let catalog = self.world.script_catalog.clone();
             let effects = &catalog.faith_rules.church.aspects[id].effect;
-            if let Some(code) = catalog.audit_effects(effects).first_block() {
-                return Err(faith_support_error(code));
-            }
-            let strict = self.faith_strict;
-            self.faith_strict = true;
-            let result = self.run(&mut context, effects, depth);
-            self.faith_strict = strict;
-            result?;
+            self.run(&mut context, effects, depth)?;
         }
         Ok(cost)
     }
@@ -1974,22 +1711,6 @@ impl Runner<'_> {
         if depth == 0 {
             self.released_liberty.clear();
         }
-        government_tree_preflight(&self.world.script_catalog, body)?;
-        let faith_relevant = self.faith_strict || effects_have_faith_lexeme(body);
-        let policy_relevant = self.policy_strict || effects_have_policy_lexeme(body);
-        if !self.preflight_mode && faith_relevant {
-            let catalog = self.world.script_catalog.clone();
-            faith_preflight_effects(self.world, &catalog, self.date, self.humans, c, &[body])?;
-        }
-        if !self.preflight_mode && policy_relevant {
-            let catalog = self.world.script_catalog.clone();
-            policy_preflight_effects(self.world, &catalog, self.date, self.humans, c, &[body])?;
-        }
-        let strict_government = effects_have_government_write(body);
-        let inherited_strict = self.formation_strict;
-        self.formation_strict |= formation_action(body);
-        let strict_faith = faith_relevant;
-        let strict_policy = policy_relevant;
         for (pos, stmt) in body.iter().enumerate() {
             self.step()?;
             match stmt {
@@ -2054,9 +1775,7 @@ impl Runner<'_> {
                 }
                 AddArmyTradition(delta) | AddNavyTradition(delta) => {
                     use crate::tradition::{Branch, MICRO_PER_POINT, TraditionSource};
-                    let Some(tag) = c.current.country() else {
-                        continue;
-                    };
+                    let tag = c.current.country().ok_or(ScriptError::InvalidScope)?;
                     let branch = if matches!(stmt, AddArmyTradition(_)) {
                         Branch::Army
                     } else {
@@ -2074,9 +1793,8 @@ impl Runner<'_> {
                     }
                 }
                 AddArmyProfessionalism(delta) => {
-                    if let Some(tag) = c.current.country()
-                        && self.world.change_army_professionalism(tag, *delta)
-                    {
+                    let tag = c.current.country().ok_or(ScriptError::InvalidScope)?;
+                    if self.world.change_army_professionalism(tag, *delta) {
                         self.clear_script_caches();
                     }
                 }
@@ -2149,9 +1867,8 @@ impl Runner<'_> {
                     estate,
                     value_milli,
                 } => {
-                    if let Some(tag) = c.current.country()
-                        && let Some(state) = self.world.estates.countries.get_mut(tag)
-                    {
+                    let tag = c.current.country().ok_or(ScriptError::InvalidScope)?;
+                    if let Some(state) = self.world.estates.countries.get_mut(tag) {
                         for (id, slot) in &mut state.slots {
                             if estate == "all" || estate == id {
                                 slot.loyalty_milli = slot
@@ -2177,9 +1894,8 @@ impl Runner<'_> {
                     value_milli,
                     duration_days,
                 } => {
-                    if let Some(tag) = c.current.country()
-                        && let Some(state) = self.world.estates.countries.get_mut(tag)
-                    {
+                    let tag = c.current.country().ok_or(ScriptError::InvalidScope)?;
+                    if let Some(state) = self.world.estates.countries.get_mut(tag) {
                         let expires_on = self
                             .date
                             .checked_add_days(*duration_days)
@@ -2209,9 +1925,8 @@ impl Runner<'_> {
                     estate,
                     share_milli,
                 } => {
-                    if let Some(tag) = c.current.country()
-                        && let Some(state) = self.world.estates.countries.get_mut(tag)
-                    {
+                    let tag = c.current.country().ok_or(ScriptError::InvalidScope)?;
+                    if let Some(state) = self.world.estates.countries.get_mut(tag) {
                         state.transfer_land(&self.world.estate_rules, estate, *share_milli);
                         self.world
                             .change_log
@@ -2219,12 +1934,10 @@ impl Runner<'_> {
                     }
                 }
                 SetEstatePrivilege(id) | RemoveEstatePrivilege(id) => {
-                    let Some(tag) = c.current.country() else {
-                        continue;
-                    };
+                    let tag = c.current.country().ok_or(ScriptError::InvalidScope)?;
                     let rules = self.world.estate_rules.clone();
                     let Some(def) = rules.privileges.get(id) else {
-                        continue;
+                        return Err(ScriptError::Unavailable);
                     };
                     let Some(state) = self.world.estates.countries.get_mut(tag) else {
                         continue;
@@ -2267,8 +1980,8 @@ impl Runner<'_> {
                     self.run(c, effects, depth + 1)?;
                 }
                 AddYearsOfEstateLandIncome(years) => {
-                    if let Some(tag) = c.current.country()
-                        && let Some(state) = self.world.estates.countries.get(tag)
+                    let tag = c.current.country().ok_or(ScriptError::InvalidScope)?;
+                    if let Some(state) = self.world.estates.countries.get(tag)
                         && let Some(budget) = self.world.country_monthly_budget(tag)
                     {
                         let share = crate::Money::new(
@@ -2331,17 +2044,16 @@ impl Runner<'_> {
                     }
                 }
                 Elector(grant) => {
-                    if let Some(tag) = c.current.country() {
-                        let h = &mut self.world.hre;
-                        if *grant {
-                            h.electors.insert(tag.into());
-                        } else {
-                            h.electors.remove(tag);
-                            h.elector_votes.remove(tag);
-                            h.vote_cooldowns.remove(tag);
-                        }
-                        self.world.change_log.country(D::HRE | D::MODIFIERS, tag);
+                    let tag = c.current.country().ok_or(ScriptError::InvalidScope)?;
+                    let h = &mut self.world.hre;
+                    if *grant {
+                        h.electors.insert(tag.into());
+                    } else {
+                        h.electors.remove(tag);
+                        h.elector_votes.remove(tag);
+                        h.vote_cooldowns.remove(tag);
                     }
+                    self.world.change_log.country(D::HRE | D::MODIFIERS, tag);
                 }
                 SetHreReligionTreaty(_)
                 | ImperialBanAllowed(_)
@@ -2360,24 +2072,21 @@ impl Runner<'_> {
                     self.world.change_log.mark(D::HRE | D::DIPLOMACY);
                 }
                 AddPapalInfluence(delta) => {
-                    if let Some(tag) = c.current.country() {
-                        let slot = self.world.papacy.countries.entry(tag.into()).or_default();
-                        slot.influence_milli = slot
-                            .influence_milli
-                            .saturating_add_signed(*delta)
-                            .min(self.world.papacy_rules.max_papal_influence_milli);
-                        self.world.change_log.country(D::PAPACY, tag);
-                    }
+                    let tag = c.current.country().ok_or(ScriptError::InvalidScope)?;
+                    let slot = self.world.papacy.countries.entry(tag.into()).or_default();
+                    slot.influence_milli = slot
+                        .influence_milli
+                        .saturating_add_signed(*delta)
+                        .min(self.world.papacy_rules.max_papal_influence_milli);
+                    self.world.change_log.country(D::PAPACY, tag);
                 }
                 AddPowerProjection(key, delta) => {
-                    if let Some(a) = c.current.country() {
-                        self.world.add_power_projection(a, key, *delta)
-                    }
+                    let a = c.current.country().ok_or(ScriptError::InvalidScope)?;
+                    self.world.add_power_projection(a, key, *delta)
                 }
                 AddMercantilism(delta) => {
-                    if let Some(tag) = c.current.country()
-                        && let Some(country) = self.world.country_mut(tag)
-                    {
+                    let tag = c.current.country().ok_or(ScriptError::InvalidScope)?;
+                    if let Some(country) = self.world.country_mut(tag) {
                         country.mercantilism_milli = country
                             .mercantilism_milli
                             .saturating_add_signed(*delta)
@@ -2432,9 +2141,8 @@ impl Runner<'_> {
                     }
                 }
                 AddAbsolutism(delta) => {
-                    if let Some(tag) = c.current.country()
-                        && self.world.is_absolutism_active()
-                    {
+                    let tag = c.current.country().ok_or(ScriptError::InvalidScope)?;
+                    if self.world.is_absolutism_active() {
                         let cap = self.world.max_absolutism(tag) * 1000;
                         if let Some(country) = self.world.country_mut(tag) {
                             country.absolutism_milli = country
@@ -2446,34 +2154,32 @@ impl Runner<'_> {
                     }
                 }
                 AddSplendor(delta) => {
-                    if let Some(tag) = c.current.country() {
-                        let state = self.world.ages.countries.entry(tag.into()).or_default();
-                        state.splendor = state.splendor.saturating_add_signed(*delta);
-                        self.world.change_log.country(D::AGES, tag);
-                    }
+                    let tag = c.current.country().ok_or(ScriptError::InvalidScope)?;
+                    let state = self.world.ages.countries.entry(tag.into()).or_default();
+                    state.splendor = state.splendor.saturating_add_signed(*delta);
+                    self.world.change_log.country(D::AGES, tag);
                 }
                 AddDisasterProgress { id, value_milli } => {
-                    if let Some(tag) = c.current.country() {
-                        let progress = self
-                            .world
-                            .disasters
-                            .progress
-                            .entry(tag.into())
-                            .or_default()
-                            .entry(id.clone())
-                            .or_default();
-                        *progress = progress.saturating_add_signed(*value_milli).min(100_000);
-                        self.world.change_log.country(D::DISASTERS, tag);
-                    }
+                    let tag = c.current.country().ok_or(ScriptError::InvalidScope)?;
+                    let progress = self
+                        .world
+                        .disasters
+                        .progress
+                        .entry(tag.into())
+                        .or_default()
+                        .entry(id.clone())
+                        .or_default();
+                    *progress = progress.saturating_add_signed(*value_milli).min(100_000);
+                    self.world.change_log.country(D::DISASTERS, tag);
                 }
                 EndDisaster(id) => {
-                    if let Some(tag) = c.current.country()
-                        && self
-                            .world
-                            .disasters
-                            .active
-                            .get(tag)
-                            .is_some_and(|d| d.id == *id)
+                    let tag = c.current.country().ok_or(ScriptError::InvalidScope)?;
+                    if self
+                        .world
+                        .disasters
+                        .active
+                        .get(tag)
+                        .is_some_and(|d| d.id == *id)
                     {
                         self.world.disasters.active.remove(tag);
                         if let Some(row) = self.world.disasters.progress.get_mut(tag) {
@@ -2503,13 +2209,13 @@ impl Runner<'_> {
                     }
                 }
                 CreateColony(n) => {
-                    if let Some(id) = c.current.province()
-                        && let Some(owner) = c
-                            .prev
-                            .as_ref()
-                            .and_then(|p| p.country())
-                            .or_else(|| c.root.owner(self.world))
-                            .map(str::to_owned)
+                    let id = c.current.province().ok_or(ScriptError::InvalidScope)?;
+                    if let Some(owner) = c
+                        .prev
+                        .as_ref()
+                        .and_then(|p| p.country())
+                        .or_else(|| c.root.owner(self.world))
+                        .map(str::to_owned)
                     {
                         let previous = self.world.province(id).and_then(|p| p.owner.clone());
                         self.world.create_colony(
@@ -2523,15 +2229,13 @@ impl Runner<'_> {
                     }
                 }
                 AddColonysize(n) => {
-                    if let Some(id) = c.current.province() {
-                        self.world
-                            .change_colony_size(id, *n, self.date, self.sink.as_deref_mut());
-                    }
+                    let id = c.current.province().ok_or(ScriptError::InvalidScope)?;
+                    self.world
+                        .change_colony_size(id, *n, self.date, self.sink.as_deref_mut());
                 }
                 AddNationalism(years) => {
-                    if let Some(p) = c.current.province() {
-                        self.world.add_nationalism(p, *years);
-                    }
+                    let p = c.current.province().ok_or(ScriptError::InvalidScope)?;
+                    self.world.add_nationalism(p, *years);
                 }
                 SpawnRebels {
                     kind,
@@ -2580,18 +2284,6 @@ impl Runner<'_> {
                         );
                     }
                 }
-                AddModifier { id, .. }
-                    if self.formation_strict
-                        && !self.world.script_catalog.modifiers.contains_key(id) =>
-                {
-                    return Err(ScriptError::Unavailable);
-                }
-                AddOpinion { who, .. }
-                    if self.formation_strict
-                        && !matches!(c.resolve(self.world, who), Some(ScopeTarget::Country(_))) =>
-                {
-                    return Err(ScriptError::InvalidScope);
-                }
                 ChurchAspect(action) => {
                     self.aspect(
                         c.current.country().ok_or(ScriptError::InvalidScope)?,
@@ -2601,64 +2293,24 @@ impl Runner<'_> {
                     )?;
                 }
                 ScriptDescription(_) | PreviewEffects(_) => {}
-                Unsupported | UnsupportedNamed(_) | UnsupportedGovernment(_)
-                    if self.formation_strict =>
-                {
-                    return Err(ScriptError::Unavailable);
-                }
-                Unsupported => {
-                    if strict_faith {
-                        return Err(crate::FaithBlock::UnsupportedEffect.into());
-                    }
-                    if strict_policy {
-                        return Err(ScriptError::Policy(crate::PolicyBlock::Unsupported));
-                    }
+                Unsupported | UnsupportedNamed(_) => return Err(ScriptError::Unavailable),
+                UnsupportedGovernment(_) => {
+                    return Err(crate::GovernmentReformBlock::CompanionUnsupported.into());
                 }
                 Scope(r, body) => {
                     if let Some(t) = c.resolve(self.world, r) {
                         self.run_in_scope(c, t, body, depth)?
-                    } else if self.formation_strict && !body.is_empty() {
+                    } else if !body.is_empty() {
                         return Err(ScriptError::InvalidScope);
-                    } else if strict_faith && body.iter().any(EffectStmt::references_faith_lexeme) {
-                        return Err(crate::FaithBlock::InvalidScope.into());
-                    } else if strict_policy
-                        && body
-                            .iter()
-                            .any(EffectStmt::references_domestic_lexeme::<true>)
-                    {
-                        return Err(ScriptError::Policy(crate::PolicyBlock::Unknown));
                     }
                 }
                 If {
                     branches,
                     otherwise,
                 } => {
-                    let mut chosen = None;
-                    for (limit, branch) in branches {
-                        match self.eval().eval_tri(c, limit) {
-                            TriBool::True => {
-                                chosen = Some(branch);
-                                break;
-                            }
-                            TriBool::False => {}
-                            TriBool::Unknown if strict_government => {
-                                return Err(ScriptError::Mechanic(
-                                    MechanicBlock::UnsupportedTrigger,
-                                ));
-                            }
-                            TriBool::Unknown if strict_faith => {
-                                return Err(crate::FaithBlock::UnknownCondition.into());
-                            }
-                            TriBool::Unknown if strict_policy => {
-                                return Err(ScriptError::Policy(crate::PolicyBlock::Unknown));
-                            }
-                            TriBool::Unknown if self.formation_strict => {
-                                return Err(ScriptError::Unavailable);
-                            }
-                            TriBool::Unknown => {}
-                        }
-                    }
-                    let chosen = chosen.unwrap_or(otherwise);
+                    let chosen = self.eval().select_branch(c, branches, otherwise, |limit| {
+                        Err(Evaluator::unknown_condition(limit))
+                    })?;
                     self.run(c, chosen, depth + 1)?
                 }
                 Random { chance_milli, body } => {
@@ -2667,28 +2319,10 @@ impl Runner<'_> {
                     }
                 }
                 RandomList(items) => {
-                    if strict_faith {
-                        for (weight, _) in items {
-                            for factor in &weight.modifiers {
-                                if self.eval().eval_tri(c, &factor.trigger) == TriBool::Unknown {
-                                    return Err(crate::FaithBlock::UnknownCondition.into());
-                                }
-                            }
-                        }
-                    }
-                    if strict_policy {
-                        for (weight, _) in items {
-                            for factor in &weight.modifiers {
-                                if self.eval().eval_tri(c, &factor.trigger) == TriBool::Unknown {
-                                    return Err(ScriptError::Policy(crate::PolicyBlock::Unknown));
-                                }
-                            }
-                        }
-                    }
-                    let weights: Vec<_> = items
+                    let weights = items
                         .iter()
-                        .map(|(w, _)| self.eval().eval_weight_milli(c, w))
-                        .collect();
+                        .map(|(w, _)| self.eval().effect_weight_milli(c, w))
+                        .collect::<Result<Vec<_>>>()?;
                     if let Some(i) = self.weighted(&weights) {
                         self.run(c, &items[i].1, depth + 1)?
                     }
@@ -2710,12 +2344,13 @@ impl Runner<'_> {
                 While { limit, body } => {
                     for step in 0..=256 {
                         self.step()?;
-                        match self.eval().eval_tri(c, limit) {
-                            TriBool::False => break,
-                            TriBool::Unknown => return Err(ScriptError::Unavailable),
-                            TriBool::True if step == 256 => return Err(ScriptError::StepLimit),
-                            TriBool::True => self.run(c, body, depth + 1)?,
+                        if !self.eval().effect_condition(c, limit)? {
+                            break;
                         }
+                        if step == 256 {
+                            return Err(ScriptError::StepLimit);
+                        }
+                        self.run(c, body, depth + 1)?;
                     }
                 }
                 EveryProvince { limit, body }
@@ -2790,17 +2425,13 @@ impl Runner<'_> {
                             .collect(),
                         EveryCountry { .. } | RandomCountry { .. } => active_countries(w).collect(),
                         EveryNeighborProvince { .. } => {
-                            let Some(id) = c.current.province() else {
-                                continue;
-                            };
+                            let id = c.current.province().ok_or(ScriptError::InvalidScope)?;
                             neighbor_provinces(w, id)
                                 .map(ScopeTarget::Province)
                                 .collect()
                         }
                         _ => {
-                            let Some(tag) = c.current.country() else {
-                                continue;
-                            };
+                            let tag = c.current.country().ok_or(ScriptError::InvalidScope)?;
                             match stmt {
                                 EveryNeighborCountry { .. } => neighbor_countries(w, tag).collect(),
                                 EverySubjectCountry { .. } => subject_countries(w, tag).collect(),
@@ -2827,24 +2458,8 @@ impl Runner<'_> {
                     for target in candidates {
                         self.step()?;
                         let n = c.enter(target).ok_or(ScriptError::StepLimit)?;
-                        match self.eval().eval_tri(&n, limit) {
-                            TriBool::True => targets.push(n.current),
-                            TriBool::False => {}
-                            TriBool::Unknown if strict_government => {
-                                return Err(ScriptError::Mechanic(
-                                    MechanicBlock::UnsupportedTrigger,
-                                ));
-                            }
-                            TriBool::Unknown if strict_faith => {
-                                return Err(crate::FaithBlock::UnknownCondition.into());
-                            }
-                            TriBool::Unknown if strict_policy => {
-                                return Err(ScriptError::Policy(crate::PolicyBlock::Unknown));
-                            }
-                            TriBool::Unknown if self.formation_strict => {
-                                return Err(ScriptError::Unavailable);
-                            }
-                            TriBool::Unknown => {}
+                        if self.eval().effect_condition(&n, limit)? {
+                            targets.push(n.current);
                         }
                     }
                     if matches!(
@@ -2868,7 +2483,14 @@ impl Runner<'_> {
                         targets.swap(0, i);
                         targets.truncate(1)
                     }
-                    for target in targets {
+                    let start = self.migrations.len();
+                    for mut target in targets {
+                        // Limits select entities once. A prior body may have changed a later entity's tag.
+                        for (old, new) in &self.migrations[start..] {
+                            if target.country() == Some(old) {
+                                target = ScopeTarget::Country(new.clone());
+                            }
+                        }
                         self.run_in_scope(c, target, body, depth)?
                     }
                 }
@@ -2885,21 +2507,17 @@ impl Runner<'_> {
                         .get(id)
                         .is_none_or(|d| d.kind != *kind)
                     {
-                        if self.formation_strict {
-                            return Err(ScriptError::UnknownEvent);
-                        }
-                        continue;
+                        return Err(ScriptError::UnknownEvent);
                     }
-                    let Some(tag) = c.current.owner(self.world).map(str::to_owned) else {
-                        continue;
-                    };
+                    let tag = c
+                        .current
+                        .owner(self.world)
+                        .ok_or(ScriptError::InvalidScope)?
+                        .to_owned();
                     let province = match kind {
                         ScopeKind::Country => None,
                         ScopeKind::Province => {
-                            if c.current.province().is_none() {
-                                continue;
-                            }
-                            c.current.province()
+                            Some(c.current.province().ok_or(ScriptError::InvalidScope)?)
                         }
                     };
                     let jitter = if *random == 0 {
@@ -2928,25 +2546,18 @@ impl Runner<'_> {
                     s.scheduled_events.insert(pos, event);
                 }
                 AddGovernmentReform(reform_id) => {
-                    self.ensure_no_unsupported_companion()?;
                     self.run_add_government_reform(c, reform_id, depth)?;
                     self.clear_script_caches();
-                    self.government_action_executed = true;
                 }
                 RemoveGovernmentReform(reform_id) => {
-                    self.ensure_no_unsupported_companion()?;
                     self.run_remove_government_reform(c, reform_id, depth)?;
                     self.clear_script_caches();
-                    self.government_action_executed = true;
                 }
                 ChangeGovernment(kind) => {
-                    self.ensure_no_unsupported_companion()?;
                     self.run_change_government(c, kind, depth)?;
                     self.clear_script_caches();
-                    self.government_action_executed = true;
                 }
                 ChangeGovernmentReformProgress(delta) => {
-                    self.ensure_no_unsupported_companion()?;
                     let Some(tag) = c.current.country() else {
                         return Err(ScriptError::from(
                             crate::GovernmentReformBlock::InvalidScope,
@@ -2959,10 +2570,8 @@ impl Runner<'_> {
                     if changed {
                         self.clear_script_caches();
                     }
-                    self.government_action_executed = true;
                 }
                 UnlockGovernmentReform(reform_id) => {
-                    self.ensure_no_unsupported_companion()?;
                     let Some(tag) = c.current.country() else {
                         return Err(ScriptError::from(
                             crate::GovernmentReformBlock::InvalidScope,
@@ -2975,14 +2584,12 @@ impl Runner<'_> {
                     if changed {
                         self.clear_script_caches();
                     }
-                    self.government_action_executed = true;
                 }
                 GovernmentPowerChange {
                     mechanic_id,
                     power_id,
                     change,
                 } => {
-                    self.ensure_no_unsupported_companion()?;
                     let Some(tag) = c.current.country().map(str::to_owned) else {
                         return Err(MechanicError::InvalidScope.into());
                     };
@@ -2994,7 +2601,6 @@ impl Runner<'_> {
                         depth,
                     )?;
                     self.clear_script_caches();
-                    self.government_action_executed = true;
                 }
                 AddLocalAutonomyNoAuthorityEffect(delta) => {
                     let Some(id) = c.current.province() else {
@@ -3005,9 +2611,8 @@ impl Runner<'_> {
                     }
                 }
                 AddCorruption(delta_micro) => {
-                    if let Some(tag) = c.current.country()
-                        && self.world.adjust_corruption(tag, *delta_micro)
-                    {
+                    let tag = c.current.country().ok_or(ScriptError::InvalidScope)?;
+                    if self.world.adjust_corruption(tag, *delta_micro) {
                         self.clear_script_caches();
                     }
                 }
@@ -3076,31 +2681,14 @@ impl Runner<'_> {
                 InvalidFaithEffect(_) => {
                     return Err(crate::FaithBlock::InvalidValue.into());
                 }
-                UnsupportedNamed(_) => {
-                    if strict_faith {
-                        return Err(crate::FaithBlock::UnsupportedEffect.into());
-                    }
-                    if strict_policy {
-                        return Err(ScriptError::Policy(crate::PolicyBlock::Unsupported));
-                    }
-                }
-                UnsupportedGovernment(_) => {
-                    if self.government_action_executed {
-                        return Err(ScriptError::from(
-                            crate::GovernmentReformBlock::CompanionUnsupported,
-                        ));
-                    }
-                    self.unsupported_government_action = true;
-                }
                 _ => {
                     self.world
                         .script_change(c, stmt, self.date, self.sink.as_deref_mut())?;
                     // The next branch can observe this effect's changes.
-                    self.income.clear();
+                    self.clear_script_caches();
                 }
             }
         }
-        self.formation_strict = inherited_strict;
         Ok(())
     }
 
@@ -3146,7 +2734,6 @@ impl Runner<'_> {
                     &ScopeContext::country(t),
                     &[d.effect.as_slice()],
                 )?;
-                self.faith_strict = true;
             }
             if policy_relevant {
                 policy_preflight_effects(
@@ -3157,7 +2744,6 @@ impl Runner<'_> {
                     &ScopeContext::country(t),
                     &[d.effect.as_slice()],
                 )?;
-                self.policy_strict = true;
             }
         }
         government_tree_preflight(&catalog, &d.effect)?;
@@ -3264,12 +2850,6 @@ impl Runner<'_> {
                     .map(|gap| gap.code)
                     .unwrap_or(ScriptSupportCode::UnsupportedTrigger);
                 return Err(faith_support_error(code));
-            }
-            if relevant {
-                self.faith_strict = true;
-            }
-            if policy_relevant {
-                self.policy_strict = true;
             }
         }
         let auto_resolve_on = self
@@ -3407,7 +2987,6 @@ impl Runner<'_> {
 
     fn choose(&mut self, p: &PendingEvent, d: &EventDef, index: usize) -> Result {
         let mut c = p.context();
-        let faith_relevant = d.references_faith_lexeme();
         let policy_relevant = d.references_domestic_lexeme::<true>();
         if policy_relevant {
             let catalog = self.world.script_catalog.clone();
@@ -3420,14 +2999,6 @@ impl Runner<'_> {
                 &[d.options[index].effect.as_slice(), d.after.as_slice()],
             )?;
         }
-        if faith_relevant {
-            self.faith_strict = true;
-        }
-        if policy_relevant {
-            self.policy_strict = true;
-        }
-        self.formation_strict |=
-            formation_action(&d.options[index].effect) || formation_action(&d.after);
         if !self.world.company_event_choice(p, index)
             && !self
                 .world
@@ -3485,7 +3056,6 @@ impl Runner<'_> {
                         p.event_id
                     ),
                 );
-                self.policy_strict = true;
                 return self.run(&mut p.context(), &d.after, 0);
             }
             if relevant {
@@ -4162,14 +3732,8 @@ impl World {
             income: IncomeCache::default(),
             cache: Some(EvaluationCache::default()),
             government_removal_stack: Vec::new(),
-            government_action_executed: false,
-            unsupported_government_action: false,
             mechanic_endpoint_stack: Vec::new(),
-            preflight_mode: false,
-            faith_strict: false,
             migrations: Vec::new(),
-            formation_strict: false,
-            policy_strict: false,
             released_liberty: BTreeMap::new(),
         }
         .day(decision_tags)
@@ -4190,14 +3754,8 @@ impl World {
             income: IncomeCache::per_country(),
             cache: None,
             government_removal_stack: Vec::new(),
-            government_action_executed: false,
-            unsupported_government_action: false,
             mechanic_endpoint_stack: Vec::new(),
-            preflight_mode: false,
-            faith_strict: false,
             migrations: Vec::new(),
-            formation_strict: false,
-            policy_strict: false,
             released_liberty: BTreeMap::new(),
         }
     }
@@ -4422,14 +3980,8 @@ impl World {
             income: IncomeCache::default(),
             cache: None,
             government_removal_stack: Vec::new(),
-            government_action_executed: false,
-            unsupported_government_action: false,
             mechanic_endpoint_stack: Vec::new(),
-            preflight_mode: false,
-            faith_strict: false,
             migrations: Vec::new(),
-            formation_strict: false,
-            policy_strict: false,
             released_liberty: BTreeMap::new(),
         }
         .attempt(|r| r.fire(def, tag, None, None, Default::default(), false));
@@ -4451,14 +4003,8 @@ impl World {
             income: IncomeCache::default(),
             cache: None,
             government_removal_stack: Vec::new(),
-            government_action_executed: false,
-            unsupported_government_action: false,
             mechanic_endpoint_stack: Vec::new(),
-            preflight_mode: false,
-            faith_strict: false,
             migrations: Vec::new(),
-            formation_strict: false,
-            policy_strict: false,
             released_liberty: BTreeMap::new(),
         }
         .attempt(|r| r.run(&mut context, effects, 0))
@@ -4482,14 +4028,8 @@ impl World {
             income: IncomeCache::default(),
             cache: None,
             government_removal_stack: Vec::new(),
-            government_action_executed: false,
-            unsupported_government_action: false,
             mechanic_endpoint_stack: Vec::new(),
-            preflight_mode: false,
-            faith_strict: false,
             migrations: Vec::new(),
-            formation_strict: false,
-            policy_strict: false,
             released_liberty: BTreeMap::new(),
         }
         .attempt(|r| r.fire(def, tag, province, None, Default::default(), true))
@@ -4515,14 +4055,8 @@ impl World {
             income: IncomeCache::default(),
             cache: None,
             government_removal_stack: Vec::new(),
-            government_action_executed: false,
-            unsupported_government_action: false,
             mechanic_endpoint_stack: Vec::new(),
-            preflight_mode: false,
-            faith_strict: false,
             migrations: Vec::new(),
-            formation_strict: false,
-            policy_strict: false,
             released_liberty: BTreeMap::new(),
         };
         match command {
@@ -4599,7 +4133,6 @@ impl World {
                             &ScopeContext::country(&country),
                             &[def.effect.as_slice()],
                         )?;
-                        r.faith_strict = true;
                     }
                     if policy_relevant {
                         policy_preflight_effects(
@@ -4610,7 +4143,6 @@ impl World {
                             &ScopeContext::country(&country),
                             &[def.effect.as_slice()],
                         )?;
-                        r.policy_strict = true;
                     }
                 }
                 r.world
@@ -4657,12 +4189,6 @@ impl World {
                 )?;
                 if !enabled {
                     return Err(ScriptError::Unavailable);
-                }
-                if def.references_faith_lexeme() {
-                    r.faith_strict = true;
-                }
-                if def.references_domestic_lexeme::<true>() {
-                    r.policy_strict = true;
                 }
                 r.run(&mut c, &def.effect, 0)?;
                 r.world.change_log.country(D::SCRIPT, &country);
@@ -4812,14 +4338,8 @@ impl World {
             income: IncomeCache::default(),
             cache: Some(EvaluationCache::default()),
             government_removal_stack: Vec::new(),
-            government_action_executed: false,
-            unsupported_government_action: false,
             mechanic_endpoint_stack: Vec::new(),
-            preflight_mode: false,
-            faith_strict: false,
             migrations: Vec::new(),
-            formation_strict: false,
-            policy_strict: false,
             released_liberty: BTreeMap::new(),
         };
         let mut outcome = None;
@@ -4852,14 +4372,8 @@ pub(crate) fn settle_monthly_mechanic_plan_with_endpoints(
         income: IncomeCache::default(),
         cache: Some(EvaluationCache::default()),
         government_removal_stack: Vec::new(),
-        government_action_executed: false,
-        unsupported_government_action: false,
         mechanic_endpoint_stack: Vec::new(),
-        preflight_mode: false,
-        faith_strict: false,
         migrations: Vec::new(),
-        formation_strict: false,
-        policy_strict: false,
         released_liberty: BTreeMap::new(),
     };
     runner.attempt(|r| {

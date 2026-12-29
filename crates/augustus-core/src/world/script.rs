@@ -664,14 +664,12 @@ impl World {
                 }
             }
             CreateGeneral(tradition) => {
-                if let Some(t) = c.current.country() {
-                    self.create_general(t, *tradition);
-                }
+                let t = c.current.country().ok_or(ScriptError::InvalidScope)?;
+                self.create_general(t, *tradition);
             }
             AddLibertyDesire(_) | AddTariffValue(_) => {
-                if let Some(t) = c.current.country()
-                    && let Some(tie) = self.diplomacy.subjects.get_mut(t)
-                {
+                let t = c.current.country().ok_or(ScriptError::InvalidScope)?;
+                if let Some(tie) = self.diplomacy.subjects.get_mut(t) {
                     match e {
                         AddLibertyDesire(n) => {
                             tie.liberty_delta =
@@ -694,36 +692,34 @@ impl World {
                 }
             }
             AddTechnology(branch, count) => {
-                if let Some(tag) = c.current.country() {
-                    self.grant_technology(tag, *branch, *count, date);
-                    self.modifiers_changed(&c.current);
-                }
+                let tag = c.current.country().ok_or(ScriptError::InvalidScope)?;
+                self.grant_technology(tag, *branch, *count, date);
+                self.modifiers_changed(&c.current);
             }
             AddSailors(_) | AddYearlySailors(_) => {
-                if let Some(tag) = c.current.country() {
-                    let (old, cap) = self.sailors(tag);
-                    let delta = match e {
-                        AddSailors(n) => i128::from(*n),
-                        AddYearlySailors(n) => {
-                            i128::from(*n) * 12 * i128::from(self.monthly_sailors(tag, cap)) / 1000
-                        }
-                        _ => unreachable!(),
-                    };
-                    let new = (i128::from(old) + delta).clamp(0, cap.into()) as u32;
-                    self.store_sailors(tag, new, cap);
-                    self.change_log.country(D::SCRIPT | D::MILITARY, tag);
-                }
+                let tag = c.current.country().ok_or(ScriptError::InvalidScope)?;
+                let (old, cap) = self.sailors(tag);
+                let delta = match e {
+                    AddSailors(n) => i128::from(*n),
+                    AddYearlySailors(n) => {
+                        i128::from(*n) * 12 * i128::from(self.monthly_sailors(tag, cap)) / 1000
+                    }
+                    _ => unreachable!(),
+                };
+                let new = (i128::from(old) + delta).clamp(0, cap.into()) as u32;
+                self.store_sailors(tag, new, cap);
+                self.change_log.country(D::SCRIPT | D::MILITARY, tag);
             }
             Alliance(r, _)
             | AddTruce(r)
             | CreateVassal(r)
             | CreateUnion(r)
             | CreateSubject { target: r, .. } => {
-                if let (Some(t), Some(ScopeTarget::Country(other))) =
-                    (c.current.country(), c.resolve(self, r))
-                    && t != other
-                    && self.owned_land_provinces(&other).next().is_some()
-                {
+                let t = c.current.country().ok_or(ScriptError::InvalidScope)?;
+                let Some(ScopeTarget::Country(other)) = c.resolve(self, r) else {
+                    return Err(ScriptError::InvalidScope);
+                };
+                if t != other && self.owned_land_provinces(&other).next().is_some() {
                     self.script_relation(t, &other, e, date, sink.as_deref_mut())?;
                 }
             }
@@ -793,26 +789,25 @@ impl World {
                 }
             }
             JoinWarsOf { who, side } => {
-                if let (Some(country), Some(ScopeTarget::Country(reference))) =
-                    (c.current.country(), c.resolve(self, who))
-                {
-                    self.join_wars_of(country, &reference, *side, date, sink.as_deref_mut());
-                }
+                let country = c.current.country().ok_or(ScriptError::InvalidScope)?;
+                let Some(ScopeTarget::Country(reference)) = c.resolve(self, who) else {
+                    return Err(ScriptError::InvalidScope);
+                };
+                self.join_wars_of(country, &reference, *side, date, sink.as_deref_mut());
             }
             WhitePeace(who) => {
-                if let (Some(country), Some(ScopeTarget::Country(enemy))) =
-                    (c.current.country(), c.resolve(self, who))
-                {
-                    self.script_white_peace(country, &enemy, date, sink.as_deref_mut())?;
-                }
+                let country = c.current.country().ok_or(ScriptError::InvalidScope)?;
+                let Some(ScopeTarget::Country(enemy)) = c.resolve(self, who) else {
+                    return Err(ScriptError::InvalidScope);
+                };
+                self.script_white_peace(country, &enemy, date, sink.as_deref_mut())?;
             }
             ForceCreateMarriage(who) => {
-                if let (Some(t), Some(ScopeTarget::Country(other))) =
-                    (c.current.country(), c.resolve(self, who))
-                    && t != other
-                    && self.country(t).is_some()
-                    && !self.diplomacy.married(t, &other)
-                {
+                let t = c.current.country().ok_or(ScriptError::InvalidScope)?;
+                let Some(ScopeTarget::Country(other)) = c.resolve(self, who) else {
+                    return Err(ScriptError::InvalidScope);
+                };
+                if t != other && self.country(t).is_some() && !self.diplomacy.married(t, &other) {
                     self.diplomacy.add_historical_marriage(t, &other, date);
                     self.initialize_marriages();
                     for tag in [t, other.as_str()] {
@@ -827,9 +822,8 @@ impl World {
                 type_id,
                 keep_liberty_desire,
             } => {
-                if let Some(subject) = c.current.country()
-                    && let Some(overlord) = self.script_subject_overlord(subject).map(str::to_owned)
-                {
+                let subject = c.current.country().ok_or(ScriptError::InvalidScope)?;
+                if let Some(overlord) = self.script_subject_overlord(subject).map(str::to_owned) {
                     self.script_create_subject(
                         &overlord,
                         subject,
@@ -842,9 +836,8 @@ impl World {
             }
             GrantIndependenceKeepingLiberty => return Err(ScriptError::Unavailable),
             GrantIndependence => {
-                if let Some(subject) = c.current.country()
-                    && let Some(overlord) = self.script_subject_overlord(subject).map(str::to_owned)
-                {
+                let subject = c.current.country().ok_or(ScriptError::InvalidScope)?;
+                if let Some(overlord) = self.script_subject_overlord(subject).map(str::to_owned) {
                     self.clear_subject_upgrade_effects(subject, date, sink.as_deref_mut())?;
                     if self.script_subject_overlord(subject) != Some(overlord.as_str()) {
                         return Ok(());
@@ -909,7 +902,7 @@ impl World {
                 hidden,
             } => {
                 if !self.script_catalog.modifiers.contains_key(id) {
-                    return Ok(());
+                    return Err(ScriptError::Unavailable);
                 }
                 let expires_on = duration
                     .map(|d| date.checked_add_days(d).ok_or(ScriptError::InvalidDate))
@@ -975,13 +968,13 @@ impl World {
             }
             AddCore(r) | RemoveCore(r) | AddClaim(r) | AddPermanentClaim(r) | RemoveClaim(r) => {
                 let Some(other) = c.resolve(self, r) else {
-                    return Ok(());
+                    return Err(ScriptError::InvalidScope);
                 };
                 let (Some(p), Some(t)) = (
                     c.current.province().or(other.province()),
                     c.current.country().or(other.country()),
                 ) else {
-                    return Ok(());
+                    return Err(ScriptError::InvalidScope);
                 };
                 if !self.is_active_land(p) {
                     return Ok(());
@@ -1020,10 +1013,11 @@ impl World {
                 value_milli,
                 yearly_decay_milli,
             } => {
-                if let (Some(t), Some(ScopeTarget::Country(other))) =
-                    (c.current.country(), c.resolve(self, who))
-                    && t != other
-                {
+                let t = c.current.country().ok_or(ScriptError::InvalidScope)?;
+                let Some(ScopeTarget::Country(other)) = c.resolve(self, who) else {
+                    return Err(ScriptError::InvalidScope);
+                };
+                if t != other {
                     self.diplomacy.add_opinion_modifier(
                         t,
                         &other,
@@ -1045,22 +1039,23 @@ impl World {
                 months,
                 reverse,
             } => {
-                if let (Some(t), Some(ScopeTarget::Country(other))) =
-                    (c.current.country(), c.resolve(self, who))
-                {
-                    let (observer, target) = if *reverse {
-                        (other.as_str(), t)
-                    } else {
-                        (t, other.as_str())
-                    };
-                    self.add_named_opinion(observer, target, id, date, date, *months);
-                }
+                let t = c.current.country().ok_or(ScriptError::InvalidScope)?;
+                let Some(ScopeTarget::Country(other)) = c.resolve(self, who) else {
+                    return Err(ScriptError::InvalidScope);
+                };
+                let (observer, target) = if *reverse {
+                    (other.as_str(), t)
+                } else {
+                    (t, other.as_str())
+                };
+                self.add_named_opinion(observer, target, id, date, date, *months);
             }
             CedeProvince(r) => {
-                if let (Some(id), Some(ScopeTarget::Country(t))) =
-                    (c.current.province(), c.resolve(self, r))
-                    && self.is_active_land(id)
-                {
+                let id = c.current.province().ok_or(ScriptError::InvalidScope)?;
+                let Some(ScopeTarget::Country(t)) = c.resolve(self, r) else {
+                    return Err(ScriptError::InvalidScope);
+                };
+                if self.is_active_land(id) {
                     self.transfer_script_province(id, &t, false, date, sink.as_deref_mut());
                     self.change_log.province(
                         D::SCRIPT | D::MAP_CONTROL | D::PROVINCE_ECO,
@@ -1130,8 +1125,8 @@ impl World {
             }
             InvalidFaithEffect(_) => return Err(ScriptError::Faith(FaithBlock::InvalidValue)),
             _ => match &c.current {
-                ScopeTarget::Country(t) => self.script_country_change(t, e, date),
-                ScopeTarget::Province(p) => self.script_province_change(*p, e, date),
+                ScopeTarget::Country(t) => self.apply_country_effect(t, e, date)?,
+                ScopeTarget::Province(p) => self.script_province_change(*p, e, date)?,
             },
         }
         Ok(())
@@ -1502,9 +1497,20 @@ impl World {
     }
 
     pub(super) fn script_country_change(&mut self, t: &str, e: &EffectStmt, date: GameDate) {
+        self.apply_country_effect(t, e, date)
+            .expect("native country effect");
+    }
+
+    fn apply_country_effect(
+        &mut self,
+        t: &str,
+        e: &EffectStmt,
+        date: GameDate,
+    ) -> Result<(), ScriptError> {
         use EffectStmt::*;
         if let AddYearsOfIncome(n) = e {
-            return self.script_years_of_income(t, *n, None);
+            self.script_years_of_income(t, *n, None);
+            return Ok(());
         }
         let men = if let AddYearlyManpower(n) = e {
             (i128::from(self.country_manpower(t).unwrap().monthly_recovery) * 12 * i128::from(*n)
@@ -1514,7 +1520,7 @@ impl World {
             0
         };
         if matches!(e, AddLegitimacy(_)) && self.uses_meritocracy(t) {
-            return;
+            return Ok(());
         }
         if let SetCountryFlag(f) | ClrCountryFlag(f) = e {
             let dates = &mut self.script_state.country_flag_dates;
@@ -1536,7 +1542,7 @@ impl World {
                 }
             }
             self.change_log.country(D::SCRIPT, t);
-            return;
+            return Ok(());
         }
         let a = self.countries.get_mut(t).unwrap();
         let pool = &mut a.monarch_power;
@@ -1594,15 +1600,21 @@ impl World {
                 }
                 D::MODIFIERS | D::PROVINCE_ECO | D::TREASURY
             }
-            _ => return,
+            _ => return Err(ScriptError::InvalidScope),
         };
         if matches!(e,AddPrestige(n) if *n<0) {
             self.clamp_country_army_morale(t);
         }
         self.change_log.country(d | D::SCRIPT, t);
+        Ok(())
     }
 
-    fn script_province_change(&mut self, id: u32, e: &EffectStmt, date: GameDate) {
+    fn script_province_change(
+        &mut self,
+        id: u32,
+        e: &EffectStmt,
+        date: GameDate,
+    ) -> Result<(), ScriptError> {
         use EffectStmt::*;
         let mut domains = D::SCRIPT | D::PROVINCE_ECO | D::MODIFIERS | D::TREASURY | D::MANPOWER;
         let p = self.provinces.get_mut(&id).unwrap();
@@ -1616,7 +1628,7 @@ impl World {
                 );
                 domains = D::SCRIPT
             }
-            _ if p.kind != crate::ProvinceKind::Land => return,
+            _ if p.kind != crate::ProvinceKind::Land => return Err(ScriptError::InvalidScope),
             AddInstitutionEmbracement { which, value_milli } => {
                 if !self
                     .institution_rules
@@ -1624,7 +1636,7 @@ impl World {
                     .iter()
                     .any(|d| d.id == *which)
                 {
-                    return;
+                    return Err(ScriptError::Unavailable);
                 }
                 self.institutions.advance(id, which, *value_milli);
                 domains.insert(D::INSTITUTIONS);
@@ -1661,7 +1673,7 @@ impl World {
             AddBuilding(x) | RemoveBuilding(x) => {
                 if matches!(e, AddBuilding(_)) {
                     let Some(next) = self.province_after_building(id, x) else {
-                        return;
+                        return Ok(());
                     };
                     let p = self.provinces.get_mut(&id).unwrap();
                     p.buildings = next.buildings;
@@ -1674,10 +1686,11 @@ impl World {
                 self.sync_province_fort(id);
                 domains.insert(D::CONSTRUCTION | D::MILITARY)
             }
-            _ => return,
+            _ => return Err(ScriptError::InvalidScope),
         }
         self.change_log
-            .province(domains, id, self.provinces[&id].owner.as_deref())
+            .province(domains, id, self.provinces[&id].owner.as_deref());
+        Ok(())
     }
 }
 

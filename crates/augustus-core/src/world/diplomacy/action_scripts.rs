@@ -5,7 +5,7 @@ use crate::{
     events::EventSink,
     script::{
         DiplomaticActionScript, DiplomaticConditionFailure, EffectStmt, Evaluator, ScopeContext,
-        ScopeTarget, TriBool, TriggerExpr, exec::government_tree_preflight,
+        ScopeTarget, TriBool, TriggerExpr,
     },
 };
 
@@ -81,7 +81,7 @@ impl World {
     }
 
     /// 按行动国、目标国和报价日期检查宣称的后置效果。仅当扣网和新增宣称都不会改变条件，
-    /// 且脚本预检通过并确定没有命中分支时返回 true；其余情况由完整事务试算。
+    /// 且确定没有命中分支时返回 true；其余情况由完整事务试算。
     pub(in crate::world) fn claim_effect_inactive(
         &self,
         actor: &str,
@@ -90,7 +90,7 @@ impl World {
         rule: &DiplomaticActionScript,
     ) -> bool {
         let [
-            effect @ EffectStmt::If {
+            EffectStmt::If {
                 branches,
                 otherwise,
             },
@@ -98,12 +98,7 @@ impl World {
         else {
             return false;
         };
-        if !rule.pre_effect.is_empty()
-            || !otherwise.is_empty()
-            || effect.references_faith_lexeme()
-            || effect.references_domestic_lexeme::<true>()
-            || government_tree_preflight(&self.script_catalog, &rule.effect).is_err()
-        {
+        if !rule.pre_effect.is_empty() || !otherwise.is_empty() {
             return false;
         }
         let context = context(actor, target);

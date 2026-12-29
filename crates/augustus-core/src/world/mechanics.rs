@@ -806,7 +806,9 @@ impl World {
         power_id: &str,
         power: &MechanicPower,
     ) -> Result<(), MechanicError> {
-        let report = self.script_catalog.power_support(mechanic_id, power_id);
+        let report = self
+            .script_catalog
+            .runtime_power_support(mechanic_id, power_id);
         if !report.supported {
             return Err(MechanicError::Unsupported {
                 mechanic: mechanic_id.to_owned(),
@@ -1058,7 +1060,7 @@ impl World {
                 }) {
                     continue;
                 }
-                if !catalog.power_support(mid, &power.id).supported {
+                if !catalog.runtime_power_support(mid, &power.id).supported {
                     continue;
                 }
                 if power_calibration_block(power).is_some() {
@@ -1358,7 +1360,10 @@ impl World {
             // 先确认该机制确有当前键可输出的受支持窗口，再求资格与触发器。
             let has_key_window = def.powers.iter().any(|power| {
                 !def.is_ambiguous_power(&power.id)
-                    && self.script_catalog.power_support(mid, &power.id).supported
+                    && self
+                        .script_catalog
+                        .runtime_power_support(mid, &power.id)
+                        .supported
                     && power_calibration_block(power).is_none()
                     && power.modifiers.iter().any(|modifier| {
                         modifier
@@ -1384,7 +1389,11 @@ impl World {
                 {
                     continue;
                 }
-                if !self.script_catalog.power_support(mid, &power.id).supported {
+                if !self
+                    .script_catalog
+                    .runtime_power_support(mid, &power.id)
+                    .supported
+                {
                     continue;
                 }
                 if power_calibration_block(power).is_some() {
@@ -1462,7 +1471,7 @@ impl World {
         let rules = &catalog.government_rules;
         let (_, interaction) = lookup_interaction(rules, mechanic_id, interaction_id)?;
         let interaction = interaction.clone();
-        let support = catalog.interaction_support(mechanic_id, interaction_id);
+        let support = catalog.runtime_interaction_support(mechanic_id, interaction_id);
         let mut missing: Vec<String> = support
             .gaps
             .iter()
@@ -1776,7 +1785,7 @@ impl World {
             if self.has_government_mechanic_at(tag, &mid, date, None) != Some(true) {
                 continue;
             }
-            if !catalog.power_support(&mid, &pid).supported {
+            if !catalog.runtime_power_support(&mid, &pid).supported {
                 continue;
             }
             let current = self.stored_power_balance(tag, &mid, &pid, &power);
@@ -1883,7 +1892,7 @@ impl World {
                     if def.is_ambiguous_power(&power.id) {
                         continue;
                     }
-                    if !catalog.power_support(mid, &power.id).supported {
+                    if !catalog.runtime_power_support(mid, &power.id).supported {
                         continue;
                     }
                     if power_calibration_block(power).is_some() {
@@ -1978,7 +1987,9 @@ impl World {
         let catalog = self.script_catalog.clone();
         let rules = &catalog.government_rules;
         let power = rules.mechanic(mechanic_id)?.power(power_id)?;
-        if !catalog.power_support(mechanic_id, power_id).supported
+        if !catalog
+            .runtime_power_support(mechanic_id, power_id)
+            .supported
             || power_calibration_block(power).is_some()
         {
             return None;
@@ -2008,7 +2019,9 @@ impl World {
         let catalog = self.script_catalog.clone();
         let rules = &catalog.government_rules;
         let power = rules.mechanic(mechanic_id)?.power(power_id)?;
-        if !catalog.power_support(mechanic_id, power_id).supported
+        if !catalog
+            .runtime_power_support(mechanic_id, power_id)
+            .supported
             || power_calibration_block(power).is_some()
         {
             return None;

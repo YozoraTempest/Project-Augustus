@@ -10236,7 +10236,15 @@ faith_mix_mechanic = {
     assert!(reformation.is_supported());
 
     let dead = catalog.audit_event("audit.dead_branch").unwrap();
-    assert!(dead.is_supported(), "{dead:?}");
+    assert!(
+        dead.immediate.gaps.iter().any(|gap| {
+            gap.code == ScriptSupportCode::UnsupportedFaithEffect
+                && gap
+                    .path
+                    .contains("events/audit.dead_branch.immediate[0].if[0].body[0]")
+        }),
+        "{dead:?}"
+    );
     let live = catalog.audit_event("audit.live_branch").unwrap();
     assert!(!live.is_supported());
     assert!(live.immediate.gaps.iter().any(|gap| {
@@ -15475,4 +15483,83 @@ fn real_d4_militarization_and_policies() {
     );
     Simulation::new(date).advance_days(&mut w, 1, Some("PRU"));
     assert_eq!(balance(&w), 99500);
+}
+
+#[test]
+fn mod_decisions_keep_dormant_macro_diagnostics_out_of_replay_and_ai() {
+    use augustus_core::{Command, Simulation};
+    let opening = opening(
+        &[
+            (
+                "common/scripted_effects/harbor.txt",
+                r#"
+            unlock_church_aspect = {
+                if = { limit = { has_country_flag = flooded }
+                    add_piety = 1
+                    add_government_reform = absent_reform
+                    undocumented_write = yes
+                }
+                else = { set_country_flag = ferry_permit }
+            }
+        "#,
+            ),
+            (
+                "decisions/harbor.txt",
+                r#"
+            country_decisions = {
+                river_permit = {
+                    effect = { unlock_church_aspect = { church_aspect = ferry } }
+                    ai_will_do = { factor = 0 }
+                }
+                open_harbor = {
+                    potential = { NOT = { has_country_flag = harbor_open } }
+                    effect = {
+                        if = { limit = { always = yes } set_country_flag = harbor_open }
+                        else_if = { limit = { undocumented_trigger = yes }
+                            set_government_rank = 3
+                            change_tag = ENG
+                            undocumented_write = yes
+                        }
+                    }
+                    ai_will_do = { factor = 1 }
+                }
+            }
+        "#,
+            ),
+        ],
+        "1444.11.11",
+    );
+    let date = opening.start_date();
+    let mut w = opening.state().clone();
+    for id in ["river_permit", "open_harbor"] {
+        let report = w.script_catalog().audit_decision(id).unwrap();
+        assert!(
+            report
+                .effect
+                .gaps
+                .iter()
+                .any(|g| g.key.as_deref() == Some("undocumented_write")),
+            "{report:?}"
+        );
+    }
+    let failures = w.replay_opening_decisions(date, [(None, "FRA", "river_permit")]);
+    assert!(failures.is_empty(), "{failures:?}");
+    assert!(w.script_state().country_flags["FRA"].contains("ferry_permit"));
+    let decision = &w.script_catalog().decisions["open_harbor"];
+    assert_eq!(
+        Evaluator::new(&w, date, None).decision_status("FRA", decision),
+        (true, true)
+    );
+    w.execute(
+        Command::EnactDecision {
+            country: "FRA".into(),
+            decision_id: "open_harbor".into(),
+        },
+        date,
+    )
+    .unwrap();
+    Simulation::new(date).advance_days(&mut w, 35, Some("FRA"));
+    for tag in ["FRA", "ENG"] {
+        assert!(w.script_state().country_flags[tag].contains("harbor_open"));
+    }
 }
