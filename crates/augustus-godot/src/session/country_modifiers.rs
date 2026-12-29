@@ -303,7 +303,9 @@ fn power_source(
         ModifierSource::TimedModifier { id } if active.iter().any(|m| m.hidden && &m.id == id) => {
             return None;
         }
-        ModifierSource::TimedModifier { id } | ModifierSource::GovernmentReform { id } => id,
+        ModifierSource::TimedModifier { id }
+        | ModifierSource::Tradition { id, .. }
+        | ModifierSource::GovernmentReform { id } => id,
         ModifierSource::GovernmentPower { power_id, .. } => power_id,
         ModifierSource::GovernmentRank { rank } => {
             return Some(format!("{} {rank}", scripts.text("GOV_RANK")?));
