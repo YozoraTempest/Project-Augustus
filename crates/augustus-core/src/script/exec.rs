@@ -1936,7 +1936,11 @@ impl Runner<'_> {
             .world
             .select_aspect(tag, action, revision, self.date, self.humans)?;
         self.clear_script_caches();
-        if let Add(id) | Replace { new: id, .. } = action {
+        // EU4's add_church_aspect assigns the permanent aspect only. The
+        // purchase effect (including any cleanup) belongs to paid selections.
+        if revision.is_some()
+            && let Add(id) | Replace { new: id, .. } = action
+        {
             let catalog = self.world.script_catalog.clone();
             let effects = &catalog.faith_rules.church.aspects[id].effect;
             if let Some(code) = catalog.audit_effects(effects).first_block() {

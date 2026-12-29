@@ -331,7 +331,10 @@ fn aspect_macros_follow_layer_order_and_fail_closed_after_replacement() {
     file(
         "base",
         "decisions/river.txt",
-        "country_decisions = { charter = { effect = { unlock_church_aspect = { church_aspect = bridge } } } }",
+        "country_decisions = {
+            charter = { effect = { unlock_church_aspect = { church_aspect = bridge } } }
+            appoint = { effect = { remove_church_aspect = random add_church_aspect = bridge } }
+        }",
     );
     file(
         "base",
@@ -444,6 +447,27 @@ fn aspect_macros_follow_layer_order_and_fail_closed_after_replacement() {
         world
             .change_church_aspect("FRA", AspectChange::Add("ferry".into()), rev(&world), date)
             .unwrap();
+        // Compare script assignment with a paid replacement from the same state.
+        let mut scripted = world.clone();
+        scripted
+            .execute(
+                Command::EnactDecision {
+                    country: "FRA".into(),
+                    decision_id: "appoint".into(),
+                },
+                date,
+            )
+            .unwrap();
+        let account = scripted.church_account("FRA").unwrap();
+        assert!(account.selected.contains("bridge") && !account.selected.contains("ferry"));
+        assert_eq!(
+            scripted.faith_resource("FRA", power).unwrap().value_micro,
+            90_000_000
+        );
+        assert_eq!(
+            scripted.script_state().country_modifiers["FRA"],
+            world.script_state().country_modifiers["FRA"]
+        );
         let action = AspectChange::Replace {
             old: "ferry".into(),
             new: "bridge".into(),
