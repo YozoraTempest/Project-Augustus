@@ -1201,6 +1201,174 @@ fn trade_income_follows_another_countrys_privilege_merchant_and_land_changes() {
 }
 
 #[test]
+fn land_goods_reprice_cached_trade_and_owner_budgets_in_the_same_month() {
+    use crate::{
+        ModifierSource as S, ModifierValue,
+        script::{ProvinceGeography, ScriptCatalog},
+    };
+    let mut catalog = ScriptCatalog::default();
+    catalog.celestial_rules.enabled = true;
+    catalog.land_rules.decline_monthly = Some(-Money::ONE);
+    let mut w = merchant_world()
+        .with_script_catalog(catalog)
+        .with_script_geography(
+            [1, 8]
+                .map(|id| {
+                    (
+                        id,
+                        ProvinceGeography {
+                            area: Some("bay".into()),
+                            ..Default::default()
+                        },
+                    )
+                })
+                .into(),
+        );
+    let mut rules = w.economy_rules().clone();
+    rules.devastation_goods_permille = Some(-2000);
+    rules.prosperity_goods_permille = Some(312);
+    w = w.with_economy_rules(rules);
+    let mut ledger = TradeLedger::default();
+    let read = |w: &World, ledger: &TradeLedger, expected: &[(S, i64)]| {
+        let entries = w
+            .province_modifier_breakdown(1, ModifierKey::GoodsProducedModifier)
+            .unwrap()
+            .entries;
+        assert_eq!(
+            entries
+                .iter()
+                .map(|e| (e.source.clone(), e.value))
+                .collect::<Vec<_>>(),
+            expected
+                .iter()
+                .map(|(s, r)| (s.clone(), ModifierValue::Permille(*r)))
+                .collect::<Vec<_>>()
+        );
+        let rate = expected.iter().map(|(_, r)| r).sum::<i64>();
+        let q = Money::new(4, 1) * Money::new((1000 + rate).max(0), 3);
+        assert_eq!(w.province_goods_output(1), Some((q, q * Money::TWO)));
+        let projection = w.trade_projection();
+        let node = (q * Money::TWO + w.province_goods_output(8).unwrap().1) / Money::from(12);
+        assert_eq!(projection.nodes["home"].local, node.trunc_with_scale(3));
+        let income = projection.income["AAA"];
+        assert_eq!(ledger.income(w, "AAA"), income);
+        assert_eq!(ledger.income(w, "AAA"), income);
+        let budget = w.country_monthly_budget("AAA").unwrap();
+        let batch = w.prepare_monthly_budgets();
+        assert_eq!(budget.production, batch["AAA"].production / Money::from(12));
+        assert_eq!(budget.trade, income);
+        assert_eq!(batch["AAA"].monthly_trade, income);
+        income
+    };
+    let base = read(&w, &ledger, &[]);
+    w.land_conditions
+        .states
+        .insert("BBB".into(), [("bay".into(), Money::from(100))].into());
+    w.land_conditions
+        .states
+        .insert("AAA".into(), [("bay".into(), Money::new(99999, 3))].into());
+    assert_eq!(
+        w.province_modifier_breakdown(1, ModifierKey::GoodsProducedModifier)
+            .unwrap()
+            .permille_total,
+        0
+    );
+    w.land_conditions
+        .states
+        .get_mut("AAA")
+        .unwrap()
+        .insert("bay".into(), Money::from(100));
+    w.change_log.mark(DirtyDomains::MODIFIERS);
+    ledger.sync(&w);
+    assert!(read(&w, &ledger, &[(S::Prosperity, 312)]) > base);
+    use crate::sync::{SeatFrame, SeatSyncTarget};
+    let opening = w.clone();
+    let frame = || SeatFrame {
+        date: crate::GameDate::new(1450, 1, 1).unwrap(),
+        humans: &["AAA", "BBB"],
+        events: &[],
+    };
+    let (base, mut cursor) =
+        w.extract_seat_baseline(SeatSyncTarget::Country("AAA".into()), &[2; 10], frame());
+    let mut mirror = opening.clone();
+    mirror
+        .apply_authoritative_baseline(&opening, &base)
+        .unwrap();
+    let detail = |w: &World| {
+        w.province_modifier_breakdown(1, ModifierKey::GoodsProducedModifier)
+            .unwrap()
+    };
+    assert_eq!(detail(&mirror), detail(&w));
+    assert!(
+        !base
+            .initial
+            .extensions()
+            .unwrap()
+            .prosperous_goods
+            .contains_key(&8)
+    );
+    w.take_change_log();
+    let disabled = w.clone().with_script_catalog(ScriptCatalog::default());
+    assert_eq!(
+        disabled
+            .province_modifier_breakdown(1, ModifierKey::GoodsProducedModifier)
+            .unwrap()
+            .permille_total,
+        0
+    );
+    w.land_conditions.devastation.insert(1, Money::from(300));
+    w.settle_land_conditions();
+    assert_eq!(w.province_prosperity(1), Some(Money::from(99)));
+    ledger.sync(&w);
+    read(&w, &ledger, &[(S::Devastation, -500)]);
+    let patch = w.extract_seat_delta(&mut cursor, frame(), w.change_log(), None);
+    mirror.apply_authoritative_patch(&opening, &patch).unwrap();
+    assert_eq!(detail(&mirror), detail(&w));
+    assert_eq!(mirror.province_devastation(1), None);
+    let (other, _) =
+        w.extract_seat_baseline(SeatSyncTarget::Country("BBB".into()), &[2; 10], frame());
+    assert!(
+        other
+            .initial
+            .extensions()
+            .is_none_or(|e| !e.devastation_goods.contains_key(&1))
+    );
+    let (observer, _) = w.extract_seat_baseline(
+        SeatSyncTarget::Observer {
+            focus: Some("AAA".into()),
+        },
+        &[2; 10],
+        frame(),
+    );
+    assert!(
+        observer
+            .initial
+            .extensions()
+            .is_none_or(|e| e.devastation_goods.is_empty() && e.prosperous_goods.is_empty())
+    );
+    for (units, rate) in [(Money::new(300348, 3), -501), (Money::from(1200), -2000)] {
+        w.land_conditions.devastation.insert(1, units);
+        w.settle_land_conditions();
+        ledger.sync(&w);
+        read(&w, &ledger, &[(S::Devastation, rate)]);
+    }
+    w.take_change_log();
+    w.transfer_debug_province(1, "BBB", true, frame().date, None);
+    let loss = w.extract_seat_delta(&mut cursor, frame(), w.change_log(), None);
+    assert_eq!(
+        loss.extensions().unwrap().devastation_goods.get(&1),
+        Some(&None)
+    );
+    mirror.apply_authoritative_patch(&opening, &loss).unwrap();
+    assert!(
+        detail(&mirror)
+            .entries
+            .iter()
+            .all(|e| e.source != S::Devastation)
+    );
+}
+
+#[test]
 fn diet_flag_updates_another_countrys_conditional_trade_income() {
     check_diet_income(false);
     check_diet_income(true);

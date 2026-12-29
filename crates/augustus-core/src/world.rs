@@ -1113,7 +1113,11 @@ impl World {
         intolerance: impl FnOnce() -> i64,
         regions: Option<&trade_companies::RegionCache>,
     ) -> ModifierAccumulator {
-        if self.modifier_sources(key).occupied
+        let sources = self.modifier_sources(key);
+        if sources.land_goods {
+            self.collect_land_goods(id, province, &mut modifiers);
+        }
+        if sources.occupied
             && let Some(owner) = province.owner.as_deref()
             && let Some(controller) = province.controller.as_deref()
             && owner != controller
@@ -1370,6 +1374,7 @@ impl World {
         let domains = DirtyDomains::REBELS
             | DirtyDomains::MODIFIERS
             | DirtyDomains::MAP_CONTROL
+            | DirtyDomains::TRADE
             | DirtyDomains::PROVINCE_ECO
             | DirtyDomains::TREASURY
             | DirtyDomains::MILITARY;

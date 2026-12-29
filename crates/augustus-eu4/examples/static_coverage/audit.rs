@@ -10,7 +10,10 @@ fn binding(block: &Block, field: &Field) -> Option<StaticBinding> {
 }
 
 fn scope(block: &Block) -> ModifierScope {
-    if block.name == "occupied" {
+    if matches!(
+        block.name.as_str(),
+        "occupied" | "under_siege" | "devastation" | "prosperity"
+    ) {
         ModifierScope::Province
     } else {
         ModifierScope::Country
@@ -39,6 +42,10 @@ fn policy(block: &Block, route: StaticBinding) -> Option<Policy> {
         ("base_values", Base(NumOfParliamentIssues)) => Some(Policy::LayerBlockFirst),
         ("all_nations", Settlement(GlobalTaxIncome))
         | ("occupied", Modifier(LocalTaxModifier))
+        | (
+            "occupied" | "under_siege" | "devastation" | "prosperity",
+            Modifier(GoodsProducedModifier),
+        )
         | ("war_exhaustion", Modifier(GlobalUnrest)) => Some(Policy::LayerBlockLast),
         ("subject_nation", Modifier(_) | Settlement(_)) => Some(Policy::PathBlockAll),
         (
@@ -103,8 +110,10 @@ pub fn report(blocks: &[Block], world: Option<&World>) -> Vec<Value> {
                     json!(route.map_or_else(|| "未登记".to_owned(), |r| format!("{r:?}")));
                 out["status"] = json!("定义可见");
                 out["ordinary"] = json!(parsed(field));
-                if block.name == "war_exhaustion" && route.is_none() {
-                    out["scope"] = json!("Country");
+                if (block.name == "war_exhaustion" || scope(block) == ModifierScope::Province)
+                    && route.is_none()
+                {
+                    out["scope"] = json!(format!("{:?}", scope(block)));
                     out["status"] = json!("此来源未接入");
                 }
                 let Some(route) = route else { continue };
@@ -244,6 +253,79 @@ fn observe(w: &World, block: &str, route: StaticBinding, field: &Field, out: &mu
                     .filter(|(k, _)| *k == key)
                     .collect::<Vec<_>>()
             );
+            return;
+        }
+        (
+            "occupied" | "under_siege" | "devastation" | "prosperity",
+            Modifier(key @ GoodsProducedModifier),
+        ) => {
+            let (source, observed) = match block {
+                "occupied" => (
+                    ModifierSource::Occupied,
+                    rules.occupied_modifiers.get(&key).copied(),
+                ),
+                "under_siege" => (
+                    ModifierSource::UnderSiege,
+                    rules.siege_goods_permille.map(ModifierValue::Permille),
+                ),
+                "devastation" => (
+                    ModifierSource::Devastation,
+                    rules
+                        .devastation_goods_permille
+                        .map(ModifierValue::Permille),
+                ),
+                _ => (
+                    ModifierSource::Prosperity,
+                    rules.prosperity_goods_permille.map(ModifierValue::Permille),
+                ),
+            };
+            out["consumer"] =
+                json!("add_local_modifiers → goods_with_modifiers → production / trade");
+            out["unit"] = json!("permille");
+            out["observed"] = json!(observed);
+            if observed != value {
+                out["status"] = json!("系数待核");
+                return;
+            }
+            out["status"] = json!("系数已装配，当前无样本");
+            for (&id, p) in w.province_entries() {
+                let eligible = match block {
+                    "occupied" => {
+                        p.owner
+                            .as_ref()
+                            .zip(p.controller.as_ref())
+                            .is_some_and(|(o, c)| {
+                                o != c
+                                    && c != augustus_core::REBEL_TAG
+                                    && w.is_city(id)
+                                    && w.at_war(o, c)
+                            })
+                    }
+                    "under_siege" => p.siege.is_some() || p.occupation.is_some(),
+                    "devastation" => w.province_devastation(id).is_some_and(|v| v > Money::ZERO),
+                    _ => w.province_prosperity(id) == Some(Money::from(100)),
+                };
+                if !eligible {
+                    continue;
+                }
+                let Some(detail) = w.province_modifier_breakdown(id, key) else {
+                    continue;
+                };
+                let entries: Vec<_> = detail
+                    .entries
+                    .iter()
+                    .filter(|e| e.scope == ModifierScope::Province && e.source == source)
+                    .collect();
+                out["sample"] = json!({"province":id,"matching_entries":entries.len(),"entries":entries,"goods":w.province_goods_output(id),"production":w.province_annual_production(id)});
+                out["status"] = json!(if entries.len() == 1
+                    && (block == "devastation" || Some(entries[0].value) == value)
+                {
+                    "已装配"
+                } else {
+                    "索引或明细待核"
+                });
+                break;
+            }
             return;
         }
         ("occupied", Modifier(key)) => {

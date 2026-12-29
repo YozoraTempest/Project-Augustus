@@ -264,7 +264,7 @@ fn occupied_tax_follows_capture_and_recovery_through_monthly_settlement() {
         (
             "common/static_modifiers/z.txt",
             "war_exhaustion = { global_unrest = 1.25 local_tax_modifier = -1 }
-             occupied = { local_tax_modifier = -0.375 global_unrest = 9 trade_goods_size_modifier = -1 local_monthly_devastation = 0.25 } under_siege = { local_monthly_devastation = 0.125 } all_nations = { land_forcelimit = 6 global_tax_income = 5.125 }",
+             occupied = { local_tax_modifier = -0.375 global_unrest = 9 trade_goods_size_modifier = -0.375 local_monthly_devastation = 0.25 } under_siege = { trade_goods_size_modifier = -0.125 local_monthly_devastation = 0.125 } devastation = { trade_goods_size_modifier = -0.8 } all_nations = { land_forcelimit = 6 global_tax_income = 5.125 }",
         ),
         (
             "decisions/border.txt",
@@ -349,6 +349,21 @@ fn occupied_tax_follows_capture_and_recovery_through_monthly_settlement() {
                 .collect::<Vec<_>>()
         );
     };
+    let goods = |w: &World, rate: i64| {
+        let quantity = Money::new(12, 1) * Money::new(1000 + rate, 3);
+        assert_eq!(
+            w.province_goods_output(3),
+            Some((quantity, quantity * Money::TWO))
+        );
+        assert_eq!(w.province_annual_production(3), Some(quantity * Money::TWO));
+        assert_eq!(
+            w.province_modifier_breakdown(3, ModifierKey::GoodsProducedModifier)
+                .unwrap()
+                .permille_total,
+            rate
+        );
+    };
+    goods(&w, -125);
     check_sources(&w, eve, false);
     assert_eq!(tax(&w), Money::from(8));
     let prior = w
@@ -364,6 +379,9 @@ fn occupied_tax_follows_capture_and_recovery_through_monthly_settlement() {
         .unwrap();
     assert_eq!(settled.settled_on, due);
     assert_eq!(settled.tax, prior.tax);
+    assert_eq!(settled.production, prior.production);
+    assert_eq!(settled.trade, prior.trade);
+    goods(&w, -376);
     assert!(w.change_log().map_control_provinces.contains(&3));
     assert_eq!(w.province(3).unwrap().controller.as_deref(), Some("ENG"));
     assert_eq!(tax(&w), Money::from(5));
@@ -426,17 +444,140 @@ fn occupied_tax_follows_capture_and_recovery_through_monthly_settlement() {
     assert_eq!(bill.tax, forecast.tax);
     assert_eq!(finances.treasury() - before, bill.balance());
     assert_eq!(finances, &loaded.country("ENG").unwrap().finances);
+    assert_eq!(bill.production, forecast.production);
+    assert_eq!(bill.trade, forecast.trade);
+    goods(&loaded, -378);
+    goods(&w, -378);
     check_sources(&loaded, clock.clock().date(), true);
     assert_eq!(w.province_devastation(3), Some(Money::new(375, 3)));
     let now = sim.clock().date();
     w.move_army("ENG", eng, 5, now).unwrap();
     sim.advance_days(&mut w, 30, None);
     w.move_army("FRA", fra, 3, sim.clock().date()).unwrap();
-    sim.advance_days(&mut w, 90, None);
+    let mut recapturing = false;
+    for _ in 0..90 {
+        sim.advance_days(&mut w, 1, None);
+        if w.province(3).unwrap().occupation.is_some() {
+            let detail = w
+                .province_modifier_breakdown(3, ModifierKey::GoodsProducedModifier)
+                .unwrap();
+            for source in [
+                augustus_core::ModifierSource::UnderSiege,
+                augustus_core::ModifierSource::Occupied,
+                augustus_core::ModifierSource::Devastation,
+            ] {
+                assert_eq!(
+                    detail.entries.iter().filter(|e| e.source == source).count(),
+                    1
+                );
+            }
+            recapturing = true;
+        }
+    }
+    assert!(recapturing);
+    assert!(
+        !w.province_modifier_breakdown(3, ModifierKey::GoodsProducedModifier)
+            .unwrap()
+            .entries
+            .iter()
+            .any(|e| matches!(
+                e.source,
+                augustus_core::ModifierSource::Occupied | augustus_core::ModifierSource::UnderSiege
+            ))
+    );
     assert_eq!(w.province(3).unwrap().controller.as_deref(), Some("FRA"));
     assert_eq!(tax(&w), Money::from(8));
     check_sources(&w, sim.clock().date(), false);
     for (_, tax) in w.monthly_taxes(["FRA", "ENG"]) {
         assert_eq!(tax, Money::new(29125, 3) / Money::from(12));
+    }
+}
+
+#[test]
+#[ignore = "requires EU4_GAME_DIR (1.37.5)"]
+fn real_war_goods_reach_production_and_trade_bills() {
+    use augustus_eu4::assets::{
+        dlc::{RulesPreset, assemble_rules},
+        mods::ModCatalog,
+    };
+    let root = std::path::PathBuf::from(std::env::var_os("EU4_GAME_DIR").unwrap());
+    let mounted = assemble_rules(
+        &root,
+        &ModCatalog::default(),
+        RulesPreset::Base1375Free.selection(),
+    )
+    .unwrap();
+    let opening = mounted.opening(None, None, None).unwrap();
+    let date = opening.start_date();
+    let base = opening.state();
+    let mut sim = Simulation::new(date);
+    // 使用开局已有的边境部队，选择可在首个月结前抵达的无堡产地。
+    let (mut w, id, owner, attacker) = base
+        .armies()
+        .values()
+        .find_map(|a| {
+            let tag = &a.country;
+            base.land_neighbors(a.province)?.keys().find_map(|&id| {
+                let owner = base.province(id)?.owner.as_deref()?;
+                if owner == tag
+                    || base.province_is_fortified(id)
+                    || base.province_annual_production(id)? <= Money::ZERO
+                    || base.armies().values().any(|army| army.province == id)
+                    || base.trade_graph().province_node(id)? != base.main_trade_node(owner)?
+                    || base.check_player_declaration(tag, owner).is_err()
+                {
+                    return None;
+                }
+                let mut w = base.clone();
+                w.declare_war(tag, owner, date).ok()?;
+                if w.quote_movement(tag, a.id(), id, date)
+                    .ok()?
+                    .days_remaining(date)
+                    > 18
+                {
+                    return None;
+                }
+                w.move_army(tag, a.id(), id, date).ok()?;
+                Some((w, id, owner, tag))
+            })
+        })
+        .expect("reachable border province");
+    sim.advance_days(&mut w, 19, None);
+    assert!(w.province(id).unwrap().occupation.is_some());
+    let node = base.trade_graph().province_node(id).unwrap();
+    let mut rules = w.economy_rules().clone();
+    assert!(rules.siege_goods_permille.take().is_some());
+    let mut without = w.clone().with_economy_rules(rules);
+    let mut replay = sim.clone();
+    let sample = |w: &World| {
+        let budget = w
+            .forecast_country_monthly_budget(owner, sim.clock().date())
+            .unwrap();
+        let projection = w.trade_projection();
+        assert_eq!(budget.trade, projection.income[owner]);
+        let result = (
+            w.goods_output(id).unwrap().quantity,
+            w.province_annual_production(id).unwrap(),
+            projection.nodes[node].local,
+            budget.production,
+            budget.trade,
+        );
+        eprintln!(
+            "{attacker} → {owner} province {id} node {node} goods, annual production, node, production and trade bills {result:?}"
+        );
+        result
+    };
+    let on = sample(&w);
+    let off = sample(&without);
+    assert!(on.0 < off.0 && on.1 < off.1 && on.2 < off.2 && on.3 < off.3 && on.4 < off.4);
+    for (world, clock, expected) in [(&mut w, &mut sim, on), (&mut without, &mut replay, off)] {
+        clock.advance_days(world, 1, None);
+        let bill = world
+            .country(owner)
+            .unwrap()
+            .finances
+            .last_settlement()
+            .unwrap();
+        assert_eq!((bill.production, bill.trade), (expected.3, expected.4));
     }
 }

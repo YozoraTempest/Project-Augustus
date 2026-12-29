@@ -36,6 +36,63 @@ fn deserialize_states<'de, D: serde::Deserializer<'de>>(
 }
 
 impl World {
+    pub(super) fn siege_domains(&self, changed: bool) -> crate::DirtyDomains {
+        use crate::DirtyDomains as D;
+        if changed && self.economy_rules.siege_goods_permille.is_some() {
+            D::MILITARY | D::MODIFIERS | D::PROVINCE_ECO | D::TRADE | D::TREASURY
+        } else {
+            D::MILITARY
+        }
+    }
+
+    pub(super) fn collect_land_goods(
+        &self,
+        id: u32,
+        province: &crate::Province,
+        modifiers: &mut crate::ModifierAccumulator,
+    ) {
+        use crate::ModifierSource;
+        let rules = &self.economy_rules;
+        let mut add = |source, rate| {
+            modifiers.push(crate::ModifierEntry {
+                scope: crate::ModifierScope::Province,
+                source,
+                value: crate::ModifierValue::Permille(rate),
+            })
+        };
+        if let Some(rate) = rules.siege_goods_permille
+            && (province.siege.is_some() || province.occupation.is_some())
+        {
+            add(ModifierSource::UnderSiege, rate);
+        }
+        if let Some(rate) = self.devastation_goods(id) {
+            add(ModifierSource::Devastation, rate);
+        }
+        if let Some(rate) = rules.prosperity_goods_permille
+            && self.prosperous_goods(id)
+        {
+            add(ModifierSource::Prosperity, rate);
+        }
+    }
+
+    // 权威端只在折算为修正千分点时舍入。席位直接使用此结果，不从港口显示值回算。
+    pub(super) fn devastation_goods(&self, id: u32) -> Option<i64> {
+        let rate = self.economy_rules.devastation_goods_permille?;
+        if self.shadow_target.is_some() {
+            return self.shadow_forces.devastation_goods.get(&id).copied();
+        }
+        let units = self.land_conditions.devastation.get(&id)?;
+        let scaled = (Money::from(rate) * *units / Money::from(1200)).round();
+        Some(i64::try_from(scaled).expect("bounded devastation"))
+    }
+
+    pub(super) fn prosperous_goods(&self, id: u32) -> bool {
+        if self.shadow_target.is_some() {
+            return self.shadow_forces.prosperous_goods.contains_key(&id);
+        }
+        self.province_prosperity(id) == Some(Money::from(100))
+    }
+
     pub(super) fn clear_mandate_land(&mut self) {
         self.land_conditions.last_mandate_land.clear();
     }
@@ -60,6 +117,12 @@ impl World {
                 .unwrap_or_default()
                 / Money::from(12)
         })
+    }
+
+    pub fn province_prosperity(&self, id: u32) -> Option<Money> {
+        let owner = self.province(id)?.owner.as_deref()?;
+        let area = self.area_of(id)?;
+        self.state_prosperity(owner, area)
     }
 
     pub fn state_prosperity(&self, tag: &str, area: &str) -> Option<Money> {
@@ -250,18 +313,29 @@ impl World {
             }
             delta += local.get(&id).copied().unwrap_or_default().0 * Money::from(12);
             delta += blockade * Money::from(3);
-            if !blockade.is_zero() || local.contains_key(&id) || devastation.contains_key(&id) {
+            let old = devastation.get(&id).copied().unwrap_or_default();
+            let value = (old + delta).clamp(Money::ZERO, Money::from(1200));
+            if value != old && self.economy_rules.devastation_goods_permille.is_some() {
+                use crate::DirtyDomains as D;
+                self.change_log.province(
+                    D::MODIFIERS | D::PROVINCE_ECO | D::TRADE | D::TREASURY | D::BLOCKADES,
+                    id,
+                    p.owner.as_deref(),
+                );
+            } else if !blockade.is_zero()
+                || local.contains_key(&id)
+                || devastation.contains_key(&id)
+            {
                 self.change_log.province(
                     crate::DirtyDomains::BLOCKADES | crate::DirtyDomains::PROVINCE_ECO,
                     id,
                     p.owner.as_deref(),
                 );
             }
-            let value = devastation.get(&id).copied().unwrap_or_default() + delta;
             if value <= Money::ZERO {
                 devastation.remove(&id);
             } else {
-                devastation.insert(id, value.min(Money::from(1200)));
+                devastation.insert(id, value);
             }
         }
         if !self.script_catalog.celestial_rules.enabled {
@@ -298,7 +372,23 @@ impl World {
                     .sum();
                 let delta = change.unwrap_or_default() + growth;
                 if !delta.is_zero() {
-                    *progress = (*progress + delta).clamp(Money::ZERO, Money::from(100));
+                    let full = Money::from(100);
+                    let next = (*progress + delta).clamp(Money::ZERO, full);
+                    if self.economy_rules.prosperity_goods_permille.is_some()
+                        && (*progress == full) != (next == full)
+                    {
+                        use crate::DirtyDomains as D;
+                        for &id in &self.script_regions[area].1 {
+                            if self.provinces[&id].owner.as_ref() == Some(tag) {
+                                self.change_log.province(
+                                    D::MODIFIERS | D::PROVINCE_ECO | D::TRADE | D::TREASURY,
+                                    id,
+                                    Some(tag),
+                                );
+                            }
+                        }
+                    }
+                    *progress = next;
                 }
             }
         }

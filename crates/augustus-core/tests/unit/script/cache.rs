@@ -131,6 +131,75 @@ fn world() -> World {
 }
 
 #[test]
+fn ai_income_effect_reprices_trade_after_devastation_and_rolls_back_failure() {
+    use crate::{
+        TradeGraph, TradeNode,
+        script::{DecisionDef, ScopeRef, WeightSpec},
+    };
+    use EffectStmt::*;
+    let date = GameDate::new(1450, 2, 1).unwrap();
+    let mut rules = world().economy_rules().clone();
+    rules.devastation_goods_permille = Some(-2000);
+    rules.goods_produced_per_dev = Money::new(12, 1);
+    let opening = world().with_economy_rules(rules).with_trade_graph(
+        TradeGraph::new(
+            [(
+                "port".into(),
+                TradeNode {
+                    members: [1].into(),
+                    outgoing: Default::default(),
+                },
+            )]
+            .into(),
+        )
+        .unwrap(),
+    );
+    let base = opening.country_monthly_budget("AAA").unwrap();
+    assert!(base.trade > Money::ZERO);
+    for fail in [false, true] {
+        let mut effect = vec![
+            AddYearsOfIncome(1000),
+            Scope(ScopeRef::Capital, vec![AddDevastation(Money::from(25))]),
+            AddYearsOfIncome(1000),
+        ];
+        if fail {
+            effect.push(AddDevastation(Money::ONE));
+        }
+        let decision = DecisionDef {
+            id: "raid".into(),
+            title_key: String::new(),
+            desc_key: String::new(),
+            major: false,
+            potential: TriggerExpr::Always(true),
+            allow: TriggerExpr::Always(true),
+            effect,
+            ai_will_do: WeightSpec::default(),
+        };
+        let mut w = opening.clone().with_script_catalog(ScriptCatalog {
+            decisions: [(decision.id.clone(), decision)].into(),
+            ..Default::default()
+        });
+        let cash = |w: &World| w.country("AAA").unwrap().finances.treasury();
+        let before = cash(&w);
+        let ledger = w.settle_scripts(date, &["AAA".into()], Some(&["BBB"]), None);
+        let after = w.country_monthly_budget("AAA").unwrap();
+        assert_eq!(ledger.income(&w, "AAA"), after.trade);
+        if fail {
+            assert_eq!(cash(&w), before);
+            assert_eq!(after, base);
+            assert_eq!(w.province_devastation(1), Some(Money::ZERO));
+        } else {
+            assert!(after.trade < base.trade);
+            assert_eq!(after.production * Money::TWO, base.production);
+            assert_eq!(
+                cash(&w) - before,
+                base.total_income() * Money::from(12) + after.total_income() * Money::from(12)
+            );
+        }
+    }
+}
+
+#[test]
 fn earlier_ai_decision_changes_later_eligibility_in_country_order() {
     use crate::script::{DecisionDef, WeightSpec};
     let decision = |id: &str, tag: &str, gate, flag: &str| DecisionDef {

@@ -11,6 +11,8 @@ pub(crate) struct ForceView {
     pub(in crate::world) mercenary_quote_version: Map<String, u64>,
     pub(in crate::world) assignment_version: Map<String, u64>,
     pub(in crate::world) port_devastation: Map<u32, u32>,
+    pub(in crate::world) devastation_goods: Map<u32, i64>,
+    pub(in crate::world) prosperous_goods: Map<u32, bool>,
 }
 
 type Offer = (String, Money, Money, [u32; 3], u64);
@@ -78,8 +80,24 @@ impl SeatForces {
             }
         }
         if let Some(tag) = private {
+            if w.economy_rules.prosperity_goods_permille.is_some()
+                && w.script_catalog.celestial_rules.enabled
+            {
+                for id in w
+                    .owned_land_provinces(tag)
+                    .filter(|&id| w.prosperous_goods(id))
+                {
+                    next.prosperous_goods.insert(id, true);
+                }
+            }
             for (&id, amount) in &w.land_conditions.devastation {
-                if w.provinces[&id].owner.as_deref() == Some(tag) && w.port_sea(id).is_some() {
+                if w.provinces[&id].owner.as_deref() != Some(tag) {
+                    continue;
+                }
+                if let Some(rate) = w.devastation_goods(id) {
+                    next.devastation_goods.insert(id, rate);
+                }
+                if w.port_sea(id).is_some() {
                     let value =
                         u32::try_from((*amount * Money::from(100) / Money::from(12)).round())
                             .unwrap_or_default();
@@ -139,6 +157,8 @@ impl SeatForces {
             );
             e.assignment_version = diff(&self.rows.assignment_version, &next.assignment_version);
             e.port_devastation = diff(&self.rows.port_devastation, &next.port_devastation);
+            e.devastation_goods = diff(&self.rows.devastation_goods, &next.devastation_goods);
+            e.prosperous_goods = diff(&self.rows.prosperous_goods, &next.prosperous_goods);
             self.rows = next;
         }
     }
@@ -188,6 +208,24 @@ impl AuthoritativeDelta {
             .port_devastation
             .iter()
             .all(|(&id, row)| w.is_active_land(id) && row.is_none_or(|n| n <= 10000 && owned(&id)))
+            && e.devastation_goods.iter().all(|(&id, row)| {
+                w.is_active_land(id)
+                    && row.is_none_or(|n| {
+                        owned(&id)
+                            && w.economy_rules
+                                .devastation_goods_permille
+                                .is_some_and(|rate| (rate.min(0)..=rate.max(0)).contains(&n))
+                    })
+            })
+            && e.prosperous_goods.iter().all(|(&id, row)| {
+                w.is_active_land(id)
+                    && row.is_none_or(|active| {
+                        active
+                            && owned(&id)
+                            && w.script_catalog.celestial_rules.enabled
+                            && w.economy_rules.prosperity_goods_permille.is_some()
+                    })
+            })
             && e.mercenary_units.iter().all(|(&id, row)| {
                 u32::try_from(id).is_ok()
                     && row.is_none_or(|i| {
@@ -261,6 +299,15 @@ impl World {
             );
             write_rows(&mut state.assignment_version, &e.assignment_version);
             write_rows(&mut state.port_devastation, &e.port_devastation);
+            write_rows(&mut state.devastation_goods, &e.devastation_goods);
+            write_rows(&mut state.prosperous_goods, &e.prosperous_goods);
+            if !e.devastation_goods.is_empty() || !e.prosperous_goods.is_empty() {
+                self.change_log
+                    .mark(D::MODIFIERS | D::PROVINCE_ECO | D::TRADE | D::TREASURY);
+                self.change_log
+                    .provinces
+                    .extend(e.devastation_goods.keys().chain(e.prosperous_goods.keys()));
+            }
             if !e.mercenary_units.is_empty()
                 || !e.mercenary_reserves.is_empty()
                 || !e.mercenary_quote_version.is_empty()

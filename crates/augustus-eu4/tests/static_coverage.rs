@@ -659,11 +659,15 @@ fn occupied_tax_uses_only_the_winning_province_block_during_war() {
         &[
             (
                 "common/static_modifiers/z.txt",
-                "occupied = { local_tax_modifier = -0.25 }",
+                "occupied = { local_tax_modifier = -0.25 }
+                 under_siege = { trade_goods_size_modifier = 0.031 }
+                 prosperity = { trade_goods_size_modifier = -0.247 }
+                 devastation = { trade_goods_size_modifier = 0.512 }",
             ),
             (
                 "common/static_modifiers/shared.txt",
-                "occupied = { local_tax_modifier = -0.75 }",
+                "occupied = { local_tax_modifier = -0.75 }
+                 prosperity = { trade_goods_size_modifier = 0.75 }",
             ),
         ],
     );
@@ -681,12 +685,16 @@ fn occupied_tax_uses_only_the_winning_province_block_during_war() {
                 (
                     "common/static_modifiers/a.txt",
                     &format!(
-                        "occupied = {{ local_tax_modifier = 0.5 }} occupied = {{ {field} trade_goods_size_modifier = -1 }}"
+                        "occupied = {{ local_tax_modifier = 0.5 }} occupied = {{ {field} trade_goods_size_modifier = -1 }}
+                         under_siege = {{ trade_goods_size_modifier = 1 }}
+                         under_siege = {{ trade_goods_size_modifier = 0 trade_goods_size_modifier = invalid }}
+                         prosperity = {{ global_trade_goods_size_modifier = 1 local_goods_produced_modifier = 0.4 goods_produced_modifier = 0.3 }}
+                         devastation = {{ trade_goods_size_modifier = invalid }}"
                     ),
                 ),
                 (
                     "common/static_modifiers/shared.txt",
-                    "base_values = { global_manpower = 12 global_tax_modifier = 0.25 } all_nations = { land_forcelimit = 6 global_tax_income = 12 } development = { land_forcelimit = 0.1 }",
+                    "base_values = { global_manpower = 12 global_tax_modifier = 0.25 global_trade_goods_size_modifier = 0.125 } all_nations = { land_forcelimit = 6 global_tax_income = 12 } development = { land_forcelimit = 0.1 }",
                 ),
             ],
         );
@@ -716,12 +724,41 @@ fn occupied_tax_uses_only_the_winning_province_block_during_war() {
             let date = game.start_date();
             assert_eq!(w.province(3).unwrap().controller.as_deref(), Some("ENG"));
             assert_eq!(w.province_annual_tax(3), Some(Money::from(base)));
+            let rules = w.economy_rules();
+            let high_wins = base == 10;
+            assert_eq!(
+                rules.siege_goods_permille,
+                Some(if high_wins { 0 } else { 31 })
+            );
+            assert_eq!(
+                rules.prosperity_goods_permille,
+                (!high_wins).then_some(-247)
+            );
+            assert_eq!(
+                rules.devastation_goods_permille,
+                (!high_wins).then_some(512)
+            );
             let production = w.province_monthly_production(3);
+            assert_eq!(
+                production,
+                Some(if high_wins {
+                    Money::new(225, 3)
+                } else {
+                    Money::new(2, 1)
+                })
+            );
             w.declare_war("ENG", "FRA", date).unwrap();
             let tax =
                 (Money::from(base) + Money::new(rate.unwrap_or_default() * 8, 3)).max(Money::ZERO);
             assert_eq!(w.province_annual_tax(3), Some(tax));
-            assert_eq!(w.province_monthly_production(3), production);
+            assert_eq!(
+                w.province_monthly_production(3),
+                if high_wins {
+                    Some(Money::new(25, 3))
+                } else {
+                    production
+                }
+            );
             let detail = w
                 .province_modifier_breakdown(3, ModifierKey::LocalTaxModifier)
                 .unwrap();
@@ -743,8 +780,11 @@ fn occupied_tax_uses_only_the_winning_province_block_during_war() {
                 .flat_map(|b| b["fields"].as_array().unwrap())
                 .filter(|f| f["effective"] == true)
                 .collect();
-            assert_eq!(winners.len(), usize::from(rate.is_some()));
-            if let Some(row) = winners.first() {
+            assert_eq!(
+                winners.len(),
+                usize::from(rate.is_some()) + usize::from(high_wins)
+            );
+            for row in winners {
                 assert_eq!(row["scope"], "Province");
                 assert_eq!(row["status"], "已装配");
                 assert_eq!(row["sample"]["matching_entries"], 1);

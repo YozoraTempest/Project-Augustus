@@ -935,8 +935,10 @@ fn m7_g7_wire_private_rows_and_slow_revocation() {
     e.mercenary_quote_version.insert("FRA".into(), Some(1));
     e.assignment_version.insert("FRA".into(), Some(1));
     e.port_devastation.insert(2, Some(25));
+    e.devastation_goods.insert(2, Some(-5));
+    e.prosperous_goods.insert(2, Some(true));
     let offset = raw(&dict, &delta()).len() - 1;
-    assert_eq!(&raw(&dict, &d)[offset..offset + 6], &[1, 7, 127, 0, 0, 0]);
+    assert_eq!(&raw(&dict, &d)[offset..offset + 6], &[1, 7, 255, 1, 0, 0]);
     assert_eq!(
         decode_delta(&dict, &encode_delta(&dict, &d).unwrap()).unwrap(),
         d
@@ -969,6 +971,8 @@ fn m7_g7_wire_private_rows_and_slow_revocation() {
             && e.mercenary_reserves.is_empty()
             && e.blockade_coverage.is_empty()
             && e.port_devastation.is_empty()
+            && e.devastation_goods.is_empty()
+            && e.prosperous_goods.is_empty()
     );
     assert_eq!(e.assignment_version["FRA"], Some(2));
 }
