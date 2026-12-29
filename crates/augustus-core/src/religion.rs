@@ -29,6 +29,28 @@ pub struct ReligionRules {
     pub disunity_stability_permille: u32,
 }
 
+impl ReligionRules {
+    pub fn group_of(&self, faith: &str) -> Option<&str> {
+        Some(&self.faiths.get(faith)?.group)
+    }
+
+    /// Resolve ROOT only when requested. Missing definitions stay unknown under NOT.
+    pub fn matches_group<'a>(
+        &self,
+        faith: &str,
+        expected: &str,
+        root_faith: impl FnOnce() -> Option<&'a str>,
+    ) -> Option<bool> {
+        let group = self.group_of(faith)?;
+        let target = if expected.eq_ignore_ascii_case("root") {
+            self.group_of(root_faith()?)?
+        } else {
+            expected
+        };
+        Some(group == target)
+    }
+}
+
 impl Default for ReligionRules {
     fn default() -> Self {
         Self {

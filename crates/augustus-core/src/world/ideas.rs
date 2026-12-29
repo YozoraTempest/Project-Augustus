@@ -152,13 +152,11 @@ impl World {
             let _ = self.choose_revolution_ideas(tag, true);
             return;
         }
-        let Some(id) = self
-            .idea_selector
-            .as_ref()
-            .and_then(|s| s.select(self, tag))
-            .or_else(|| self.idea_rules.national.get(tag).map(|n| n.id.as_str()))
-            .map(str::to_owned)
-        else {
+        let selected = match &self.idea_selector {
+            Some(selector) => selector.select(self, tag),
+            None => self.idea_rules.national.get(tag).map(|n| n.id.as_str()),
+        };
+        let Some(id) = selected.map(str::to_owned) else {
             return;
         };
         let instance = self.country_instance(tag);
@@ -338,7 +336,7 @@ impl World {
 }
 
 impl NationalIdeaRules {
-    fn progress(&self, groups: &[IdeaGroupProgress]) -> (usize, bool) {
+    pub(crate) fn progress(&self, groups: &[IdeaGroupProgress]) -> (usize, bool) {
         let purchased: usize = groups.iter().map(|group| group.purchased).sum();
         let unlocked = (purchased / 3).min(self.ideas.len());
         (unlocked, unlocked > 0 && unlocked == self.ideas.len())

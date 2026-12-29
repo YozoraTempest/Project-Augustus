@@ -140,7 +140,7 @@ impl World {
     }
 
     pub(crate) fn script_faith_group(&self, r: &str) -> Option<&str> {
-        Some(&self.religion_rules.faiths.get(r)?.group)
+        self.religion_rules.group_of(r)
     }
 
     fn collect_timed(

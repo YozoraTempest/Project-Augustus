@@ -15,6 +15,7 @@ use crate::{
 pub(crate) mod fingerprint;
 pub use fingerprint::{StateFingerprint, content_fingerprint};
 
+// Checkpoints carry the protocol alone and must reject the previous simulation rules.
 pub const PROTOCOL_VERSION: u32 = 27;
 pub const RULES_VERSION: u32 = 26;
 pub const RANDOM_VERSION: u32 = 1;
