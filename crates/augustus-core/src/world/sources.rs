@@ -165,8 +165,8 @@ impl World {
         for &key in rules.occupied_modifiers.keys() {
             include(key, |s| s.occupied = true);
         }
-        if rules.infantry_cost_per_inflation.is_some() {
-            include(InfantryCost, |s| s.economy = true);
+        for &key in rules.unit_cost_per_inflation.keys() {
+            include(key, |s| s.economy = true);
         }
         if rules.all_nations_tax.is_some() {
             include(GlobalTaxIncome, |s| s.economy = true);

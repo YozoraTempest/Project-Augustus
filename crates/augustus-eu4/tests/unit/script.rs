@@ -12801,7 +12801,8 @@ fn policy_idea_rules_from_stack(stack: &ContentStack) -> augustus_core::IdeaRule
     rules
 }
 
-const EXPECTED_REAL_EU4_POLICIES: [&str; 11] = [
+const EXPECTED_REAL_EU4_POLICIES: [&str; 12] = [
+    "plentiful_materials_act",
     "financial_miracle_act",
     "public_road_act",
     "guerilla_warfare",
@@ -12899,9 +12900,9 @@ fn real_eu4_policy_declarations_and_idea_classification() {
         assert!(!def.effect_declared && !def.removed_effect_declared);
     }
     assert_eq!(report.counts.modifier_entries, 387);
-    assert_eq!(report.counts.mapped_modifiers, 309);
-    assert_eq!(report.counts.unmapped_modifiers, 78);
-    assert_eq!(report.counts.distinct_unmapped_modifier_keys, 66);
+    assert_eq!(report.counts.mapped_modifiers, 313);
+    assert_eq!(report.counts.unmapped_modifiers, 74);
+    assert_eq!(report.counts.distinct_unmapped_modifier_keys, 63);
     assert_eq!(report.counts.has_idea_group_references, 406);
     assert_eq!(report.counts.full_idea_group_references, 406);
     assert_eq!(report.counts.unresolved_gate_references, 812);
@@ -12921,8 +12922,8 @@ fn real_eu4_policy_declarations_and_idea_classification() {
         .filter(|modifier| modifier.state == PolicyModifierState::UnmappedKey)
         .map(|modifier| modifier.key.as_str())
         .collect();
-    assert_eq!(unmapped_occurrences, 78);
-    assert_eq!(unmapped_keys.len(), 66);
+    assert_eq!(unmapped_occurrences, 74);
+    assert_eq!(unmapped_keys.len(), 63);
     let first_batch_modifiers: BTreeSet<ModifierKey> = rules
         .definitions
         .values()
@@ -12940,6 +12941,9 @@ fn real_eu4_policy_declarations_and_idea_classification() {
             ModifierKey::ShipDurability,
             ModifierKey::CaptureShipChance,
             ModifierKey::CavalryCost,
+            ModifierKey::ArtilleryCost,
+            ModifierKey::LightShipCost,
+            ModifierKey::GalleyCost,
             ModifierKey::InfantryCost,
             ModifierKey::GlobalRegimentCost,
             ModifierKey::GlobalShipCost,
@@ -13182,14 +13186,14 @@ fn real_eu4_policy_declarations_and_idea_classification() {
     assert_eq!(report.class_counts.adm.p, 4);
     assert_eq!(report.class_counts.adm.total(), 67);
     assert_eq!(report.class_counts.dip.g, 35);
-    assert_eq!(report.class_counts.dip.u, 9);
-    assert_eq!(report.class_counts.dip.c, 25);
+    assert_eq!(report.class_counts.dip.u, 8);
+    assert_eq!(report.class_counts.dip.c, 26);
     assert_eq!(report.class_counts.dip.p, 2);
     assert_eq!(report.class_counts.dip.total(), 71);
     assert_eq!(report.class_counts.mil.g, 28);
-    assert_eq!(report.class_counts.mil.u, 16);
+    assert_eq!(report.class_counts.mil.u, 15);
     assert_eq!(report.class_counts.mil.c, 16);
-    assert_eq!(report.class_counts.mil.p, 5);
+    assert_eq!(report.class_counts.mil.p, 6);
     assert_eq!(report.class_counts.mil.total(), 65);
     let first_batch: BTreeSet<&str> = rules
         .definitions
@@ -13293,7 +13297,7 @@ fn real_eu4_policy_declarations_and_idea_classification() {
                     && m.value == Some(ModifierValue::Flat(augustus_core::Money::new(rate, 2))))
         );
     }
-    assert_eq!(consumed_occurrences, 96);
+    assert_eq!(consumed_occurrences, 100);
     assert_eq!(report.counts.missing_consumer_modifiers, 213);
     let press = rules.definition("the_licensing_of_the_press_act").unwrap();
     assert_eq!(press.class, PolicyClass::MissingIdeaGroup);
