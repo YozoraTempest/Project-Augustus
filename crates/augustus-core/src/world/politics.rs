@@ -19,6 +19,13 @@ pub(super) fn war_exhaustion_domains() -> D {
     D::MODIFIERS | D::SCRIPT | D::REBELS | D::PROVINCE_ECO
 }
 
+impl Country {
+    pub fn war_exhaustion_permille(&self, rate: i64) -> i64 {
+        (i128::from(rate) * i128::from(self.war_exhaustion_milli) / 1000)
+            .clamp(i128::from(i64::MIN), i128::from(i64::MAX)) as i64
+    }
+}
+
 impl World {
     pub(crate) fn settle_monthly_monarch_mortality(
         &mut self,
@@ -930,6 +937,16 @@ impl World {
                 scope: ModifierScope::Country,
                 source: ModifierSource::PeaceStatus,
                 value,
+            });
+        }
+        if let Some(&rate) = rules.war_exhaustion_permille.get(&key)
+            && let value = country.war_exhaustion_permille(rate)
+            && value != 0
+        {
+            modifiers.push(ModifierEntry {
+                scope: ModifierScope::Country,
+                source: ModifierSource::WarExhaustion,
+                value: ModifierValue::Permille(value),
             });
         }
         if key == ModifierKey::GlobalUnrest {

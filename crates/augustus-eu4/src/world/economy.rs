@@ -26,6 +26,16 @@ pub(super) fn modifier_values(
     filtered_modifier_values(file, object, |_, _| true)
 }
 
+fn proportional_rates(rates: &ModifierValues) -> BTreeMap<ModifierKey, i64> {
+    rates
+        .iter()
+        .filter_map(|(&key, value)| match value {
+            ModifierValue::Permille(rate) => Some((key, *rate)),
+            ModifierValue::Flat(_) => None,
+        })
+        .collect()
+}
+
 fn filtered_modifier_values(
     file: &ContentFile,
     object: &ObjectReader<'_, '_, Utf8OrWindows1252>,
@@ -88,7 +98,13 @@ fn load_layered_modifiers(content: &ContentRoot, rules: &mut EconomyRules) -> Re
                 match block.as_ref() {
                     "occupied" => rules.occupied_modifiers = rates,
                     "under_siege" => rules.siege_goods_permille = rate,
-                    "devastation" => rules.devastation_goods_permille = rate,
+                    "devastation" => {
+                        rules.devastation_goods_permille = rate;
+                        rules.devastation_permille = proportional_rates(&rates);
+                        rules
+                            .devastation_permille
+                            .remove(&ModifierKey::GoodsProducedModifier);
+                    }
                     "prosperity" => rules.prosperity_goods_permille = rate,
                     _ => unreachable!(),
                 }
@@ -107,6 +123,7 @@ fn load_layered_modifiers(content: &ContentRoot, rules: &mut EconomyRules) -> Re
                     rules.colony_cost_per_inflation = per_point(ModifierKey::ColonyCostModifier);
                     continue;
                 }
+                rules.war_exhaustion_permille = proportional_rates(&rates);
                 rules.unrest_per_war_exhaustion = match rates.get(&ModifierKey::GlobalUnrest) {
                     Some(ModifierValue::Flat(rate)) => Some(*rate),
                     _ => None,
