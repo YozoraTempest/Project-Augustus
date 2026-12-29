@@ -740,6 +740,7 @@ func _order(item: Dictionary, action: String, cancel: bool) -> void:
 				args.expected = item.expected
 			else:
 				args.kind = _subject.trim_suffix(":regular")
+				args.expected = item.expected
 		"navy":
 			if cancel: return
 			command = "build_ship"

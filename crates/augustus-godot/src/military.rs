@@ -430,6 +430,26 @@ pub(crate) fn army_info(
     info
 }
 
+/// 未选省的步兵价格计入本国修正，其他兵种保留原有基础价口径。
+pub(crate) fn overview_cost(state: &augustus_core::World, tag: &str, kind: UnitKind) -> Money {
+    match kind {
+        UnitKind::Infantry => state.national_recruitment_cost(tag, kind),
+        _ => state.military_rules().cost(kind),
+    }
+}
+
+pub(crate) fn set_recruitment_expectation(
+    row: &mut VarDictionary,
+    quote: &augustus_core::RecruitmentQuote,
+) {
+    row.set(
+        "expected",
+        serde_json::to_string(quote)
+            .expect("recruitment quote")
+            .as_str(),
+    );
+}
+
 fn unit_offer(
     world: &OpeningWorld,
     id: u32,
@@ -461,6 +481,9 @@ fn unit_offer(
         Some(Err(_)) => None,
     };
     text(&mut offer, "completes_on", completes_on.as_deref());
+    if let Some(Ok(quote)) = &quoted {
+        set_recruitment_expectation(&mut offer, quote);
+    }
     let can_recruit = matches!(&quoted, Some(Ok(_)));
     let reason = match (player, quoted) {
         (Some(country), Some(Err(error))) => recruitment_error_reason(world, country, id, &error),
@@ -532,8 +555,10 @@ pub(crate) fn recruitment_info(
         info.set("manpower", &Variant::nil());
     }
     let mut offers: Array<VarDictionary> = Array::new();
-    for kind in UnitKind::ALL {
-        offers.push(&unit_offer(world, id, player, date, kind));
+    if player.is_some_and(|tag| state.province_owner(id).is_some_and(|c| c.tag() == tag)) {
+        for kind in UnitKind::ALL {
+            offers.push(&unit_offer(world, id, player, date, kind));
+        }
     }
     info.set("offers", &offers);
     let mut orders: Array<VarDictionary> = Array::new();

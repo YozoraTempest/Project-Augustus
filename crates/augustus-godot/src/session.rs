@@ -8684,7 +8684,7 @@ fn parse_player_command(
             } else {
                 Default::default()
             },
-            expected: if kind == "start_guard_recruitment" {
+            expected: if kind == "start_guard_recruitment" || get("expected").is_some() {
                 Some(
                     serde_json::from_str(&text("expected")?)
                         .map_err(|_| InvalidArgument("expected"))?,

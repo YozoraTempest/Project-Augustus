@@ -331,6 +331,12 @@ pub struct MilitaryRules {
     pub combat: CombatRules,
 }
 
+/// 输入已包含兵种基础价与特殊团倍率，所有加成相加后才应用下限和金额精度。
+pub(crate) fn recruitment_price(base: Money, modifier: Money) -> Money {
+    let factor = (Money::ONE + modifier).max(Money::new(2, 1));
+    (base * factor).trunc_with_scale(3)
+}
+
 impl MilitaryRules {
     pub fn cost(&self, kind: UnitKind) -> Money {
         match kind {
@@ -350,8 +356,7 @@ impl MilitaryRules {
 
     /// 费用修正先相加，系数不低于 20%，再乘基础费用，按千分之一金币向零截断。
     pub fn modified_cost(&self, kind: UnitKind, modifier: Money) -> Money {
-        let factor = (Money::ONE + modifier).max(Money::new(2, 1));
-        (self.cost(kind) * factor).trunc_with_scale(3)
+        recruitment_price(self.cost(kind), modifier)
     }
 
     /// 时间修正先相加后乘基础天数，向上取整，至少 1 天。

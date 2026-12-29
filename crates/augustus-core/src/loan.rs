@@ -55,6 +55,8 @@ pub struct EconomyRules {
     pub mothballed_fort_ratio_permille: u32,
     pub min_morale_milli: u32,
     pub advisor_cost_per_inflation: i64,
+    /// 步兵招募费每点通胀的千分率；显式零与未声明分开。
+    pub infantry_cost_per_inflation: Option<i64>,
     pub bankruptcy_advisor_cost: i64,
     pub inflation_per_loan: Money,
     pub base_interest_permille: u32,
@@ -117,6 +119,7 @@ impl Default for EconomyRules {
             mothballed_fort_ratio_permille: 500,
             min_morale_milli: 510,
             advisor_cost_per_inflation: 0,
+            infantry_cost_per_inflation: None,
             bankruptcy_advisor_cost: 0,
             inflation_per_loan: Money::ZERO,
             base_interest_permille: 40,

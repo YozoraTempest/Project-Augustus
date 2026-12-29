@@ -37,7 +37,8 @@ fn policy(block: &Block, route: StaticBinding) -> Option<Policy> {
     match (block.name.as_str(), route) {
         ("base_values", Modifier(_) | Base(Missionaries)) => Some(Policy::LayerKey),
         ("base_values", Base(NumOfParliamentIssues)) => Some(Policy::LayerBlockFirst),
-        ("all_nations", Settlement(GlobalTaxIncome))
+        ("inflation", Modifier(InfantryCost))
+        | ("all_nations", Settlement(GlobalTaxIncome))
         | ("occupied", Modifier(LocalTaxModifier))
         | ("war_exhaustion", Modifier(GlobalUnrest)) => Some(Policy::LayerBlockLast),
         ("subject_nation", Modifier(_) | Settlement(_)) => Some(Policy::PathBlockAll),
@@ -169,6 +170,56 @@ fn observe(w: &World, block: &str, route: StaticBinding, field: &Field, out: &mu
             } else {
                 out["status"] = json!("专用值待核");
             }
+            return;
+        }
+        ("inflation", Modifier(InfantryCost)) => {
+            out["unit"] = json!("permille/percentage_point");
+            out["consumer"] =
+                json!("finances.inflation → InfantryCost → recruitment_modifiers → quote_regiment");
+            out["observed"] = json!(rules.infantry_cost_per_inflation);
+            let Some(rate) = rules
+                .infantry_cost_per_inflation
+                .filter(|n| Some(ModifierValue::Permille(*n)) == value)
+            else {
+                out["status"] = json!("系数待核");
+                return;
+            };
+            let Some((tag, country)) = w
+                .country_entries()
+                .find(|(tag, c)| c.finances.inflation > Money::ZERO && w.is_playable_country(tag))
+            else {
+                out["status"] = json!("系数已装配，当前无通胀");
+                return;
+            };
+            let points = country.finances.inflation;
+            let Some(expected) = points
+                .checked_mul(rate.into())
+                .and_then(|v| i64::try_from(v.trunc()).ok())
+            else {
+                out["status"] = json!("费率超出范围");
+                return;
+            };
+            let detail = w.country_modifier_breakdown(tag, InfantryCost).unwrap();
+            let entries: Vec<_> = detail
+                .entries
+                .iter()
+                .filter(|e| e.source == ModifierSource::Inflation)
+                .collect();
+            let matches = entries
+                .iter()
+                .filter(|e| {
+                    e.scope == ModifierScope::Country
+                        && e.value == ModifierValue::Permille(expected)
+                })
+                .count();
+            out["sample"] = json!({"country":tag, "points":points, "expected":expected, "matching_entries":matches});
+            out["status"] = json!(if entries.len() == matches
+                && matches == usize::from(expected != 0)
+            {
+                "已装配"
+            } else {
+                "索引或明细待核"
+            });
             return;
         }
         ("war_exhaustion", Modifier(GlobalUnrest)) => {

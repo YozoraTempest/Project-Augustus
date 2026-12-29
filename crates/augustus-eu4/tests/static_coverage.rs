@@ -752,3 +752,203 @@ fn occupied_tax_uses_only_the_winning_province_block_during_war() {
         }
     }
 }
+
+#[test]
+fn inflation_reprices_infantry_on_the_same_day_and_after_settlement() {
+    use augustus_core::{Command, SavedGame, Simulation, UnitKind::*, World};
+    let (rules, _dir) = layer("prices", &[
+        ("common/buildings/yard.txt", "yard = { cost = 5 time = 1 modifier = { local_regiment_cost = -0.8127 } }"),
+        ("history/provinces/2 - Lark.txt", "owner = FRA controller = FRA add_core = FRA base_tax = 8 base_production = 6 base_manpower = 5 trade_goods = reed yard = yes"),
+        ("common/static_modifiers/prices.txt", "base_values = { inflation_reduction = 1.2 } inflation = { infantry_cost = 0.01 advisor_cost = 0.02 cavalry_cost = 0.09 }"),
+        ("decisions/prices.txt", "country_decisions = {
+            raise = { potential = { always = yes } allow = { always = yes } effect = { add_inflation = 10 } }
+            undo = { potential = { always = yes } allow = { always = yes } effect = { add_inflation = -10 } }
+            failed = { potential = { always = yes } allow = { always = yes } effect = { add_inflation = 2 change_tag = ENG } }
+        }"),
+    ]);
+    let game = opening(&stack(&[rules])).unwrap();
+    let date = game.start_date();
+    let mut w = game.state().clone();
+    let enact = |w: &mut World, id: &str| {
+        w.execute(
+            Command::EnactDecision {
+                country: "FRA".into(),
+                decision_id: id.into(),
+            },
+            date,
+        )
+    };
+    let quote = |w: &World| w.quote_recruitment("FRA", 1, Infantry, date).unwrap();
+    let cash = |w: &World| w.country("FRA").unwrap().finances.treasury();
+    let other = |w: &World| [Cavalry, Artillery].map(|kind| w.recruitment_terms(1, kind));
+    let old = quote(&w);
+    let advisor = |w: &World| {
+        w.country_modifier_breakdown("FRA", ModifierKey::AdvisorCost)
+            .unwrap()
+            .permille_total
+    };
+    let old_advisor = advisor(&w);
+    let yard = |w: &World| w.recruitment_terms(2, Infantry).0;
+    assert_eq!(yard(&w), Money::ONE);
+    let controls = other(&w);
+    let before = cash(&w);
+    assert!(enact(&mut w, "failed").is_err());
+    assert_eq!(quote(&w), old);
+    enact(&mut w, "raise").unwrap();
+    let sim = Simulation::new(date);
+    let query = |player| {
+        let read = augustus_core::debug::protocol::SessionRead {
+            world: &w,
+            simulation: &sim,
+            player,
+            events: None,
+            status: serde_json::Value::Null,
+            country_name: &str::to_owned,
+            province_name: &|id| id.to_string(),
+        };
+        read.query(
+            "modifiers",
+            serde_json::json!({"tag":"FRA","key":"infantry_cost"})
+                .as_object()
+                .unwrap(),
+        )
+        .unwrap()
+    };
+    assert_eq!(query(Some("FRA"))["permille_total"], 100);
+    for player in [Some("ENG"), None] {
+        let foreign = query(player);
+        assert_eq!(foreign["permille_total"], 0);
+        assert!(foreign["entries"].as_array().unwrap().is_empty());
+    }
+    let rng = w.script_state().rng.state();
+    let fresh = quote(&w);
+    assert_eq!(advisor(&w), old_advisor + 200);
+    assert_eq!(yard(&w), Money::new(1436, 3));
+    assert_eq!(
+        w.quote_recruitment("FRA", 2, Infantry, date).unwrap().cost,
+        yard(&w)
+    );
+    assert_eq!(w.script_state().rng.state(), rng);
+    assert_eq!(fresh.cost, old.cost + Money::new(5, 1));
+    assert_eq!(old.completes_on, fresh.completes_on);
+    assert_eq!(other(&w), controls);
+    assert_eq!(w.recruitment_terms(1, Infantry).0, fresh.cost);
+    assert_eq!(
+        w.start_quoted_regiment("FRA", &old, date),
+        Err(augustus_core::RecruitmentError::StaleQuote)
+    );
+    assert_eq!(cash(&w), before);
+    assert!(w.recruitment_queue(1).is_empty());
+    enact(&mut w, "undo").unwrap();
+    assert_eq!(quote(&w), old);
+    enact(&mut w, "raise").unwrap();
+    w.execute(
+        Command::StartRecruitment {
+            country: "FRA".into(),
+            province: 1,
+            kind: Infantry,
+            class: fresh.class,
+            expected: Some(Box::new(fresh.clone())),
+        },
+        date,
+    )
+    .unwrap();
+    assert_eq!(cash(&w), before - fresh.cost);
+    let mut sim = Simulation::new(date);
+    let mut resumed = SavedGame::capture(&w, &sim, "FRA")
+        .restore(game.state())
+        .unwrap();
+    sim.advance_days(&mut w, 20, Some("FRA"));
+    resumed
+        .simulation
+        .advance_days(&mut resumed.world, 20, Some("FRA"));
+    assert_eq!(cash(&w), cash(&resumed.world));
+    assert_eq!(
+        w.script_state().rng.state(),
+        resumed.world.script_state().rng.state()
+    );
+    for w in [&w, &resumed.world] {
+        assert_eq!(
+            w.country("FRA").unwrap().finances.inflation,
+            Money::new(99, 1)
+        );
+        assert_eq!(
+            w.recruitment_terms(1, Infantry).0,
+            old.cost + Money::new(495, 3)
+        );
+    }
+}
+
+#[test]
+fn inflation_uses_last_layer_block_without_replacing_other_infantry_discounts() {
+    let (low, _one) = layer("low", &[
+        ("common/static_modifiers/z.txt", "inflation = { infantry_cost = 0.04 }"),
+        ("decisions/prices.txt", "country_decisions = {
+            fractional = { potential = { always = yes } allow = { always = yes } effect = { add_inflation = 2.56 } }
+        }"),
+    ]);
+    for (name, field, replace, reverse, expected) in [
+        ("a", "infantry_cost = -0.012", false, false, Some(-30)),
+        ("a", "infantry_cost = -0.012", false, true, Some(102)),
+        (
+            "z",
+            "infantry_cost = 0.02 infantry_cost = 0.01",
+            false,
+            false,
+            Some(25),
+        ),
+        ("z", "infantry_cost = invalid", false, false, None),
+        ("a", "infantry_cost = 0", false, false, Some(0)),
+        ("a", "cavalry_cost = 0.1", false, false, None),
+        ("a", "infantry_cost = 0.01", true, false, Some(25)),
+        ("a", "", true, false, None),
+    ] {
+        let text = format!("all_nations = {{ land_forcelimit = 6 }}
+            development = {{ land_forcelimit = 0.1 }}
+            base_values = {{ global_manpower = 12 infantry_cost = -0.1 global_regiment_cost = -0.05 }}
+            inflation = {{ infantry_cost = 1 }} inflation = {{ {field} }}");
+        let (mut high, _two) = layer("high", &[(&format!("{DIR}/{name}.txt"), &text)]);
+        if replace {
+            high.replace_paths.push(DIR.into());
+        }
+        let mut layers = [low.clone(), high];
+        if reverse {
+            layers.reverse();
+        }
+        let content = stack(&layers);
+        let mut game = opening(&content).unwrap();
+        let date = game.start_date();
+        let w = game.state_mut();
+        let detail = |w: &augustus_core::World| {
+            w.country_modifier_breakdown("FRA", ModifierKey::InfantryCost)
+                .unwrap()
+        };
+        assert_eq!(detail(w).permille_total, -100);
+        w.execute(
+            augustus_core::Command::EnactDecision {
+                country: "FRA".into(),
+                decision_id: "fractional".into(),
+            },
+            date,
+        )
+        .unwrap();
+        let delta = expected.unwrap_or_default();
+        assert_eq!(detail(w).permille_total, -100 + delta, "{field}");
+        assert_eq!(
+            w.recruitment_terms(1, augustus_core::UnitKind::Infantry).0,
+            Money::new(4250 + 5 * delta, 3)
+        );
+        let rows = audit::report(&scan::scan(&content).unwrap(), Some(w));
+        let winners: Vec<_> = rows
+            .iter()
+            .filter(|b| b["name"] == "inflation")
+            .flat_map(|b| b["fields"].as_array().unwrap())
+            .filter(|f| f["effective"] == true)
+            .collect();
+        assert_eq!(winners.len(), usize::from(expected.is_some()));
+        if let Some(row) = winners.first() {
+            assert_eq!(row["status"], "已装配");
+            assert_eq!(row["sample"]["matching_entries"], usize::from(delta != 0));
+        }
+    }
+}
