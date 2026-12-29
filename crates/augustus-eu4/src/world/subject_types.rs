@@ -23,6 +23,7 @@ type OverlordModifiers = BTreeMap<String, Vec<(ModifierKey, ModifierValue)>>;
 #[derive(Default)]
 pub(super) struct SubjectTypes {
     pub rules: BTreeMap<String, SubjectTypeRules>,
+    pub subject_nation_tax: BTreeMap<String, bool>,
     pub presentations: BTreeMap<String, super::SubjectPresentation>,
 }
 
@@ -113,6 +114,7 @@ fn resolve(
     }
     resolving.insert(id.to_owned());
     let mut rules = SubjectTypeRules::default();
+    let mut applies_subject_nation = false;
     let mut presentation = super::SubjectPresentation {
         diplomacy_view_class: 1,
         ..Default::default()
@@ -171,10 +173,20 @@ fn resolve(
                 let count = rules.count;
                 let potential = rules.is_potential_overlord;
                 rules = types.rules[parent].clone();
+                applies_subject_nation = types.subject_nation_tax[parent];
                 presentation = types.presentations[parent].clone();
                 rules.count = count;
                 rules.is_potential_overlord = potential;
                 rules.copy_from = Some(parent.to_owned());
+            }
+            "modifier_subject" => {
+                if field.value.as_deref() == Some("clear") {
+                    applies_subject_nation = false;
+                } else if field.text("modifier") == Some("subject_nation")
+                    && field.get("trigger").is_none()
+                {
+                    applies_subject_nation = true;
+                }
             }
             "modifier_overlord" => {
                 if field.value.as_deref() == Some("clear") {
@@ -322,6 +334,9 @@ fn resolve(
             .unwrap_or(SubjectKind::Vassal)
     };
     types.presentations.insert(id.to_owned(), presentation);
+    types
+        .subject_nation_tax
+        .insert(id.to_owned(), applies_subject_nation);
     types.rules.insert(id.to_owned(), rules);
     resolving.remove(id);
     Ok(())

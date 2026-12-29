@@ -154,6 +154,9 @@ impl World {
         ) {
             include(key, |s| s.politics = true);
         }
+        if rules.all_nations_tax.is_some() {
+            include(GlobalTaxIncome, |s| s.economy = true);
+        }
         for key in [AdvisorCost]
             .into_iter()
             .chain(rules.base_modifiers.keys().copied())

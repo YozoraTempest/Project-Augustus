@@ -296,17 +296,22 @@ fn admission_rejects_wrong_version_password_and_layer_order() {
         },
     )
     .unwrap();
-    for reason in [
-        "version_mismatch",
-        "invalid_password",
-        "layer_order_mismatch",
-        "scripts_mismatch",
-        "content_mismatch",
+    // Both standalone rule sets and either stale component must be rejected.
+    for (reason, previous) in [
+        ("version_mismatch", Some((31, 30))),
+        ("version_mismatch", Some((32, 31))),
+        ("version_mismatch", Some((32, 32))),
+        ("version_mismatch", Some((33, 31))),
+        ("invalid_password", None),
+        ("layer_order_mismatch", None),
+        ("scripts_mismatch", None),
+        ("content_mismatch", None),
     ] {
         let link = link(&mut room);
         let mut versions = serde_json::to_value(Versions::default()).unwrap();
-        if reason == "version_mismatch" {
-            versions["protocol"] = 0.into();
+        if let Some((protocol, rules)) = previous {
+            versions["protocol"] = protocol.into();
+            versions["rules"] = rules.into();
         }
         let password = (reason != "invalid_password").then(|| "orchid".to_owned());
         link.send(Message::RulesRequest {

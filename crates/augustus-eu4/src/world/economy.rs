@@ -33,6 +33,29 @@ pub(super) fn modifier_values(
     Ok(rates)
 }
 
+// 后加载层的同名段整段替换，未声明税收时不继承下层金额。
+fn all_nations_tax(content: &ContentRoot) -> Result<Option<Money>, Error> {
+    let mut tax = None;
+    for file in content.ordered_text_files("common/static_modifiers") {
+        let file = file?;
+        let tape = script::parse(&file)?;
+        for (key, operator, value) in tape.eu4_reader().fields() {
+            if key.read_str() != "all_nations" {
+                continue;
+            }
+            script::equal(&file, operator, "all_nations")?;
+            let object = value
+                .read_object()
+                .map_err(|error| Error::invalid(&file.path, error.to_string()))?;
+            tax = match modifier_values(&file, &object)?.get(&ModifierKey::GlobalTaxIncome) {
+                Some(ModifierValue::Flat(amount)) => Some(*amount),
+                _ => None,
+            };
+        }
+    }
+    Ok(tax)
+}
+
 pub(super) fn load(content: &ContentRoot, defines: &crate::Defines) -> Result<EconomyRules, Error> {
     let economy = |key| {
         defines
@@ -65,6 +88,7 @@ pub(super) fn load(content: &ContentRoot, defines: &crate::Defines) -> Result<Ec
         home_merchant_income_bonus: economy("TRADE_MERCHANT_PRESENT")?,
         merchant_power: economy("MERCHANT_MAX_POWER_BONUS")?,
         trade_good_prices: prices::load(content)?,
+        all_nations_tax: all_nations_tax(content)?,
         ..EconomyRules::default()
     };
     if let Some(rate) = defines.money("NEconomy", "BASE_INTERESTS")? {
