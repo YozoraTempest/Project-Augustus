@@ -158,20 +158,30 @@ impl World {
         )
     }
 
-    fn recruitment_modifiers(&self, tag: &str, kind: UnitKind, province: u32) -> (Money, Money) {
-        let delay = self.blockade_recruit_time(province);
-        let Some(province) = self.province(province) else {
-            return (Money::ZERO, Money::ZERO);
-        };
+    /// 未选省时的普通团报价，不计省内建筑。
+    pub fn national_recruitment_cost(&self, tag: &str, kind: UnitKind) -> Money {
+        self.military_rules
+            .modified_cost(kind, self.national_regiment_modifier(tag, kind))
+    }
+
+    fn national_regiment_modifier(&self, tag: &str, kind: UnitKind) -> Money {
         let unit = match kind {
             UnitKind::Infantry => self.country_rate(tag, crate::ModifierKey::InfantryCost),
             UnitKind::Cavalry => self.country_rate(tag, crate::ModifierKey::CavalryCost),
             UnitKind::Artillery => 0,
         };
-        let mut cost = Money::new(
+        Money::new(
             unit + self.country_rate(tag, crate::ModifierKey::GlobalRegimentCost),
             3,
-        );
+        )
+    }
+
+    fn recruitment_modifiers(&self, tag: &str, kind: UnitKind, province: u32) -> (Money, Money) {
+        let mut cost = self.national_regiment_modifier(tag, kind);
+        let delay = self.blockade_recruit_time(province);
+        let Some(province) = self.province(province) else {
+            return (cost, Money::ZERO);
+        };
         let mut time = Money::ZERO;
         for building in &province.buildings {
             let definition = &self.buildings[building];

@@ -29,11 +29,9 @@ impl RegimentCost {
     }
 
     pub fn recruitment(self, modifier: Money, manpower: u64) -> Resources {
-        let price = self.base
-            * self.factor(self.guard.recruitment)
-            * (Money::ONE + modifier).max(Money::new(2, 1));
+        let base = self.base * self.factor(self.guard.recruitment);
         Resources {
-            gold: price.trunc_with_scale(3),
+            gold: crate::military::recruitment_price(base, modifier),
             manpower,
         }
     }

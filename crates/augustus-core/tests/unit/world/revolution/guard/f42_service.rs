@@ -340,3 +340,47 @@ fn f42_ai_reserves_all_queued_upkeep_and_falls_back_to_regular() {
             .is_none()
     );
 }
+
+#[test]
+fn inflation_changes_guard_affordability_and_preserves_paid_refunds() {
+    let w = world();
+    let mut rules = w.economy_rules().clone();
+    rules.infantry_cost_per_inflation = Some(10);
+    let mut w = w.with_economy_rules(rules);
+    w.country_mut(TAG).unwrap().finances.spend(Money::from(473));
+    let mut budget = w.country_monthly_budget(TAG).unwrap();
+    budget.tax = Money::from(5);
+    let choose = |w: &World| {
+        w.ai_regiment(TAG, 2, Infantry, day(1), || &budget, false)
+            .unwrap()
+    };
+    let guard = choose(&w);
+    assert_eq!(guard.class, RegimentClass::RevolutionaryGuard);
+    assert_eq!(guard.cost, Money::from(24));
+    let maintenance = w.projected_army_maintenance(TAG, Some((Infantry, guard.class)), None);
+    w.country_mut(TAG).unwrap().finances.inflation = Money::TEN;
+    assert_eq!(
+        w.projected_army_maintenance(TAG, Some((Infantry, guard.class)), None),
+        maintenance
+    );
+    assert_eq!(
+        w.start_quoted_regiment(TAG, &guard, day(1)),
+        Err(RecruitmentError::StaleQuote)
+    );
+    assert_eq!(w.guard_quota(TAG).queued, 0);
+    let regular = choose(&w);
+    assert_eq!(regular.class, RegimentClass::Regular);
+    assert_eq!(regular.cost, Money::new(132, 1));
+    let fresh = w.quote_guard_recruitment(TAG, 2, Infantry, day(1)).unwrap();
+    assert_eq!(fresh.cost, Money::new(264, 1));
+    assert_eq!(w.guard_recruitment_terms(TAG, 0, Infantry).0, fresh.cost);
+    assert_eq!(w.national_recruitment_cost(TAG, Infantry), regular.cost);
+    w.start_quoted_regiment(TAG, &fresh, day(1)).unwrap();
+    assert_eq!(
+        w.country(TAG).unwrap().finances.treasury(),
+        Money::new(6, 1)
+    );
+    w.country_mut(TAG).unwrap().finances.inflation = Money::ZERO;
+    w.cancel_recruitment(TAG, 2, 1, day(1)).unwrap();
+    assert_eq!(w.country(TAG).unwrap().finances.treasury(), Money::from(27));
+}

@@ -217,11 +217,20 @@ impl World {
         key: ModifierKey,
         modifiers: &mut ModifierAccumulator,
     ) {
-        if key == ModifierKey::AdvisorCost
+        let per_point = match key {
+            ModifierKey::AdvisorCost => Some(self.economy_rules.advisor_cost_per_inflation),
+            ModifierKey::InfantryCost => self.economy_rules.infantry_cost_per_inflation,
+            _ => None,
+        };
+        if let Some(coefficient) = per_point
             && let Some(country) = self.country(tag)
         {
             let finances = &country.finances;
-            let rate = finances.inflation_permille(self.economy_rules.advisor_cost_per_inflation);
+            let rate = if key == ModifierKey::InfantryCost {
+                finances.truncated_inflation_permille(coefficient)
+            } else {
+                finances.inflation_permille(coefficient)
+            };
             if rate != 0 {
                 modifiers.push(ModifierEntry {
                     scope: ModifierScope::Country,
@@ -229,9 +238,10 @@ impl World {
                     value: ModifierValue::Permille(rate),
                 });
             }
-            if finances
-                .bankrupt_until()
-                .is_some_and(|until| self.government_eval_date() < until)
+            if key == ModifierKey::AdvisorCost
+                && finances
+                    .bankrupt_until()
+                    .is_some_and(|until| self.government_eval_date() < until)
                 && self.economy_rules.bankruptcy_advisor_cost != 0
             {
                 modifiers.push(ModifierEntry {
