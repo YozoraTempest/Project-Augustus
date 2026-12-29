@@ -399,15 +399,16 @@ fn observe(w: &World, block: &str, route: StaticBinding, field: &Field, out: &mu
             let (unit, consumer) = match key {
                 GlobalTaxIncome => (
                     "money/year",
-                    "annual_tax_only → country_monthly_budget → vassal_fee / recruit_budgets",
+                    "country_flat → country_budget / annual_tax_only → vassal_fee / recruit_finances",
                 ),
                 LandForcelimitFlat => (
                     "regiments",
                     "domestic_force_limit → country_land_force_limit → projected_army_maintenance",
                 ),
-                NavalForcelimitFlat => {
-                    ("ships", "domestic_force_limit → country_naval_force_limit")
-                }
+                NavalForcelimitFlat => (
+                    "ships",
+                    "domestic_force_limit → country_naval_force_limit → annual_naval_maintenance_from",
+                ),
                 _ => unreachable!(),
             };
             out["unit"] = json!(unit);

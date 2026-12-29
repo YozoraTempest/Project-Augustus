@@ -811,7 +811,7 @@ fn subject_status_tracks_current_pair_without_stacking_or_recursion() {
     use augustus_core::sync::{SeatFrame, SeatSyncTarget};
     use augustus_core::{ModifierKey::*, ModifierSource, SavedGame};
     let game = subject_opening(&[
-        ("common/static_modifiers/z.txt","all_nations = { land_forcelimit = 9 global_tax_income = 9 }
+        ("common/static_modifiers/z.txt","all_nations = { land_forcelimit = 9 naval_forcelimit = 12 global_tax_income = 9 }
         subject_nation = { global_tax_income = -6 land_forcelimit = -3 naval_forcelimit = -6 }"),
         ("common/subject_types/z.txt","
         default = { modifier_subject = { modifier = subject_nation } }
@@ -847,6 +847,10 @@ fn subject_status_tracks_current_pair_without_stacking_or_recursion() {
                 "{key:?}"
             );
         }
+        assert_eq!(
+            w.country_naval_force_limit("ENG"),
+            Some(if due { 6 } else { 12 })
+        );
         let mut paid = w.clone();
         Simulation::new(date).advance_days(&mut paid, 20, None);
         assert_eq!(
