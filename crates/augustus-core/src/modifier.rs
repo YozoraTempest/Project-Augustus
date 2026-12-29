@@ -512,6 +512,10 @@ pub enum ModifierSource {
         upgrade_id: String,
         subject_tag: String,
     },
+    Tradition {
+        id: String,
+        balance_micro: i64,
+    },
     OverGoverningCapacity,
     TradeCompany {
         region: String,

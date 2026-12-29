@@ -7,6 +7,33 @@ use crate::{
     ModifierSource, ModifierValue, Money, REBEL_TAG,
 };
 
+// 传统静态段给出满值贡献。保持各消费者自己的单位和截断位置。
+fn at_tradition(maximum: i64, balance_micro: i64) -> i64 {
+    (i128::from(balance_micro) * i128::from(maximum) / i128::from(100 * MICRO_PER_POINT)) as i64
+}
+
+impl TraditionState {
+    pub(super) fn power_basis(self, id: &str, settlement: Option<GameDate>) -> Option<i64> {
+        let account = match id {
+            "army_tradition" => self.army,
+            "navy_tradition" => self.navy,
+            _ => return None,
+        };
+        // 当天预览读实时余额，只有月结使用同日衰减前的期初值。
+        Some(
+            account
+                .last_month
+                .filter(|month| Some(month.on) == settlement)
+                .map_or(account.balance_micro, |month| month.opening_micro),
+        )
+    }
+}
+
+pub(super) fn tradition_monthly_power(amount: i64, balance_micro: i64) -> i64 {
+    let unit = super::mechanics::POWER_MICRO_PER_MILLI;
+    at_tradition(amount, balance_micro) / unit * unit
+}
+
 impl World {
     /// 仅权威世界持有完整账本。无历史的国家从零开始。
     pub fn traditions(&self, tag: &str) -> Option<TraditionState> {
@@ -146,8 +173,7 @@ impl World {
         else {
             return 0;
         };
-        (i128::from(balance_micro) * i128::from(*maximum) / i128::from(100 * MICRO_PER_POINT))
-            as i64
+        at_tradition(*maximum, balance_micro)
     }
 
     // 静态段给出传统满值时的加成；年度收入键不经过缩放。

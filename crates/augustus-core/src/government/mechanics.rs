@@ -1056,7 +1056,6 @@ fn analyze_power(a: &mut SupportAnalyzer<'_>, index: usize, power: &MechanicPowe
         a.push_key(key.clone());
     }
     if let Some(uncovered) = a.uncovered_power_keys {
-        let overextension = a.modifiers.and_then(|defs| defs.get("over_extension"));
         for (key, suppressed) in [
             (
                 format!("monthly_{}", power.id),
@@ -1074,11 +1073,23 @@ fn analyze_power(a: &mut SupportAnalyzer<'_>, index: usize, power: &MechanicPowe
                             v.power_id == power.id && v.kind == PowerModifierValueKind::Monthly
                         })
                 });
-            if overextension.is_some_and(|def| def.invalid_keys.contains(&key)) {
+            for id in [
+                "over_extension",
+                "over_governing_capacity_modifier",
+                "army_tradition",
+                "navy_tradition",
+            ] {
+                if !a
+                    .modifiers
+                    .and_then(|defs| defs.get(id))
+                    .is_some_and(|def| def.invalid_keys.contains(&key))
+                {
+                    continue;
+                }
                 a.gap(
                     SupportGapCode::InvalidModifier,
                     SupportCategory::Modifier,
-                    format!("{base}.over_extension"),
+                    format!("{base}.{id}"),
                     Some(key.clone()),
                 );
                 a.push_key(key.clone());

@@ -4910,8 +4910,21 @@ fn real_eu4_government_mechanics_assembly_counts() {
             .iter()
             .any(|v| v.power_id == "militarized_society" && v.amount == -1_000_000)
     );
-    assert_eq!(modifiers_with_power_values, 29);
-    assert_eq!(modifier_power_values, 47);
+    assert_eq!(modifiers_with_power_values, 31);
+    assert_eq!(modifier_power_values, 49);
+    for (id, power, amount) in [
+        ("army_tradition", "militarized_society", 100_000),
+        ("navy_tradition", "arabic_trade_influence_power", 200_000),
+    ] {
+        assert_eq!(
+            catalog.modifiers[id].power_values,
+            [PowerModifierValue {
+                power_id: power.into(),
+                kind: PowerModifierValueKind::Monthly,
+                amount
+            }]
+        );
+    }
     assert_eq!(
         catalog.modifiers["non_accepted_culture"].power_values,
         [PowerModifierValue {
@@ -5355,6 +5368,69 @@ country_event = {
             "missing invalid diagnostic {key}"
         );
     }
+}
+
+#[test]
+fn tradition_power_links_only_final_static_blocks_and_preserves_independent_sources() {
+    use augustus_core::SupportGapCode;
+    let base = [
+        (
+            "common/government_mechanics/guild.txt",
+            "guild = { available = { always = yes } powers = { credit = { max = 100 } } }",
+        ),
+        (
+            "common/static_modifiers/a.txt",
+            "army_tradition = { monthly_credit = broken }",
+        ),
+        (
+            "common/static_modifiers/z.txt",
+            "navy_tradition = { monthly_credit = -0.01234 }",
+        ),
+    ];
+    for (body, amounts) in [
+        (
+            "monthly_credit = 0.123456 monthly_credit = -0.012",
+            vec![123456, -12000],
+        ),
+        ("monthly_credit = 0", vec![0]),
+        ("land_morale = 0.1", vec![]),
+    ] {
+        let file = format!(
+            "army_tradition = {{ monthly_credit = 7 }} army_tradition = {{ {body} }} navy_tradition = {{ monthly_credit = 8 }}"
+        );
+        let (catalog, _) =
+            layered_declaration_catalog(&[&base, &[("common/static_modifiers/a.txt", &file)]]);
+        assert_eq!(
+            catalog.modifiers["army_tradition"]
+                .power_values
+                .iter()
+                .map(|v| v.amount)
+                .collect::<Vec<_>>(),
+            amounts
+        );
+        assert_eq!(
+            catalog.modifiers["navy_tradition"].power_values[0].amount,
+            8_000_000
+        );
+        assert!(catalog.tradition_modifiers.contains("army_tradition"));
+        assert!(catalog.power_support("guild", "credit").supported);
+    }
+    let (catalog, _) = declaration_catalog(&base, &[]);
+    assert_eq!(
+        catalog.power_support("guild", "credit").first_block,
+        Some(SupportGapCode::InvalidModifier)
+    );
+    let (catalog, _) = layered_declaration_catalog(&[
+        &base,
+        &[(
+            "common/static_modifiers/a.txt",
+            "army_tradition = { monthly_credit = 0 } unknown = { monthly_credit = 1 }",
+        )],
+    ]);
+    assert_eq!(
+        catalog.power_support("guild", "credit").first_block,
+        Some(SupportGapCode::UnverifiedSource)
+    );
 }
 
 #[test]
@@ -15392,6 +15468,57 @@ fn real_d4_militarization_and_policies() {
             augustus_core::script::TriBool::False
         );
         assert_ne!(w.has_government_mechanic("PRU", &id), Some(true));
+    }
+    // 保持真实声明的自身衰减。独立的传统项在第一次结算前为零余额提供正增长。
+    for (army, first, second_source) in [
+        (0, 0, 0),
+        (50_000_000, 50, 49_000),
+        (99_990_000, 99, 99_000),
+        (100_000_000, 100, 99_000),
+    ] {
+        let mut trial = w.clone();
+        trial
+            .change_tradition(
+                "PRU",
+                augustus_core::tradition::Branch::Army,
+                army,
+                augustus_core::tradition::TraditionSource::Script,
+                date,
+            )
+            .unwrap();
+        let before = trial
+            .power_monthly_breakdown("PRU", mid, pid, date, None)
+            .unwrap();
+        assert_eq!(before.monthly_micro, first * 1000);
+        let mut sim = Simulation::new(date);
+        sim.advance_days(&mut trial, 1, Some("PRU"));
+        let next = trial
+            .power_monthly_breakdown("PRU", mid, pid, sim.clock().date(), None)
+            .unwrap();
+        assert_eq!(
+            (next.balance.value_milli, next.balance.remainder_micro),
+            (first, 0)
+        );
+        assert_eq!(
+            next.sources
+                .iter()
+                .filter(|s| matches!(s.source, augustus_core::ModifierSource::Tradition { .. }))
+                .map(|s| s.amount_micro)
+                .sum::<i64>(),
+            second_source
+        );
+        sim.advance_days(&mut trial, 31, Some("PRU"));
+        let actual = trial
+            .power_balance("PRU", mid, pid, sim.clock().date(), None)
+            .unwrap();
+        assert_eq!(
+            (actual.value_milli, actual.remainder_micro),
+            (next.projected_value_milli, next.projected_remainder_micro)
+        );
+        eprintln!(
+            "army={army} first={first} second={:?} actual={actual:?}",
+            next.sources
+        );
     }
     let quote = |w: &World| {
         w.quote_government_interaction("PRU", mid, action, date, None)
