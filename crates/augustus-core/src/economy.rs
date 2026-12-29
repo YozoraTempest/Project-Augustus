@@ -217,6 +217,14 @@ impl Default for CountryFinances {
 }
 
 impl CountryFinances {
+    /// 通胀以百分点存放。每点费率为千分率，按顾问费用的口径在乘后舍入一次。
+    pub(crate) fn inflation_permille(&self, per_point: i64) -> i64 {
+        self.inflation
+            .checked_mul(Money::from(per_point))
+            .and_then(|rate| i64::try_from(rate.round()).ok())
+            .unwrap_or_default()
+    }
+
     /// 年化余数与上次实际入账的月费。无历史月结与实付为零分别表示。
     pub fn capture_state_maintenance(&self) -> (Money, Option<Money>) {
         (

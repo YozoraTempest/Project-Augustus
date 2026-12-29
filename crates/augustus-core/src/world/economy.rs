@@ -188,9 +188,9 @@ impl World {
 
     pub(super) fn investment_price(&self, tag: &str, base: Money) -> (i64, i64, Money) {
         let rate = self.country_rate(tag, ModifierKey::TradeCompanyInvestmentCost);
-        let inflation = self.countries[tag].finances.inflation
-            * Money::from(self.trade_company_rules().investment_cost_per_inflation);
-        let inflation = i64::try_from(inflation.round()).unwrap_or_default();
+        let inflation = self.countries[tag]
+            .finances
+            .inflation_permille(self.trade_company_rules().investment_cost_per_inflation);
         let price = base * Money::new((1000 + rate + inflation).max(0), 3);
         (rate, inflation, price.round_dp(3))
     }
@@ -221,12 +221,8 @@ impl World {
             && let Some(country) = self.country(tag)
         {
             let finances = &country.finances;
-            let inflation = (finances.inflation
-                * Money::from(self.economy_rules.advisor_cost_per_inflation))
-            .round();
-            if let Ok(rate) = i64::try_from(inflation)
-                && rate != 0
-            {
+            let rate = finances.inflation_permille(self.economy_rules.advisor_cost_per_inflation);
+            if rate != 0 {
                 modifiers.push(ModifierEntry {
                     scope: ModifierScope::Country,
                     source: ModifierSource::Inflation,
