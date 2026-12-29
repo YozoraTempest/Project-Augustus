@@ -656,3 +656,151 @@ fn siege_tradition_requires_a_fort_and_an_actual_change_of_control() {
     assert_eq!(w.traditions("AAA").unwrap(), captured);
     assert_eq!(w.traditions("BBB").unwrap().army.balance_micro, 0);
 }
+
+#[test]
+fn occupied_port_stock_follows_the_owner_through_rebel_control_recovery_and_peace() {
+    use ModifierKey::*;
+    let rules = EconomyRules {
+        occupied_modifiers: [
+            (LocalSailorsModifier, ModifierValue::Permille(-500)),
+            (LocalManpowerModifier, ModifierValue::Permille(-500)),
+        ]
+        .into(),
+        devastation_permille: [
+            (LocalSailorsModifier, -1000),
+            (LocalManpowerModifier, -2000),
+        ]
+        .into(),
+        ..Default::default()
+    };
+    let ports = NavalRules {
+        ports: [(1, 5)].into(),
+        sailors_per_development: 100,
+        recovery_months: 10,
+        ..Default::default()
+    };
+    for (mut w, hostile) in [(world(), false), (war(), true)] {
+        w = w
+            .with_naval_rules(ports.clone())
+            .with_economy_rules(rules.clone());
+        w.set_province_controller(1, "BBB");
+        assert_eq!(w.sailors("BBB"), (0, 0));
+        let stock = if hostile { 150 } else { 300 };
+        assert_eq!(w.sailors("AAA"), (stock, stock));
+        let damage = |w: &mut World, n: i32| {
+            w.script_change(
+                &ScopeContext::new(ScopeTarget::Province(1)),
+                &EffectStmt::AddDevastation(Money::from(n)),
+                date(),
+                None,
+            )
+            .unwrap()
+        };
+        damage(&mut w, 25);
+        let reduced = stock - 75;
+        assert_eq!(w.sailors("AAA"), (reduced, reduced));
+        assert_eq!(
+            w.province_modifier_breakdown(1, LocalManpowerModifier)
+                .unwrap()
+                .permille_total,
+            if hostile { -1000 } else { -500 }
+        );
+        let mut treaty = w.clone();
+        if hostile {
+            treaty.make_peace("AAA", "BBB", &[], date()).unwrap();
+            assert_eq!(treaty.sailors("AAA"), (reduced, 225));
+        }
+        w.set_province_controller(1, REBEL_TAG);
+        assert_eq!(w.sailors("AAA"), (reduced, 225));
+        w.set_province_controller(1, "AAA");
+        damage(&mut w, -25);
+        assert_eq!(w.sailors("AAA"), (reduced, 300));
+        w.recover_sailors();
+        assert_eq!(w.sailors("AAA"), (reduced + 30, 300));
+    }
+}
+
+#[test]
+fn naval_ai_and_ship_quotes_spend_only_recovered_sailors() {
+    use ModifierKey::*;
+    let first = GameDate::new(1451, 1, 1).unwrap();
+    for (rate, expected) in [(0, 60), (-100, 30), (-300, 0)] {
+        let mut rules = EconomyRules {
+            war_exhaustion_permille: [(SailorsRecoverySpeed, rate)].into(),
+            ..Default::default()
+        };
+        rules
+            .base_modifiers
+            .insert(GlobalTaxIncome, ModifierValue::Flat(Money::from(1200)));
+        let mut w = world()
+            .with_naval_rules(NavalRules {
+                ships: [("cutter".into(), cutter())].into(),
+                ports: [(1, 5)].into(),
+                sailors_per_development: 100,
+                recovery_months: 10,
+                ..Default::default()
+            })
+            .with_economy_rules(rules);
+        w.countries.get_mut("AAA").unwrap().war_exhaustion_milli = 5000;
+        w.store_sailors("AAA", 0, 300);
+        w.recover_sailors();
+        assert_eq!(w.sailors("AAA"), (expected / 2, 300));
+        let before = w.sailors("AAA");
+        assert!(w.start_ship("AAA", 1, ShipKind::Light, date()).is_err());
+        assert_eq!(w.sailors("AAA"), before);
+        w.recover_sailors();
+        assert_eq!(w.sailors("AAA"), (expected, 300));
+        assert_eq!(
+            w.quote_ship("AAA", 1, ShipKind::Light, first).is_ok(),
+            expected >= 50
+        );
+        w.direct_naval_ai(&["BBB"], first);
+        assert_eq!(w.ship_queue(1).len(), usize::from(expected >= 50));
+        assert_eq!(
+            w.sailors("AAA").0,
+            if expected >= 50 {
+                expected - 50
+            } else {
+                expected
+            }
+        );
+    }
+}
+
+#[test]
+fn recruitment_and_ai_use_the_same_pool_after_two_months_of_exhaustion() {
+    use crate::UnitKind::Infantry;
+    for (rate, expected) in [(0, 1000), (-100, 983), (-300, 900)] {
+        let mut w = war().with_economy_rules(EconomyRules {
+            war_exhaustion_permille: [(ModifierKey::ManpowerRecoverySpeed, rate)].into(),
+            ..Default::default()
+        });
+        let country = w.country_mut("AAA").unwrap();
+        country.finances.refund(Money::from(100));
+        country.manpower.as_mut().unwrap().available = 900;
+        country.war_exhaustion_milli = 5000;
+        for _ in 0..2 {
+            let before = w.country_manpower("AAA").unwrap();
+            w.recover_monthly_manpower();
+            assert_eq!(
+                w.country_manpower("AAA").unwrap().available,
+                before.available + before.monthly_recovery
+            );
+        }
+        assert_eq!(w.country_manpower("AAA").unwrap().available, expected);
+        let budget = w.country_monthly_budget("AAA").unwrap();
+        let ai = w.ai_regiment("AAA", 1, Infantry, date(), || &budget, true);
+        assert_eq!(ai.is_some(), expected == 1000);
+        let cash = w.country("AAA").unwrap().finances.treasury();
+        let result = w.start_recruitment("AAA", 1, Infantry, date());
+        assert_eq!(result.is_ok(), ai.is_some());
+        assert_eq!(
+            w.country_manpower("AAA").unwrap().available,
+            if ai.is_some() { 0 } else { expected }
+        );
+        if ai.is_none() {
+            assert_eq!(w.country("AAA").unwrap().finances.treasury(), cash);
+            assert!(w.recruitment_queue(1).is_empty());
+        }
+    }
+}
