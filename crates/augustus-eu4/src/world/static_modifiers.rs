@@ -27,6 +27,8 @@ pub fn resolve_binding(block: &str, field: &str, scope: ModifierScope) -> Option
     let key = script::parse_modifier_key(field)?;
     Some(match (block, key) {
         ("all_nations" | "subject_nation", GlobalTaxIncome) => Settlement(key),
+        ("war_exhaustion", GlobalUnrest) => Modifier(key),
+        ("war_exhaustion", _) => Unsupported,
         ("subject_nation", _) => Modifier(key),
         ("base_values", GlobalMissionaryStrength) if field == "local_missionary_strength" => {
             Unsupported

@@ -15,6 +15,10 @@ use super::World;
 use crate::politics::{CoreGrade, CoreOrder, CoreQuote, CoreTarget, CoreTransition};
 use crate::script::LandStatus;
 
+pub(super) fn war_exhaustion_domains() -> D {
+    D::MODIFIERS | D::SCRIPT | D::REBELS | D::PROVINCE_ECO
+}
+
 impl World {
     pub(crate) fn settle_monthly_monarch_mortality(
         &mut self,
@@ -221,7 +225,7 @@ impl World {
                 as u16;
             if exhaustion != country.war_exhaustion_milli {
                 country.war_exhaustion_milli = exhaustion;
-                self.change_log.country(D::MODIFIERS | D::SCRIPT, tag);
+                self.change_log.country(war_exhaustion_domains(), tag);
             }
             let prior = country.monarch_power.clone();
             let [adm, dip, mil] = monthly[tag].4;
@@ -929,6 +933,17 @@ impl World {
             });
         }
         if key == ModifierKey::GlobalUnrest {
+            if country.war_exhaustion_milli != 0
+                && let Some(rate) = rules.unrest_per_war_exhaustion
+                && !rate.is_zero()
+            {
+                let points = Money::new(i64::from(country.war_exhaustion_milli), 3);
+                modifiers.push(ModifierEntry {
+                    scope: ModifierScope::Country,
+                    source: ModifierSource::WarExhaustion,
+                    value: ModifierValue::Flat(points * rate),
+                });
+            }
             let permille = self
                 .country_overextension_permille(tag)
                 .expect("known country");

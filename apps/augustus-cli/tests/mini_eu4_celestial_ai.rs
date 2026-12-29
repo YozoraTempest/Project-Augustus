@@ -14,6 +14,10 @@ const SCHOOL: &str = "fund_new_centers_of_education_decree";
 const NAME: &str = "proclaim_dynastic_name_decree";
 
 fn opening(school: &str, name: &str, mandate: u32) -> OpeningWorld {
+    court(school, name, mandate, &[])
+}
+
+fn court(school: &str, name: &str, mandate: u32, extra: &[(&str, &str)]) -> OpeningWorld {
     let base = ContentStack::single_base(concat!(
         env!("CARGO_MANIFEST_DIR"),
         "/../../tests/fixtures/mini_eu4"
@@ -65,6 +69,9 @@ NDefines.NCountry.STRENGTHEN_GOVERNMENT_MERITOCRACY = 40"
         "common/decrees/court.txt",
         &format!("{}\n{}", decree(SCHOOL, school), decree(NAME, name)),
     );
+    for &(path, data) in extra {
+        write(path, data);
+    }
     let mut layers = base.layers().to_vec();
     layers.push(ContentLayer {
         id: "Mandate of Heaven".into(),
@@ -314,4 +321,56 @@ fn wartime_emperor_can_issue_but_keeps_military_power_and_loses_authority_with_l
     sim.advance_days_observe_with_events(&mut world, 28, None);
     assert!(world.active_celestial_decree().is_none());
     assert_eq!(world.meritocracy("FRA"), None);
+}
+
+#[test]
+fn emperor_uses_unrest_decree_only_when_exhaustion_makes_it_useful() {
+    let start = court(
+        "factor = 0",
+        "factor = 0",
+        100,
+        &[
+            (
+                "common/decrees/court.txt",
+                "six_ordinances_decree = { cost = 45 duration = 40 modifier = { global_unrest = -1 } ai_will_do = { factor = 1 } }",
+            ),
+            (
+                "common/static_modifiers/strain.txt",
+                "base_values = { global_unrest = -10 } war_exhaustion = { global_unrest = 4 }",
+            ),
+            (
+                "decisions/strain.txt",
+                "country_decisions = { strain = { potential = { ai = no } allow = { always = yes } effect = { add_war_exhaustion = 5 } } }",
+            ),
+        ],
+    );
+    for strained in [false, true] {
+        let mut world = start.state().clone();
+        let mut sim = Simulation::new(start.start_date());
+        sim.advance_days(&mut world, 51, Some("FRA"));
+        let date = sim.clock().date();
+        assert!(
+            world
+                .quote_celestial_decree("FRA", "six_ordinances_decree", date)
+                .is_ok()
+        );
+        if strained {
+            world
+                .execute(
+                    augustus_core::Command::EnactDecision {
+                        country: "FRA".into(),
+                        decision_id: "strain".into(),
+                    },
+                    date,
+                )
+                .unwrap();
+        }
+        sim.advance_days(&mut world, 31, Some("ENG"));
+        assert_eq!(
+            world
+                .active_celestial_decree()
+                .map(|d| d.decree_id.as_str()),
+            strained.then_some("six_ordinances_decree")
+        );
+    }
 }
