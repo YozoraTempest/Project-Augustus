@@ -521,3 +521,25 @@ fn v24_rejects_even_an_empty_v25_lineage() {
     save["game"].as_object_mut().unwrap().remove("lineage");
     decode(&save).unwrap();
 }
+
+#[test]
+fn formation_checkpoint_rejects_pre_reselection_protocol() {
+    use crate::{
+        Simulation,
+        lockstep::{Checkpoint, FrameError, Host},
+    };
+    let opening = world();
+    let mut w = opening.clone();
+    w.change_tag_atomic("AAA", "ZZZ", date()).unwrap();
+    let host = Host::local(&mut w, 1, Some("ZZZ")).unwrap();
+    let checkpoint = host.checkpoint(&w, &Simulation::new(date())).unwrap();
+    let mut old = serde_json::to_value(&checkpoint).unwrap();
+    old["protocol"] = 25.into();
+    let previous: Checkpoint = serde_json::from_value(old).unwrap();
+    assert!(matches!(
+        previous.restore(&opening, 1),
+        Err(FrameError::Checkpoint)
+    ));
+    let (restored, _, _) = checkpoint.restore(&opening, 1).unwrap();
+    assert!(restored.was_tag("ZZZ", "AAA"));
+}

@@ -1752,25 +1752,25 @@ impl<'a> Evaluator<'a> {
             HasIdeaGroup(x) => country()?.idea_groups().iter().any(|g| g.group == *x),
             HasIdea(x) => {
                 let a = tag?;
-                country()?.idea_groups().iter().any(|g| {
+                let groups = country()?.idea_groups();
+                groups.iter().any(|g| {
                     w.idea_rules().groups.get(&g.group).is_some_and(|d| {
                         d.ideas.iter().take(g.purchased).any(|i| i.id == *x)
                             || (g.purchased == d.ideas.len() && d.bonus.id == *x)
                     })
-                }) || w.national_idea_progress(a).is_some_and(|(n, full)| {
-                    let d = &w.idea_rules().national[a];
+                }) || w.effective_national_ideas(a).is_some_and(|d| {
+                    let (n, full) = d.progress(groups);
                     d.ideas.iter().take(n).any(|i| i.id == *x) || (full && d.ambition.id == *x)
                 })
             }
             Religion(x) => faith()? == x,
-            ReligionGroup(x) if x.eq_ignore_ascii_case("root") => {
-                let root_faith = match &c.origin.root {
-                    ScopeTarget::Country(tag) => w.country(tag)?.religion.as_deref()?,
-                    ScopeTarget::Province(id) => w.province(*id)?.religion.as_deref()?,
-                };
-                w.script_faith_group(faith()?)? == w.script_faith_group(root_faith)?
+            ReligionGroup(x) => {
+                w.religion_rules()
+                    .matches_group(faith()?, x, || match &c.origin.root {
+                        ScopeTarget::Country(tag) => w.country(tag)?.religion.as_deref(),
+                        ScopeTarget::Province(id) => w.province(*id)?.religion.as_deref(),
+                    })?
             }
-            ReligionGroup(x) => w.script_faith_group(faith()?)? == x,
             HasReligiousSchoolOf(r) => matches!(
                 (w.religious_school(country()?.tag()), w.religious_school(other(r)?)),
                 (Some((ours, _)), Some((theirs, _))) if ours == theirs

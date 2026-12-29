@@ -49,12 +49,12 @@ pub(super) enum ModifierAmount {
     Yes,
 }
 
-/// 开局时拿来对照理念触发条件的国家。旗帜只含历史在这一天之前立下的。
+/// 开局采用当日历史，主动重选采用当前国家。
 pub(super) struct IdeaSubject<'a> {
     pub tag: &'a str,
     pub culture: Option<&'a str>,
     pub religion: Option<&'a str>,
-    pub religion_group: Option<&'a str>,
+    pub religion_rules: Option<&'a augustus_core::ReligionRules>,
     pub culture_group: Option<&'a str>,
     pub dynasty: Option<&'a str>,
     pub government: Option<&'a str>,
@@ -113,7 +113,7 @@ impl augustus_core::NationalIdeaSelector for Selector {
                 .and_then(|k| self.cultures.get(k))
                 .map(String::as_str),
             religion: c.religion.as_deref(),
-            religion_group: None,
+            religion_rules: Some(world.religion_rules()),
             dynasty: c.monarch.as_ref().and_then(|p| p.dynasty.as_deref()),
             government: c.government.as_ref().map(|g| g.kind.as_str()),
             reforms: &reforms,
@@ -312,7 +312,8 @@ impl Catalog {
                 .and_then(|c| cultures.get(c))
                 .map(String::as_str),
             religion: country.religion.as_deref(),
-            religion_group: None,
+            // Preview, opening assignment and unselected saves share this historical lookup.
+            religion_rules: None,
             government: runtime_government
                 .or_else(|| presentation.and_then(|p| p.government.as_deref())),
             reforms: if runtime_government.is_some() {
@@ -707,7 +708,11 @@ pub(super) fn matches_trigger(cond: &Cond, country: &IdeaSubject<'_>) -> Option<
         Cond::Flag(flag) => country.flags.contains(flag),
         Cond::Culture(culture) => country.culture == Some(culture.as_str()),
         Cond::Religion(religion) => country.religion == Some(religion.as_str()),
-        Cond::ReligionGroup(group) => country.religion_group? == group.as_str(),
+        Cond::ReligionGroup(group) => {
+            return country
+                .religion_rules?
+                .matches_group(country.religion?, group, || country.religion);
+        }
         Cond::Government(government) => country.government == Some(government.as_str()),
         Cond::TechGroup(group) => country.technology_group == Some(group.as_str()),
         Cond::Reform(reform) => country.reforms.iter().any(|owned| owned == reform),

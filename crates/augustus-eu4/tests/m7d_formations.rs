@@ -37,10 +37,14 @@ fn real_m7d_formation_chains() {
     for c in data["game"]["countries"].as_array_mut().unwrap() {
         if matches!(
             c["tag"].as_str(),
-            Some("MLO" | "ENG" | "CAS" | "MOS" | "BRA")
+            Some("KNI" | "MLO" | "ENG" | "CAS" | "MOS" | "BRA")
         ) {
             c["adm_tech"] = json!(18);
             c["legitimacy_milli"] = json!(100000);
+            if c["tag"] == "KNI" {
+                c["idea_groups"] =
+                    json!([{"group":"trade_ideas","purchased":3,"paid":[400,380,360]}]);
+            }
             if c["tag"] == "BRA" {
                 c["religion"] = json!("protestant");
                 c["monarch_power"]["mil"] = json!(500);
@@ -56,6 +60,14 @@ fn real_m7d_formation_chains() {
     drop(data);
     let mut failures = Vec::new();
     for (tag, new, id, required, regions, junior) in [
+        (
+            "KNI",
+            "KOJ",
+            "kingdom_of_jerusalem",
+            &[364, 379, 1854][..],
+            &[][..],
+            None,
+        ),
         (
             "MLO",
             "ITA",
@@ -166,6 +178,20 @@ fn real_m7d_formation_chains() {
             )
             .unwrap();
         }
+        if new == "KOJ" {
+            let area = w.area_of(379).unwrap();
+            if !w.is_state(tag, area) {
+                let expected = w.quote_area_status(tag, area, true, date).unwrap();
+                w.execute(
+                    Command::SetAreaStatus {
+                        country: tag.into(),
+                        expected,
+                    },
+                    date,
+                )
+                .unwrap();
+            }
+        }
         if let Some(subject) = junior {
             let mut d = w.diplomacy().clone();
             d.add_subject(tag, subject, SubjectKind::PersonalUnion);
@@ -249,7 +275,12 @@ fn real_m7d_formation_chains() {
             .find(|e| e.target_country == new && e.event_id == "ideagroups.1")
         {
             let pending = SavedGame::capture(&w, &sim, new);
-            for option_index in [0, 1] {
+            let choices = if new == "KOJ" {
+                &[(0, None), (1, None), (0, Some("sunni")), (1, Some("sunni"))][..]
+            } else {
+                &[(0, None), (1, None)][..]
+            };
+            for &(option_index, conversion) in choices {
                 let mut branch = match pending.clone().restore(content) {
                     Ok(restored) => restored.world,
                     Err(e) => {
@@ -260,6 +291,31 @@ fn real_m7d_formation_chains() {
                 };
                 assert!(branch.was_tag(new, tag));
                 assert_eq!(branch.country_instance(new), w.country_instance(new));
+                let now = sim.clock().date();
+                if let Some(faith) = conversion {
+                    branch
+                        .change_state_religion(
+                            new,
+                            faith,
+                            now,
+                            augustus_core::FaithChangeOrigin::Script,
+                            None,
+                        )
+                        .unwrap();
+                }
+                assert_eq!(
+                    branch.effective_national_ideas(new).map(|n| &n.id),
+                    old_ideas.as_ref()
+                );
+                if new == "KOJ" {
+                    assert_eq!(
+                        Evaluator::new(&branch, now, None).eval_tri(
+                            &ScopeContext::country(new),
+                            &TriggerExpr::ReligionGroup("christian".into())
+                        ),
+                        conversion.is_none().into()
+                    );
+                }
                 branch
                     .execute(
                         Command::ResolveEventOption {
@@ -267,21 +323,35 @@ fn real_m7d_formation_chains() {
                             instance_id: p.instance_id,
                             option_index,
                         },
-                        sim.clock().date(),
+                        now,
                     )
                     .unwrap();
-                let chosen = branch.effective_national_ideas(new).map(|n| n.id.clone());
+                let national = branch.effective_national_ideas(new).unwrap();
                 if option_index == 1 {
-                    assert_eq!(chosen, old_ideas);
-                } else {
-                    assert!(chosen.is_some());
-                    if new == "ITA" {
-                        assert_ne!(chosen, old_ideas);
-                    }
+                    assert_eq!(Some(&national.id), old_ideas.as_ref());
+                } else if new == "ITA" {
+                    assert_eq!(national.id, "ITA_ideas");
+                } else if new == "KOJ" {
+                    assert_eq!(
+                        national.id == "jerusalem_ideas",
+                        conversion.is_none(),
+                        "{}",
+                        national.id
+                    );
+                }
+                if new == "KOJ" {
+                    let purchased = start.country(tag).unwrap().idea_groups();
+                    assert_eq!(purchased[0].paid, [400, 380, 360]);
+                    assert_eq!(branch.country(new).unwrap().idea_groups(), purchased);
+                    assert_eq!(branch.national_idea_progress(new), Some((1, false)));
+                    assert!(Evaluator::new(&branch, now, None).eval_bool(
+                        &ScopeContext::country(new),
+                        &TriggerExpr::HasIdea(national.ideas[0].id.clone())
+                    ));
                 }
             }
-        } else if new == "ITA" {
-            eprintln!("ITA missing ideagroups.1");
+        } else if matches!(new, "ITA" | "KOJ") {
+            eprintln!("{new} missing ideagroups.1");
             failures.push(id);
         }
         if !failures.contains(&id) {

@@ -681,7 +681,7 @@ pub(super) fn ideas(world: &World, country: &Country, date: GameDate) -> VarDict
         "selected" => &selected,
         "candidates" => &candidates,
     };
-    if let Some(national) = rules.national.get(tag)
+    if let Some(national) = world.effective_national_ideas(tag)
         && let Some((unlocked, ambition)) = world.national_idea_progress(tag)
     {
         panel.set("national", national.id.as_str());
