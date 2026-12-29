@@ -267,8 +267,8 @@ fn occupied_tax_follows_capture_and_recovery_through_monthly_settlement() {
     let game = opening(&[
         (
             "common/static_modifiers/z.txt",
-            "war_exhaustion = { global_unrest = 1.25 global_trade_goods_size_modifier = -0.02 local_tax_modifier = -1 }
-             occupied = { province_trade_power_modifier = -0.4 local_tax_modifier = -0.375 global_unrest = 9 trade_goods_size_modifier = -0.375 local_monthly_devastation = 0.25 } under_siege = { province_trade_power_modifier = -0.15 trade_goods_size_modifier = -0.125 local_monthly_devastation = 0.125 } devastation = { trade_goods_size_modifier = -0.8 } all_nations = { land_forcelimit = 6 global_tax_income = 5.125 }",
+            "war_exhaustion = { manpower_recovery_speed = -0.02 sailors_recovery_speed = -0.04 global_unrest = 1.25 global_trade_goods_size_modifier = -0.02 local_tax_modifier = -1 }
+             occupied = { local_manpower_modifier = -0.5 local_sailors_modifier = -0.5 province_trade_power_modifier = -0.4 local_tax_modifier = -0.375 global_unrest = 9 trade_goods_size_modifier = -0.375 local_monthly_devastation = 0.25 } under_siege = { province_trade_power_modifier = -0.15 trade_goods_size_modifier = -0.125 local_monthly_devastation = 0.125 } devastation = { local_manpower_modifier = -1 local_sailors_modifier = -2 trade_goods_size_modifier = -0.8 } all_nations = { land_forcelimit = 6 global_tax_income = 5.125 }",
         ),
         (
             "common/tradenodes/border.txt",
@@ -284,7 +284,15 @@ fn occupied_tax_follows_capture_and_recovery_through_monthly_settlement() {
         ),
     ]);
     let date = game.start_date();
-    let mut w = game.state().clone();
+    let initial = game
+        .into_world()
+        .with_naval_rules(augustus_core::NavalRules {
+            ports: [(3, 5)].into(),
+            sailors_per_development: 100,
+            recovery_months: 10,
+            ..Default::default()
+        });
+    let mut w = initial.clone();
     let mut sim = Simulation::new(date);
     let army = |w: &World, tag: &str| w.armies().values().find(|a| a.country == tag).unwrap().id();
     let eng = army(&w, "ENG");
@@ -321,6 +329,26 @@ fn occupied_tax_follows_capture_and_recovery_through_monthly_settlement() {
     assert_eq!(w.country("ENG").unwrap().war_exhaustion_milli, 5000);
     let check_sources = |w: &World, date, occupied: bool| {
         use augustus_core::{ModifierScope, ModifierSource, ModifierValue};
+        for key in [
+            ModifierKey::LocalManpowerModifier,
+            ModifierKey::LocalSailorsModifier,
+        ] {
+            let entries = w.province_modifier_breakdown(3, key).unwrap().entries;
+            assert_eq!(
+                entries
+                    .iter()
+                    .filter(|e| e.source == ModifierSource::Occupied)
+                    .count(),
+                usize::from(occupied)
+            );
+            assert_eq!(
+                entries
+                    .iter()
+                    .filter(|e| e.source == ModifierSource::Devastation)
+                    .count(),
+                usize::from(w.province_devastation(3).unwrap() > Money::ZERO)
+            );
+        }
         let unrest = w.province_unrest_breakdown(3, date).unwrap();
         let local = w
             .province_modifier_breakdown(3, ModifierKey::LocalTaxModifier)
@@ -419,6 +447,8 @@ fn occupied_tax_follows_capture_and_recovery_through_monthly_settlement() {
             assert_eq!(projection.income["ENG"] > other.income["ENG"], amount > 0);
         }
     };
+    assert_eq!(w.sailors("FRA"), (1900, 1900));
+    assert_eq!(w.province_manpower(3), Some(1500));
     goods(&w, -165);
     power(&w, -150);
     check_sources(&w, eve, false);
@@ -443,6 +473,9 @@ fn occupied_tax_follows_capture_and_recovery_through_monthly_settlement() {
     assert_eq!(settled.tax, prior.tax);
     assert_eq!(settled.production, prior.production);
     assert_eq!(settled.trade, prior.trade);
+    assert_eq!(w.sailors("FRA"), (946, 946));
+    assert_eq!(w.province_manpower(3), Some(748));
+    assert_eq!(w.country_manpower("FRA").unwrap().available, 16500);
     goods(&w, -416);
     power(&w, -400);
     assert!(w.change_log().map_control_provinces.contains(&3));
@@ -485,13 +518,21 @@ fn occupied_tax_follows_capture_and_recovery_through_monthly_settlement() {
                 events: &[],
             },
         );
+        // 双方均看得见该省，只有省主能读取荒废原值。
+        assert_eq!(
+            seat.initial
+                .extensions()
+                .and_then(|e| e.devastation_units.get(&3))
+                .copied(),
+            (tag == "FRA").then_some(Some(Money::new(15, 1)))
+        );
         assert_eq!(
             seat.initial.budget,
             w.forecast_country_monthly_budget(tag, now)
         );
     }
     let restored = augustus_core::SavedGame::capture(&w, &sim, "ENG")
-        .restore(game.state())
+        .restore(&initial)
         .unwrap();
     let mut loaded = restored.world;
     let mut clock = restored.simulation;
@@ -509,6 +550,8 @@ fn occupied_tax_follows_capture_and_recovery_through_monthly_settlement() {
     assert_eq!(finances, &loaded.country("ENG").unwrap().finances);
     assert_eq!(bill.production, forecast.production);
     assert_eq!(bill.trade, forecast.trade);
+    assert_eq!(loaded.sailors("FRA"), w.sailors("FRA"));
+    assert_eq!(loaded.country_manpower("FRA"), w.country_manpower("FRA"));
     goods(&loaded, -418);
     goods(&w, -418);
     power(&loaded, -400);
@@ -521,7 +564,14 @@ fn occupied_tax_follows_capture_and_recovery_through_monthly_settlement() {
     w.move_army("FRA", fra, 3, sim.clock().date()).unwrap();
     let mut recapturing = false;
     for _ in 0..90 {
+        let before = w.sailors("FRA");
+        let captured = w.province(3).unwrap().controller.as_deref() == Some("ENG");
         sim.advance_days(&mut w, 1, None);
+        if captured && w.province(3).unwrap().controller.as_deref() == Some("FRA") {
+            let after = w.sailors("FRA");
+            assert!(after.1 > before.1);
+            assert_eq!(after.0, before.0);
+        }
         if w.province(3).unwrap().occupation.is_some() {
             let detail = w
                 .province_modifier_breakdown(3, ModifierKey::GoodsProducedModifier)
@@ -882,10 +932,10 @@ fn real_war_goods_reach_production_and_trade_bills() {
 fn exhaustion_reprices_income_inside_decisions_and_before_the_next_ai_choice() {
     let game = opening(&[
         ("common/tradenodes/river.txt", "river = { location = 2 members = { 1 2 3 4 5 6 } }"),
-        ("common/static_modifiers/cost.txt", "war_exhaustion = { global_trade_goods_size_modifier = -0.1 }"),
+        ("common/static_modifiers/cost.txt", "war_exhaustion = { global_trade_goods_size_modifier = -0.1 manpower_recovery_speed = -0.02 sailors_recovery_speed = -0.04 global_unrest = 1 } devastation = { local_manpower_modifier = -1 }"),
         ("decisions/cost.txt", "country_decisions = {
             a_cancel = { potential = { tag = FRA } allow = { monthly_income = 3 }
-                effect = { add_war_exhaustion = 7 add_years_of_income = 1 change_tag = ENG } ai_will_do = { factor = 0 } }
+                effect = { 3 = { add_devastation = 25 } add_war_exhaustion = 7 add_years_of_income = 1 change_tag = ENG } ai_will_do = { factor = 0 } }
             b_levy = { potential = { tag = FRA } allow = { monthly_income = 3 }
                 effect = { add_war_exhaustion = 5 add_years_of_income = 1
                     if = { limit = { monthly_income = 3 } add_treasury = 100 }
@@ -910,11 +960,43 @@ fn exhaustion_reprices_income_inside_decisions_and_before_the_next_ai_choice() {
     let before = cash(&w);
     let base = w.trade_projection();
     assert!(income(&w) >= Money::from(3));
+    let initial = w.country_manpower("FRA");
+    w.take_change_log();
     assert!(enact(&mut w, "a_cancel").is_err());
+    assert!(w.change_log().domains.is_empty());
+    assert_eq!(w.country_manpower("FRA"), initial);
+    assert_eq!(income(&w), income(game.state()));
     assert_eq!(cash(&w), before);
     assert_eq!(w.trade_projection().nodes, base.nodes);
     assert_eq!(w.country("FRA").unwrap().war_exhaustion_milli, 0);
     enact(&mut w, "b_levy").unwrap();
+    use augustus_core::{DirtyDomains as D, ModifierSource, ModifierValue};
+    assert!(w.change_log().domains.contains(
+        D::MANPOWER
+            | D::MILITARY
+            | D::TRADE
+            | D::TREASURY
+            | D::PROVINCE_ECO
+            | D::REBELS
+            | D::MODIFIERS
+            | D::SCRIPT
+    ));
+    for (key, value) in [
+        (ModifierKey::ManpowerRecoverySpeed, -100),
+        (ModifierKey::SailorsRecoverySpeed, -200),
+        (ModifierKey::GoodsProducedModifier, -500),
+    ] {
+        let detail = w.country_modifier_breakdown("FRA", key).unwrap();
+        assert_eq!(
+            detail
+                .entries
+                .iter()
+                .filter(|e| e.source == ModifierSource::WarExhaustion)
+                .map(|e| e.value)
+                .collect::<Vec<_>>(),
+            [ModifierValue::Permille(value)]
+        );
+    }
     let now = w.trade_projection();
     assert_eq!(base.nodes["river"].powers, now.nodes["river"].powers);
     assert!(now.nodes["river"].local < base.nodes["river"].local);
@@ -1132,5 +1214,246 @@ fn subject_dues_reach_wartime_recruitment_and_excess_maintenance() {
                 Money::new(35, 2)
             }
         );
+    }
+}
+
+#[test]
+fn joint_subject_limits_prices_and_stocks_decide_wartime_orders() {
+    use augustus_core::{NavalRules, SavedGame, ShipDefinition, ShipKind, UnitKind};
+    let game=subject_opening(&[
+        ("common/static_modifiers/z.txt","all_nations = { land_forcelimit = 9 naval_forcelimit = 12 }
+          subject_nation = { global_tax_income = -6 land_forcelimit = -9 naval_forcelimit = -6 }
+          inflation = { infantry_cost = 0.01 light_ship_cost = 0.01 }
+          war_exhaustion = { manpower_recovery_speed = -0.02 sailors_recovery_speed = -0.04 global_trade_goods_size_modifier = -0.02 }"),
+        ("common/subject_types/z.txt","vassal = { modifier_subject = { modifier = subject_nation trigger = { has_country_flag = due } } }"),
+        ("decisions/joint.txt","country_decisions = {
+          mobilize = { ai_will_do = { factor = 0 } effect = { add_manpower = -15.5 add_treasury = -44.5 add_inflation = 10 add_war_exhaustion = 5 } }
+          due = { ai_will_do = { factor = 0 } effect = { set_country_flag = due } }
+          short = { ai_will_do = { factor = 0 } effect = { add_treasury = -0.001 } }
+          desert = { ai_will_do = { factor = 0 } effect = { add_manpower = -0.001 } }
+          reserve = { ai_will_do = { factor = 0 } effect = { add_treasury = 4.685 add_sailors = -1890 } }
+          sea = { ai_will_do = { factor = 0 } effect = { add_sailors = -1850 } }
+          missing = { ai_will_do = { factor = 0 } effect = { add_sailors = -1 } }
+          reprice = { ai_will_do = { factor = 0 } effect = { add_inflation = 10 } }
+        }"),
+    ]);
+    let date = game.start_date();
+    let mut w = game.into_world().with_naval_rules(NavalRules {
+        ports: [(5, 3)].into(),
+        sailors_per_development: 100,
+        recovery_months: 38,
+        ships: [(
+            "cutter".into(),
+            ShipDefinition {
+                id: "cutter".into(),
+                kind: ShipKind::Light,
+                dip_tech: 0,
+                cost: Money::from(5),
+                days: 60,
+                sailors: 50,
+                speed: Money::ONE,
+                annual_maintenance: Money::ZERO,
+                hull: 100,
+                cannons: 10,
+                trade_power: Money::ZERO,
+            },
+        )]
+        .into(),
+        ..Default::default()
+    });
+    w.declare_war("CAS", "ENG", date).unwrap();
+    let mut ties = w.diplomacy().clone();
+    ties.add_subject_type_since(
+        "FRA",
+        "ENG",
+        &w.diplomacy_rules().subject_types["vassal"],
+        Some(date),
+    );
+    let mut w = w.with_diplomacy(ties);
+    let enact = |w: &mut World, id: &str| {
+        w.execute(
+            Command::EnactDecision {
+                country: "ENG".into(),
+                decision_id: id.into(),
+            },
+            date,
+        )
+        .unwrap();
+    };
+    let cash = |w: &World| w.country("ENG").unwrap().finances.treasury();
+    let men = |w: &World| w.country_manpower("ENG").unwrap().available;
+    let save = |w: &World| {
+        serde_json::to_value(SavedGame::capture(w, &Simulation::new(date), "ENG")).unwrap()
+    };
+    let price = Money::new(55, 1);
+    enact(&mut w, "mobilize");
+    assert_eq!((cash(&w), men(&w)), (price, 1000));
+    assert_eq!(
+        w.quote_recruitment("ENG", 5, UnitKind::Infantry, date)
+            .unwrap()
+            .cost,
+        price
+    );
+    let mut taxed = w.clone();
+    enact(&mut taxed, "due");
+    assert_eq!(w.country_land_force_limit("ENG"), Some(14));
+    assert_eq!(taxed.country_land_force_limit("ENG"), Some(5));
+    assert_eq!(taxed.country_naval_force_limit("ENG"), Some(6));
+    assert_eq!(w.country_naval_force_limit("ENG"), Some(12));
+    let bill = taxed.country_monthly_budget("ENG").unwrap();
+    assert_eq!(bill.excess_army_maintenance, Money::new(35, 2));
+    assert_eq!(bill.tax, Money::new(15, 1));
+    for id in ["due", "short", "desert", ""] {
+        let mut ai = w.clone();
+        if !id.is_empty() {
+            enact(&mut ai, id);
+        }
+        if id == "short" {
+            assert_eq!(cash(&ai), price - Money::new(1, 3));
+        }
+        if id == "desert" {
+            assert_eq!(men(&ai), 999);
+        }
+        let before = (cash(&ai), men(&ai));
+        if matches!(id, "short" | "desert") {
+            let old = save(&ai);
+            ai.take_change_log();
+            assert!(
+                ai.execute(
+                    Command::StartRecruitment {
+                        country: "ENG".into(),
+                        province: 5,
+                        kind: UnitKind::Infantry,
+                        class: Default::default(),
+                        expected: None
+                    },
+                    date
+                )
+                .is_err()
+            );
+            assert_eq!(save(&ai), old);
+            assert!(ai.change_log().domains.is_empty());
+        }
+        let day = Simulation::new(date).advance_days(&mut ai, 1, Some("CAS"));
+        let recruit = &day
+            .decisions
+            .iter()
+            .find(|d| d.country == "ENG")
+            .unwrap()
+            .recruit;
+        assert_eq!(
+            recruit.reason,
+            match id {
+                "due" => "force_limit_reached",
+                "" => "recruitment_ordered",
+                _ => "no_eligible_recruitment",
+            }
+        );
+        assert_eq!(
+            (cash(&ai), men(&ai)),
+            if id.is_empty() {
+                (Money::ZERO, 0)
+            } else {
+                before
+            }
+        );
+    }
+    let mut paid = w.clone();
+    paid.start_recruitment("ENG", 5, UnitKind::Infantry, date)
+        .unwrap();
+    let order = paid.recruitment(5).unwrap().id();
+    enact(&mut paid, "due");
+    enact(&mut paid, "reprice");
+    assert_eq!(
+        paid.national_recruitment_cost("ENG", UnitKind::Infantry),
+        Money::from(6)
+    );
+    assert_eq!(
+        paid.cancel_recruitment("ENG", 5, order, date).unwrap().cost,
+        price
+    );
+    assert_eq!((cash(&paid), men(&paid)), (price, 1000));
+    let mut host_world = taxed.clone();
+    let host = augustus_core::lockstep::Host::local(&mut host_world, 1, Some("ENG")).unwrap();
+    let check = host
+        .checkpoint(&host_world, &Simulation::new(date))
+        .unwrap();
+    let (restored, _, _) = check.clone().restore(&w, 1).unwrap();
+    assert_eq!(restored.country_monthly_budget("ENG").as_ref(), Some(&bill));
+    assert_eq!((cash(&restored), men(&restored)), (price, 1000));
+    for protocol in 45..=49 {
+        use augustus_core::lockstep::{Checkpoint, FrameError};
+        let mut old = serde_json::to_value(&check).unwrap();
+        old["protocol"] = protocol.into();
+        let previous: Checkpoint = serde_json::from_value(old).unwrap();
+        assert!(matches!(
+            previous.restore(&w, 1),
+            Err(FrameError::Checkpoint)
+        ));
+    }
+    enact(&mut taxed, "reserve");
+    let mut control = taxed.clone();
+    Simulation::new(date).advance_days(&mut control, 20, None);
+    // 期初国库 10.185，结余 0.815 后正好达到两倍船价。
+    let settled = control
+        .country("ENG")
+        .unwrap()
+        .finances
+        .last_settlement()
+        .unwrap();
+    assert_eq!(settled.balance(), Money::new(815, 3));
+    assert_eq!(settled.excess_maintenance, bill.excess_army_maintenance);
+    assert_eq!(
+        (cash(&control), control.sailors("ENG").0),
+        (price * Money::TWO, 50)
+    );
+    for id in ["", "short", "missing"] {
+        let mut ai = taxed.clone();
+        if !id.is_empty() {
+            enact(&mut ai, id);
+        }
+        Simulation::new(date).advance_days(&mut ai, 20, Some("CAS"));
+        assert_eq!(ai.ship_queue(5).len(), usize::from(id.is_empty()));
+        let expected = match id {
+            "short" => (Money::new(10999, 3), 50),
+            "missing" => (Money::from(11), 49),
+            _ => (price, 0),
+        };
+        assert_eq!((cash(&ai), ai.sailors("ENG").0), expected);
+    }
+    enact(&mut w, "sea");
+    assert_eq!(w.sailors("ENG").0, 50);
+    assert_eq!(
+        w.quote_ship("ENG", 5, ShipKind::Light, date).unwrap().cost,
+        price
+    );
+    for id in ["short", "missing", ""] {
+        let mut buyer = w.clone();
+        if !id.is_empty() {
+            enact(&mut buyer, id);
+        }
+        let old = save(&buyer);
+        buyer.take_change_log();
+        let order = buyer.execute(
+            Command::BuildShip {
+                country: "ENG".into(),
+                province: 5,
+                kind: ShipKind::Light,
+            },
+            date,
+        );
+        if id.is_empty() {
+            order.unwrap();
+            let paid = buyer.ship_queue(5).to_vec();
+            assert_eq!(paid.len(), 1);
+            enact(&mut buyer, "reprice");
+            enact(&mut buyer, "due");
+            assert_eq!(buyer.ship_queue(5), paid);
+            assert_eq!((cash(&buyer), buyer.sailors("ENG").0), (Money::ZERO, 0));
+        } else {
+            assert!(order.is_err());
+            assert_eq!(save(&buyer), old);
+            assert!(buyer.change_log().domains.is_empty());
+        }
     }
 }

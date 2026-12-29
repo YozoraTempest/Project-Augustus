@@ -2297,9 +2297,9 @@ fn damaged_ports_and_exhaustion_settle_from_opening_balances() {
     };
     let (rates,_dir)=layer("pools",&[
         ("common/static_modifiers/pools.txt","base_values = { war_exhaustion = -0.5 }
-         war_exhaustion = { global_unrest = 1 manpower_recovery_speed = -0.02 sailors_recovery_speed = -0.04 }
+         war_exhaustion = { global_unrest = 1 global_trade_goods_size_modifier = -0.02 manpower_recovery_speed = -0.02 sailors_recovery_speed = -0.04 }
          occupied = { local_manpower_modifier = -0.5 local_sailors_modifier = -0.5 }
-         devastation = { local_manpower_modifier = -1 local_sailors_modifier = -2 }"),
+         devastation = { trade_goods_size_modifier = -0.8 local_manpower_modifier = -1 local_sailors_modifier = -2 }"),
         ("common/defines/land.lua","NDefines.NMilitary.CONTROL_DEVASTATION_IMPACT = -60"),
         ("decisions/pools.txt","country_decisions = {
          spend = { effect = { add_manpower = -15.6 add_sailors = -1900 } }
@@ -2407,12 +2407,24 @@ fn damaged_ports_and_exhaustion_settle_from_opening_balances() {
         .flat_map(|b| b["fields"].as_array().unwrap())
         .filter(|f| f["effective"] == true)
         .collect();
-    assert_eq!(sampled.len(), 5);
+    assert_eq!(sampled.len(), 7);
     for field in sampled {
         assert_eq!(field["status"], "已装配", "{field}");
     }
+    assert_eq!(w.province_goods_output(3).unwrap().0, Money::new(84, 2));
     let mut transferred = w.clone();
     enact(&mut transferred, "transfer").unwrap();
+    // 荒废仍在，换主后只撤掉原省主的厌战贡献。
+    assert_eq!(
+        transferred.province_goods_output(3).unwrap().0,
+        Money::new(96, 2)
+    );
+    assert_eq!(
+        transferred.province_effective_autonomy_milli(3),
+        Some(75_000)
+    );
+    assert_eq!(transferred.province_manpower(3), Some(1125 / 4));
+    assert_eq!(transferred.province_sailors(3), Some(950 / 4));
     assert_eq!(transferred.sailors("FRA"), (0, 0));
     assert_eq!(transferred.sailors("ENG").0, 0);
     assert!(transferred.sailors("ENG").1 > 0);
@@ -2538,5 +2550,138 @@ fn each_pool_source_changes_only_its_own_monthly_credit() {
                 assert!(crew > sea);
             }
         }
+    }
+}
+
+#[test]
+#[ignore = "requires local EU4 1.37.5 runtime"]
+fn joint_real_subject_prices_and_wartime_income() {
+    use augustus_core::{Command, ModifierKey::*, Simulation, UnitKind, World};
+    use augustus_eu4::assets::{
+        dlc::{RulesPreset, assemble_rules},
+        mods::ModCatalog,
+    };
+    let root = std::path::PathBuf::from(std::env::var_os("EU4_GAME_DIR").unwrap());
+    let rules = assemble_rules(
+        &root,
+        &ModCatalog::default(),
+        RulesPreset::Base1375Free.selection(),
+    )
+    .unwrap();
+    let (extra, _tmp) = layer(
+        "joint",
+        &[(
+            "decisions/joint.txt",
+            "country_decisions = {
+        joint = { potential = { tag = FRA } effect = {
+          add_treasury = 500
+          add_war_exhaustion = 5 add_inflation = 10
+        } }
+        demobilize = { effect = { add_manpower = -100 add_sailors = -100000 } }
+    }",
+        )],
+    );
+    let content = ContentStack::from_layers([rules.stack.layers(), &[extra]].concat());
+    let game = opening(&content).unwrap();
+    let date = game.start_date();
+    let mut w = game.into_world();
+    for tag in ["AMG", "AUV", "BOU", "FOI", "ORL"] {
+        assert_eq!(
+            w.diplomacy().subject(tag).unwrap().script_type_id(),
+            "appanage"
+        );
+        for key in [GlobalTaxIncome, LandForcelimitFlat, NavalForcelimitFlat] {
+            assert!(
+                !w.country_modifier_breakdown(tag, key)
+                    .unwrap()
+                    .entries
+                    .iter()
+                    .any(|e| matches!(e.source, ModifierSource::SubjectStatus { .. }))
+            );
+        }
+    }
+    assert_eq!(w.country_land_force_limit("AMG"), Some(8));
+    assert_eq!(w.country_naval_force_limit("AMG"), Some(12));
+    assert_eq!(
+        w.country_monthly_budget("BAM").unwrap().tax,
+        Money::new(7, 1)
+    );
+    let quote = |w: &World| {
+        w.quote_recruitment("FRA", 179, UnitKind::Cavalry, date)
+            .unwrap()
+            .cost
+    };
+    assert_eq!(quote(&w), Money::from(25));
+    let budget = |w: &World| w.country_monthly_budget("FRA").unwrap();
+    let old = budget(&w);
+    w.execute(
+        Command::EnactDecision {
+            country: "FRA".into(),
+            decision_id: "joint".into(),
+        },
+        date,
+    )
+    .unwrap();
+    for (key, n) in [
+        (ManpowerRecoverySpeed, -50),
+        (SailorsRecoverySpeed, -50),
+        (GoodsProducedModifier, -100),
+    ] {
+        let entries = w.country_modifier_breakdown("FRA", key).unwrap().entries;
+        assert_eq!(
+            entries
+                .iter()
+                .filter(|e| e.source == ModifierSource::WarExhaustion)
+                .map(|e| e.value)
+                .collect::<Vec<_>>(),
+            [ModifierValue::Permille(n)]
+        );
+    }
+    let now = budget(&w);
+    assert!(old.production > now.production && old.trade > now.trade);
+    assert_eq!(quote(&w), Money::new(275, 1));
+    w.execute(
+        Command::EnactDecision {
+            country: "FRA".into(),
+            decision_id: "demobilize".into(),
+        },
+        date,
+    )
+    .unwrap();
+    let mut sim = Simulation::new(date);
+    for (days, eve_trade, opening_trade, production, sailors) in
+        [(20, 3236, 3236, 3714, 23), (31, 3223, 3224, 3724, 46)]
+    {
+        sim.advance_days(&mut w, days - 1, None);
+        let mp = w.country_manpower("FRA").unwrap();
+        let sea = w.sailors("FRA").0;
+        let forecast = w
+            .forecast_country_monthly_budget("FRA", sim.clock().date())
+            .unwrap();
+        let cash = w.country("FRA").unwrap().finances.treasury();
+        sim.advance_days(&mut w, 1, None);
+        let next = w.country_manpower("FRA").unwrap();
+        let finances = &w.country("FRA").unwrap().finances;
+        let bill = finances.last_settlement().unwrap();
+        eprintln!(
+            "{} men {} -> {}, sailors {} -> {}, production {}, trade {}, treasury {} -> {}",
+            sim.clock().date(),
+            mp.available,
+            next.available,
+            sea,
+            w.sailors("FRA").0,
+            bill.production,
+            bill.trade,
+            cash,
+            finances.treasury()
+        );
+        assert_eq!(next.available, mp.available + mp.monthly_recovery);
+        assert_eq!(w.sailors("FRA").0, sailors);
+        assert_eq!(forecast.production, Money::new(production, 3));
+        assert_eq!(forecast.trade, Money::new(eve_trade, 3));
+        assert_eq!(bill.production, forecast.production);
+        // 1 月 1 日先执行 TimedModifiers，再计算月账贸易，故分别核对前夜和结算时的收入。
+        assert_eq!(bill.trade, Money::new(opening_trade, 3));
+        assert_eq!(finances.treasury() - cash, bill.balance());
     }
 }
