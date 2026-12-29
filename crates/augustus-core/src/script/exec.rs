@@ -2064,13 +2064,7 @@ impl Runner<'_> {
                 }
                 DefinePerson(role, def) => {
                     let tag = c.current.country().ok_or(ScriptError::InvalidScope)?;
-                    self.world.define_person(
-                        tag,
-                        c.root.country().unwrap_or(tag),
-                        *role,
-                        def,
-                        self.date,
-                    );
+                    self.world.define_person(tag, c, *role, def, self.date)?;
                     self.clear_script_caches();
                     if *role == crate::court::Role::Ruler && self.world.in_succession(tag) {
                         continue;

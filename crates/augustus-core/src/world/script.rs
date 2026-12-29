@@ -451,18 +451,20 @@ impl World {
                 self.change_log
                     .province(D::SCRIPT | D::REBELS | D::MODIFIERS, id, None);
             }
-            ChangeSkill(..) | SetCourtCulture(..) => {
-                if !self
-                    .script_court_change(c.current.country().ok_or(ScriptError::InvalidScope)?, e)
-                {
-                    return Err(ScriptError::Unavailable);
-                }
+            ChangeSkill(..) | SetCourtCulture(..) | SetCourtReligion(..) => {
+                self.script_court_change(
+                    c.current.country().ok_or(ScriptError::InvalidScope)?,
+                    c,
+                    e,
+                )?;
             }
             DefineAdvisor {
                 kind,
                 skill,
                 name,
                 location,
+                culture,
+                religion,
                 discounted,
             } => {
                 let tag = c.current.country().ok_or(ScriptError::InvalidScope)?;
@@ -470,8 +472,16 @@ impl World {
                     .or_else(|| self.country(tag)?.capital)
                     .ok_or(ScriptError::InvalidScope)?;
                 let record = crate::HistoricalAdvisor {
-                    culture: String::new(),
-                    religion: String::new(),
+                    culture: culture
+                        .as_ref()
+                        .map(|v| v.culture(self, c))
+                        .transpose()?
+                        .unwrap_or_default(),
+                    religion: religion
+                        .as_ref()
+                        .map(|v| v.religion(self, c))
+                        .transpose()?
+                        .unwrap_or_default(),
                     age_at_start: None,
                     kind: kind.clone(),
                     skill: *skill,

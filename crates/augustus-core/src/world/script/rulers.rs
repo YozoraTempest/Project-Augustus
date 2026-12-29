@@ -20,6 +20,35 @@ fn source<'a>(
     world.country(&tag).ok_or(ScriptError::InvalidScope)
 }
 
+impl crate::script::CourtAttributeSource {
+    pub(crate) fn culture(
+        &self,
+        world: &World,
+        context: &ScopeContext,
+    ) -> Result<String, ScriptError> {
+        match self {
+            Self::Literal(id) => Ok(id.clone()),
+            Self::Country(reference) => source(world, context, reference)?
+                .primary_culture
+                .clone()
+                .ok_or(ScriptError::Unavailable),
+        }
+    }
+    pub(crate) fn religion(
+        &self,
+        world: &World,
+        context: &ScopeContext,
+    ) -> Result<String, ScriptError> {
+        match self {
+            Self::Literal(id) => Ok(id.clone()),
+            Self::Country(reference) => source(world, context, reference)?
+                .religion
+                .clone()
+                .ok_or(ScriptError::Unavailable),
+        }
+    }
+}
+
 impl World {
     pub(super) fn transfer_script_heir(
         &mut self,

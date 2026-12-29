@@ -348,7 +348,7 @@ macro_rules! policy_consumers {
         pub enum PolicyConsumer { $($consumer,)+ }
 
         impl PolicyConsumer {
-            pub const ALL: [Self; 40] = [$(Self::$consumer,)+];
+            pub const ALL: [Self; 41] = [$(Self::$consumer,)+];
 
             pub const fn as_str(self) -> &'static str {
                 match self { $(Self::$consumer => $path,)+ }
@@ -413,6 +413,7 @@ policy_consumers! {
     DevelopmentCostInPrimaryCulture => DevelopmentCostInPrimaryCulture, Permille, "world.development_cost_in_primary_culture", D::PROVINCE_ECO;
     Discipline => Discipline, Permille, "world.combat.discipline", D::MILITARY;
     SameCultureAdvisorCost => SameCultureAdvisorCost, Permille, "world.advisors.same_culture_cost", D::TREASURY | D::MODIFIERS;
+    SameReligionAdvisorCost => SameReligionAdvisorCost, Permille, "world.advisors.same_religion_cost", D::TREASURY | D::MODIFIERS;
 }
 
 /// 声明修正项的状态；保留原始脚本键。

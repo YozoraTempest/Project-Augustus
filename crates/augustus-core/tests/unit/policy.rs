@@ -227,6 +227,10 @@ fn policy_consumers_match_supported_modifier_keys() {
             ModifierKey::SameCultureAdvisorCost,
             PolicyConsumer::SameCultureAdvisorCost,
         ),
+        (
+            ModifierKey::SameReligionAdvisorCost,
+            PolicyConsumer::SameReligionAdvisorCost,
+        ),
         (ModifierKey::AdvisorPool, PolicyConsumer::AdvisorPool),
         (ModifierKey::Discipline, PolicyConsumer::Discipline),
         (
@@ -244,7 +248,9 @@ fn policy_consumers_match_supported_modifier_keys() {
             ProductionEfficiency | TradeEfficiency | GoodsProduced => {
                 D::TREASURY | D::PROVINCE_ECO | D::TRADE
             }
-            AdvisorPool | AdvisorCost | SameCultureAdvisorCost => D::TREASURY | D::MODIFIERS,
+            AdvisorPool | AdvisorCost | SameCultureAdvisorCost | SameReligionAdvisorCost => {
+                D::TREASURY | D::MODIFIERS
+            }
             YearlyCorruption => D::CELESTIAL | D::SCRIPT,
             ArtilleryPower
             | InfantryPower

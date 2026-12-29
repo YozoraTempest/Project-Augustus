@@ -76,6 +76,7 @@ pub(super) fn invalidation_domain(req: &QueryRequest) -> DirtyDomains {
     match req {
         QueryRequest::Advisors => {
             DirtyDomains::CLOCK
+                | DirtyDomains::COURT
                 | DirtyDomains::MODIFIERS
                 | DirtyDomains::TREASURY
                 | DirtyDomains::CELESTIAL

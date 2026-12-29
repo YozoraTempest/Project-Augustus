@@ -10777,6 +10777,7 @@ guild_stipend = {
     potential = { always = yes }
     allow = { always = yes }
     same_culture_advisor_cost = -0.175
+    same_religion_advisor_cost = -0.125
     effect = {}
     removed_effect = {}
     ai_will_do = { factor = 1 }
@@ -11149,6 +11150,14 @@ fn policy_declarations_use_declared_power_two_gates_and_three_values() {
         Some(ModifierValue::Permille(-175))
     );
 
+    assert_eq!(
+        grant.modifiers[1].consumer(),
+        Some(PolicyConsumer::SameReligionAdvisorCost)
+    );
+    assert_eq!(
+        grant.modifiers[1].value,
+        Some(ModifierValue::Permille(-125))
+    );
     let missing_consumer = linked_rules.definition("missing_consumer_act").unwrap();
     assert_eq!(missing_consumer.class, PolicyClass::BeyondFirstBatch);
     assert_eq!(

@@ -108,13 +108,14 @@ fn advisor_policy_and_country_modifier_describe_the_billed_culture() {
         std::path::Path::new("court_l_english.yml"),
         br#"l_english:
  MODIFIER_SAME_CULTURE_ADVISOR_COST:0 "Ruler-culture fee"
+ MODIFIER_SAME_RELIGION_ADVISOR_COST:0 "Ruler-religion fee"
  TRADE_EFFICIENCY:0 "Guild yield"
 "#,
         &mut labels,
     )
     .unwrap();
     let key = ModifierKey::SameCultureAdvisorCost;
-    let name = "Cost of Advisors with the Country's Primary Culture";
+    let name = "Cost of Advisors with the Ruler's Culture";
     for localisation in [Some(&labels), None] {
         let scripts = Scripts {
             opening: &opening,
@@ -125,7 +126,19 @@ fn advisor_policy_and_country_modifier_describe_the_billed_culture() {
         };
         assert_eq!(
             scripts.text(tooltip::modifier_key(key).unwrap()),
-            Some(name)
+            Some(if localisation.is_some() {
+                "Ruler-culture fee"
+            } else {
+                name
+            })
+        );
+        assert_eq!(
+            scripts.text(tooltip::modifier_key(ModifierKey::SameReligionAdvisorCost).unwrap()),
+            Some(if localisation.is_some() {
+                "Ruler-religion fee"
+            } else {
+                "Cost of Advisors with the Ruler's Religion"
+            })
         );
         if localisation.is_some() {
             assert_eq!(

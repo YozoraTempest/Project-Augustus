@@ -4617,157 +4617,241 @@ fn abandon_idea_group_uses_receipts_and_rejects_pure_files() {
     assert!(legacy.paid.is_empty());
 }
 
-#[test]
-fn policy_advisor_quotes_charges_and_restoration_follow_primary_culture() {
-    use augustus_core::{
-        AdvisorRules, AdvisorType, EconomyRules, HistoricalAdvisor, LedgerPolicy, QueryRequest,
-        QueryResponse,
-    };
+fn stipend_world(
+    ruler: Option<&str>,
+    rate: i64,
+    skill: u32,
+    general: i64,
+    ruler_faith: Option<&str>,
+    advisor_faith: &str,
+    faith_rate: i64,
+) -> World {
+    use augustus_core::{AdvisorRules, AdvisorType, EconomyRules, HistoricalAdvisor};
     let day = opening();
-    let build = |primary: Option<&str>, rate| {
-        let mut country = Country::new("AAA");
-        country.primary_culture = primary.map(str::to_owned);
-        country.monarch = Some(augustus_core::CourtPerson {
-            name: "Mira".into(),
-            adm: 2,
-            dip: 2,
-            mil: 2,
-            dynasty: None,
-            birth_date: Some(date(1420, 1, 1)),
-            female: true,
-            culture: Some("river".into()),
-            religion: Some("sun".into()),
-        });
-        country.accepted_cultures.insert("river".into());
-        country.religion = Some("sun".into());
-        let mut grant = definition_with_modifier(
-            "guild_stipend",
-            MonarchPowerKind::Adm,
-            "same_culture_advisor_cost",
-            ModifierKey::SameCultureAdvisorCost,
-            ModifierValue::Permille(rate),
-        );
-        grant.allow = TriggerExpr::FullIdeaGroup("guild".into());
-        let catalog = ScriptCatalog {
-            policy_rules: rules_with(
-                PolicyParams {
-                    minimum_years: Some(0),
-                    ..default_params()
-                },
-                vec![grant],
-            ),
-            enabled_dlcs: ["Art of War".into(), "Cradle of Civilization".into()].into(),
-            ..Default::default()
-        };
-        realm_catalog(
-            country,
-            catalog,
-            idea_rules(vec![("guild", MonarchPowerKind::Adm, &["seal"])]),
-        )
-        .with_religion_rules(augustus_core::ReligionRules {
-            faiths: [("sun".into(), Default::default())].into(),
-            ..Default::default()
-        })
-        .with_age_rules(common::age_rules(), day)
-        .with_economy_rules(EconomyRules {
-            min_loan_size: Money::from(200),
-            base_modifiers: [
-                (ModifierKey::AdvisorPool, ModifierValue::Flat(3.into())),
-                (ModifierKey::AdvisorCost, ModifierValue::Permille(-100)),
-                (
-                    ModifierKey::SameReligionAdvisorCost,
-                    ModifierValue::Permille(-50),
-                ),
-            ]
-            .into(),
-            ..Default::default()
-        })
-        .with_advisors(
-            AdvisorRules {
-                opening: day,
-                start_year: 1444,
-                base: Money::ONE,
-                yearly: Money::ZERO,
-                discount: Money::ONE,
-                max_skill: 3,
-                types: [(
-                    "scribe".into(),
-                    AdvisorType {
-                        power: MonarchPowerKind::Adm,
-                        generate: false,
-                        modifiers: Default::default(),
-                    },
-                )]
-                .into(),
+
+    let mut country = Country::new("AAA");
+    country.primary_culture = Some("coast".into());
+    country.monarch = Some(augustus_core::CourtPerson {
+        name: "Mira".into(),
+        adm: 2,
+        dip: 2,
+        mil: 2,
+        dynasty: None,
+        birth_date: Some(date(1420, 1, 1)),
+        female: true,
+        culture: ruler.map(str::to_owned),
+        religion: ruler_faith.map(str::to_owned),
+    });
+    country.accepted_cultures.insert("river".into());
+    country.religion = Some("sun".into());
+    let mut grant = definition_with_modifier(
+        "guild_stipend",
+        MonarchPowerKind::Adm,
+        "same_culture_advisor_cost",
+        ModifierKey::SameCultureAdvisorCost,
+        ModifierValue::Permille(rate),
+    );
+    grant.allow = TriggerExpr::FullIdeaGroup("guild".into());
+    let mut catalog = ScriptCatalog {
+        policy_rules: rules_with(
+            PolicyParams {
+                minimum_years: Some(0),
+                ..default_params()
             },
-            ["coast", "river", ""]
-                .into_iter()
-                .map(|culture| HistoricalAdvisor {
-                    kind: "scribe".into(),
-                    name: format!("Clerk {culture}"),
-                    skill: 1,
-                    location: 1,
-                    culture: culture.into(),
-                    religion: "sun".into(),
-                    age_at_start: Some(30),
-                    from: day,
-                    until: date(1480, 1, 1),
-                    discounted: false,
-                })
-                .collect(),
-        )
-        .with_advisor_promotion(Some(7.into()))
+            vec![grant],
+        ),
+        enabled_dlcs: ["Art of War".into(), "Cradle of Civilization".into()].into(),
+        ..Default::default()
     };
-    let offer = |w: &World, culture: &str| {
-        let QueryResponse::Advisors(rows) = w.execute_query(
-            &SeatSyncTarget::Country("AAA".into()),
-            &[],
-            LedgerPolicy::Standard,
-            day,
-            &QueryRequest::Advisors,
-        ) else {
-            panic!()
-        };
-        rows.into_iter().find(|q| q.culture == culture).unwrap()
+    catalog.decisions.insert(
+        "new_culture".into(),
+        augustus_core::script::DecisionDef {
+            id: "new_culture".into(),
+            title_key: "new_culture".into(),
+            desc_key: "new_culture".into(),
+            major: false,
+            potential: TriggerExpr::Always(true),
+            allow: TriggerExpr::Always(true),
+            effect: vec![augustus_core::script::EffectStmt::SetCourtCulture(
+                augustus_core::court::Role::Ruler,
+                augustus_core::script::CourtAttributeSource::Literal("coast".into()),
+            )],
+            ai_will_do: Default::default(),
+        },
+    );
+    realm_catalog(
+        country,
+        catalog,
+        idea_rules(vec![("guild", MonarchPowerKind::Adm, &["seal"])]),
+    )
+    .with_religion_rules(augustus_core::ReligionRules {
+        faiths: ["sun", "moon"]
+            .into_iter()
+            .map(|id| {
+                (
+                    id.into(),
+                    augustus_core::Faith {
+                        group: "sky".into(),
+                        ..Default::default()
+                    },
+                )
+            })
+            .collect(),
+        ..Default::default()
+    })
+    .with_age_rules(common::age_rules(), day)
+    .with_economy_rules(EconomyRules {
+        min_loan_size: Money::from(200),
+        base_modifiers: [
+            (ModifierKey::AdvisorPool, ModifierValue::Flat(4.into())),
+            (ModifierKey::AdvisorCost, ModifierValue::Permille(general)),
+            (
+                ModifierKey::SameReligionAdvisorCost,
+                ModifierValue::Permille(faith_rate),
+            ),
+        ]
+        .into(),
+        ..Default::default()
+    })
+    .with_advisors(
+        AdvisorRules {
+            opening: day,
+            start_year: 1444,
+            base: Money::ONE,
+            yearly: Money::ZERO,
+            discount: Money::ONE,
+            max_skill: 3,
+            types: [(
+                "scribe".into(),
+                AdvisorType {
+                    power: MonarchPowerKind::Adm,
+                    generate: false,
+                    modifiers: Default::default(),
+                },
+            )]
+            .into(),
+        },
+        ["coast", "river", "hill", ""]
+            .into_iter()
+            .map(|culture| HistoricalAdvisor {
+                kind: "scribe".into(),
+                name: format!("Clerk {culture}"),
+                skill,
+                location: 1,
+                culture: culture.into(),
+                religion: advisor_faith.into(),
+                age_at_start: Some(30),
+                from: day,
+                until: date(1480, 1, 1),
+                discounted: false,
+            })
+            .collect(),
+    )
+    .with_advisor_promotion(Some(7.into()))
+}
+fn stipend_offer(w: &World, culture: &str) -> augustus_core::AdvisorQuote {
+    use augustus_core::{LedgerPolicy, QueryRequest, QueryResponse};
+    let day = opening();
+    let QueryResponse::Advisors(rows) = w.execute_query(
+        &SeatSyncTarget::Country("AAA".into()),
+        &[],
+        LedgerPolicy::Standard,
+        day,
+        &QueryRequest::Advisors,
+    ) else {
+        panic!()
     };
-    let set = |w: &mut World, active| {
-        let cmd = quote_command(w, "AAA", "guild_stipend", active, day);
-        w.take_change_log();
-        w.execute(cmd.clone(), day).unwrap();
-        assert!(w.execute(cmd, day).is_err());
-        assert!(
-            w.change_log()
-                .domains
-                .contains(DirtyDomains::TREASURY | DirtyDomains::MODIFIERS)
-        );
-        assert!(!w.change_log().domains.intersects(DirtyDomains::MILITARY));
-    };
+    rows.into_iter().find(|q| q.culture == culture).unwrap()
+}
+fn set_stipend(w: &mut World, active: bool) {
+    let day = opening();
+    let cmd = quote_command(w, "AAA", "guild_stipend", active, day);
+    w.take_change_log();
+    w.execute(cmd.clone(), day).unwrap();
+    assert!(w.execute(cmd, day).is_err());
+    assert!(
+        w.change_log()
+            .domains
+            .contains(DirtyDomains::TREASURY | DirtyDomains::MODIFIERS)
+    );
+    assert!(!w.change_log().domains.intersects(DirtyDomains::MILITARY));
+}
+#[test]
+fn policy_advisor_monthly_charges_follow_ruler_not_primary_or_accepted_culture() {
+    let day = opening();
+    for (ruler, active, coast, river) in [
+        ("river", false, 4, 4),
+        ("river", true, 4, 2),
+        ("coast", true, 2, 4),
+    ] {
+        let mut base = stipend_world(Some(ruler), -500, 2, 0, Some("sun"), "sun", 0);
+        select_and_complete_group(&mut base, "guild", &["seal"]);
+        base.take_loan("AAA", day).unwrap();
+        if active {
+            set_stipend(&mut base, true);
+        }
+        for (culture, expected) in [("coast", coast), ("river", river)] {
+            let mut w = base.clone();
+            let quote = stipend_offer(&w, culture);
+            assert!(quote.accepted_culture);
+            assert_eq!(
+                quote.monthly,
+                Money::from(expected),
+                "{ruler}/{culture}/{active}"
+            );
+            w.execute(
+                Command::HireAdvisor {
+                    country: "AAA".into(),
+                    expected: quote,
+                },
+                day,
+            )
+            .unwrap();
+            Simulation::new(day).advance_days(&mut w, 20, None);
+            assert_eq!(
+                w.country("AAA")
+                    .unwrap()
+                    .finances
+                    .last_settlement()
+                    .unwrap()
+                    .advisor_salaries,
+                Money::from(expected)
+            );
+        }
+    }
+}
+#[test]
+fn policy_advisor_quotes_charges_and_restoration_follow_ruler_culture() {
+    let day = opening();
+    let build = |ruler, rate| stipend_world(ruler, rate, 1, -100, Some("sun"), "sun", -50);
+    let offer = stipend_offer;
+    let set = set_stipend;
     let full = Money::new(85, 2);
     let reduced = Money::new(675, 3);
-    for (primary, rate, price) in [
+    for (ruler, rate, price) in [
         (None, -175, full),
         (Some(""), -175, full),
         (Some("coast"), -850, Money::new(1, 1)),
     ] {
-        let mut world = build(primary, rate);
+        let mut world = build(ruler, rate);
         select_and_complete_group(&mut world, "guild", &["seal"]);
         set(&mut world, true);
         assert_eq!(offer(&world, "coast").monthly, price);
         assert_eq!(offer(&world, "").monthly, full);
     }
-    let base = build(Some("coast"), -175);
+    let base = build(Some("river"), -175);
     let mut world = base.clone();
     select_and_complete_group(&mut world, "guild", &["seal"]);
     world.take_loan("AAA", day).unwrap();
-    let old = offer(&world, "coast");
+    let old = offer(&world, "river");
     assert_eq!(old.monthly, full);
     set(&mut world, true);
-    let q = offer(&world, "coast");
+    let q = offer(&world, "river");
     assert_eq!(
         (q.id, q.skill, q.monthly, q.hiring),
         (old.id, old.skill, reduced, reduced * Money::from(16))
     );
-    for other in ["river", ""] {
+    for other in ["coast", ""] {
         let peer = offer(&world, other);
         assert_eq!((peer.skill, peer.monthly), (q.skill, full));
     }
@@ -4777,18 +4861,18 @@ fn policy_advisor_quotes_charges_and_restoration_follow_primary_culture() {
         country: "AAA".into(),
         expected,
     };
-    let mut ruler_match = world.clone();
+    let mut primary_match = world.clone();
     assert!(world.execute(hire(old), day).is_err());
     world.execute(hire(q.clone()), day).unwrap();
     assert_eq!(before - cash(&world), q.hiring);
-    let peer = offer(&ruler_match, "river");
+    let peer = offer(&primary_match, "coast");
     assert_eq!(peer.hiring, full * Money::from(16));
-    ruler_match.execute(hire(peer), day).unwrap();
-    assert_eq!(before - cash(&ruler_match), full * Money::from(16));
-    let peer = offer(&ruler_match, "river");
+    primary_match.execute(hire(peer), day).unwrap();
+    assert_eq!(before - cash(&primary_match), full * Money::from(16));
+    let peer = offer(&primary_match, "coast");
     assert!(peer.can_promote);
     assert_eq!(peer.promotion_cost, Some(full * Money::from(7)));
-    ruler_match
+    primary_match
         .execute(
             Command::PromoteAdvisor {
                 country: "AAA".into(),
@@ -4797,10 +4881,10 @@ fn policy_advisor_quotes_charges_and_restoration_follow_primary_culture() {
             day,
         )
         .unwrap();
-    assert_eq!(before - cash(&ruler_match), full * Money::from(23));
-    Simulation::new(day).advance_days(&mut ruler_match, 20, None);
+    assert_eq!(before - cash(&primary_match), full * Money::from(23));
+    Simulation::new(day).advance_days(&mut primary_match, 20, None);
     assert_eq!(
-        ruler_match
+        primary_match
             .country("AAA")
             .unwrap()
             .finances
@@ -4809,7 +4893,7 @@ fn policy_advisor_quotes_charges_and_restoration_follow_primary_culture() {
             .advisor_salaries,
         full * Money::from(4)
     );
-    let employed = offer(&world, "coast");
+    let employed = offer(&world, "river");
     let next = reduced * Money::from(4);
     assert_eq!(employed.promoted_monthly, Some(next));
     let before = cash(&world);
@@ -4863,6 +4947,113 @@ fn policy_advisor_quotes_charges_and_restoration_follow_primary_culture() {
     assert_eq!(
         settle(restored, next) - settle(world, normal),
         normal - next
+    );
+}
+
+#[test]
+fn advisor_salary_and_pending_quotes_track_scripted_culture_and_succession() {
+    use augustus_core::court::{Appointment, Role};
+    let day = opening();
+    let base = stipend_world(Some("river"), -250, 1, 0, Some("sun"), "sun", 0);
+    let mut w = base.clone();
+    select_and_complete_group(&mut w, "guild", &["seal"]);
+    w.take_loan("AAA", day).unwrap();
+    set_stipend(&mut w, true);
+    let old = stipend_offer(&w, "river");
+    let hire = |expected| Command::HireAdvisor {
+        country: "AAA".into(),
+        expected,
+    };
+    let change = |w: &mut World| {
+        w.execute(
+            Command::EnactDecision {
+                country: "AAA".into(),
+                decision_id: "new_culture".into(),
+            },
+            day,
+        )
+        .unwrap()
+    };
+    let mut stale = w.clone();
+    change(&mut stale);
+    assert!(stale.execute(hire(old.clone()), day).is_err());
+    w.execute(hire(old), day).unwrap();
+    let promote = stipend_offer(&w, "river");
+    let salary = |w: &World| w.country_monthly_budget("AAA").unwrap().advisor_salaries;
+    let low = Money::new(75, 2);
+    assert_eq!(salary(&w), low);
+    let mut heir = w.country("AAA").unwrap().monarch.clone().unwrap();
+    heir.name = "Successor".into();
+    w.appoint("AAA", Role::Heir, heir, Appointment::default());
+    w.take_change_log();
+    change(&mut w);
+    assert_eq!(salary(&w), Money::ONE);
+    assert_eq!(
+        w.country("AAA")
+            .unwrap()
+            .monarch
+            .as_ref()
+            .unwrap()
+            .culture
+            .as_deref(),
+        Some("coast")
+    );
+    assert!(
+        w.change_log()
+            .domains
+            .contains(DirtyDomains::TREASURY | DirtyDomains::COURT)
+    );
+    assert!(
+        w.execute(
+            Command::PromoteAdvisor {
+                country: "AAA".into(),
+                expected: promote
+            },
+            day
+        )
+        .is_err()
+    );
+    let mut w = SavedGame::capture(&w, &Simulation::new(day), "AAA")
+        .restore(&base)
+        .unwrap()
+        .world;
+    assert_eq!(salary(&w), Money::ONE);
+    w.take_change_log();
+    let outcome = w.resolve_monarch_death("AAA", day, None).unwrap();
+    assert_eq!(
+        w.person(outcome.successor).unwrap().profile().name,
+        "Successor"
+    );
+    assert!(
+        w.change_log()
+            .domains
+            .contains(DirtyDomains::TREASURY | DirtyDomains::COURT)
+    );
+    assert_eq!(salary(&w), low);
+    let mut vacant = w.clone();
+    assert!(vacant.bind_person("AAA", Role::Ruler, None));
+    assert_eq!(salary(&vacant), Money::ONE);
+    let regent = w.country("AAA").unwrap().monarch.clone().unwrap();
+    vacant.appoint(
+        "AAA",
+        Role::Ruler,
+        regent,
+        Appointment {
+            regent: true,
+            ..Default::default()
+        },
+    );
+    assert!(vacant.has_regency("AAA"));
+    assert_eq!(salary(&vacant), low);
+    Simulation::new(day).advance_days(&mut w, 20, None);
+    assert_eq!(
+        w.country("AAA")
+            .unwrap()
+            .finances
+            .last_settlement()
+            .unwrap()
+            .advisor_salaries,
+        low
     );
 }
 
@@ -4984,5 +5175,282 @@ fn policy_slot_diagnostics_follow_retained_then_reselected_national_ideas() {
             world.swap_free_idea_group("ZZZ");
             check(&world, "ZZZ", bad_pack == "new");
         }
+    }
+}
+
+#[test]
+fn advisor_religion_discount_follows_current_ruler_not_state_or_group() {
+    let day = opening();
+    for (ruler, rate, sun, moon) in [("moon", 0, 4, 4), ("moon", -500, 4, 2), ("sun", -500, 2, 4)] {
+        for (religion, expected) in [("sun", sun), ("moon", moon)] {
+            let mut w = stipend_world(Some("coast"), 0, 2, 0, Some(ruler), religion, rate);
+            w.take_loan("AAA", day).unwrap();
+            let q = stipend_offer(&w, "coast");
+            let price = Money::from(expected);
+            assert_eq!(q.monthly, price, "{ruler}/{religion}/{rate}");
+            assert_eq!(q.hiring, price * Money::from(16));
+            w.execute(
+                Command::HireAdvisor {
+                    country: "AAA".into(),
+                    expected: q,
+                },
+                day,
+            )
+            .unwrap();
+            assert_eq!(
+                stipend_offer(&w, "coast").promotion_cost,
+                Some(price * Money::from(7))
+            );
+            Simulation::new(day).advance_days(&mut w, 20, None);
+            assert_eq!(
+                w.country("AAA")
+                    .unwrap()
+                    .finances
+                    .last_settlement()
+                    .unwrap()
+                    .advisor_salaries,
+                price
+            );
+        }
+    }
+    for (ruler, faith) in [(None, "sun"), (Some(""), ""), (Some("moon"), "")] {
+        let w = stipend_world(Some("coast"), 0, 1, 0, ruler, faith, -500);
+        assert_eq!(stipend_offer(&w, "coast").monthly, Money::ONE);
+    }
+}
+
+#[test]
+fn advisor_costs_stack_and_follow_scripted_faith_succession_and_restore() {
+    use augustus_core::{
+        court::{Appointment, Role},
+        script::{CourtAttributeSource, EffectStmt},
+    };
+    let day = opening();
+    let base = stipend_world(Some("river"), -250, 1, 0, Some("moon"), "moon", 0);
+    let mut catalog = base.script_catalog().clone();
+    catalog
+        .policy_rules
+        .definitions
+        .get_mut("guild_stipend")
+        .unwrap()
+        .modifiers
+        .push(PolicyModifier {
+            key: "same_religion_advisor_cost".into(),
+            target: Some(ModifierKey::SameReligionAdvisorCost),
+            value: Some(ModifierValue::Permille(-125)),
+            state: PolicyModifierState::Consumed,
+        });
+    let mut decision = catalog.decisions["new_culture"].clone();
+    decision.id = "conversion".into();
+    decision.effect = vec![EffectStmt::SetCourtReligion(
+        Role::Ruler,
+        CourtAttributeSource::Country(augustus_core::script::ScopeRef::Root),
+    )];
+    catalog.decisions.insert(decision.id.clone(), decision);
+    let base = base.with_script_catalog(catalog);
+    let mut w = base.clone();
+    select_and_complete_group(&mut w, "guild", &["seal"]);
+    w.take_loan("AAA", day).unwrap();
+    set_stipend(&mut w, true);
+    let old = stipend_offer(&w, "river");
+    let both = Money::new(625, 3);
+    assert_eq!(old.monthly, both);
+    assert_eq!(stipend_offer(&w, "coast").monthly, Money::new(875, 3));
+    let hire = |expected| Command::HireAdvisor {
+        country: "AAA".into(),
+        expected,
+    };
+    let convert = |w: &mut World| {
+        w.execute(
+            Command::EnactDecision {
+                country: "AAA".into(),
+                decision_id: "conversion".into(),
+            },
+            day,
+        )
+        .unwrap()
+    };
+    let mut stale = w.clone();
+    convert(&mut stale);
+    assert!(stale.execute(hire(old.clone()), day).is_err());
+    let cash = |w: &World| w.country("AAA").unwrap().finances.treasury();
+    let before = cash(&w);
+    w.execute(hire(old), day).unwrap();
+    assert_eq!(before - cash(&w), both * Money::from(16));
+    let promote = |expected| Command::PromoteAdvisor {
+        country: "AAA".into(),
+        expected,
+    };
+    let q = stipend_offer(&w, "river");
+    let mut heir = w.country("AAA").unwrap().monarch.clone().unwrap();
+    heir.name = "Luna".into();
+    w.appoint("AAA", Role::Heir, heir, Appointment::default());
+    w.take_change_log();
+    convert(&mut w);
+    assert!(
+        w.change_log()
+            .domains
+            .contains(DirtyDomains::TREASURY | DirtyDomains::COURT)
+    );
+    assert!(w.execute(promote(q), day).is_err());
+    assert_eq!(stipend_offer(&w, "river").monthly, Money::new(75, 2));
+    assert_eq!(stipend_offer(&w, "coast").monthly, Money::ONE);
+    w.resolve_monarch_death("AAA", day, None).unwrap();
+    assert_eq!(w.country("AAA").unwrap().religion.as_deref(), Some("sun"));
+    let before = cash(&w);
+    w.execute(promote(stipend_offer(&w, "river")), day).unwrap();
+    assert_eq!(before - cash(&w), both * Money::from(7));
+    let mut w = SavedGame::capture(&w, &Simulation::new(day), "AAA")
+        .restore(&base)
+        .unwrap()
+        .world;
+    assert_eq!(
+        w.country_monthly_budget("AAA").unwrap().advisor_salaries,
+        both * Money::from(4)
+    );
+    Simulation::new(day).advance_days(&mut w, 20, None);
+    assert_eq!(
+        w.country("AAA")
+            .unwrap()
+            .finances
+            .last_settlement()
+            .unwrap()
+            .advisor_salaries,
+        both * Money::from(4)
+    );
+}
+
+#[test]
+fn matching_unaccepted_culture_discounts_salary_without_unlocking_promotion() {
+    let day = opening();
+    let mut w = stipend_world(Some("hill"), -250, 1, 0, None, "", 0);
+    select_and_complete_group(&mut w, "guild", &["seal"]);
+    w.take_loan("AAA", day).unwrap();
+    set_stipend(&mut w, true);
+    let q = stipend_offer(&w, "hill");
+    assert_eq!(q.monthly, Money::new(75, 2));
+    w.execute(
+        Command::HireAdvisor {
+            country: "AAA".into(),
+            expected: q,
+        },
+        day,
+    )
+    .unwrap();
+    let q = stipend_offer(&w, "hill");
+    assert!(!q.accepted_culture && !q.can_promote);
+    assert!(
+        w.execute(
+            Command::PromoteAdvisor {
+                country: "AAA".into(),
+                expected: q
+            },
+            day
+        )
+        .is_err()
+    );
+}
+
+#[test]
+fn advisor_scripted_attributes_and_legacy_culture_survive_restore() {
+    use augustus_core::{
+        court::{Appointment, Role},
+        script::{CourtAttributeSource::Literal, EffectStmt},
+    };
+    let day = opening();
+    let base = stipend_world(Some("coast"), -200, 1, 0, Some("sun"), "sun", -100);
+    let mut catalog = base.script_catalog().clone();
+    let decision = catalog.decisions.get_mut("new_culture").unwrap();
+    decision.effect = vec![
+        EffectStmt::SetCourtReligion(Role::Ruler, Literal("moon".into())),
+        EffectStmt::DefineAdvisor {
+            kind: "scribe".into(),
+            skill: 1,
+            name: Some("Mara".into()),
+            location: None,
+            culture: Some(Literal("marsh".into())),
+            religion: Some(Literal("moon".into())),
+            discounted: false,
+        },
+    ];
+    let base = base.with_script_catalog(catalog);
+    let mut w = base.clone();
+    select_and_complete_group(&mut w, "guild", &["seal"]);
+    set_stipend(&mut w, true);
+    w.take_loan("AAA", day).unwrap();
+    let ruler = w.country("AAA").unwrap().monarch.clone().unwrap();
+    w.appoint(
+        "AAA",
+        Role::Ruler,
+        ruler,
+        Appointment {
+            flags: ["augustus_culture_marsh".into()].into(),
+            ..Default::default()
+        },
+    );
+    w.execute(
+        Command::EnactDecision {
+            country: "AAA".into(),
+            decision_id: "new_culture".into(),
+        },
+        day,
+    )
+    .unwrap();
+    for _ in 0..2 {
+        w = SavedGame::capture(&w, &Simulation::new(day), "AAA")
+            .restore(&base)
+            .unwrap()
+            .world;
+        let q = stipend_offer(&w, "marsh");
+        assert_eq!(q.monthly, Money::new(7, 1));
+        assert_eq!(q.religion, "moon");
+        assert!(
+            w.officeholder("AAA", Role::Ruler)
+                .unwrap()
+                .office
+                .flags
+                .is_empty()
+        );
+    }
+}
+
+#[test]
+fn advisor_ruler_changes_refresh_seat_finances_even_without_policy_changes() {
+    use augustus_core::court::{Appointment, Role};
+    let base = stipend_world(Some("river"), -250, 1, 0, Some("sun"), "moon", -125);
+    let mut world = base.clone();
+    let day = opening();
+    let frame = || SeatFrame {
+        date: day,
+        humans: &[],
+        events: &[],
+    };
+    let (baseline, mut cursor) =
+        world.extract_seat_baseline(SeatSyncTarget::Country("AAA".into()), &[2, 2], frame());
+    let mut shadow = base.clone();
+    shadow
+        .apply_authoritative_baseline(&base, &baseline)
+        .unwrap();
+    for faith in [Some("moon"), None] {
+        shadow.take_change_log();
+        if let Some(faith) = faith {
+            let mut person = world.country("AAA").unwrap().monarch.clone().unwrap();
+            person.religion = Some(faith.into());
+            world.appoint("AAA", Role::Ruler, person, Appointment::default());
+        } else {
+            assert!(world.bind_person("AAA", Role::Ruler, None));
+        }
+        let delta = world.extract_seat_delta(&mut cursor, frame(), &Default::default(), None);
+        shadow.apply_authoritative_patch(&base, &delta).unwrap();
+        assert_eq!(
+            world.country("AAA").unwrap().monarch,
+            shadow.country("AAA").unwrap().monarch
+        );
+        assert!(
+            shadow
+                .change_log()
+                .domains
+                .contains(DirtyDomains::TREASURY | DirtyDomains::COURT)
+        );
     }
 }

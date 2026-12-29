@@ -488,11 +488,13 @@ impl World {
     fn advisor_factor(&self, tag: &str, culture: &str, religion: &str) -> Money {
         let mut rate = self.country_factor(tag, ModifierKey::AdvisorCost);
         let country = &self.countries[tag];
-        if !religion.is_empty() && country.religion.as_deref() == Some(religion) {
-            rate += self.country_factor(tag, ModifierKey::SameReligionAdvisorCost) - 1000;
-        }
-        if !culture.is_empty() && country.primary_culture.as_deref() == Some(culture) {
-            rate += self.country_factor(tag, ModifierKey::SameCultureAdvisorCost) - 1000;
+        if let Some(ruler) = &country.monarch {
+            if !religion.is_empty() && ruler.religion.as_deref() == Some(religion) {
+                rate += self.country_factor(tag, ModifierKey::SameReligionAdvisorCost) - 1000;
+            }
+            if !culture.is_empty() && ruler.culture.as_deref() == Some(culture) {
+                rate += self.country_factor(tag, ModifierKey::SameCultureAdvisorCost) - 1000;
+            }
         }
         Money::new(rate.max(100), 3)
     }

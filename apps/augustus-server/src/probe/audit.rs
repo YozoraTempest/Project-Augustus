@@ -8565,20 +8565,9 @@ fn policy_consumer_probe(late_world: &World, date: GameDate) -> Result<Value> {
         ),
     ] {
         use augustus_core::{Command, LedgerPolicy, sync::SeatSyncTarget};
-        let mut world = policy_seeded_world(
-            late_world,
-            date,
-            &[PolicySeedSpec {
-                tag: "FRA",
-                groups: &groups,
-                power: Some(100),
-                policies: None,
-            }],
-        )?;
-        world.take_loan("FRA", date).map_err(|e| e.to_string())?;
-        let quotes = |w: &World| -> Result<Vec<augustus_core::AdvisorQuote>> {
+        let quotes = |w: &World, tag: &str| -> Result<Vec<augustus_core::AdvisorQuote>> {
             match w.execute_query(
-                &SeatSyncTarget::Country("FRA".into()),
+                &SeatSyncTarget::Country(tag.into()),
                 &[],
                 LedgerPolicy::Standard,
                 date,
@@ -8588,6 +8577,50 @@ fn policy_consumer_probe(late_world: &World, date: GameDate) -> Result<Value> {
                 _ => Err("advisor query failed".into()),
             }
         };
+
+        // 只选历史中有明确君主文化的国家，异于主文化的对照优先。
+        let matches = |w: &World, q: &augustus_core::AdvisorQuote| {
+            w.is_generated_advisor(q)
+                && q.can_hire
+                && (key == ModifierKey::AdvisorCost
+                    || !q.culture.is_empty()
+                        && w.country(&q.country)
+                            .and_then(|country| country.monarch.as_ref())
+                            .and_then(|p| p.culture.as_deref())
+                            == Some(q.culture.as_str()))
+        };
+        let mut sample = None;
+        for (tag, country) in late_world.country_entries() {
+            if !late_world.is_playable_country(tag) {
+                continue;
+            }
+            let ruler = country.monarch.as_ref().and_then(|p| p.culture.as_deref());
+            if key == ModifierKey::SameCultureAdvisorCost && ruler.is_none_or(str::is_empty) {
+                continue;
+            }
+            if !quotes(late_world, tag)?
+                .iter()
+                .any(|q| matches(late_world, q))
+            {
+                continue;
+            }
+            sample = Some(tag.as_str());
+            if key == ModifierKey::AdvisorCost || ruler != country.primary_culture.as_deref() {
+                break;
+            }
+        }
+        let tag = sample
+            .ok_or_else(|| format!("{id}: no eligible country with an affordable advisor"))?;
+        let mut world = policy_seeded_world(
+            late_world,
+            date,
+            &[PolicySeedSpec {
+                tag,
+                groups: &groups,
+                power: Some(100),
+                policies: None,
+            }],
+        )?;
         let definition = world
             .script_catalog()
             .policy_rules
@@ -8604,25 +8637,18 @@ fn policy_consumer_probe(late_world: &World, date: GameDate) -> Result<Value> {
             return Err("missing advisor rate".into());
         };
         let other = declared(companion).ok_or("missing companion modifier")?;
-        let before = quotes(&world)?;
+        let before = quotes(&world, tag)?;
         let cost = |w: &World| {
-            w.country_modifier_breakdown("FRA", key)
+            w.country_modifier_breakdown(tag, key)
                 .unwrap()
                 .permille_total
         };
         let initial = cost(&world);
-        enable_one(&mut world, "FRA", id)?;
+        enable_one(&mut world, tag, id)?;
         let after = cost(&world);
-        let q = quotes(&world)?
+        let q = quotes(&world, tag)?
             .into_iter()
-            .filter(|q| {
-                world.is_generated_advisor(q)
-                    && q.can_hire
-                    && (key == ModifierKey::AdvisorCost
-                        || (!q.culture.is_empty()
-                            && world.country("FRA").unwrap().primary_culture.as_deref()
-                                == Some(q.culture.as_str())))
-            })
+            .filter(|q| matches(&world, q))
             .min_by_key(|q| q.hiring)
             .ok_or_else(|| format!("{id}: no matching affordable generated advisor"))?;
         let old = before
@@ -8633,15 +8659,15 @@ fn policy_consumer_probe(late_world: &World, date: GameDate) -> Result<Value> {
             || q.skill != old.skill
             || q.monthly >= old.monthly
             || q.hiring >= old.hiring
-            || policy_policy_source_value(&world, "FRA", companion, id) != Some(other)
+            || policy_policy_source_value(&world, tag, companion, id) != Some(other)
         {
             return Err("advisor policy modifier mismatch".into());
         }
         let hire = |expected| Command::HireAdvisor {
-            country: "FRA".into(),
+            country: tag.into(),
             expected,
         };
-        let cash = world.country("FRA").unwrap().finances.treasury();
+        let cash = world.country(tag).unwrap().finances.treasury();
         if world.execute(hire(old.clone()), date).is_ok() {
             return Err("accepted stale advisor price".into());
         }
@@ -8649,18 +8675,14 @@ fn policy_consumer_probe(late_world: &World, date: GameDate) -> Result<Value> {
             .execute(hire(q.clone()), date)
             .map_err(|e| e.to_string())?;
         if world.execute(hire(q.clone()), date).is_ok()
-            || world.country("FRA").unwrap().finances.treasury() != cash - q.hiring
-            || world
-                .country_monthly_budget("FRA")
-                .unwrap()
-                .advisor_salaries
-                != q.monthly
+            || world.country(tag).unwrap().finances.treasury() != cash - q.hiring
+            || world.country_monthly_budget(tag).unwrap().advisor_salaries != q.monthly
         {
             return Err("advisor policy hiring charge mismatch".into());
         }
         Simulation::new(date).advance_days(&mut world, 9, None);
         let bill = world
-            .country("FRA")
+            .country(tag)
             .unwrap()
             .finances
             .last_settlement()
@@ -8668,7 +8690,12 @@ fn policy_consumer_probe(late_world: &World, date: GameDate) -> Result<Value> {
         if bill.advisor_salaries != q.monthly {
             return Err("advisor policy salary mismatch".into());
         }
-        rows.insert(id.into(),json!({"pass":true,"country":"FRA","skill":q.skill,"rate_permille":rate,"before":old.monthly,"monthly":q.monthly,"paid":bill.advisor_salaries,"hiring":q.hiring}));
+        let owner = world.country(tag).unwrap();
+        rows.insert(id.into(),json!({
+            "pass":true,"country":tag,"skill":q.skill,"rate_permille":rate,
+            "primary_culture":owner.primary_culture, "ruler_culture":owner.monarch.as_ref().and_then(|p|p.culture.as_deref()),
+            "advisor_culture":q.culture,"before":old.monthly,"monthly":q.monthly,"paid":bill.advisor_salaries,"hiring":q.hiring
+        }));
     }
     // 1) 税收/自治：the_dissolution_act
     {

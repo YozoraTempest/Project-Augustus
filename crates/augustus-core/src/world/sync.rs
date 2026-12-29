@@ -3075,6 +3075,9 @@ impl World {
                 domains.insert(D::SCRIPT | D::DYNAMIC_COUNTRIES);
             }
             fields.write(country);
+            if fields.monarch.is_some() {
+                domains.insert(D::COURT | D::TREASURY);
+            }
             if fields.absolutism_milli.is_some() {
                 domains.insert(D::AGES);
             }

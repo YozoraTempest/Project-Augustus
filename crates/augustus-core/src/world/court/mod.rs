@@ -117,7 +117,7 @@ impl World {
                 })
         })
     }
-    pub fn restore_court(&mut self, data: CourtSyncSnapshot) -> bool {
+    pub fn restore_court(&mut self, mut data: CourtSyncSnapshot) -> bool {
         if data.households.iter().any(|(t, h)| {
             self.country(t).is_none()
                 || h.roles
@@ -133,6 +133,19 @@ impl World {
         }) || data.people.keys().any(|id| id.0 == 0 || id.0 > data.serial)
         {
             return false;
+        }
+        // 旧版脚本把改后的文化放在任职标志中。先完成存档一致性检查，再将其还原为人物属性。
+        for person in data.people.values_mut() {
+            if let Some(flag) = person
+                .office
+                .flags
+                .iter()
+                .find(|key| key.starts_with("augustus_culture_"))
+                .cloned()
+            {
+                person.profile.culture = flag.strip_prefix("augustus_culture_").map(str::to_owned);
+                person.office.flags.remove(&flag);
+            }
         }
         self.court = data.into();
         for tag in self.country_tags().cloned().collect::<Vec<_>>() {
@@ -168,7 +181,11 @@ impl World {
     }
     fn project(&mut self, tag: &str, role: Role) {
         let profile = self.officeholder(tag, role).map(|p| p.profile.clone());
-        *role.slot(self.countries.get_mut(tag).unwrap()) = profile;
+        let slot = role.slot(self.countries.get_mut(tag).unwrap());
+        if role == Role::Ruler && *slot != profile {
+            self.change_log.country(D::TREASURY, tag);
+        }
+        *slot = profile;
         self.mark_court(tag);
     }
     pub fn bind_person(&mut self, tag: &str, role: Role, id: Option<PersonId>) -> bool {
@@ -288,6 +305,8 @@ impl World {
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Definition {
+    pub culture: Option<crate::script::CourtAttributeSource>,
+    pub religion: Option<crate::script::CourtAttributeSource>,
     pub name: Option<String>,
     pub dynasty: Option<String>,
     pub age: Option<u16>,
@@ -348,16 +367,33 @@ impl World {
     pub(crate) fn define_person(
         &mut self,
         tag: &str,
-        root: &str,
+        context: &crate::script::ScopeContext,
         role: Role,
         def: &Definition,
         date: GameDate,
-    ) {
+    ) -> Result<(), crate::script::ScriptError> {
+        let root = context.root.country().unwrap_or(tag);
+        let culture = def
+            .culture
+            .as_ref()
+            .map(|v| v.culture(self, context))
+            .transpose()?;
+        let religion = def
+            .religion
+            .as_ref()
+            .map(|v| v.religion(self, context))
+            .transpose()?;
         let mut p = self.generate_person(
             tag,
             date,
             def.age.unwrap_or(if role == Role::Heir { 0 } else { 25 }),
         );
+        if let Some(value) = culture {
+            p.culture = Some(value);
+        }
+        if let Some(value) = religion {
+            p.religion = Some(value);
+        }
         if let Some(name) = &def.name {
             p.name = name.clone()
         }
@@ -401,6 +437,7 @@ impl World {
             self.on_ruler_changed(tag, date);
             self.on_ruler_changed_faith(tag, date, super::FaithRulerChange::Usurpation);
         }
+        Ok(())
     }
 }
 

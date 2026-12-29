@@ -298,7 +298,7 @@ pub(crate) fn modifier_key(key: ModifierKey) -> Option<&'static str> {
     Some(match key {
         ChurchPowerModifier => "MODIFIER_CHURCH_POWER",
         SameReligionAdvisorCost => "MODIFIER_SAME_RELIGION_ADVISOR_COST",
-        SameCultureAdvisorCost => "AUG_PRIMARY_CULTURE_ADVISOR_COST",
+        SameCultureAdvisorCost => "MODIFIER_SAME_CULTURE_ADVISOR_COST",
         ToleranceOfHereticsCapacity => "MODIFIER_TOLERANCE_OF_HERETICS_CAPACITY",
         BuildCost => "MODIFIER_BUILD_COST",
         BuildTime => "MODIFIER_BUILD_TIME",
