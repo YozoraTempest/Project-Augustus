@@ -143,6 +143,7 @@ impl DeltaExtensions {
                     && self.idea_version.is_empty()
                     && self.formation_version.is_empty()
                     && self.port_devastation.is_empty()
+                    && self.devastation_units.is_empty()
                     && self.devastation_goods.is_empty()
                     && self.prosperous_goods.is_empty()
                     && self.own_great_power.is_empty()
