@@ -522,6 +522,7 @@ pub struct OpeningWorld {
     /// 顾问池。没有在职顾问，右栏不画。
     advisors: history::AdvisorBook,
     national_ideas: BTreeMap<String, ideas::NationalIdeas>,
+    idea_selector: Arc<ideas::Selector>,
     /// `common/technology.txt` 里 `groups` 的书写顺序。
     technology_groups: Vec<String>,
 }
@@ -920,11 +921,13 @@ impl OpeningWorld {
             &catalog.government_rules,
             &mut script_diagnostics,
         );
-        let (national_ideas, idea_rules, policy_slot_issues, idea_selector) =
-            geography.sources.inputs.ideas.assign(
+        let (national_ideas, mut idea_rules, policy_slot_issues, idea_selector) =
+            geography.sources.inputs.ideas.compile(
                 &countries.states,
                 &country_history,
                 &geography.province_view.cultures,
+                &macros,
+                &mut script_diagnostics,
             );
         for issue in &policy_slot_issues {
             script_diagnostics.push(crate::ScriptDiagnostic::InvalidValue {
@@ -1001,8 +1004,7 @@ impl OpeningWorld {
         crate::script::parliament::link(&mut catalog, &idea_rules, stack, &mut script_diagnostics);
         catalog.policy_rules.slot_value_issues = policy_slot_issues;
         let government_names = government_names::load(stack, &macros, &mut script_diagnostics);
-        let country_history_conflicts = country_history.conflicts;
-        let mut country_presentations = country_history.presentations;
+        let country_history_conflicts = std::mem::take(&mut country_history.conflicts);
         let mut histories = history::apply_provinces(
             &geography.sources.provinces,
             prepared,
@@ -1021,7 +1023,7 @@ impl OpeningWorld {
             &mut script_diagnostics,
         );
         let mut scoped_relations = history::country_scope::apply(
-            country_history.scoped_effects,
+            std::mem::take(&mut country_history.scoped_effects),
             &script_geography_table,
             &mut provinces,
             &mut histories,
@@ -1064,9 +1066,9 @@ impl OpeningWorld {
             &content,
             opening_date,
             &mut emperor_history,
-            country_history.electors,
+            std::mem::take(&mut country_history.electors),
             country_history.hre_religion_treaty,
-            &country_presentations,
+            &country_history.presentations,
             &landed,
         )?;
         for province in provinces.values_mut() {
@@ -1103,7 +1105,7 @@ impl OpeningWorld {
         }
         let mut truces = std::mem::take(&mut scoped_relations.truces);
         let (mut diplomacy, diplomacy_diagnostics) = diplomacy::apply(
-            &content,
+            &geography.sources.inputs.relations,
             at,
             &landed,
             &diplomacy_rules.subject_types,
@@ -1114,7 +1116,7 @@ impl OpeningWorld {
                     .get("tributary_state")
                     .is_some_and(|rule| rule.can_send_tribute),
             &mut truces,
-            &mut country_presentations,
+            &mut country_history.presentations,
             &geography.localisation.values,
         )?;
         script_diagnostics.extend(diplomacy_diagnostics);
@@ -1226,8 +1228,6 @@ impl OpeningWorld {
         .with_trade_graph(companies.graph)
         .with_trade_company_rules(company_rules)
         .with_technology_rules(technology_rules)
-        .with_idea_rules(idea_rules)
-        .with_national_idea_selector(idea_selector)
         .with_religion_rules(religions.rules)
         .with_culture_groups(geography.province_view.cultures.clone())
         .with_construction_rules(construction_rules)
@@ -1248,6 +1248,13 @@ impl OpeningWorld {
             histories.discoveries,
             &geography.province_view.geography.mainland_seeds,
         );
+        state = state.with_script_catalog(catalog);
+        let idea_selector = Arc::new(idea_selector);
+        idea_selector.assign(&state, opening_date, &country_history, &mut idea_rules);
+        let mut country_presentations = country_history.presentations;
+        state = state
+            .with_idea_rules(idea_rules)
+            .with_national_idea_selector(idea_selector.clone());
         let manpower_baseline = state.opening_manpower_baseline();
         for (tag, presentation) in &mut country_presentations {
             presentation
@@ -1295,10 +1302,9 @@ impl OpeningWorld {
             defines,
             opening_date,
             bounds.start.year(),
-            catalog.enabled_dlcs.contains("Women in History"),
+            dlcs.contains("Women in History"),
         )?;
         state = state
-            .with_script_catalog(catalog)
             .with_history_country_modifiers(initial_country_modifiers)
             .with_history_province_modifiers(histories.initial_modifiers, opening_date)
             .with_history_requires_seat(history_requires_seat)
@@ -1383,6 +1389,7 @@ impl OpeningWorld {
             religion_icons: religions.icons,
             advisors,
             national_ideas,
+            idea_selector,
             technology_groups,
         };
         let mut rules = natives::load(&content, &opening)?;

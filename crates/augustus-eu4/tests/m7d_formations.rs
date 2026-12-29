@@ -274,7 +274,39 @@ fn real_m7d_formation_chains() {
             .iter()
             .find(|e| e.target_country == new && e.event_id == "ideagroups.1")
         {
-            let pending = SavedGame::capture(&w, &sim, new);
+            let mut pending = SavedGame::capture(&w, &sim, new);
+            if new == "KOJ" {
+                // A v25 player may have saved between forming the country and choosing.
+                let bytes = serde_json::to_vec(&augustus_core::SaveEnvelope {
+                    schema_version: 25,
+                    module_id: "eu4".into(),
+                    content_root: "real".into(),
+                    opening_date: date,
+                    rules_selection: content.rules_selection().clone(),
+                    debug_tainted: false,
+                    game: pending,
+                })
+                .unwrap();
+                let restored = augustus_core::SaveCodec::decode_json(&bytes)
+                    .unwrap()
+                    .game
+                    .restore(content)
+                    .unwrap();
+                assert_eq!(
+                    restored
+                        .world
+                        .script_state()
+                        .pending_events
+                        .iter()
+                        .filter(
+                            |event| event.target_country == new && event.event_id == "ideagroups.1"
+                        )
+                        .map(|event| event.instance_id)
+                        .collect::<Vec<_>>(),
+                    [p.instance_id]
+                );
+                pending = SavedGame::capture(&restored.world, &restored.simulation, new);
+            }
             let choices = if new == "KOJ" {
                 &[(0, None), (1, None), (0, Some("sunni")), (1, Some("sunni"))][..]
             } else {

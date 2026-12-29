@@ -33,7 +33,8 @@ const NAMED_RELATIONS: &[&str] = &[
     "dependency",
 ];
 
-struct OpeningRelation {
+#[derive(Debug, Clone)]
+pub(super) struct OpeningRelation {
     path: PathBuf,
     kind: String,
     first: String,
@@ -42,6 +43,12 @@ struct OpeningRelation {
     end: Option<Date>,
     subject_type: Option<String>,
     trade_league: bool,
+}
+
+impl OpeningRelation {
+    pub(super) fn concerns_subject(&self, tag: &str) -> bool {
+        self.second == tag && !self.trade_league
+    }
 }
 
 pub(super) fn rules(
@@ -349,8 +356,8 @@ pub(super) fn peace_cost_cap(defines: &crate::Defines) -> Result<Option<i64>, Er
 }
 
 #[allow(clippy::too_many_arguments)]
-pub(super) fn apply(
-    content: &ContentRoot,
+pub(super) fn apply<'a>(
+    records: impl IntoIterator<Item = &'a OpeningRelation>,
     at: Date,
     landed: &BTreeSet<String>,
     subject_types: &BTreeMap<String, SubjectTypeRules>,
@@ -376,7 +383,16 @@ pub(super) fn apply(
             }
         }
     }
-    let mut relations = opening_relations(content, at, landed)?;
+    let mut relations: Vec<_> = records
+        .into_iter()
+        .filter(|r| {
+            r.start <= at
+                && r.end.is_none_or(|end| at < end)
+                && landed.contains(&r.first)
+                && landed.contains(&r.second)
+        })
+        .cloned()
+        .collect();
     // For overlapping subject or league histories, keep the later declaration.
     relations.sort_by_key(|relation| relation.start);
     let mut tributaries = BTreeMap::new();
@@ -579,11 +595,7 @@ pub(super) fn apply(
     Ok((diplomacy, diagnostics))
 }
 
-fn opening_relations(
-    content: &ContentRoot,
-    at: Date,
-    landed: &BTreeSet<String>,
-) -> Result<Vec<OpeningRelation>, Error> {
+pub(super) fn opening_relations(content: &ContentRoot) -> Result<Vec<OpeningRelation>, Error> {
     let files = match content.text_files("history/diplomacy") {
         Ok(files) => files,
         Err(Error::Read { source, .. }) if source.kind() == std::io::ErrorKind::NotFound => {
@@ -642,11 +654,10 @@ fn opening_relations(
                 continue;
             };
             // The interval includes its first date and excludes its last date.
-            let Some(start) = start.filter(|start| *start <= at && end.is_none_or(|end| at < end))
-            else {
+            let Some(start) = start else {
                 continue;
             };
-            if first != second && landed.contains(&first) && landed.contains(&second) {
+            if first != second {
                 relations.push(OpeningRelation {
                     path: file.path.clone(),
                     kind,
