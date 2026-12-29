@@ -24,6 +24,7 @@ cargo run --locked -p augustus-eu4 --example static_coverage -- "$EU4_GAME_DIR" 
 - `selection` 和 `date` 限定内容与时点。文件可解析但开局被拒绝时，导出仍记录声明和 `opening_error`，命令返回失败。挂载失败或语法破损会直接中止。
 - `blocks` 只列 VFS 可见文件中的顶层对象，保留空段。按层、虚拟路径、块行与块序号、字段行与字段序号定位。行和序号从 1 开始。嵌套值的 `raw` 为 null，不当作标量。无声明与显式 0 分开。
 - `binding` 直接取自生产 `resolve_binding`。占领块查询 Province，其他块查询 Country。未登记时作用域留空，领域可能另有入口。`ordinary` 来自普通解析器，flat 是平值，permille 是换算后的千分数，null 表示普通读取未得到值。专用 `unit` 单列。旧档容量校验表不参与当前贡献。
+- 生成资源键用最终政体目录消解。查看 `mechanic_id`、`power_id` 和 `binding` 区分具体机制、资源及 Monthly/Gain。前者的 `amount_micro` 是每月微点，后者是相对增益的百万分数。`effective` 表示声明在覆盖后保留，`power_supported` 和 `first_block` 表示资源支持判断。实际入账还取决于本国当日改革、可用条件、冻结、全局月增开关和边界。省级文化段或尚未装配的段不会自动产生国家收入。
 - `override` 只解释已跟踪的读取器。LayerKey 按层逐键扩展，LayerBlockFirst 和 LayerBlockLast 按层取末段中的首项或末个有效项，PathBlockLast 按路径取末段末个有效项，PathBlockAll 保留路径末段内全部有效项。末段缺键也会清除前段。字段以生产规范键及归属区分别名。`effective` 仅标识上述规则的胜出者。未核清的领域不猜测优先级。
 - `status` 默认只到定义可见。专用数量核对实际规则值及普通表排他性。国家年税、普通基础与和平还要求合格国家的 `country_modifier_breakdown` 中对应作用域、来源、值恰好一次。观察见 `observed`、`sample`、`consumer`。占领地方税要求交战双方的有效城市，记录省份、所有者、控制者、地方明细匹配数与省年税。单个开局最多标为已装配，未能挑出合格对象时不升级。属国金额保留逐项观察，条件资格仍部分。稳定度、威望等只跟踪覆盖，专用基础的其他领域只列归属。
 - `war_exhaustion.global_unrest` 按每点厌战的动乱平值导出。无厌战开局只能核对系数。有厌战时核对国家明细中按当前毫点缩放的贡献，系数为零时应无该来源条目。该块其他键仅标记此来源的接入情况。
@@ -37,6 +38,7 @@ cargo run --locked -p augustus-eu4 --example static_coverage -- "$EU4_GAME_DIR" 
 |---|---|
 |capacity_bases_leave_independent_faith_and_peace_bonuses_intact|路径接通。RIV 基础 3、国教 2、和平 4，逐项改变，和平合计 9、战时 5，明细分别为 6、2。国教与和平抵消时保留两条来源。兼容表有值也不重入。议题只断言基础和独立加成，正式抽取由议会测试验证。|
 |occupied_tax_uses_only_the_winning_province_block_during_war|同一控制关系先和平再交战，核对覆盖层、同路径、替换目录、非法与零值、地方明细、钳零及省年税。军队攻陷、收复和跨月读档另见 opening_tax。|
+|tradition_powers_follow_the_active_reform_and_current_country|LayerBlockAll 按层序再按路径选末段，保留其中全部有效声明，替换目录后重算来源。核对海陆传统独立贡献、资格撤销、冻结、改国号与实际月结。|
 |layered_tax_tracks_one_winner_and_the_independent_global_source|行为验证到月预算报价。两层反转、同路径替换、同文件重段、目录替换，核对独立基础年税、国家年税、利率别名及未知键。月结和资格撤销另见 opening_tax。|
 |exhaustion_tracks_current_owner_points_and_winning_block|改变层序、路径、末块和厌战值，比较国家、三个本国省份和外国省份的动乱以及声明导出。|
 |exhaustion_is_live_for_commands_but_only_monthly_for_rebel_progress|同日脚本条件、转让后归属、读档和月初派系进度。|

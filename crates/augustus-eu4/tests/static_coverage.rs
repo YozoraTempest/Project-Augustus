@@ -47,6 +47,149 @@ fn opening(stack: &ContentStack) -> Result<OpeningWorld, augustus_eu4::Error> {
 }
 
 #[test]
+fn tradition_powers_follow_the_active_reform_and_current_country() {
+    use augustus_core::{
+        PowerChange, Simulation,
+        tradition::{Branch, TraditionSource},
+    };
+    let (low, _low) = layer(
+        "charter",
+        &[
+            (
+                "common/governments/orders.txt",
+                "monarchy = { basic_reform = crown }",
+            ),
+            (
+                "common/government_reforms/orders.txt",
+                "crown = { basic_reform = yes monarchy = yes government_abilities = { guild } }",
+            ),
+            (
+                "common/government_mechanics/orders.txt",
+                "guild = { available = { NOT = { has_country_flag = suspended } } powers = { credit = { max = 1 } reserve = { max = 1 increases_with_global = no } } }",
+            ),
+            (
+                "common/country_tags/reform.txt",
+                r#"RIV = "countries/Shoal.txt""#,
+            ),
+            ("common/countries/Shoal.txt", "color = { 88 111 44 }"),
+            (
+                "history/countries/FRA - Fen.txt",
+                "capital = 2 technology_group = belt government = monarchy",
+            ),
+            (
+                "history/countries/RIV - Shoal.txt",
+                "capital = 1 technology_group = belt government = monarchy",
+            ),
+            (
+                "common/static_modifiers/z.txt",
+                "army_tradition = { monthly_credit = 0.14 monthly_reserve = 0.1 }",
+            ),
+        ],
+    );
+    let (mut high, _high) = layer(
+        "charter_patch",
+        &[(
+            "common/static_modifiers/a.txt",
+            "base_values = { global_manpower = 12 } all_nations = { land_forcelimit = 6 } development = { land_forcelimit = 0.1 } army_tradition = { monthly_credit = 0.3 monthly_reserve = 0.1 } navy_tradition = { monthly_credit = -0.1 }",
+        )],
+    );
+    for replace in [false, true] {
+        if replace {
+            high.replace_paths.push(DIR.into());
+        }
+        let stack = if replace {
+            stack(&[low.clone(), high.clone()])
+        } else {
+            stack(&[high.clone(), low.clone()])
+        };
+        let game = opening(&stack).unwrap();
+        let mut w = game.state().clone();
+        let date = game.start_date();
+        let rows = audit::report(&scan::scan(&stack).unwrap(), Some(&w));
+        let active = rows
+            .iter()
+            .find(|row| row["name"] == "army_tradition" && row["fields"][0]["effective"] == true)
+            .unwrap();
+        assert_eq!(active["fields"][0]["power_id"], "credit");
+        assert_eq!(
+            active["fields"][0]["amount_micro"],
+            if replace { 300000 } else { 140000 }
+        );
+        assert_eq!(active["fields"][0]["scope"], "Country");
+        let preview = |w: &augustus_core::World, tag: &str| {
+            w.power_monthly_breakdown(tag, "guild", "credit", date, None)
+        };
+        assert!(preview(&w, "ENG").is_err());
+        for b in [Branch::Army, Branch::Navy] {
+            w.change_tradition("FRA", b, 50_000_000, TraditionSource::Script, date)
+                .unwrap();
+        }
+        let delta = if replace { 100_000 } else { 20_000 };
+        let before = preview(&w, "FRA").unwrap();
+        assert_eq!((before.monthly_micro, before.sources.len()), (delta, 2));
+        let reserve = w
+            .power_monthly_breakdown("FRA", "guild", "reserve", date, None)
+            .unwrap();
+        assert_eq!(
+            (
+                reserve.monthly_micro,
+                reserve.suppressed_monthly_sources_micro
+            ),
+            (0, 50_000)
+        );
+        assert!(w.change_tag_atomic("FRA", "ENG", date).is_err());
+        assert_eq!(preview(&w, "FRA").unwrap(), before);
+        w.change_tag_atomic("FRA", "RIV", date).unwrap();
+        assert_eq!(preview(&w, "RIV").unwrap().monthly_micro, delta);
+        let change = |w: &mut augustus_core::World, op| {
+            w.change_government_power("RIV", "guild", "credit", op, date, None, None)
+        };
+        change(&mut w, PowerChange::SetMilli(999)).unwrap();
+        assert_eq!(preview(&w, "RIV").unwrap().monthly_micro, 1000);
+        change(&mut w, PowerChange::Freeze).unwrap();
+        assert_eq!(preview(&w, "RIV").unwrap().monthly_micro, 0);
+        assert!(change(&mut w, PowerChange::SetMilli(0)).is_err());
+        change(&mut w, PowerChange::Unfreeze).unwrap();
+        let suspended = w
+            .clone()
+            .with_initial_country_flags([("RIV".into(), ["suspended".into()].into())].into());
+        assert!(preview(&suspended, "RIV").is_err());
+        let mut held = suspended;
+        for trial in [&mut held, &mut w] {
+            Simulation::new(date).advance_days(trial, 20, Some("RIV"));
+        }
+        let resumed = held.with_initial_country_flags(Default::default());
+        let next = augustus_core::GameDate::new(1444, 12, 1).unwrap();
+        let current = |world: &augustus_core::World| {
+            world
+                .power_monthly_breakdown("RIV", "guild", "credit", next, None)
+                .unwrap()
+        };
+        assert_eq!(current(&resumed).balance.value_milli, 999);
+        assert_eq!(current(&w).balance.value_milli, 1000);
+        w.change_tradition(
+            "RIV",
+            Branch::Army,
+            -100_000_000,
+            TraditionSource::Script,
+            next,
+        )
+        .unwrap();
+        w.change_government_power(
+            "RIV",
+            "guild",
+            "credit",
+            PowerChange::SetMilli(1),
+            next,
+            None,
+            None,
+        )
+        .unwrap();
+        assert_eq!(current(&w).monthly_micro, -1000);
+    }
+}
+
+#[test]
 fn capacity_bases_leave_independent_faith_and_peace_bonuses_intact() {
     let mut capacities = Vec::new();
     let mut targets = Vec::new();
