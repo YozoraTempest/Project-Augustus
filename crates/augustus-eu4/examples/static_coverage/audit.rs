@@ -1,0 +1,233 @@
+// SPDX-License-Identifier: GPL-3.0-only
+
+use super::scan::{Block, Field};
+use augustus_core::{ModifierKey, ModifierScope, ModifierSource, ModifierValue, Money, World};
+use augustus_eu4::world::static_modifiers::{StaticBinding, parse_value, resolve_binding};
+use serde_json::{Value, json};
+
+fn binding(block: &Block, field: &Field) -> Option<StaticBinding> {
+    resolve_binding(&block.name, &field.raw_key, ModifierScope::Country)
+}
+
+fn parsed(field: &Field) -> Option<ModifierValue> {
+    parse_value(&field.raw_key, field.raw.as_deref()?).map(|(_, v)| v)
+}
+
+// 只在已知读取器的范围内标记覆盖。块序即 VFS 路径序，分层读取器再按层排序。
+#[derive(Debug, PartialEq, Eq, Clone, Copy)]
+enum Policy {
+    LayerKey,
+    LayerBlockFirst,
+    LayerBlockLast,
+    PathBlockLast,
+    PathBlockAll,
+}
+
+fn policy(block: &Block, route: StaticBinding) -> Option<Policy> {
+    use ModifierKey::*;
+    use StaticBinding::*;
+    match (block.name.as_str(), route) {
+        ("base_values", Modifier(_) | Base(Missionaries)) => Some(Policy::LayerKey),
+        ("base_values", Base(NumOfParliamentIssues)) => Some(Policy::LayerBlockFirst),
+        ("all_nations", Settlement(GlobalTaxIncome)) => Some(Policy::LayerBlockLast),
+        ("subject_nation", Modifier(_) | Settlement(_)) => Some(Policy::PathBlockAll),
+        (
+            "peace" | "stability" | "positive_stability" | "negative_stability" | "prestige"
+            | "legitimacy",
+            Modifier(_),
+        ) => Some(Policy::PathBlockLast),
+        _ => None,
+    }
+}
+
+fn wins(
+    blocks: &[Block],
+    index: usize,
+    field: &Field,
+    route: StaticBinding,
+    policy: Policy,
+) -> bool {
+    let mut candidates = blocks
+        .iter()
+        .enumerate()
+        .filter(|(_, b)| b.name == blocks[index].name);
+    let same = |b: &Block, f: &Field| {
+        binding(b, f) == Some(route)
+            && (matches!(route, StaticBinding::Base(_)) || parsed(f).is_some())
+    };
+    let selected = match policy {
+        Policy::LayerKey => candidates
+            .filter(|(_, b)| b.fields.iter().any(|f| same(b, f)))
+            .max_by_key(|(_, b)| b.layer),
+        Policy::LayerBlockFirst | Policy::LayerBlockLast => candidates.max_by_key(|(_, b)| b.layer),
+        Policy::PathBlockLast | Policy::PathBlockAll => candidates.next_back(),
+    };
+    let Some((i, b)) = selected else { return false };
+    if i != index {
+        return false;
+    }
+    let mut fields = b.fields.iter().filter(|f| same(b, f));
+    match policy {
+        Policy::PathBlockAll => same(b, field),
+        Policy::LayerBlockFirst => fields.next().is_some_and(|f| f.ordinal == field.ordinal),
+        _ => fields
+            .next_back()
+            .is_some_and(|f| f.ordinal == field.ordinal),
+    }
+}
+
+pub fn report(blocks: &[Block], world: Option<&World>) -> Vec<Value> {
+    blocks
+        .iter()
+        .enumerate()
+        .map(|(i, block)| {
+            let mut row = serde_json::to_value(block).unwrap();
+            for (field, out) in block
+                .fields
+                .iter()
+                .zip(row["fields"].as_array_mut().unwrap())
+            {
+                let route = binding(block, field);
+                out["scope"] = json!(route.map(|_| "Country"));
+                out["binding"] =
+                    json!(route.map_or_else(|| "未登记".to_owned(), |r| format!("{r:?}")));
+                out["status"] = json!("定义可见");
+                out["ordinary"] = json!(parsed(field));
+                let Some(route) = route else { continue };
+                if route == StaticBinding::Unsupported {
+                    out["status"] = json!("明确未支持");
+                    continue;
+                }
+                let Some(rule) = policy(block, route) else {
+                    continue;
+                };
+                out["override"] = json!(format!("{rule:?}"));
+                if !matches!(route, StaticBinding::Base(_)) && parsed(field).is_none() {
+                    out["status"] = json!("普通值未解析");
+                    continue;
+                }
+                if !wins(blocks, i, field, route, rule) {
+                    out["status"] = json!("已覆盖");
+                    continue;
+                }
+                out["effective"] = json!(true);
+                if let Some(world) = world {
+                    observe(world, &block.name, route, field, out);
+                }
+            }
+            row
+        })
+        .collect()
+}
+
+fn observe(w: &World, block: &str, route: StaticBinding, field: &Field, out: &mut Value) {
+    use ModifierKey::*;
+    use StaticBinding::*;
+    let rules = w.economy_rules();
+    let value = parsed(field);
+    let (key, source, scope) = match (block, route) {
+        (_, Base(key @ (Missionaries | NumOfParliamentIssues))) => {
+            let (receiver, actual) = if key == Missionaries {
+                (
+                    "religion_rules.base_missionaries → missionary_capacity / state_faith",
+                    Some(Money::from(w.religion_rules().base_missionaries)),
+                )
+            } else {
+                (
+                    "parliament_rules.params.issue_base → parliament_issue_pool / eligible",
+                    w.script_catalog()
+                        .parliament_rules
+                        .params
+                        .issue_base
+                        .map(Money::from),
+                )
+            };
+            out["consumer"] = json!(receiver);
+            out["unit"] = json!("count");
+            out["observed"] = json!(actual);
+            let raw = field.raw.as_deref().and_then(|s| s.parse::<Money>().ok());
+            if rules.base_modifiers.contains_key(&key) {
+                out["status"] = json!("普通基础重复");
+            } else if actual.is_some()
+                && actual == raw.map(|n| if key == Missionaries { n.trunc() } else { n })
+            {
+                out["status"] = json!("已装配");
+            } else {
+                out["status"] = json!("专用值待核");
+            }
+            return;
+        }
+        ("all_nations", Settlement(GlobalTaxIncome)) => {
+            out["consumer"] =
+                json!("is_playable_country → country_modifier_breakdown → country_monthly_budget");
+            out["unit"] = json!("money/year");
+            out["observed"] = json!(rules.all_nations_tax);
+            if rules.all_nations_tax.map(ModifierValue::Flat) != value {
+                out["status"] = json!("专用值待核");
+                return;
+            }
+            (
+                GlobalTaxIncome,
+                ModifierSource::BaseRule,
+                ModifierScope::Country,
+            )
+        }
+        ("subject_nation", Settlement(key) | Modifier(key)) => {
+            if key == GlobalTaxIncome {
+                out["unit"] = json!("money/year");
+            }
+            out["consumer"] =
+                json!("subject_nation_kind → collect_colony_modifiers；条件属国未全覆盖");
+            out["observed"] = json!(
+                w.colony_rules()
+                    .subject_nation_modifiers
+                    .iter()
+                    .filter(|(k, _)| *k == key)
+                    .collect::<Vec<_>>()
+            );
+            return;
+        }
+        ("base_values", Modifier(key)) | ("peace", Modifier(key)) => {
+            let (table, source, scope, consumer) = if block == "peace" {
+                (
+                    &rules.peace_modifiers,
+                    ModifierSource::PeaceStatus,
+                    ModifierScope::Country,
+                    "wars_of 为空 → collect_politics_country_modifiers",
+                )
+            } else {
+                (
+                    &rules.base_modifiers,
+                    ModifierSource::BaseRule,
+                    ModifierScope::Global,
+                    "国家 → collect_country_rule_modifiers",
+                )
+            };
+            out["consumer"] = json!(consumer);
+            out["observed"] = json!(table.get(&key));
+            if table.get(&key).copied() != value {
+                out["status"] = json!("普通表待核");
+                return;
+            }
+            (key, source, scope)
+        }
+        _ => return,
+    };
+    let Some(tag) = w.countries().keys().find(|tag| {
+        w.is_playable_country(tag) && (block != "peace" || w.wars_of(tag).next().is_none())
+    }) else {
+        return;
+    };
+    let detail = w.country_modifier_breakdown(tag, key).unwrap();
+    let matches = detail
+        .entries
+        .iter()
+        .filter(|e| e.scope == scope && e.source == source && Some(e.value) == value)
+        .count();
+    out["sample"] = json!({"country":tag,"matching_entries":matches});
+    out["status"] = json!(if matches == 1 {
+        "已装配"
+    } else {
+        "索引或明细待核"
+    });
+}

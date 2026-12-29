@@ -1,0 +1,41 @@
+# EU4 静态声明审计
+
+在仓库根用 Git Bash 运行。普通 CI 随工作区测试执行原创场景，无需安装 EU4。
+
+```bash
+cargo test --locked -p augustus-eu4 --test static_coverage
+cargo clippy --locked -p augustus-eu4 --test static_coverage --example static_coverage -- -D warnings
+out=$(mktemp -d)
+cargo run --locked -p augustus-eu4 --example static_coverage -- tests/fixtures/mini_eu4 "$out/mini.json"
+cargo run --locked -p augustus-eu4 --example static_coverage -- "$EU4_GAME_DIR" "$out/game.json"
+python scripts/compare_eu4_static.py "$out/game.json" "$OLD_AUDIT/items.csv" "$out/diff.csv"
+```
+
+设 `EU4_GAME_DIR` 为安装目录，`OLD_AUDIT` 为历史二轮报告目录。最后一步单独运行，加载器和导出均不读取历史表。输出文件须为新文件。报告含本机路径和脚本原值，仅留本机。
+
+导出调用 `RulesPreset::for_installation` 和 `assemble_rules`。有内置 DLC 目录时默认选七包。在输出文件名后可追加 `--pure` 清空 DLC，再以多个 `--dlc=归档相对路径` 指定内容。额外参数为按低到高排列的本地 `.mod` 描述文件，按项目现有依赖与替换规则挂载。例如以下命令使用纯本体加两层 Mod。
+
+```bash
+cargo run --locked -p augustus-eu4 --example static_coverage -- "$EU4_GAME_DIR" "$out/layered.json" --pure "$LOW_MOD" "$HIGH_MOD"
+```
+
+## 如何读报告
+
+- `selection` 和 `date` 限定内容与时点。文件可解析但开局被拒绝时，导出仍记录声明和 `opening_error`，命令返回失败。挂载失败或语法破损会直接中止。
+- `blocks` 只列 VFS 可见文件中的顶层对象，保留空段。按层、虚拟路径、块行与块序号、字段行与字段序号定位。行和序号从 1 开始。嵌套值的 `raw` 为 null，不当作标量。无声明与显式 0 分开。
+- `binding` 直接取自生产 `resolve_binding`。目前只查询 Country。未登记时作用域留空，领域可能另有入口。`ordinary` 来自普通解析器，flat 是平值，permille 是换算后的千分数，null 表示普通读取未得到值。专用 `unit` 单列。旧档容量校验表不参与当前贡献。
+- `override` 只解释已跟踪的读取器。LayerKey 按层逐键扩展，LayerBlockFirst 和 LayerBlockLast 按层取末段中的首项或末个有效项，PathBlockLast 按路径取末段末个有效项，PathBlockAll 保留路径末段内全部有效项。末段缺键也会清除前段。字段以生产规范键及归属区分别名。`effective` 仅标识上述规则的胜出者。未核清的领域不猜测优先级。
+- `status` 默认只到定义可见。专用数量核对实际规则值及普通表排他性。国家年税、普通基础与和平还要求合格国家的 `country_modifier_breakdown` 中对应作用域、来源、值恰好一次。观察见 `observed`、`sample`、`consumer`。单个开局最多标为已装配，未能挑出合格对象时不升级。属国金额保留逐项观察，条件资格仍部分。稳定度、威望等只跟踪覆盖，专用基础的其他领域只列归属。
+- 历史序号为旧表去掉表头后从 1 开始的数据行号。按原始块键关联，再区分本体文件及行号一致、同名其他声明、新增和缺失。重复声明可对应同一历史序号。位置相同也不保证数值相同。旧主状态只作对照，#312 已修国家年税，#311 涉及的 61 个脚本组合仍需分别复测。
+
+## 验证边界
+
+以下证据只适用于对应原创用例通过的版本。真实内容不会继承原创用例的等级。
+
+|测试|证据与反例|
+|---|---|
+|capacity_bases_leave_independent_faith_and_peace_bonuses_intact|路径接通。RIV 基础 3、国教 2、和平 4，逐项改变，和平合计 9、战时 5，明细分别为 6、2。国教与和平抵消时保留两条来源。兼容表有值也不重入。议题只断言基础和独立加成，正式抽取由议会测试验证。|
+|layered_tax_tracks_one_winner_and_the_independent_global_source|行为验证到月预算报价。两层反转、同路径替换、同文件重段、目录替换，核对独立基础年税、国家年税、利率别名及未知键。月结和资格撤销另见 opening_tax。|
+|coverage_distinguishes_zero_removal_and_invalid_capacity_from_double_counting|覆盖检查自身的反例。模拟 DLC 和 Mod 反向文件名，验证有键继承和整段清除、零、非法、明确未支持，用公开规则分别丢掉专用值和恢复普通表重复，检查两种诊断。|
+
+原版对照需要在相同版本、内容与资格下记录原版实机结果。该工具只运行项目引擎。新增领域时先接生产登记，再在审计中添加对应读取器的覆盖与可观测终点，并用独立的正反例验证。
