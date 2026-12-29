@@ -3,7 +3,7 @@ use crate::{
     DirtyDomains as D, FaithBalance, FaithBlock as Block,
     FaithResourceKind::ChurchPower,
     FaithResourceState, GameDate, World,
-    script::{EffectStmt, Evaluator, ScopeContext},
+    script::{Evaluator, ScopeContext},
 };
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
@@ -27,6 +27,7 @@ impl AspectChange {
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ChurchAccount {
     pub selected: BTreeSet<String>,
+    /// Legacy save input only. Unlocks are now persistent script flags.
     pub unlocked: BTreeSet<String>,
 }
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -51,7 +52,10 @@ pub struct FaithInteractionsSyncSnapshot {
 struct Plan {
     account: ChurchAccount,
     cost: i64,
-    buff: Option<(String, u32)>,
+}
+
+pub(crate) fn legacy_aspect_flag(id: &str) -> String {
+    format!("unlocked_church_aspect_{id}")
 }
 
 impl World {
@@ -82,20 +86,15 @@ impl World {
     }
     pub fn restore_church_power_and_reformation(
         &mut self,
-        state: ChurchState,
-        date: GameDate,
+        mut state: ChurchState,
+        _date: GameDate,
     ) -> Result<(), Block> {
         let rules = &self.script_catalog.faith_rules.church;
         for (tag, a) in &state.accounts {
             self.faith_resource(tag, ChurchPower)?;
             if a.selected.len() > rules.slots
                 || a.unlocked.iter().any(|id| !rules.aspects.contains_key(id))
-                || a.selected.iter().any(|id| {
-                    rules
-                        .aspects
-                        .get(id)
-                        .is_none_or(|d| d.requires_unlock && !a.unlocked.contains(id))
-                })
+                || a.selected.iter().any(|id| !rules.aspects.contains_key(id))
             {
                 return Err(Block::InvalidState);
             }
@@ -114,13 +113,45 @@ impl World {
         }
         let mut affected: BTreeSet<_> = self.church.accounts.keys().cloned().collect();
         affected.extend(state.accounts.keys().cloned());
+        // Historical saves stored unlocks separately without dates. Preserve
+        // existing flag dates and never replay a (possibly modded) reward.
+        for (tag, account) in &mut state.accounts {
+            for id in std::mem::take(&mut account.unlocked) {
+                self.script_state
+                    .country_flags
+                    .row(tag)
+                    .insert(legacy_aspect_flag(&id));
+                self.change_log.country(D::SCRIPT, tag);
+            }
+        }
+        state
+            .accounts
+            .retain(|_, account| !account.selected.is_empty());
         self.church = state.into();
         for tag in affected {
-            self.clean_aspect_buffs(&tag, date);
             self.clamp_country_army_morale(&tag);
         }
         self.change_log.mark(D::FAITH | D::PAPACY | D::MODIFIERS);
         Ok(())
+    }
+    pub(crate) fn aspect_potential(
+        &self,
+        tag: &str,
+        def: &crate::ChurchAspect,
+        date: GameDate,
+        humans: Option<&[&str]>,
+    ) -> Result<(), Block> {
+        use crate::script::{TriBool, TriggerSupport};
+        if def.potential.support_status() != TriggerSupport::Clean {
+            return Err(Block::UnknownCondition);
+        }
+        match Evaluator::new(self, date, humans)
+            .eval_tri(&ScopeContext::country(tag), &def.potential)
+        {
+            TriBool::True => Ok(()),
+            TriBool::False => Err(Block::ConditionFailed),
+            TriBool::Unknown => Err(Block::UnknownCondition),
+        }
     }
     fn plan_aspect(
         &self,
@@ -128,6 +159,8 @@ impl World {
         action: &AspectChange,
         revision: u64,
         script: bool,
+        date: GameDate,
+        humans: Option<&[&str]>,
     ) -> Result<Plan, Block> {
         let balance = self.faith_resource(tag, ChurchPower)?;
         if balance.revision != revision {
@@ -136,7 +169,7 @@ impl World {
         let rules = &self.script_catalog.faith_rules.church;
         let mut account = self.church_account(tag).cloned().unwrap_or_default();
         let mut cost = 0;
-        let mut buff = None;
+
         use AspectChange::*;
         if matches!(action,Replace{old,new} if old==new) {
             return Err(Block::AlreadySet);
@@ -149,34 +182,17 @@ impl World {
         }
         if let Add(new) | Replace { new, .. } = action {
             let def = rules.aspects.get(new).ok_or(Block::UnknownFocus)?;
-            if def.requires_unlock && !account.unlocked.contains(new) {
-                return Err(Block::ConditionFailed);
-            }
+            self.aspect_potential(tag, def, date, humans)?;
             if !account.selected.insert(new.clone()) {
                 return Err(Block::AlreadySet);
             }
             if account.selected.len() > rules.slots {
                 return Err(Block::ConditionFailed);
             }
-            if self
-                .script_catalog
-                .modifiers
-                .get(&def.buff)
-                .is_none_or(|m| !m.invalid_keys.is_empty() || !m.unsupported_keys.is_empty())
-                || self.script_catalog.ambiguous_modifiers.contains(&def.buff)
-            {
-                return Err(Block::UnsupportedEffect);
-            }
-            buff = Some((def.buff.clone(), def.days));
             cost = cost.checked_add(def.cost_micro).ok_or(Block::Overflow)?;
         }
-        if let Unlock(id) = action {
-            if !script || !rules.aspects.contains_key(id) {
-                return Err(Block::UnsupportedEffect);
-            }
-            if !account.unlocked.insert(id.clone()) {
-                return Err(Block::AlreadySet);
-            }
+        if matches!(action, Unlock(_)) {
+            return Err(Block::UnsupportedEffect);
         }
         if script {
             cost = 0
@@ -184,67 +200,44 @@ impl World {
         if balance.value_micro < cost {
             return Err(Block::Insufficient);
         }
-        Ok(Plan {
-            account,
-            cost,
-            buff,
-        })
+        Ok(Plan { account, cost })
     }
-    pub fn quote_church_aspect(
-        &self,
+    pub(crate) fn select_aspect(
+        &mut self,
         tag: &str,
         action: &AspectChange,
-        revision: u64,
+        revision: Option<u64>,
+        date: GameDate,
+        humans: Option<&[&str]>,
     ) -> Result<i64, Block> {
-        self.plan_aspect(tag, action, revision, false)
-            .map(|p| p.cost)
-    }
-    pub fn change_church_aspect(
-        &mut self,
-        tag: &str,
-        action: AspectChange,
-        revision: u64,
-        date: GameDate,
-    ) -> Result<(), Block> {
-        let plan = self.plan_aspect(tag, &action, revision, false)?;
-        self.commit_aspect(tag, plan, date)
-    }
-    pub(crate) fn apply_script_aspect(
-        &mut self,
-        tag: &str,
-        action: AspectChange,
-        date: GameDate,
-    ) -> Result<(), Block> {
-        let action = if matches!(&action,AspectChange::Remove(id) if id=="random") {
-            let selected = &self
-                .church
-                .accounts
-                .get(tag)
-                .ok_or(Block::ConditionFailed)?
-                .selected;
-            if selected.is_empty() {
-                return Err(Block::ConditionFailed);
-            }
-            let i = self.script_state.rng.next_bounded(selected.len() as u64) as usize;
-            AspectChange::Remove(selected.iter().nth(i).unwrap().clone())
-        } else {
-            action
-        };
+        let action = action.clone();
+        let action =
+            if revision.is_none() && matches!(&action,AspectChange::Remove(id) if id=="random") {
+                let selected = &self
+                    .church
+                    .accounts
+                    .get(tag)
+                    .ok_or(Block::ConditionFailed)?
+                    .selected;
+                if selected.is_empty() {
+                    return Err(Block::ConditionFailed);
+                }
+                let i = self.script_state.rng.next_bounded(selected.len() as u64) as usize;
+                AspectChange::Remove(selected.iter().nth(i).unwrap().clone())
+            } else {
+                action
+            };
+        let current = self.faith_resource(tag, ChurchPower)?;
         let plan = self.plan_aspect(
             tag,
             &action,
-            self.faith_resource(tag, ChurchPower)?.revision,
-            true,
+            revision.unwrap_or(current.revision),
+            revision.is_none(),
+            date,
+            humans,
         )?;
-        self.commit_aspect(tag, plan, date)
-    }
-    fn commit_aspect(&mut self, tag: &str, plan: Plan, date: GameDate) -> Result<(), Block> {
-        let current = self.faith_resource(tag, ChurchPower)?;
         let revision = current.revision.checked_add(1).ok_or(Block::Overflow)?;
-        if let Some((_, days)) = &plan.buff {
-            date.checked_add_days(*days).ok_or(Block::Overflow)?;
-        }
-        if plan.account.selected.is_empty() && plan.account.unlocked.is_empty() {
+        if plan.account.selected.is_empty() {
             self.church.accounts.remove(tag);
         } else {
             self.church.accounts.insert(tag.into(), plan.account);
@@ -259,86 +252,66 @@ impl World {
                 Default::default(),
             ),
         );
-        self.clean_aspect_buffs(tag, date);
-        if let Some((id, days)) = plan.buff {
-            self.script_change(
-                &ScopeContext::country(tag),
-                &EffectStmt::AddModifier {
-                    id,
-                    duration: Some(days),
-                    hidden: true,
-                },
-                date,
-                None,
-            )
-            .map_err(|_| Block::UnsupportedEffect)?;
-        }
         self.change_log.country(
             D::FAITH | D::MODIFIERS | D::GOVERNMENT_MECHANICS | D::PROVINCE_ECO,
             tag,
         );
-        Ok(())
+        Ok(plan.cost)
     }
-    pub(super) fn clear_church(&mut self, tag: &str, date: GameDate) {
-        if self.church.accounts.remove(tag).is_some() {
-            self.clean_aspect_buffs(tag, date);
-        }
+    pub(super) fn clear_church(&mut self, tag: &str) {
+        // Timed modifiers are script state and expire independently.
+        self.church.accounts.remove(tag);
     }
-    fn clean_aspect_buffs(&mut self, tag: &str, date: GameDate) {
-        let Some(active) = self.script_state.country_modifiers.get(tag) else {
-            return;
-        };
-        let remove: Vec<_> = self
-            .script_catalog
-            .faith_rules
-            .church
-            .aspects
-            .iter()
-            .filter(|(id, d)| {
-                active.iter().any(|m| {
-                    m.id == d.buff
-                        && (m.expires_on.is_some_and(|end| end <= date)
-                            || !self
-                                .church_account(tag)
-                                .is_some_and(|a| a.selected.contains(*id)))
-                })
-            })
-            .map(|(_, d)| d.buff.clone())
-            .collect();
-        for id in remove {
-            let _ = self.script_change(
-                &ScopeContext::country(tag),
-                &EffectStmt::RemoveModifier(id),
-                date,
-                None,
-            );
-        }
-    }
-    pub(super) fn choose_aspect(&mut self, tag: &str, date: GameDate) {
+    pub(super) fn choose_aspect(
+        &mut self,
+        tag: &str,
+        date: GameDate,
+        humans: Option<&[&str]>,
+        sink: Option<&mut crate::EventSink>,
+    ) {
         let Ok(balance) = self.faith_resource(tag, ChurchPower) else {
             return;
         };
-        let eval = Evaluator::new(self, date, None);
+        let eval = Evaluator::new(self, date, humans);
         let context = ScopeContext::country(tag);
-        let best = self
+        let mut candidates: Vec<_> = self
             .script_catalog
             .faith_rules
             .church
             .aspects
             .iter()
             .filter(|(id, _)| {
-                self.quote_church_aspect(tag, &AspectChange::Add((*id).clone()), balance.revision)
-                    .is_ok()
+                self.plan_aspect(
+                    tag,
+                    &AspectChange::Add((*id).clone()),
+                    balance.revision,
+                    false,
+                    date,
+                    humans,
+                )
+                .is_ok()
             })
-            .map(|(id, d)| (eval.eval_weight_milli(&context, &d.ai), id))
-            .max();
-        if let Some((1.., id)) = best {
-            let _ = self.change_church_aspect(
-                tag,
-                AspectChange::Add(id.clone()),
-                balance.revision,
-                date,
-            );
+            .map(|(id, d)| (eval.eval_weight_milli(&context, &d.ai), id.clone()))
+            .filter(|(weight, _)| *weight > 0)
+            .collect();
+        // Try the highest weight first, preserving the former ID tie-break.
+        // Each failed script discards its candidate world and events.
+        candidates.sort_unstable();
+        let mut sink = sink;
+        for (_, id) in candidates.into_iter().rev() {
+            if self
+                .execute_aspect(
+                    tag,
+                    AspectChange::Add(id),
+                    Some(balance.revision),
+                    date,
+                    humans,
+                    sink.as_deref_mut(),
+                )
+                .is_ok()
+            {
+                break;
+            }
         }
     }
 }

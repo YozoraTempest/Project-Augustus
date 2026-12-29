@@ -1300,10 +1300,9 @@ pub struct ChurchRules {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ChurchAspect {
     pub cost_micro: i64,
-    pub requires_unlock: bool,
+    pub potential: crate::script::TriggerExpr,
     pub modifiers: Vec<(crate::ModifierKey, crate::ModifierValue)>,
-    pub buff: String,
-    pub days: u32,
+    pub effect: Vec<crate::script::EffectStmt>,
     pub ai: crate::script::WeightSpec,
 }
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

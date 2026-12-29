@@ -26,6 +26,14 @@ const SCALE: u64 = 1_000_000;
 const LN2_MILLIONTHS: u64 = 693_147;
 type Result<T = ()> = std::result::Result<T, ScriptError>;
 
+fn aspect_error(error: ScriptError) -> crate::FaithBlock {
+    match error {
+        ScriptError::Faith(block) => block,
+        ScriptError::InvalidDate => crate::FaithBlock::Overflow,
+        _ => crate::FaithBlock::UnsupportedEffect,
+    }
+}
+
 fn faith_support_error(code: ScriptSupportCode) -> ScriptError {
     use ScriptSupportCode::*;
     ScriptError::Faith(match code {
@@ -1904,6 +1912,50 @@ impl Runner<'_> {
             ScopeTarget::Province(id) => province(self.world.province(*id)?).clone(),
         }
     }
+    fn aspect(
+        &mut self,
+        tag: &str,
+        action: &crate::AspectChange,
+        revision: Option<u64>,
+        depth: u8,
+    ) -> Result<i64> {
+        use crate::AspectChange::*;
+        let mut context = ScopeContext::country(tag);
+        if let Unlock(id) = action
+            && revision.is_none()
+        {
+            self.world.script_change(
+                &context,
+                &EffectStmt::SetCountryFlag(crate::world::legacy_aspect_flag(id)),
+                self.date,
+                self.sink.as_deref_mut(),
+            )?;
+            self.clear_script_caches();
+            return Ok(0);
+        }
+        let cost = self
+            .world
+            .select_aspect(tag, action, revision, self.date, self.humans)?;
+        self.clear_script_caches();
+        // EU4's add_church_aspect assigns the permanent aspect only. The
+        // purchase effect (including any cleanup) belongs to paid selections.
+        if revision.is_some()
+            && let Add(id) | Replace { new: id, .. } = action
+        {
+            let catalog = self.world.script_catalog.clone();
+            let effects = &catalog.faith_rules.church.aspects[id].effect;
+            if let Some(code) = catalog.audit_effects(effects).first_block() {
+                return Err(faith_support_error(code));
+            }
+            let strict = self.faith_strict;
+            self.faith_strict = true;
+            let result = self.run(&mut context, effects, depth);
+            self.faith_strict = strict;
+            result?;
+        }
+        Ok(cost)
+    }
+
     fn run(&mut self, c: &mut ScopeContext, body: &[EffectStmt], depth: u8) -> Result {
         self.run_effects(c, body, depth, None)
     }
@@ -2539,6 +2591,14 @@ impl Runner<'_> {
                         && !matches!(c.resolve(self.world, who), Some(ScopeTarget::Country(_))) =>
                 {
                     return Err(ScriptError::InvalidScope);
+                }
+                ChurchAspect(action) => {
+                    self.aspect(
+                        c.current.country().ok_or(ScriptError::InvalidScope)?,
+                        action,
+                        None,
+                        depth + 1,
+                    )?;
                 }
                 ScriptDescription(_) | PreviewEffects(_) => {}
                 Unsupported | UnsupportedNamed(_) | UnsupportedGovernment(_)
@@ -4192,6 +4252,64 @@ impl World {
         Ok((next, staged))
     }
 
+    pub fn quote_church_aspect(
+        &self,
+        tag: &str,
+        action: &crate::AspectChange,
+        revision: u64,
+        date: GameDate,
+    ) -> std::result::Result<i64, crate::FaithBlock> {
+        self.quote_aspect_for(tag, action, revision, date, None)
+    }
+
+    pub(crate) fn quote_aspect_for(
+        &self,
+        tag: &str,
+        action: &crate::AspectChange,
+        revision: u64,
+        date: GameDate,
+        humans: Option<&[&str]>,
+    ) -> std::result::Result<i64, crate::FaithBlock> {
+        let mut cost = 0;
+        self.stage_country_action(date, humans, |r| {
+            cost = r.aspect(tag, action, Some(revision), 0)?;
+            Ok(())
+        })
+        .map_err(aspect_error)?;
+        Ok(cost)
+    }
+
+    pub fn change_church_aspect(
+        &mut self,
+        tag: &str,
+        action: crate::AspectChange,
+        revision: u64,
+        date: GameDate,
+    ) -> std::result::Result<(), crate::FaithBlock> {
+        self.execute_aspect(tag, action, Some(revision), date, None, None)
+            .map_err(aspect_error)
+    }
+
+    pub(crate) fn execute_aspect(
+        &mut self,
+        tag: &str,
+        action: crate::AspectChange,
+        revision: Option<u64>,
+        date: GameDate,
+        humans: Option<&[&str]>,
+        sink: Option<&mut EventSink>,
+    ) -> Result {
+        self.country_runner(date, humans, sink).attempt(|r| {
+            r.aspect(tag, &action, revision, 0)?;
+            if revision.is_some() {
+                r.emit(EventKind::ChurchChanged {
+                    country: tag.into(),
+                });
+            }
+            Ok(())
+        })
+    }
+
     /// 两个钩子共用一次脚本事务，任何一方失败时丢弃全部事件和状态。
     pub(crate) fn plan_mandate_transfer(
         &self,
@@ -4591,8 +4709,7 @@ impl World {
                 action,
                 revision,
             } => {
-                r.world
-                    .change_church_aspect(&country, action, revision, date)?;
+                r.aspect(&country, &action, Some(revision), 0)?;
                 r.emit(EventKind::ChurchChanged { country });
             }
             Command::SetFervorFocus {

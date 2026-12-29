@@ -2795,6 +2795,7 @@ fn validate_defender_intervals(
 // ---------------------------------------------------------------------------
 
 pub(crate) fn static_modifier_references(rules: &FaithResourceRules) -> BTreeSet<String> {
+    use super::collect_effect_modifier_names;
     let mut names = BTreeSet::new();
     if let Some(rule) = &rules.propagate_religion {
         for effect in rule.script_effects() {
@@ -2806,46 +2807,10 @@ pub(crate) fn static_modifier_references(rules: &FaithResourceRules) -> BTreeSet
             collect_effect_modifier_names(effects, &mut names);
         }
     }
-    names
-}
-
-fn collect_effect_modifier_names(effects: &[EffectStmt], out: &mut BTreeSet<String>) {
-    use EffectStmt::*;
-    for effect in effects {
-        match effect {
-            AddModifier { id, .. } | RemoveModifier(id) => {
-                out.insert(id.clone());
-            }
-            Scope(_, body) => collect_effect_modifier_names(body, out),
-            If {
-                branches,
-                otherwise,
-            } => {
-                for (_, body) in branches {
-                    collect_effect_modifier_names(body, out);
-                }
-                collect_effect_modifier_names(otherwise, out);
-            }
-            Random { body, .. }
-            | GeoEffect { body, .. }
-            | EveryProvince { body, .. }
-            | EveryOwnedProvince { body, .. }
-            | RandomOwnedProvince { body, .. }
-            | EveryCountry { body, .. }
-            | RandomCountry { body, .. }
-            | EveryNeighborCountry { body, .. }
-            | EveryNeighborProvince { body, .. }
-            | EverySubjectCountry { body, .. }
-            | RelatedCountries { body, .. }
-            | EveryElector { body, .. } => collect_effect_modifier_names(body, out),
-            RandomList(items) => {
-                for (_, body) in items {
-                    collect_effect_modifier_names(body, out);
-                }
-            }
-            _ => {}
-        }
+    for aspect in rules.church.aspects.values() {
+        collect_effect_modifier_names(&aspect.effect, &mut names);
     }
+    names
 }
 
 pub(crate) fn compile(

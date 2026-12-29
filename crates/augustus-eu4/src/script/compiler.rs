@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
-use crate::encoding::Utf8OrWindows1252;
+use crate::encoding::{Eu4Tape, Utf8OrWindows1252};
 use augustus_core::{Money, script::*};
 use jomini::text::{ObjectReader, Operator, TextToken};
 use std::{collections::BTreeMap, path::PathBuf};
@@ -292,22 +292,116 @@ fn substitute(mut text: &str, params: &Params) -> Result<String, ExpansionError>
     Ok(out)
 }
 
+// jomini exposes bare placeholders in arrays or mixed objects. Keep the
+// ordinary fields for scalar consumers and a marked copy for script bodies.
+const SLOT: &str = "__augustus_parliament_statement";
+fn mark_slots(node: &mut Field) {
+    for child in &mut node.fields {
+        if child.key == SLOT {
+            child.kind = FieldKind::Statement
+        } else {
+            mark_slots(child)
+        }
+    }
+}
+
+pub(super) fn statement_templates(bytes: &[u8]) -> Result<Vec<Field>, String> {
+    if !bytes.contains(&b'$') {
+        return Ok(vec![]);
+    }
+    let tape = jomini::TextTape::from_slice(bytes).map_err(|e| e.to_string())?;
+    if tape.tokens().iter().any(|t| {
+        t.as_scalar()
+            .is_some_and(|v| v.as_bytes() == SLOT.as_bytes())
+    }) {
+        return Err("reserved script statement token".into());
+    }
+    let mut marked = Vec::new();
+    let mut cursor = 0;
+    for token in tape.tokens() {
+        let TextToken::Unquoted(s) = token else {
+            continue;
+        };
+        let word = s.as_bytes();
+        if word.len() < 3
+            || !word.starts_with(b"$")
+            || !word.ends_with(b"$")
+            || word[1..word.len() - 1].contains(&b'$')
+        {
+            continue;
+        }
+        // TextTape 的未加引号标量借用文件切片，位置来自词法器，重复同名参数不会混淆。
+        let start = word.as_ptr() as usize - bytes.as_ptr() as usize;
+        let end = start + word.len();
+        let prev = bytes[..start]
+            .iter()
+            .rev()
+            .find(|c| !c.is_ascii_whitespace());
+        let next = bytes[end..].iter().find(|c| !c.is_ascii_whitespace());
+        if matches!(prev, Some(b'=' | b'<' | b'>')) || matches!(next, Some(b'=' | b'<' | b'>')) {
+            continue;
+        }
+        marked.extend_from_slice(&bytes[cursor..start]);
+        marked.extend_from_slice(SLOT.as_bytes());
+        marked.extend_from_slice(b" = ");
+        cursor = start;
+    }
+    if cursor == 0 {
+        return Ok(vec![]);
+    }
+    marked.extend_from_slice(&bytes[cursor..]);
+    let marked = jomini::TextTape::from_slice(&marked).map_err(|e| e.to_string())?;
+    let mut defs = Field::read(marked.eu4_reader(), 0)?;
+    for f in &mut defs {
+        mark_slots(f);
+    }
+    Ok(defs)
+}
+
+// A script argument has already been substituted by the caller. Charge its
+// parsed nodes to the enclosing expansion before compiling any of them.
+fn parse_statements(value: &str, budget: &mut usize) -> Result<Vec<Field>, ExpansionError> {
+    fn charge(fields: &[Field], budget: &mut usize) -> Result<(), ExpansionError> {
+        *budget = budget
+            .checked_sub(fields.len())
+            .ok_or(ExpansionError::Budget)?;
+        for field in fields {
+            charge(&field.fields, budget)?;
+        }
+        Ok(())
+    }
+    let tape =
+        jomini::TextTape::from_slice(value.as_bytes()).map_err(|_| ExpansionError::Unsupported)?;
+    let nodes = Field::read(tape.eu4_reader(), 0).map_err(|_| ExpansionError::Unsupported)?;
+    if nodes.is_empty() && !value.trim().is_empty() {
+        return Err(ExpansionError::Unsupported);
+    }
+    charge(&nodes, budget)?;
+    Ok(nodes)
+}
+
 fn instantiate_field(
     f: &Field,
     params: &Params,
     budget: &mut usize,
+    splice: bool,
 ) -> Result<Field, ExpansionError> {
     fn append(
         children: &[Field],
         params: &Params,
         budget: &mut usize,
         out: &mut Vec<Field>,
+        splice: bool,
     ) -> Result<(), ExpansionError> {
         for child in children {
             *budget = budget.checked_sub(1).ok_or(ExpansionError::Budget)?;
             match &child.kind {
+                FieldKind::Statement if splice => {
+                    let argument = child.value.as_deref().ok_or(ExpansionError::Unsupported)?;
+                    out.extend(parse_statements(&substitute(argument, params)?, budget)?);
+                }
                 FieldKind::Normal | FieldKind::Statement => {
-                    out.push(instantiate_field(child, params, budget)?)
+                    out.push(instantiate_field(child, params, budget, splice)?)
                 }
                 FieldKind::IfParam(name) if !params.contains_key(name.as_str()) => continue,
                 FieldKind::IfNotParam(name) if params.contains_key(name.as_str()) => continue,
@@ -316,7 +410,7 @@ fn instantiate_field(
                     if child.non_object {
                         return Err(ExpansionError::Unsupported);
                     }
-                    append(&child.fields, params, budget, out)?;
+                    append(&child.fields, params, budget, out, splice)?;
                 }
             }
         }
@@ -324,7 +418,7 @@ fn instantiate_field(
     }
 
     let mut fields = Vec::new();
-    append(&f.fields, params, budget, &mut fields)?;
+    append(&f.fields, params, budget, &mut fields, splice)?;
     Ok(Field {
         kind: f.kind.clone(),
         key: substitute(&f.key, params)?,
@@ -342,6 +436,9 @@ fn instantiate_field(
 
 #[derive(Default)]
 pub(crate) struct Macros {
+    pub synthetic: bool,
+    pub statement_effects: BTreeMap<String, Field>,
+    pub effect_sources: BTreeMap<String, augustus_core::ParliamentSource>,
     pub primitive_groups: Vec<String>,
     pub advisor_types: std::collections::BTreeSet<String>,
     pub idea_groups: std::collections::BTreeSet<String>,
@@ -399,6 +496,18 @@ impl<'a> Compiler<'a> {
             format!("{name}@{}", self.calls.join(">"))
         }
     }
+    pub(super) fn effect_definition(&self, key: &str) -> Option<&'a Field> {
+        self.macros
+            .statement_effects
+            .get(key)
+            .filter(|_| self.script_arguments())
+            .or_else(|| self.macros.effects.get(key))
+    }
+
+    fn script_arguments(&self) -> bool {
+        self.path.starts_with("missions") || self.path.starts_with("common/church_aspects")
+    }
+
     pub fn expand<T>(
         &mut self,
         f: &Field,
@@ -411,13 +520,16 @@ impl<'a> Compiler<'a> {
         }
         // A failed budget aborts the entire outer call. Do not emit more
         // diagnostics for siblings or retain a partially expanded effect.
+        let splice = self.script_arguments();
         let remaining = self.macro_budget.as_mut()?;
         let result =
             if self.calls.len() >= MAX_MACRO_DEPTH || self.calls.contains(&def.key.as_str()) {
                 Err(ExpansionError::Limit)
+            } else if def.non_object {
+                Err(ExpansionError::Unsupported)
             } else {
                 match arguments(f) {
-                    Ok(params) => instantiate_field(def, &params, remaining),
+                    Ok(params) => instantiate_field(def, &params, remaining, splice),
                     Err(error) => Err(error),
                 }
             };
@@ -430,6 +542,11 @@ impl<'a> Compiler<'a> {
             }
             Err(error) => error,
         };
+        // An invalid nested script argument must not leave the caller's
+        // sibling writes executable in a partially expanded reward.
+        if splice {
+            self.macro_budget = None;
+        }
         let path = self.path.clone();
         let name = f.key.clone();
         let traced = self.trace_macro_name(&name);
