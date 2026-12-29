@@ -296,6 +296,9 @@ fn occupied_tax_keeps_owner_local_rates_and_controller_income_separate() {
     rules
         .occupied_modifiers
         .insert(LocalTaxModifier, Permille(-400));
+    rules
+        .occupied_modifiers
+        .insert(ProvinceTradePowerModifier, Permille(-350));
     for (tag, key, amount) in [
         ("AAA", LocalTaxModifier, 100),
         ("BBB", GlobalTaxModifier, 300),
@@ -307,11 +310,17 @@ fn occupied_tax_keeps_owner_local_rates_and_controller_income_separate() {
     }
     let mut w = w.with_economy_rules(rules);
     let occupied = |w: &World| {
-        w.province_modifier_breakdown(2, LocalTaxModifier)
+        let tax_applies = w
+            .province_modifier_breakdown(2, LocalTaxModifier)
             .unwrap()
             .entries
             .into_iter()
-            .any(|e| e.source == ModifierSource::Occupied)
+            .any(|e| e.source == ModifierSource::Occupied);
+        assert_eq!(
+            w.province_trade_power(2).unwrap().local_permille,
+            if tax_applies { -350 } else { 0 }
+        );
+        tax_applies
     };
     let tax = |w: &World| w.province_annual_tax(2).unwrap();
     w.set_province_controller(2, "BBB");

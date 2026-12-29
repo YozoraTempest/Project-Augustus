@@ -633,6 +633,7 @@ fn siege_tradition_requires_a_fort_and_an_actual_change_of_control() {
     w.military.armies.get_mut(&2).unwrap().province = 3;
     let mut economy = w.economy_rules().clone();
     economy.siege_goods_permille = Some(-317);
+    economy.siege_trade_power_permille = Some(-237);
     w = w.with_economy_rules(economy);
     let rate = |w: &World| {
         w.province_modifier_breakdown(2, ModifierKey::GoodsProducedModifier)
@@ -642,8 +643,10 @@ fn siege_tradition_requires_a_fort_and_an_actual_change_of_control() {
     w.tick_sieges(date().checked_add_days(28).unwrap(), None);
     assert!(w.province(2).unwrap().siege.is_some());
     assert_eq!(rate(&w), -317);
+    assert_eq!(w.province_trade_power(2).unwrap().local_permille, -237);
     w.military.armies.get_mut(&1).unwrap().province = 4;
     w.tick_sieges(date().checked_add_days(29).unwrap(), None);
+    assert_eq!(w.province_trade_power(2).unwrap().local_permille, 0);
     assert_eq!(rate(&w), 0);
     w.military.armies.get_mut(&1).unwrap().province = 2;
     w.provinces.get_mut(&2).unwrap().garrison = Some(0);
