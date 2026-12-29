@@ -1181,6 +1181,81 @@ fn inflation_uses_last_layer_block_without_replacing_other_infantry_discounts() 
     }
 }
 
+fn check_port_months(
+    game: &OpeningWorld,
+    scenario: &augustus_core::World,
+    trial: &augustus_core::RestoredGame,
+) {
+    use augustus_core::{SavedGame, Simulation, World};
+    let date = game.start_date();
+    // 同日开局、首次月结后存读，各自跨到下一月。政府月增只写一次，
+    // 生产按当月恢复量入账，而节点贸易沿用期初产量。
+    let mandate = scenario.next_mandate_month().unwrap();
+    assert_eq!(mandate.change, Money::new(-95, 3));
+    assert_eq!(trial.world.mandate(), Some(mandate.closing));
+    let next_mandate = trial.world.next_mandate_month().unwrap();
+    assert_eq!(next_mandate.change, Money::new(-76, 3));
+    let mut continuous = scenario.clone();
+    let mut clock = Simulation::new(date);
+    clock.advance_days(&mut continuous, 19, None);
+    let balance = |world: &World, clock: &Simulation| {
+        let power = world
+            .power_balance("FRA", "guild", "credit", clock.clock().date(), None)
+            .unwrap();
+        (power.value_milli, power.remainder_micro)
+    };
+    assert_eq!(balance(&continuous, &clock), (0, 0));
+    clock.advance_days(&mut continuous, 1, None);
+    assert_eq!(balance(&continuous, &clock), (50, 400));
+    assert_eq!(balance(&trial.world, &trial.simulation), (50, 400));
+    assert_eq!(
+        continuous.country("FRA").unwrap().finances,
+        trial.world.country("FRA").unwrap().finances
+    );
+    let saved =
+        serde_json::to_vec(&SavedGame::capture(&trial.world, &trial.simulation, "FRA")).unwrap();
+    let mut resumed = serde_json::from_slice::<SavedGame>(&saved)
+        .unwrap()
+        .restore(game.state())
+        .unwrap();
+    clock.advance_days(&mut continuous, 31, None);
+    resumed
+        .simulation
+        .advance_days(&mut resumed.world, 31, None);
+    assert_eq!(balance(&continuous, &clock), (99, 800));
+    assert_eq!(balance(&resumed.world, &resumed.simulation), (99, 800));
+    assert_eq!(continuous.mandate(), Some(next_mandate.closing));
+
+    let finances = &continuous.country("FRA").unwrap().finances;
+
+    let second = finances.last_settlement().unwrap();
+    assert_eq!(second.colony_maintenance, Money::new(2048, 3));
+    assert_eq!(second.production, Money::new(17, 2));
+    assert_eq!(second.trade, Money::new(16, 2));
+    let mut inactive = scenario
+        .clone()
+        .with_initial_country_flags([("FRA".into(), ["suspended".into()].into())].into());
+    assert!(
+        inactive
+            .power_balance("FRA", "guild", "credit", date, None)
+            .is_err()
+    );
+    Simulation::new(date).advance_days(&mut inactive, 51, None);
+
+    for other in [&resumed.world, &inactive] {
+        assert_eq!(other.mandate(), continuous.mandate());
+        assert_eq!(&other.country("FRA").unwrap().finances, finances);
+        assert_eq!(
+            other.colonies().rng.state(),
+            continuous.colonies().rng.state()
+        );
+        assert_eq!(
+            other.script_state().rng.state(),
+            continuous.script_state().rng.state()
+        );
+    }
+}
+
 #[test]
 fn inflation_prices_active_colonies_once_and_survives_monthly_settlement() {
     use augustus_core::{
@@ -1188,7 +1263,11 @@ fn inflation_prices_active_colonies_once_and_survives_monthly_settlement() {
     };
     let land = "base_tax = 1 base_production = 1 base_manpower = 1 trade_goods = reed";
     let (scenario, _dir) = layer("harbour", &[
-        ("history/countries/FRA - Fen.txt","capital = 1 technology_group = belt"),
+        ("history/countries/FRA - Fen.txt","capital = 1 technology_group = belt government = monarchy"),
+        ("common/governments/port.txt","monarchy = { basic_reform = charter_crown }"),
+        ("common/government_reforms/port.txt","charter_crown = { basic_reform = yes monarchy = yes government_abilities = { guild } }"),
+        ("common/government_mechanics/port.txt","guild = { available = { NOT = { has_country_flag = suspended } } powers = { credit = { max = 100 base_monthly_growth = 0.0004 } } }"),
+        ("common/static_modifiers/credit.txt","army_tradition = { monthly_credit = 0.1 }"),
         ("history/countries/ENG - Ember.txt","capital = 4 technology_group = belt"),
         ("history/provinces/2 - Lark.txt", land),
         ("history/provinces/3 - Gale.txt", land),
@@ -1198,7 +1277,7 @@ fn inflation_prices_active_colonies_once_and_survives_monthly_settlement() {
         ("common/static_modifiers/port.txt", "base_values = { colonists = 1 inflation_reduction = 1.2 } inflation = { colony_cost_modifier = 0.01 infantry_cost = 0.01 advisor_cost = 0.01 } devastation = { trade_goods_size_modifier = -1 }"),
         ("common/event_modifiers/port.txt", "fleet = { colonists = 1 colony_cost_modifier = -0.25 } charter = { colony_cost_modifier = -0.1 }"),
         ("decisions/port.txt", "country_decisions = {
-            fraction = { potential = { always = yes } allow = { always = yes } effect = { add_inflation = 2.560 1 = { add_devastation = 25 } } }
+            fraction = { potential = { always = yes } allow = { always = yes } effect = { add_inflation = 2.560 add_army_tradition = 50 1 = { add_devastation = 25 } } }
             levy = { effect = { add_years_of_income = 1 } }
             offset = { potential = { always = yes } allow = { always = yes } effect = { add_inflation = 10 add_country_modifier = { name = charter duration = 90 } } }
             price = { potential = { always = yes } allow = { always = yes } effect = { add_inflation = 10 } }
@@ -1211,7 +1290,23 @@ fn inflation_prices_active_colonies_once_and_survives_monthly_settlement() {
             finish = { potential = { always = yes } allow = { always = yes } effect = { 2 = { add_colonysize = 900 } } }
         }"),
     ]);
-    let game = opening(&stack(&[scenario])).unwrap();
+    let (mut court, _court) = layer(
+        "Mandate of Heaven",
+        &[
+            ("map/area.txt", "delta = { 1 2 3 } coast = { 4 5 6 }"),
+            (
+                "history/diplomacy/celestial_empire.txt",
+                "1444.1.1 = { celestial_emperor = FRA }",
+            ),
+            (
+                "common/defines/court.lua",
+                "NDefines.NDiplomacy.CELESTIAL_EMPIRE_DEFAULT_INFLUENCE = 70
+          NDefines.NDiplomacy.CELESTIAL_EMPIRE_MANDATE_PER_HUNDRED_DEVASTATION = -24",
+            ),
+        ],
+    );
+    court.kind = LayerKind::Dlc;
+    let game = opening(&stack(&[court, scenario])).unwrap();
     let date = game.start_date();
     let mut w = game.state().clone();
     let enact = |w: &mut World, id: &str| {
@@ -1306,6 +1401,13 @@ fn inflation_prices_active_colonies_once_and_survives_monthly_settlement() {
             if policy == "fraction" && id == "first" {
                 // 当前贸易与脚本读取 25 点荒废，月初生产按恢复后的 20 点入账。
                 let current = scenario.country_monthly_budget("FRA").unwrap();
+                let preview = scenario
+                    .power_monthly_breakdown("FRA", "guild", "credit", date, None)
+                    .unwrap();
+                assert_eq!(
+                    (preview.balance.value_milli, preview.monthly_micro),
+                    (0, 50_400)
+                );
                 assert_eq!(current.production, Money::new(15, 2));
                 assert_eq!(forecast.production, Money::new(16, 2));
                 assert!(current.trade > Money::ZERO);
@@ -1325,6 +1427,7 @@ fn inflation_prices_active_colonies_once_and_survives_monthly_settlement() {
             assert_eq!(settlement.production, forecast.production);
             assert_eq!(settlement.trade, forecast.trade);
             if policy == "fraction" && id == "first" {
+                check_port_months(&game, &scenario, &trial);
                 assert_eq!(trial.world.province_devastation(1), Some(Money::from(20)));
                 assert!(trial.world.trade_projection().income["FRA"] > settlement.trade);
                 assert_eq!(bill(&trial.world), Money::new(2048, 3));

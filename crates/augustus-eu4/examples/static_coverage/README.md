@@ -45,7 +45,7 @@ cargo run --locked -p augustus-eu4 --example static_coverage -- "$EU4_GAME_DIR" 
 |inflation_uses_last_layer_block_without_replacing_other_infantry_discounts|同段步兵与殖民键共同生效，分层、缺省、零和独立折扣分别核对。|
 |colony_ai_reserves_the_adjusted_price_before_dispatch|荒废恢复后的生产预算与实收一致。同一月结余下，费率变化决定是否向可达地点派人，在途不扣款。|
 |colony_inflation_follows_last_visible_block_and_preserves_independent_rates|同路径、层序、整段替换、目录替换、非法与零值、独立折扣和零下限。|
-|inflation_prices_active_colonies_once_and_survives_monthly_settlement|逐地超额、名额变化、召回、成城、放弃、当日预算、账本与月初结算。小数通胀下同时验证步兵实付、殖民月费、脚本年收入与荒废恢复前后的贸易和生产账期。|
+|inflation_prices_active_colonies_once_and_survives_monthly_settlement|逐地超额、名额变化、召回、成城、放弃、当日预算、账本与月初结算。小数通胀下同时验证步兵实付、殖民月费、脚本年收入与荒废恢复前后的贸易和生产账期。对照天命和政体资源的期初读数、跨月余数、存读、失去资格及随机流。|
 |exhaustion_tracks_current_owner_points_and_winning_block|改变层序、路径、末块和厌战值，比较国家、三个本国省份和外国省份的动乱以及声明导出。|
 |exhaustion_is_live_for_commands_but_only_monthly_for_rebel_progress|同日脚本条件、转让后归属、读档和月初派系进度。|
 |war_exhaustion_survives_seat_updates_and_identity_changes|无宣战理由时产生的厌战在席位与改国号后各贡献一次。|
