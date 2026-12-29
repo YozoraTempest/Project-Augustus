@@ -378,8 +378,8 @@ fn slow_seat_sends_only_known_removals_and_discards_revoked_details() {
 
 #[test]
 fn current_protocol_preserves_nonzero_state_bills_and_company_only_changes() {
-    assert_eq!(augustus_core::lockstep::PROTOCOL_VERSION, 45);
-    assert_eq!(augustus_core::lockstep::RULES_VERSION, 44);
+    assert_eq!(augustus_core::lockstep::PROTOCOL_VERSION, 49);
+    assert_eq!(augustus_core::lockstep::RULES_VERSION, 48);
     let stack = ContentStack::single_base(concat!(
         env!("CARGO_MANIFEST_DIR"),
         "/../../tests/fixtures/mini_eu4"
