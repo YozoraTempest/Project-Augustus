@@ -100,7 +100,7 @@ fn missionary_quotes_and_monthly_bills_follow_development_autonomy_and_year() {
     );
     let bill_date = GameDate::new(1445, 1, 1).unwrap();
     world.modifier_date = Some(bill_date);
-    let budgets = world.prepare_monthly_budgets();
+    let budgets = world.prepare_monthly_budgets().0;
     world.settle_prepared_monthly_finances(bill_date, &budgets, vec![]);
     let finances = &world.countries["AAA"].finances;
     let bill = finances.last_settlement().unwrap();
@@ -158,7 +158,7 @@ fn manual_mission_bills_while_strength_is_negative_and_starts_when_positive() {
     world.provinces.get_mut(&2).unwrap().development.tax = Some(4);
     let next = date.checked_add_months(1).unwrap();
     world.advance_conversions(next);
-    let budgets = world.prepare_monthly_budgets();
+    let budgets = world.prepare_monthly_budgets().0;
     world.settle_prepared_monthly_finances(next, &budgets, vec![]);
     let order = world.provinces[&2].conversion.as_ref().unwrap();
     assert_eq!(order.task.progress(next).progress_permille, 0);

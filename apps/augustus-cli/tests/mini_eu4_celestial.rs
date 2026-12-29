@@ -498,8 +498,32 @@ fn prosperity_tracks_shared_areas_stability_and_the_loss_of_a_state() {
         },
     );
     let full = Some(Money::from(100));
+    let mut rules = w.economy_rules().clone();
+    rules.devastation_goods_permille = Some(-800);
+    rules.prosperity_goods_permille = Some(275);
+    let mut priced = w.clone().with_economy_rules(rules);
+    let mut other_clock = sim.clone();
     for _ in 0..36 {
+        // 重复查预算不应改变君主判定、繁荣随机流或天命读取期初地方状态的时点。
+        let date = other_clock.clock().date();
+        let forecast = priced.forecast_country_monthly_budget("FRA", date).unwrap();
+        assert_eq!(
+            priced.forecast_country_monthly_budget("FRA", date).unwrap(),
+            forecast
+        );
         sim.advance_days(&mut w, 31, None);
+        other_clock.advance_days(&mut priced, 31, None);
+        assert_eq!(priced.next_mandate_month(), w.next_mandate_month());
+        assert_eq!(priced.mandate(), w.mandate());
+        assert_eq!(priced.meritocracy("FRA"), w.meritocracy("FRA"));
+        assert_eq!(
+            priced.country("FRA").unwrap().stability,
+            w.country("FRA").unwrap().stability
+        );
+        let land = |world: &World, clock: &Simulation| {
+            serde_json::to_value(SavedGame::capture(world,clock,"FRA")).unwrap()["land_conditions"].clone()
+        };
+        assert_eq!(land(&priced, &other_clock), land(&w, &sim));
         if w.state_prosperity("FRA", "south") == full && w.state_prosperity("ENG", "north") == full
         {
             break;

@@ -1254,7 +1254,7 @@ fn land_goods_reprice_cached_trade_and_owner_budgets_in_the_same_month() {
         assert_eq!(ledger.income(w, "AAA"), income);
         assert_eq!(ledger.income(w, "AAA"), income);
         let budget = w.country_monthly_budget("AAA").unwrap();
-        let batch = w.prepare_monthly_budgets();
+        let batch = w.prepare_monthly_budgets().0;
         assert_eq!(budget.production, batch["AAA"].production / Money::from(12));
         assert_eq!(budget.trade, income);
         assert_eq!(batch["AAA"].monthly_trade, income);
@@ -1317,7 +1317,7 @@ fn land_goods_reprice_cached_trade_and_owner_budgets_in_the_same_month() {
         0
     );
     w.land_conditions.devastation.insert(1, Money::from(300));
-    w.settle_land_conditions();
+    w.settle_land_conditions(None);
     assert_eq!(w.province_prosperity(1), Some(Money::from(99)));
     ledger.sync(&w);
     read(&w, &ledger, &[(S::Devastation, -500)]);
@@ -1348,7 +1348,7 @@ fn land_goods_reprice_cached_trade_and_owner_budgets_in_the_same_month() {
     );
     for (units, rate) in [(Money::new(300348, 3), -501), (Money::from(1200), -2000)] {
         w.land_conditions.devastation.insert(1, units);
-        w.settle_land_conditions();
+        w.settle_land_conditions(None);
         ledger.sync(&w);
         read(&w, &ledger, &[(S::Devastation, rate)]);
     }

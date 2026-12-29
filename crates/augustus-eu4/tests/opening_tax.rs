@@ -7,6 +7,10 @@ use augustus_eu4::{
 };
 
 fn opening(files: &[(&str, &str)]) -> OpeningWorld {
+    layered_opening(files, "tax", LayerKind::Mod)
+}
+
+fn layered_opening(files: &[(&str, &str)], id: &str, kind: LayerKind) -> OpeningWorld {
     let overlay = tempfile::tempdir().unwrap();
     for (path, text) in files {
         let path = overlay.path().join(path);
@@ -19,8 +23,8 @@ fn opening(files: &[(&str, &str)]) -> OpeningWorld {
     ));
     let mut layers = base.layers().to_vec();
     layers.push(ContentLayer {
-        id: "tax".into(),
-        kind: LayerKind::Mod,
+        id: id.into(),
+        kind,
         source: MountSource::Directory(overlay.path().into()),
         replace_paths: vec![],
     });
@@ -490,6 +494,207 @@ fn occupied_tax_follows_capture_and_recovery_through_monthly_settlement() {
     check_sources(&w, sim.clock().date(), false);
     for (_, tax) in w.monthly_taxes(["FRA", "ENG"]) {
         assert_eq!(tax, Money::new(29125, 3) / Money::from(12));
+    }
+}
+
+#[test]
+fn monthly_goods_bill_uses_recovered_land_once_with_the_opening_remainder() {
+    let game = opening(&[
+        (
+            "common/defines/land.lua",
+            "NDefines.NMilitary.CONTROL_DEVASTATION_IMPACT = -60",
+        ),
+        (
+            "common/static_modifiers/land.txt",
+            "devastation = { trade_goods_size_modifier = -1.333 }",
+        ),
+        (
+            "decisions/land.txt",
+            "country_decisions = {
+            damage = { effect = { 3 = { add_devastation = 25 } } }
+            repair = { effect = { 3 = { add_devastation = -5 } } }
+        }",
+        ),
+        (
+            "common/tradenodes/river.txt",
+            "river = { location = 2 members = { 1 2 3 } }",
+        ),
+    ]);
+    let date = game.start_date();
+    let mut sim = Simulation::new(date);
+    let mut w = game.state().clone();
+    let enact = |world: &mut World, id: &str, now| {
+        world
+            .execute(
+                Command::EnactDecision {
+                    country: "FRA".into(),
+                    decision_id: id.into(),
+                },
+                now,
+            )
+            .unwrap()
+    };
+    enact(&mut w, "damage", date);
+    let cash = |world: &World| world.country("FRA").unwrap().finances.treasury();
+    // 生产分项按千分之一入账。三期未截断金额分别为 0.5466、0.5600、0.5734。
+    for (year, month, after, paid, next) in [
+        (1444, 12, 20, 546, 560),
+        (1445, 1, 15, 560, 574),
+        (1445, 2, 10, 574, 586),
+    ] {
+        let due = GameDate::new(year, month, 1).unwrap();
+        let days = sim.clock().date().days_until(due) as u32;
+        sim.advance_days(&mut w, days - 1, None);
+        let eve = sim.clock().date();
+        let before = cash(&w);
+        let saved = augustus_core::SavedGame::capture(&w, &sim, "FRA");
+        let mut replay = saved.restore(game.state()).unwrap();
+        // 同一个前夜分叉。对照组提前手工恢复五点，关闭自动恢复，保留相同的国库和生产余量。
+        let mut rules = w.script_catalog().clone();
+        rules.land_rules.control_yearly = None;
+        let mut reference = w.clone().with_script_catalog(rules);
+        enact(&mut reference, "repair", eve);
+        let current = w.province_goods_output(3).unwrap();
+        let opening_trade = w.trade_projection().income["FRA"];
+        let recovered = reference.province_goods_output(3).unwrap();
+        assert!(recovered.0 > current.0);
+        let expected = reference
+            .forecast_country_monthly_budget("FRA", eve)
+            .unwrap();
+        let forecast = w.forecast_country_monthly_budget("FRA", eve).unwrap();
+        assert_eq!(
+            w.forecast_country_monthly_budget("FRA", eve),
+            Some(forecast.clone())
+        );
+        assert_eq!(w.province_goods_output(3), Some(current));
+        assert_eq!(cash(&w), before);
+        let mut clock = sim.clone();
+        clock.advance_days(&mut reference, 1, None);
+        sim.advance_days(&mut w, 1, None);
+        replay.simulation.advance_days(&mut replay.world, 1, None);
+        let finances = &w.country("FRA").unwrap().finances;
+        let bill = finances.last_settlement().unwrap();
+        assert_eq!(w.province_devastation(3), Some(Money::from(after)));
+        assert_eq!(w.province_goods_output(3), Some(recovered));
+        assert_eq!(bill.production, expected.production);
+        assert_eq!(bill.production, Money::new(paid, 3));
+        assert_eq!(
+            w.forecast_country_monthly_budget("FRA", due)
+                .unwrap()
+                .production,
+            Money::new(next, 3)
+        );
+        assert_eq!(bill.trade, forecast.trade);
+        assert_ne!(bill.trade, expected.trade);
+        assert_eq!(bill.tax, expected.tax);
+        assert_eq!(forecast.production, bill.production);
+        assert_eq!(forecast.trade, opening_trade);
+        assert_eq!(cash(&w) - before, bill.balance());
+        assert_eq!(cash(&w) - cash(&reference), bill.trade - expected.trade);
+        assert_eq!(finances, &replay.world.country("FRA").unwrap().finances);
+    }
+}
+
+#[test]
+fn damaged_full_state_loses_production_bonus_before_trade_and_credits_it_only_once() {
+    use augustus_core::SavedGame;
+    let game = layered_opening(
+        &[
+            ("map/area.txt", "delta = { 1 2 3 } coast = { 4 5 6 }"),
+            (
+                "common/tradenodes/river.txt",
+                "river = { location = 2 members = { 1 2 3 } }",
+            ),
+            (
+                "common/static_modifiers/land.txt",
+                "prosperity = { trade_goods_size_modifier = 0.25 } devastation = { trade_goods_size_modifier = -2 }",
+            ),
+            (
+                "common/defines/land.lua",
+                "NDefines.NCountry.PROSPERITY_MONTHLY_DECLINE = -2",
+            ),
+            (
+                "decisions/land.txt",
+                "country_decisions = { damage = { effect = { 3 = { add_devastation = 25 } } } }",
+            ),
+        ],
+        "Mandate of Heaven",
+        LayerKind::Dlc,
+    );
+    let opening = game.state().clone();
+    let start = game.start_date();
+    let mut initial = opening.clone();
+    let mut sim = Simulation::new(start);
+    initial
+        .execute(
+            Command::EnactDecision {
+                country: "FRA".into(),
+                decision_id: "damage".into(),
+            },
+            start,
+        )
+        .unwrap();
+    sim.advance_days(&mut initial, 19, None);
+    let mut save = serde_json::to_value(SavedGame::capture(&initial, &sim, "FRA")).unwrap();
+    let mut control = serde_json::from_value::<SavedGame>(save.clone())
+        .unwrap()
+        .restore(&opening)
+        .unwrap();
+    assert_eq!(control.world.province_prosperity(3), Some(Money::ZERO));
+    save["land_conditions"]["states"]["FRA"]["delta"] = serde_json::json!("100");
+    let mut full = serde_json::from_value::<SavedGame>(save)
+        .unwrap()
+        .restore(&opening)
+        .unwrap();
+    let cash = |w: &World| w.country("FRA").unwrap().finances.treasury();
+    let forecast = |w: &World, date| w.forecast_country_monthly_budget("FRA", date).unwrap();
+    let mut gap = Money::ZERO;
+    for (n, progress) in [(1, 98), (31, 96)] {
+        let now = full.simulation.clock().date();
+        let a = forecast(&full.world, now);
+        let b = forecast(&control.world, now);
+        assert_eq!(a.production, b.production);
+        assert_eq!(a.production, Money::new(5, 1));
+        if n == 1 {
+            assert!(
+                full.world.province_annual_production(2)
+                    > control.world.province_annual_production(2)
+            );
+            assert!(a.trade > b.trade);
+            gap = a.trade - b.trade;
+        } else {
+            assert_eq!(a.trade, b.trade);
+        }
+        for (branch, quote) in [(&mut full, a), (&mut control, b)] {
+            let before = cash(&branch.world);
+            let missions = branch.world.forecast_with_merchants("FRA", now).unwrap().0;
+            assert_eq!(missions, quote);
+            branch.simulation.advance_days(&mut branch.world, n, None);
+            let bill = branch
+                .world
+                .country("FRA")
+                .unwrap()
+                .finances
+                .last_settlement()
+                .unwrap();
+            assert_eq!(bill.production, quote.production);
+            assert_eq!(bill.trade, quote.trade);
+            assert_eq!(cash(&branch.world) - before, bill.balance());
+        }
+        assert_eq!(
+            full.world.province_prosperity(3),
+            Some(Money::from(progress))
+        );
+        assert_eq!(
+            full.world.province_goods_output(2),
+            control.world.province_goods_output(2)
+        );
+        assert_eq!(cash(&full.world) - cash(&control.world), gap);
+        if n == 1 {
+            full = SavedGame::capture(&full.world, &full.simulation, "FRA")
+                .restore(&opening)
+                .unwrap();
+        }
     }
 }
 

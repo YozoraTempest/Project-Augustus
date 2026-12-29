@@ -94,7 +94,7 @@ impl SeatForces {
                 if w.provinces[&id].owner.as_deref() != Some(tag) {
                     continue;
                 }
-                if let Some(rate) = w.devastation_goods(id) {
+                if let Some(rate) = w.devastation_goods(id, None) {
                     next.devastation_goods.insert(id, rate);
                 }
                 if w.port_sea(id).is_some() {

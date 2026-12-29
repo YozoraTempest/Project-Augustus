@@ -13,6 +13,7 @@ pub(super) struct Revenue<'a> {
     world: &'a World,
     tag: Option<&'a str>,
     regions: Option<&'a RegionCache>,
+    month: Option<&'a super::LandMonth>,
     tax: OnceCell<Money>,
     production: OnceCell<Money>,
     bases: [OnceCell<ModifierAccumulator>; 9],
@@ -28,10 +29,16 @@ impl<'a> Revenue<'a> {
             world,
             tag,
             regions,
+            month: None,
             tax: OnceCell::new(),
             production: OnceCell::new(),
             bases: Default::default(),
         }
+    }
+
+    pub(super) fn for_month(mut self, month: Option<&'a super::LandMonth>) -> Self {
+        self.month = month;
+        self
     }
 
     fn local(&self, id: u32, province: &Province, key: ModifierKey) -> ModifierAccumulator {
@@ -77,7 +84,10 @@ impl<'a> Revenue<'a> {
                 });
                 world.tax_from_tolerance(tolerance)
             },
-            self.regions,
+            super::super::LocalContext {
+                regions: self.regions,
+                production_month: self.month,
+            },
         )
     }
 

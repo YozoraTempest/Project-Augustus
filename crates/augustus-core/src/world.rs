@@ -223,6 +223,12 @@ struct ModifierKeys {
     faith: std::sync::OnceLock<BTreeSet<ModifierKey>>,
 }
 
+#[derive(Default)]
+struct LocalContext<'a> {
+    regions: Option<&'a trade_companies::RegionCache>,
+    production_month: Option<&'a prosperity::LandMonth>,
+}
+
 #[derive(Debug, Clone)]
 pub struct World {
     pub(crate) rules_selection: crate::RulesSelection,
@@ -1101,7 +1107,14 @@ impl World {
         modifiers: ModifierAccumulator,
         intolerance: impl FnOnce() -> i64,
     ) -> ModifierAccumulator {
-        self.add_local_modifiers(id, province, key, modifiers, intolerance, None)
+        self.add_local_modifiers(
+            id,
+            province,
+            key,
+            modifiers,
+            intolerance,
+            LocalContext::default(),
+        )
     }
 
     fn add_local_modifiers(
@@ -1111,11 +1124,11 @@ impl World {
         key: ModifierKey,
         mut modifiers: ModifierAccumulator,
         intolerance: impl FnOnce() -> i64,
-        regions: Option<&trade_companies::RegionCache>,
+        context: LocalContext<'_>,
     ) -> ModifierAccumulator {
         let sources = self.modifier_sources(key);
         if sources.land_goods {
-            self.collect_land_goods(id, province, &mut modifiers);
+            self.collect_land_goods(id, province, &mut modifiers, context.production_month);
         }
         if sources.occupied
             && let Some(owner) = province.owner.as_deref()
@@ -1132,7 +1145,7 @@ impl World {
             });
         }
         self.collect_center_modifiers(id, key, &mut modifiers);
-        self.collect_company_modifiers(id, key, &mut modifiers, regions);
+        self.collect_company_modifiers(id, key, &mut modifiers, context.regions);
         if province.hre && !self.hre.dissolved {
             for r in self.enacted() {
                 for &(k, value) in &r.province_modifiers {
