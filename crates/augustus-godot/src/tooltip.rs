@@ -222,6 +222,9 @@ impl<'a> Text<'a> {
                     ("GREAT_PROJECT_OUTLINER".into(), format!(" {province}"))
                 }
                 ModifierSource::PeaceStatus => ("IS_ATPEACE".into(), String::new()),
+                ModifierSource::UnderSiege => ("under_siege".into(), String::new()),
+                ModifierSource::Devastation => ("devastation".into(), String::new()),
+                ModifierSource::Prosperity => ("prosperity".into(), String::new()),
                 ModifierSource::Occupied => ("occupied".into(), String::new()),
                 ModifierSource::CulturalDifference => ("culture".into(), String::new()),
                 ModifierSource::Separatism => ("nationalism".into(), String::new()),
@@ -311,6 +314,7 @@ pub(crate) fn modifier_key(key: ModifierKey) -> Option<&'static str> {
         LandMaintenanceModifier => "MODIFIER_LAND_MAINTENANCE_MODIFIER",
         Discipline => "MODIFIER_DISCIPLINE",
         InfantryPower => "MODIFIER_INFANTRY_POWER",
+        InfantryCost => "INFANTRY_COST",
         CavalryPower => "MODIFIER_CAVALRY_POWER",
         CavToInfRatio => "MODIFIER_CAV_TO_INF_RATIO",
         HeirChance => "MODIFIER_HEIR_CHANCE",
@@ -338,6 +342,7 @@ pub(crate) fn modifier_key(key: ModifierKey) -> Option<&'static str> {
         MayExplore => "MODIFIER_MAY_EXPLORE",
         HasMarines => "MODIFIER_HAS_MARINES",
         GlobalColonialGrowth => "MODIFIER_GLOBAL_COLONIAL_GROWTH",
+        ColonyCostModifier => "MODIFIER_COLONY_COST_MODIFIER",
         ColonialRange => "MODIFIER_COLONIAL_RANGE",
         ColonistPlacementChance => "MODIFIER_COLONIST_PLACEMENT_CHANCE",
         NativeUprisingChance => "MODIFIER_NATIVE_UPRISING_CHANCE",

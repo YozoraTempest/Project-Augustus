@@ -54,7 +54,11 @@ pub struct EconomyRules {
     pub fort_maintenance_per_level: Money,
     pub mothballed_fort_ratio_permille: u32,
     pub min_morale_milli: u32,
+    /// 每个通胀百分点对应的殖民费千分率。
+    pub colony_cost_per_inflation: Option<i64>,
     pub advisor_cost_per_inflation: i64,
+    /// 步兵招募费每点通胀的千分率；显式零与未声明分开。
+    pub infantry_cost_per_inflation: Option<i64>,
     pub bankruptcy_advisor_cost: i64,
     pub inflation_per_loan: Money,
     pub base_interest_permille: u32,
@@ -68,6 +72,9 @@ pub struct EconomyRules {
     pub liberty_desire_per_development: BTreeMap<crate::SubjectKind, Money>,
     /// 固定年税，仅对拥有陆地的非叛军国家生效。
     pub all_nations_tax: Option<Money>,
+    pub siege_goods_permille: Option<i64>,
+    pub devastation_goods_permille: Option<i64>,
+    pub prosperity_goods_permille: Option<i64>,
     pub occupied_modifiers: BTreeMap<ModifierKey, crate::ModifierValue>,
     /// 由生效属国类型重建，不随存档中的外交规则冻结。
     pub subject_nation_tax_by_type: BTreeMap<String, bool>,
@@ -116,7 +123,9 @@ impl Default for EconomyRules {
             fort_maintenance_per_level: Money::new(5, 1),
             mothballed_fort_ratio_permille: 500,
             min_morale_milli: 510,
+            colony_cost_per_inflation: None,
             advisor_cost_per_inflation: 0,
+            infantry_cost_per_inflation: None,
             bankruptcy_advisor_cost: 0,
             inflation_per_loan: Money::ZERO,
             base_interest_permille: 40,
@@ -129,6 +138,9 @@ impl Default for EconomyRules {
             base_vassal_tribute_permille: 100,
             liberty_desire_per_development: BTreeMap::new(),
             all_nations_tax: None,
+            siege_goods_permille: None,
+            devastation_goods_permille: None,
+            prosperity_goods_permille: None,
             occupied_modifiers: BTreeMap::new(),
             subject_nation_tax_by_type: BTreeMap::new(),
             legacy_capacity_modifiers: BTreeMap::new(),

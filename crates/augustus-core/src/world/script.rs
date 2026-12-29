@@ -414,8 +414,11 @@ impl World {
                 } else {
                     self.land_conditions.devastation.insert(id, units);
                 }
-                self.change_log
-                    .province(D::CELESTIAL | D::PROVINCE_ECO | D::MODIFIERS, id, None);
+                self.change_log.province(
+                    D::CELESTIAL | D::PROVINCE_ECO | D::MODIFIERS | D::TRADE | D::TREASURY,
+                    id,
+                    None,
+                );
             }
             ChangePrice {
                 good,

@@ -61,7 +61,7 @@ fn shared_capacity_weights_both_ports_and_scores_only_the_goal() {
 #[test]
 fn full_month_and_return_to_port() {
     let mut w = conflict(96);
-    w.settle_land_conditions();
+    w.settle_land_conditions(None);
     w.tick_capital_goals();
     assert_eq!(w.province_devastation(1), Some(Money::new(25, 2)));
     assert_eq!(w.province_trade_power(1).unwrap().weight, 0);
@@ -77,7 +77,7 @@ fn full_month_and_return_to_port() {
         12
     );
     w.naval.fleets.get_mut(&10).unwrap().province = 3;
-    w.settle_land_conditions();
+    w.settle_land_conditions(None);
     w.tick_capital_goals();
     assert_eq!(w.province_devastation(1), Some(Money::new(25, 2)));
     assert!(w.province_trade_power(1).unwrap().weight > 0);

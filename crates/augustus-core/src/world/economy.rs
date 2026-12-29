@@ -15,7 +15,7 @@ use crate::{
     economy::AnnualBudget,
 };
 
-use super::{World, trade_companies::RegionCache};
+use super::{World, prosperity::LandMonth, trade_companies::RegionCache};
 mod revenue;
 use revenue::Revenue;
 
@@ -188,9 +188,9 @@ impl World {
 
     pub(super) fn investment_price(&self, tag: &str, base: Money) -> (i64, i64, Money) {
         let rate = self.country_rate(tag, ModifierKey::TradeCompanyInvestmentCost);
-        let inflation = self.countries[tag].finances.inflation
-            * Money::from(self.trade_company_rules().investment_cost_per_inflation);
-        let inflation = i64::try_from(inflation.round()).unwrap_or_default();
+        let inflation = self.countries[tag]
+            .finances
+            .inflation_permille(self.trade_company_rules().investment_cost_per_inflation);
         let price = base * Money::new((1000 + rate + inflation).max(0), 3);
         (rate, inflation, price.round_dp(3))
     }
@@ -217,25 +217,35 @@ impl World {
         key: ModifierKey,
         modifiers: &mut ModifierAccumulator,
     ) {
-        if key == ModifierKey::AdvisorCost
+        let per_point = match key {
+            ModifierKey::AdvisorCost => Some(self.economy_rules.advisor_cost_per_inflation),
+            ModifierKey::InfantryCost => self.economy_rules.infantry_cost_per_inflation,
+            ModifierKey::ColonyCostModifier => self.economy_rules.colony_cost_per_inflation,
+            _ => None,
+        };
+        if let Some(coefficient) = per_point
             && let Some(country) = self.country(tag)
         {
             let finances = &country.finances;
-            let inflation = (finances.inflation
-                * Money::from(self.economy_rules.advisor_cost_per_inflation))
-            .round();
-            if let Ok(rate) = i64::try_from(inflation)
-                && rate != 0
-            {
+            let rate = if matches!(
+                key,
+                ModifierKey::InfantryCost | ModifierKey::ColonyCostModifier
+            ) {
+                finances.truncated_inflation_permille(coefficient)
+            } else {
+                finances.inflation_permille(coefficient)
+            };
+            if rate != 0 {
                 modifiers.push(ModifierEntry {
                     scope: ModifierScope::Country,
                     source: ModifierSource::Inflation,
                     value: ModifierValue::Permille(rate),
                 });
             }
-            if finances
-                .bankrupt_until()
-                .is_some_and(|until| self.government_eval_date() < until)
+            if key == ModifierKey::AdvisorCost
+                && finances
+                    .bankrupt_until()
+                    .is_some_and(|until| self.government_eval_date() < until)
                 && self.economy_rules.bankruptcy_advisor_cost != 0
             {
                 modifiers.push(ModifierEntry {
@@ -443,7 +453,7 @@ impl World {
         trade: impl FnOnce() -> Money,
     ) -> Option<MonthlyBudget> {
         self.country(tag)?;
-        let mut budget = self.country_budget::<EXPENSES>(tag).monthly();
+        let mut budget = self.country_budget::<EXPENSES>(tag, None).monthly();
         budget.trade = trade();
         self.add_forecast_tribute(tag, &mut budget, |subject| {
             self.annual_tax_only(subject).monthly().tax
@@ -490,7 +500,8 @@ impl World {
     }
 
     fn before_reinforcement_with_trade(&self, tag: &str, trade: Money) -> (MonthlyBudget, Money) {
-        let mut annual = self.country_annual_budget(tag);
+        let month = self.production_month(Some(tag));
+        let mut annual = self.country_budget::<true>(tag, month.as_ref());
         annual.monthly_trade = trade;
         let mut budget = self.countries[tag].finances.budget_for_settlement(annual);
         self.add_forecast_tribute(tag, &mut budget, |subject| {
@@ -589,10 +600,14 @@ impl World {
     }
 
     pub(super) fn country_annual_budget(&self, tag: &str) -> AnnualBudget {
-        self.country_budget::<true>(tag)
+        self.country_budget::<true>(tag, None)
     }
 
-    fn country_budget<const EXPENSES: bool>(&self, tag: &str) -> AnnualBudget {
+    fn country_budget<const EXPENSES: bool>(
+        &self,
+        tag: &str,
+        month: Option<&LandMonth>,
+    ) -> AnnualBudget {
         let mut budget = if EXPENSES {
             self.initial_annual_budget(tag, self.annual_state_maintenance(tag))
         } else {
@@ -602,7 +617,7 @@ impl World {
             }
         };
         let regions = RegionCache::new(self);
-        let revenue = Revenue::new(self, Some(tag), Some(&regions));
+        let revenue = Revenue::new(self, Some(tag), Some(&regions)).for_month(month);
         for id in self.territory_ids(tag) {
             if self.province_tax_country(id) == Some(tag) {
                 revenue.add(id, &mut budget);
@@ -663,7 +678,7 @@ impl World {
         &self,
         limits: &BTreeMap<String, u64>,
     ) -> BTreeMap<String, AnnualBudget> {
-        self.annual_budgets_with_maintenance(limits, &self.freeze_state_maintenance())
+        self.annual_budgets_with_maintenance(limits, &self.freeze_state_maintenance(), None)
     }
 
     // State bills belong to owners, including occupied provinces. Freeze them once
@@ -688,6 +703,7 @@ impl World {
         &self,
         limits: &BTreeMap<String, u64>,
         maintenance: &BTreeMap<&str, Money>,
+        month: Option<&LandMonth>,
     ) -> BTreeMap<String, AnnualBudget> {
         let inputs: Vec<_> = self
             .budget_inputs(self.countries.keys().map(String::as_str))
@@ -714,7 +730,7 @@ impl World {
             |(tag, sources)| {
                 let mut budget = self
                     .initial_annual_budget(tag, maintenance.get(*tag).copied().unwrap_or_default());
-                let revenue = Revenue::new(self, Some(tag), Some(&regions));
+                let revenue = Revenue::new(self, Some(tag), Some(&regions)).for_month(month);
                 for &id in &sources.income_provinces {
                     revenue.add(id, &mut budget);
                 }
@@ -884,10 +900,19 @@ impl World {
     }
 
     /// 读取同一月初快照的省份、军队和贷款，为各国准备全年收支。
-    pub(crate) fn prepare_monthly_budgets(&self) -> BTreeMap<String, AnnualBudget> {
+    pub(crate) fn prepare_monthly_budgets(
+        &self,
+    ) -> (BTreeMap<String, AnnualBudget>, Option<LandMonth>) {
+        // 贸易在地方月变化前取值。只有本期生产使用确定性变化，政府阶段再写入。
+        let month = self.production_month(None);
         let maintenance = self.freeze_state_maintenance();
-        let domestic =
-            || self.annual_budgets_with_maintenance(&self.land_force_limits(), &maintenance);
+        let domestic = || {
+            self.annual_budgets_with_maintenance(
+                &self.land_force_limits(),
+                &maintenance,
+                month.as_ref(),
+            )
+        };
         let trade = || self.trade_incomes();
         // The preparation stage already runs in the shared pool for large worlds.
         let (mut budgets, income) = if rayon::current_thread_index().is_some() {
@@ -899,7 +924,7 @@ impl World {
             budgets.get_mut(&tag).unwrap().monthly_trade = trade;
         }
         budgets.remove(crate::REBEL_TAG);
-        budgets
+        (budgets, month)
     }
 
     /// 按属国标签返回同一快照下的宗主及税收分成比例，供预测与实际结算共用。

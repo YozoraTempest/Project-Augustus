@@ -9,7 +9,6 @@
 //! 换一个交战方时进度作废，避免一国完成另一国已经累计的天数。这是本项目的规则。
 //! 占领只改变控制者。所有者，或与所有者同侧的国家，收复时把控制权交还所有者。
 
-use crate::DirtyDomains as D;
 use std::collections::BTreeMap;
 
 use crate::{
@@ -153,7 +152,8 @@ impl World {
             self.finish_occupation(id, &side, date);
             return side.lead == crate::REBEL_TAG;
         }
-        self.change_log.province(D::MILITARY, id, Some(&owner));
+        self.change_log
+            .province(self.siege_domains(!continued), id, Some(&owner));
         self.provinces.get_mut(&id).expect("core_text").occupation = Some(OccupationProgress {
             occupier: side.lead,
             days,
@@ -304,7 +304,7 @@ impl World {
             return;
         };
         self.change_log
-            .province(D::MILITARY, id, province.owner.as_deref());
+            .province(self.siege_domains(true), id, province.owner.as_deref());
         self.provinces.get_mut(&id).unwrap().occupation = None;
     }
 

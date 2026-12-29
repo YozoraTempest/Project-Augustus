@@ -296,7 +296,14 @@ fn admission_rejects_wrong_version_password_and_layer_order() {
         },
     )
     .unwrap();
-    // Both standalone rule sets and either stale component must be rejected.
+    use augustus_core::lockstep::{PROTOCOL_VERSION, RULES_VERSION};
+    // 独立版、组合版及两者的混搭都不能进入当前房间。
+    let incompatible = (37..=PROTOCOL_VERSION).flat_map(|protocol| {
+        (34..=RULES_VERSION).filter_map(move |rules| {
+            ((protocol, rules) != (PROTOCOL_VERSION, RULES_VERSION))
+                .then_some(("version_mismatch", Some((protocol, rules))))
+        })
+    });
     for (reason, previous) in [
         ("version_mismatch", Some((31, 30))),
         ("version_mismatch", Some((32, 31))),
@@ -314,25 +321,15 @@ fn admission_rejects_wrong_version_password_and_layer_order() {
         ("version_mismatch", Some((36, 34))),
         ("version_mismatch", Some((36, 35))),
         ("version_mismatch", Some((36, 36))),
-        ("version_mismatch", Some((37, 34))),
-        ("version_mismatch", Some((37, 35))),
-        ("version_mismatch", Some((37, 36))),
-        ("version_mismatch", Some((37, 40))),
-        ("version_mismatch", Some((41, 36))),
-        ("version_mismatch", Some((38, 37))),
-        ("version_mismatch", Some((38, 40))),
-        ("version_mismatch", Some((41, 37))),
-        ("version_mismatch", Some((39, 38))),
-        ("version_mismatch", Some((39, 40))),
-        ("version_mismatch", Some((41, 38))),
-        ("version_mismatch", Some((40, 39))),
-        ("version_mismatch", Some((40, 40))),
-        ("version_mismatch", Some((41, 39))),
+    ]
+    .into_iter()
+    .chain(incompatible)
+    .chain([
         ("invalid_password", None),
         ("layer_order_mismatch", None),
         ("scripts_mismatch", None),
         ("content_mismatch", None),
-    ] {
+    ]) {
         let link = link(&mut room);
         let mut versions = serde_json::to_value(Versions::default()).unwrap();
         if let Some((protocol, rules)) = previous {

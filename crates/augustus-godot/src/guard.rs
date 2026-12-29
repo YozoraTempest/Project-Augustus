@@ -108,12 +108,7 @@ fn guard_row(
             row.set("ready", q.completes_on.to_string().as_str());
             row.set("completes_on", q.completes_on.to_string().as_str());
             row.set("unit", q.unit.as_str());
-            row.set(
-                "expected",
-                serde_json::to_string(&q)
-                    .expect("recruitment quote")
-                    .as_str(),
-            );
+            crate::military::set_recruitment_expectation(&mut row, &q);
         }
         Err(e) => {
             let reason = if e == RecruitmentError::GuardFull {

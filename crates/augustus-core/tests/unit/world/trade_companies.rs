@@ -1295,6 +1295,14 @@ fn investment_batch_prices_once_and_ai_respects_seats_and_reserves() {
         ModifierValue::Permille(-100),
     );
     let mut w = w.with_economy_rules(economy);
+    // 投资沿用自身每点 10‰ 的舍入，2.56 点通胀贡献 26‰，不随招募和殖民费截位。
+    w.countries.get_mut("AAA").unwrap().finances.inflation = Money::new(256, 2);
+    assert_eq!(
+        w.quote_company_investment("AAA", "isles", "post")
+            .unwrap()
+            .price,
+        Money::new(1852, 1)
+    );
     let finances = &mut w.countries.get_mut("AAA").unwrap().finances;
     finances.inflation = Money::from(5);
     finances.spend(Money::new(5430001, 3));

@@ -131,6 +131,103 @@ fn world() -> World {
 }
 
 #[test]
+fn ai_income_effect_reprices_trade_after_devastation_and_rolls_back_failure() {
+    use crate::{
+        TradeGraph, TradeNode,
+        script::{DecisionDef, ScopeRef, WeightSpec},
+    };
+    use EffectStmt::*;
+    let date = GameDate::new(1450, 2, 1).unwrap();
+    let mut rules = world().economy_rules().clone();
+    rules.devastation_goods_permille = Some(-2000);
+    rules.goods_produced_per_dev = Money::new(12, 1);
+    let opening = world().with_economy_rules(rules).with_trade_graph(
+        TradeGraph::new(
+            [(
+                "port".into(),
+                TradeNode {
+                    members: [1].into(),
+                    outgoing: Default::default(),
+                },
+            )]
+            .into(),
+        )
+        .unwrap(),
+    );
+    let base = opening.country_monthly_budget("AAA").unwrap();
+    assert!(base.trade > Money::ZERO);
+    for fail in [false, true] {
+        let mut effect = vec![
+            AddYearsOfIncome(1000),
+            Scope(ScopeRef::Capital, vec![AddDevastation(Money::from(25))]),
+            AddYearsOfIncome(1000),
+        ];
+        if fail {
+            effect.push(AddDevastation(Money::ONE));
+        }
+        let decision = DecisionDef {
+            id: "raid".into(),
+            title_key: String::new(),
+            desc_key: String::new(),
+            major: false,
+            potential: TriggerExpr::Always(true),
+            allow: TriggerExpr::Always(true),
+            effect,
+            ai_will_do: WeightSpec::default(),
+        };
+        let mut catalog = ScriptCatalog {
+            decisions: [(decision.id.clone(), decision)].into(),
+            ..Default::default()
+        };
+        catalog.land_rules.control_yearly = Some(Money::from(-60));
+        let mut w = opening.clone().with_script_catalog(catalog);
+        let cash = |w: &World| w.country("AAA").unwrap().finances.treasury();
+        let before = cash(&w);
+        let ledger = w.settle_scripts(date, &["AAA".into()], Some(&["BBB"]), None);
+        let after = w.country_monthly_budget("AAA").unwrap();
+        assert_eq!(ledger.income(&w, "AAA"), after.trade);
+        if fail {
+            assert_eq!(cash(&w), before);
+            assert_eq!(after, base);
+            assert_eq!(w.province_devastation(1), Some(Money::ZERO));
+        } else {
+            assert!(after.trade < base.trade);
+            assert_eq!(after.production * Money::TWO, base.production);
+            assert_eq!(
+                cash(&w) - before,
+                base.total_income() * Money::from(12) + after.total_income() * Money::from(12)
+            );
+            // 年收入脚本和当日贸易账本仍看 25 点，次月生产预算已按恢复到 20 点计算。
+            let forecast = w.forecast_country_monthly_budget("AAA", date).unwrap();
+            assert_eq!(forecast.production, Money::new(12, 2));
+            assert_eq!(forecast.trade, after.trade);
+            assert_eq!(ledger.income(&w, "AAA"), after.trade);
+            assert_eq!(w.province_devastation(1), Some(Money::from(25)));
+            // 净额恰好填平赤字时不借款，少一厘则必须借一笔。
+            for gap in [Money::ZERO, Money::new(1, 3)] {
+                let mut branch = w.clone();
+                let debit = cash(&branch) + forecast.balance() + gap;
+                branch.country_mut("AAA").unwrap().finances.spend(debit);
+                crate::Simulation::new(date).advance_days(&mut branch, 28, None);
+                let finances = &branch.country("AAA").unwrap().finances;
+                let bill = finances.last_settlement().unwrap();
+                assert_eq!(bill.production, forecast.production);
+                assert_eq!(bill.trade, forecast.trade);
+                assert_eq!(bill.balance(), forecast.balance());
+                assert_eq!(finances.loans().len(), usize::from(!gap.is_zero()));
+                let principal: Money = finances.loans().iter().map(|loan| loan.principal).sum();
+                assert_eq!(cash(&branch), principal - gap);
+                assert_eq!(branch.province_devastation(1), Some(Money::from(20)));
+                assert_eq!(
+                    ledger.income(&branch, "AAA"),
+                    branch.trade_projection().income["AAA"]
+                );
+            }
+        }
+    }
+}
+
+#[test]
 fn earlier_ai_decision_changes_later_eligibility_in_country_order() {
     use crate::script::{DecisionDef, WeightSpec};
     let decision = |id: &str, tag: &str, gate, flag: &str| DecisionDef {

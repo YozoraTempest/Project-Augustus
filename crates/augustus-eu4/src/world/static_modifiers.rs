@@ -21,8 +21,15 @@ pub enum StaticBinding {
 pub fn resolve_binding(block: &str, field: &str, scope: ModifierScope) -> Option<StaticBinding> {
     use ModifierKey::*;
     use StaticBinding::*;
-    if scope == ModifierScope::Province && block == "occupied" && field == "local_tax_modifier" {
-        return Some(Modifier(LocalTaxModifier));
+    if scope == ModifierScope::Province {
+        return match (block, field) {
+            ("occupied", "local_tax_modifier") => Some(Modifier(LocalTaxModifier)),
+            (
+                "occupied" | "under_siege" | "devastation" | "prosperity",
+                "trade_goods_size_modifier",
+            ) => Some(Modifier(GoodsProducedModifier)),
+            _ => None,
+        };
     }
     if scope != ModifierScope::Country {
         return None;
@@ -30,7 +37,9 @@ pub fn resolve_binding(block: &str, field: &str, scope: ModifierScope) -> Option
     let key = script::parse_modifier_key(field)?;
     Some(match (block, key) {
         ("all_nations" | "subject_nation", GlobalTaxIncome) => Settlement(key),
-        ("war_exhaustion", GlobalUnrest) => Modifier(key),
+        ("inflation", InfantryCost | ColonyCostModifier) | ("war_exhaustion", GlobalUnrest) => {
+            Modifier(key)
+        }
         ("war_exhaustion", _) => Unsupported,
         ("subject_nation", _) => Modifier(key),
         ("base_values", GlobalMissionaryStrength) if field == "local_missionary_strength" => {

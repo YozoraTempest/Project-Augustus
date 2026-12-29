@@ -10,7 +10,10 @@ fn binding(block: &Block, field: &Field) -> Option<StaticBinding> {
 }
 
 fn scope(block: &Block) -> ModifierScope {
-    if matches!(block.name.as_str(), "occupied" | "non_accepted_culture") {
+    if matches!(
+        block.name.as_str(),
+        "occupied" | "under_siege" | "devastation" | "prosperity" | "non_accepted_culture"
+    ) {
         ModifierScope::Province
     } else {
         ModifierScope::Country
@@ -37,8 +40,13 @@ fn policy(block: &Block, route: StaticBinding) -> Option<Policy> {
     match (block.name.as_str(), route) {
         ("base_values", Modifier(_) | Base(Missionaries)) => Some(Policy::LayerKey),
         ("base_values", Base(NumOfParliamentIssues)) => Some(Policy::LayerBlockFirst),
-        ("all_nations", Settlement(GlobalTaxIncome))
+        ("inflation", Modifier(InfantryCost | ColonyCostModifier))
+        | ("all_nations", Settlement(GlobalTaxIncome))
         | ("occupied", Modifier(LocalTaxModifier))
+        | (
+            "occupied" | "under_siege" | "devastation" | "prosperity",
+            Modifier(GoodsProducedModifier),
+        )
         | ("war_exhaustion", Modifier(GlobalUnrest)) => Some(Policy::LayerBlockLast),
         ("subject_nation", Modifier(_) | Settlement(_)) => Some(Policy::PathBlockAll),
         (
@@ -103,8 +111,10 @@ pub fn report(blocks: &[Block], world: Option<&World>) -> Vec<Value> {
                     json!(route.map_or_else(|| "未登记".to_owned(), |r| format!("{r:?}")));
                 out["status"] = json!("定义可见");
                 out["ordinary"] = json!(parsed(field));
-                if block.name == "war_exhaustion" && route.is_none() {
-                    out["scope"] = json!("Country");
+                if (block.name == "war_exhaustion" || scope(block) == ModifierScope::Province)
+                    && route.is_none()
+                {
+                    out["scope"] = json!(format!("{:?}", scope(block)));
                     out["status"] = json!("此来源未接入");
                 }
                 if let Some(w) = world
@@ -251,6 +261,79 @@ fn observe(w: &World, block: &str, route: StaticBinding, field: &Field, out: &mu
             }
             return;
         }
+        ("inflation", Modifier(key @ (InfantryCost | ColonyCostModifier))) => {
+            let colony = key == ColonyCostModifier;
+            let (coefficient, consumer) = if colony {
+                (
+                    rules.colony_cost_per_inflation,
+                    "finances.inflation → ColonyCostModifier → colony_maintenance → country_monthly_budget",
+                )
+            } else {
+                (
+                    rules.infantry_cost_per_inflation,
+                    "finances.inflation → InfantryCost → recruitment_modifiers → quote_regiment",
+                )
+            };
+            out["unit"] = json!("permille/percentage_point");
+            out["consumer"] = json!(consumer);
+            out["observed"] = json!(coefficient);
+            let Some(rate) = coefficient.filter(|n| Some(ModifierValue::Permille(*n)) == value)
+            else {
+                out["status"] = json!("系数待核");
+                return;
+            };
+            let eligible = |tag: &str, c: &augustus_core::Country| {
+                c.finances.inflation > Money::ZERO && w.is_playable_country(tag)
+            };
+            let sample = if colony {
+                w.colonies().active_colonies.values().find_map(|site| {
+                    let c = w.country(&site.owner)?;
+                    eligible(&site.owner, c).then_some((&site.owner, c))
+                })
+            } else {
+                None
+            };
+            let Some((tag, country)) =
+                sample.or_else(|| w.country_entries().find(|(tag, c)| eligible(tag, c)))
+            else {
+                out["status"] = json!("系数已装配，当前无通胀");
+                return;
+            };
+            let points = country.finances.inflation;
+            let Some(expected) = points
+                .checked_mul(rate.into())
+                .and_then(|v| i64::try_from(v.trunc()).ok())
+            else {
+                out["status"] = json!("费率超出范围");
+                return;
+            };
+            let detail = w.country_modifier_breakdown(tag, key).unwrap();
+            let entries: Vec<_> = detail
+                .entries
+                .iter()
+                .filter(|e| e.source == ModifierSource::Inflation)
+                .collect();
+            let matches = entries
+                .iter()
+                .filter(|e| {
+                    e.scope == ModifierScope::Country
+                        && e.value == ModifierValue::Permille(expected)
+                })
+                .count();
+            out["sample"] = json!({"country":tag, "points":points, "expected":expected, "matching_entries":matches});
+            if colony {
+                out["sample"]["monthly"] = json!(w.colony_maintenance(tag));
+                out["sample"]["inflation_entries"] = json!(entries.len());
+            }
+            out["status"] = json!(if entries.len() == matches
+                && matches == usize::from(expected != 0)
+            {
+                "已装配"
+            } else {
+                "索引或明细待核"
+            });
+            return;
+        }
         ("war_exhaustion", Modifier(GlobalUnrest)) => {
             out["unit"] = json!("unrest/point");
             out["consumer"] = json!(
@@ -324,6 +407,79 @@ fn observe(w: &World, block: &str, route: StaticBinding, field: &Field, out: &mu
                     .filter(|(k, _)| *k == key)
                     .collect::<Vec<_>>()
             );
+            return;
+        }
+        (
+            "occupied" | "under_siege" | "devastation" | "prosperity",
+            Modifier(key @ GoodsProducedModifier),
+        ) => {
+            let (source, observed) = match block {
+                "occupied" => (
+                    ModifierSource::Occupied,
+                    rules.occupied_modifiers.get(&key).copied(),
+                ),
+                "under_siege" => (
+                    ModifierSource::UnderSiege,
+                    rules.siege_goods_permille.map(ModifierValue::Permille),
+                ),
+                "devastation" => (
+                    ModifierSource::Devastation,
+                    rules
+                        .devastation_goods_permille
+                        .map(ModifierValue::Permille),
+                ),
+                _ => (
+                    ModifierSource::Prosperity,
+                    rules.prosperity_goods_permille.map(ModifierValue::Permille),
+                ),
+            };
+            out["consumer"] =
+                json!("add_local_modifiers → goods_with_modifiers → production / trade");
+            out["unit"] = json!("permille");
+            out["observed"] = json!(observed);
+            if observed != value {
+                out["status"] = json!("系数待核");
+                return;
+            }
+            out["status"] = json!("系数已装配，当前无样本");
+            for (&id, p) in w.province_entries() {
+                let eligible = match block {
+                    "occupied" => {
+                        p.owner
+                            .as_ref()
+                            .zip(p.controller.as_ref())
+                            .is_some_and(|(o, c)| {
+                                o != c
+                                    && c != augustus_core::REBEL_TAG
+                                    && w.is_city(id)
+                                    && w.at_war(o, c)
+                            })
+                    }
+                    "under_siege" => p.siege.is_some() || p.occupation.is_some(),
+                    "devastation" => w.province_devastation(id).is_some_and(|v| v > Money::ZERO),
+                    _ => w.province_prosperity(id) == Some(Money::from(100)),
+                };
+                if !eligible {
+                    continue;
+                }
+                let Some(detail) = w.province_modifier_breakdown(id, key) else {
+                    continue;
+                };
+                let entries: Vec<_> = detail
+                    .entries
+                    .iter()
+                    .filter(|e| e.scope == ModifierScope::Province && e.source == source)
+                    .collect();
+                out["sample"] = json!({"province":id,"matching_entries":entries.len(),"entries":entries,"goods":w.province_goods_output(id),"production":w.province_annual_production(id)});
+                out["status"] = json!(if entries.len() == 1
+                    && (block == "devastation" || Some(entries[0].value) == value)
+                {
+                    "已装配"
+                } else {
+                    "索引或明细待核"
+                });
+                break;
+            }
             return;
         }
         ("occupied", Modifier(key)) => {

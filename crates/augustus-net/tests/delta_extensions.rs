@@ -378,8 +378,8 @@ fn slow_seat_sends_only_known_removals_and_discards_revoked_details() {
 
 #[test]
 fn current_protocol_preserves_nonzero_state_bills_and_company_only_changes() {
-    assert_eq!(augustus_core::lockstep::PROTOCOL_VERSION, 41);
-    assert_eq!(augustus_core::lockstep::RULES_VERSION, 40);
+    assert_eq!(augustus_core::lockstep::PROTOCOL_VERSION, 45);
+    assert_eq!(augustus_core::lockstep::RULES_VERSION, 44);
     let stack = ContentStack::single_base(concat!(
         env!("CARGO_MANIFEST_DIR"),
         "/../../tests/fixtures/mini_eu4"
@@ -388,6 +388,7 @@ fn current_protocol_preserves_nonzero_state_bills_and_company_only_changes() {
     let mut d = delta();
     let mut budget = game.state().country_monthly_budget("FRA").unwrap();
     budget.state_maintenance = Money::new(12345, 3);
+    budget.colony_maintenance = Money::new(6792, 3);
     d.budget = Some(budget);
     d.own.get_or_insert_default().merchant_journeys = Some(vec![augustus_core::MerchantJourney {
         travel: augustus_core::TimedTask::new(d.date, d.date.checked_add_days(3).unwrap()).unwrap(),
@@ -935,8 +936,10 @@ fn m7_g7_wire_private_rows_and_slow_revocation() {
     e.mercenary_quote_version.insert("FRA".into(), Some(1));
     e.assignment_version.insert("FRA".into(), Some(1));
     e.port_devastation.insert(2, Some(25));
+    e.devastation_goods.insert(2, Some(-5));
+    e.prosperous_goods.insert(2, Some(true));
     let offset = raw(&dict, &delta()).len() - 1;
-    assert_eq!(&raw(&dict, &d)[offset..offset + 6], &[1, 7, 127, 0, 0, 0]);
+    assert_eq!(&raw(&dict, &d)[offset..offset + 6], &[1, 7, 255, 1, 0, 0]);
     assert_eq!(
         decode_delta(&dict, &encode_delta(&dict, &d).unwrap()).unwrap(),
         d
@@ -969,6 +972,8 @@ fn m7_g7_wire_private_rows_and_slow_revocation() {
             && e.mercenary_reserves.is_empty()
             && e.blockade_coverage.is_empty()
             && e.port_devastation.is_empty()
+            && e.devastation_goods.is_empty()
+            && e.prosperous_goods.is_empty()
     );
     assert_eq!(e.assignment_version["FRA"], Some(2));
 }

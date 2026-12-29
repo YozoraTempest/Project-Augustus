@@ -80,7 +80,7 @@ fn d4_prices_spies_limits_and_land_conditions() {
         boosted.spy_rate_breakdown(&inbound).monthly_discovery_ppm
             > w.spy_rate_breakdown(&inbound).monthly_discovery_ppm
     );
-    boosted.settle_land_conditions();
+    boosted.settle_land_conditions(None);
     assert_eq!(boosted.province_devastation(1), Some(Money::new(5, 1)));
     assert_eq!(boosted.province_devastation(3), Some(Money::ZERO));
 }
@@ -186,7 +186,7 @@ fn d4_local_prosperity_respects_the_state_feature() {
     catalog.celestial_rules.enabled = true;
     w = w.with_script_catalog(catalog);
     let before = w.state_prosperity("AAA", "bay").unwrap();
-    w.settle_land_conditions();
+    w.settle_land_conditions(None);
     assert_eq!(
         w.state_prosperity("AAA", "bay"),
         Some(before + Money::new(25, 2))

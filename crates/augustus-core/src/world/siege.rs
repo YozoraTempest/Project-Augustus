@@ -908,7 +908,8 @@ impl World {
                 last_result: None,
             }
         };
-        self.change_log.province(D::MILITARY, id, Some(&owner));
+        self.change_log
+            .province(self.siege_domains(!continued), id, Some(&owner));
         let days = previous.days + 1;
         if days >= self.phase_days_for(id, side.lead, &controller) {
             return self.resolve_siege_phase(
@@ -1204,7 +1205,7 @@ impl World {
             return;
         };
         self.change_log
-            .province(D::MILITARY, id, province.owner.as_deref());
+            .province(self.siege_domains(true), id, province.owner.as_deref());
         self.provinces.get_mut(&id).unwrap().siege = None;
     }
 }

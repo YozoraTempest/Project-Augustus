@@ -14,6 +14,7 @@ pub(super) struct Sources {
     pub politics: bool,
     pub economy: bool,
     pub occupied: bool,
+    pub land_goods: bool,
     pub religion: bool,
     pub technology: bool,
     pub colony: bool,
@@ -155,11 +156,23 @@ impl World {
         ) {
             include(key, |s| s.politics = true);
         }
+        if rules.siege_goods_permille.is_some()
+            || rules.devastation_goods_permille.is_some()
+            || rules.prosperity_goods_permille.is_some()
+        {
+            include(GoodsProducedModifier, |s| s.land_goods = true);
+        }
         for &key in rules.occupied_modifiers.keys() {
             include(key, |s| s.occupied = true);
         }
+        if rules.infantry_cost_per_inflation.is_some() {
+            include(InfantryCost, |s| s.economy = true);
+        }
         if rules.all_nations_tax.is_some() {
             include(GlobalTaxIncome, |s| s.economy = true);
+        }
+        if rules.colony_cost_per_inflation.is_some() {
+            include(ColonyCostModifier, |s| s.economy = true);
         }
         for key in [AdvisorCost]
             .into_iter()
