@@ -1463,6 +1463,16 @@ fn parliament_preferences(
     docks: &str,
     favor: &str,
 ) -> OpeningWorld {
+    assembly_overlay(national_threshold, quay, docks, favor, |_| {})
+}
+
+fn assembly_overlay(
+    national_threshold: u32,
+    quay: &str,
+    docks: &str,
+    favor: &str,
+    configure: impl FnOnce(&dyn Fn(&str, &str)),
+) -> OpeningWorld {
     let overlay = tempdir().unwrap();
     let write = |relative: &str, text: &str| {
         let file = overlay.path().join(relative);
@@ -1540,6 +1550,7 @@ fn parliament_preferences(
         }
     "#,
     );
+    configure(&write);
     let mut layers = ContentStack::single_base(ROOT).layers().to_vec();
     layers.push(ContentLayer {
         id: "mod:assembly".into(),
@@ -10337,3 +10348,6 @@ fn m7c_mcp_court_succession_and_faith_share_thirteen_tools() {
     );
     assert_eq!(reply["ok"], false, "{reply}");
 }
+
+#[path = "mini_eu4_simulation/capacity.rs"]
+mod capacity;

@@ -72,6 +72,7 @@ pub struct EconomyRules {
     pub subject_nation_tax_by_type: BTreeMap<String, bool>,
     pub base_modifiers: BTreeMap<ModifierKey, crate::ModifierValue>,
     /// v26 及更早版本通用基础表中额外计入的容量，仅供旧档校验。
+    #[serde(skip)]
     pub legacy_capacity_modifiers: BTreeMap<ModifierKey, crate::ModifierValue>,
     pub opening_modifiers:
         BTreeMap<String, Vec<(ModifierKey, ModifierSource, crate::ModifierValue)>>,

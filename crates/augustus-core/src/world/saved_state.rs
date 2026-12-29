@@ -775,6 +775,7 @@ impl World {
             trade_propagation,
             identity,
             lineage,
+            legacy_capacities,
             legacy_ideas,
             trade_centers,
             rivalry,
@@ -1210,44 +1211,12 @@ impl World {
         }
         restored.validate_era_state(date)?;
         restored.restore_policies(policies, date)?;
-        for (tag, country) in restored.country_entries() {
-            let state = country.parliament();
-            if parliament.legacy && state != &crate::ParliamentState::default() {
-                return Err(SaveError::InvalidParliament);
-            }
-            restored
-                .validate_parliament_state_at(tag, state, date)
-                .map_err(|_| SaveError::InvalidParliament)?;
-        }
         for (id, men) in garrisons {
             let cap = restored.province_garrison_cap(id);
             restored.provinces.get_mut(&id).unwrap().garrison = Some(men.min(cap));
         }
         // Merchant slots depend on the restored ideas, modifiers and institutions.
         for (tag, country) in restored.country_entries() {
-            if country.automatic_missionary_targets.len() > country.automatic_missionaries as usize
-                || (country.automatic_missionaries != 0
-                    && country.automatic_missionaries
-                        > restored.missionary_capacity(tag).unwrap_or(0))
-            {
-                return Err(SaveError::InvalidDomain(format!(
-                    "game.countries.{tag}.automatic_missionaries: invalid capacity"
-                )));
-            }
-            let mut assigned = BTreeSet::new();
-            for &id in &country.automatic_missionary_targets {
-                if !assigned.insert(id)
-                    || restored.province(id).is_none_or(|province| {
-                        province.owner.as_ref() != Some(tag)
-                            || province
-                                .conversion
-                                .as_ref()
-                                .is_none_or(|p| &p.country != tag)
-                    })
-                {
-                    return Err(WorldError::InvalidConversion(id).into());
-                }
-            }
             if country.busy_merchants() > 0
                 && country.busy_merchants() > restored.merchant_capacity(tag).unwrap_or_default()
             {
@@ -1291,9 +1260,97 @@ impl World {
                 }
             }
         }
+        // 传教士和议题还可能受信仰守护者、教会及贸易政策影响。
+        if legacy_capacities {
+            restored.migrate_saved_capacities(date, parliament.legacy)?;
+        }
+        restored.validate_saved_capacities(date, parliament.legacy)?;
         // Rebuilding projections does not constitute a simulation tick.
         restored.change_log = Default::default();
         Ok(restored)
+    }
+
+    fn validate_saved_capacities(
+        &self,
+        date: GameDate,
+        legacy_parliament: bool,
+    ) -> Result<(), SaveError> {
+        for (tag, country) in self.country_entries() {
+            let state = country.parliament();
+            if legacy_parliament && state != &crate::ParliamentState::default() {
+                return Err(SaveError::InvalidParliament);
+            }
+            self.validate_parliament_state_at(tag, state, date)
+                .map_err(|_| SaveError::InvalidParliament)?;
+            if country.automatic_missionary_targets.len() > country.automatic_missionaries as usize
+                || (country.automatic_missionaries != 0
+                    && country.automatic_missionaries > self.missionary_capacity(tag).unwrap_or(0))
+            {
+                return Err(SaveError::InvalidDomain(format!(
+                    "game.countries.{tag}.automatic_missionaries: invalid capacity"
+                )));
+            }
+            let mut assigned = BTreeSet::new();
+            for &id in &country.automatic_missionary_targets {
+                if !assigned.insert(id)
+                    || self.province(id).is_none_or(|province| {
+                        province.owner.as_ref() != Some(tag)
+                            || province
+                                .conversion
+                                .as_ref()
+                                .is_none_or(|p| &p.country != tag)
+                    })
+                {
+                    return Err(WorldError::InvalidConversion(id).into());
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn migrate_saved_capacities(
+        &mut self,
+        date: GameDate,
+        legacy_parliament: bool,
+    ) -> Result<(), SaveError> {
+        use crate::{ModifierKey::Missionaries, ModifierValue, ParliamentPhase::Offered};
+        // 先在旧规则视图校验完整列表，包括随后会被裁掉的尾部。恢复旧通用表
+        // 的有效值，不能由专用基础反推（缺省值和跨段覆盖语义不同）。
+        let mut old = self.clone();
+        old.economy_rules
+            .base_modifiers
+            .extend(self.economy_rules.legacy_capacity_modifiers.clone());
+        // 旧版国教同时读取专用字段与国教修正。仅在旧视图还原这笔额外贡献，
+        // 使议题脚本中的传教士数量条件也按旧上限判定。
+        for faith in old.religion_rules.faiths.values_mut() {
+            if let Some(ModifierValue::Flat(value)) = faith.modifiers.get_mut(&Missionaries) {
+                *value = value
+                    .checked_add(Money::from(faith.missionaries))
+                    .ok_or_else(|| SaveError::InvalidDomain("game.religion.missionaries".into()))?;
+            }
+        }
+        old.modifier_keys.sources.take();
+        old.validate_saved_capacities(date, legacy_parliament)?;
+
+        for (tag, country) in old.country_entries() {
+            // 自动名额只是续派配置。省份上已付费的项目即使超员也继续执行。
+            self.reconcile_automatic_missionaries(tag);
+            if let Offered { drawn_on, issues } = &country.parliament().phase
+                && let Some(remaining) = self
+                    .reconcile_offered_issues(tag, date, None, None, issues)
+                    .map_err(|_| SaveError::InvalidParliament)?
+            {
+                self.country_mut(tag).unwrap().parliament.phase = if remaining.is_empty() {
+                    crate::ParliamentPhase::Idle
+                } else {
+                    Offered {
+                        drawn_on: *drawn_on,
+                        issues: remaining,
+                    }
+                };
+            }
+        }
+        Ok(())
     }
 
     fn restore_government_state(
