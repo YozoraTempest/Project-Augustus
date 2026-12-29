@@ -108,9 +108,22 @@ impl World {
         if self.shadow_target.is_some() {
             return self.shadow_forces.devastation_goods.get(&id).copied();
         }
-        let units = month
-            .and_then(|m| m.devastation.get(&id).map(|(_, next)| next))
-            .or_else(|| self.land_conditions.devastation.get(&id))?;
+        self.scaled_devastation(id, rate, month)
+    }
+
+    pub(super) fn scaled_devastation(
+        &self,
+        id: u32,
+        rate: i64,
+        month: Option<&LandMonth>,
+    ) -> Option<i64> {
+        let units = if self.shadow_target.is_some() {
+            self.shadow_forces.devastation_units.get(&id)?
+        } else {
+            month
+                .and_then(|m| m.devastation.get(&id).map(|(_, next)| next))
+                .or_else(|| self.land_conditions.devastation.get(&id))?
+        };
         if units.is_zero() {
             return None;
         }

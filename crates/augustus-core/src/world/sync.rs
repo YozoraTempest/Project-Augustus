@@ -594,6 +594,7 @@ pub struct DeltaExtensions {
     pub assignment_version: Rows<String, u64>,
     pub port_devastation: Rows<u32, u32>,
     /// Owner-only contributions. Neither the state progress nor the land RNG is projected.
+    pub devastation_units: Rows<u32, Money>,
     pub devastation_goods: Rows<u32, i64>,
     pub prosperous_goods: Rows<u32, bool>,
     pub independent_ports: Rows<String, u32>,

@@ -153,6 +153,13 @@ fn merge_private(
                 fields.port_devastation.remove(&id);
             }
             if fields
+                .devastation_units
+                .get(&id)
+                .is_some_and(Option::is_some)
+            {
+                fields.devastation_units.remove(&id);
+            }
+            if fields
                 .devastation_goods
                 .get(&id)
                 .is_some_and(Option::is_some)
