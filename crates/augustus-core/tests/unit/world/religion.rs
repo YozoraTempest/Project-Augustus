@@ -466,3 +466,24 @@ fn propagation_reserves_only_the_target_and_replays_across_withdrawal() {
     direct.advance_conversions(later);
     assert!(direct.capture_trade_propagation()["AAA"].tasks.is_empty());
 }
+
+#[test]
+fn missionary_faith_uses_typed_fallback_only_when_the_modifier_is_absent() {
+    let w = market();
+    let mut rules = w.religion_rules().clone();
+    rules.faiths.get_mut("sky").unwrap().missionaries = 2;
+    assert_eq!(
+        w.clone()
+            .with_religion_rules(rules.clone())
+            .missionaries("AAA"),
+        Some((3, 0))
+    );
+    rules.faiths.get_mut("sky").unwrap().modifiers.insert(
+        crate::ModifierKey::Missionaries,
+        crate::ModifierValue::Flat(Money::ZERO),
+    );
+    assert_eq!(
+        w.with_religion_rules(rules).missionaries("AAA"),
+        Some((1, 0))
+    );
+}

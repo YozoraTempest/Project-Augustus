@@ -40,7 +40,10 @@ fn realm_for(ports: bool, owner: &str, neighbor: &str) -> World {
             scale_estate_influence: None,
             effect_duration: None,
             backing_percentage: None,
-            script: script.clone(),
+            script: ParliamentScript {
+                effect: vec![EffectStmt::AddDipPower(1)],
+                ..script.clone()
+            },
         },
     );
     rules.bribes.insert(

@@ -382,7 +382,7 @@ impl World {
     }
 
     /// 在原候选顺序内保留仍可选且在容量内的议题。返回 `None` 表示无需改动。
-    pub(super) fn reconcile_offered_issues(
+    pub(crate) fn reconcile_offered_issues(
         &self,
         tag: &str,
         date: GameDate,

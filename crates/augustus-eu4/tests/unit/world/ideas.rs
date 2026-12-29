@@ -904,7 +904,7 @@ fn shared_charter_macros_and_legacy_faith_follow_the_same_opening() {
         verify(&migrated);
         let current = SaveCodec::encode_json(&capture(&migrated)).unwrap();
         let decoded = SaveCodec::decode_current_json(&current).unwrap();
-        assert_eq!(decoded.schema_version, 26);
+        assert_eq!(decoded.schema_version, augustus_core::SAVE_SCHEMA_VERSION);
         let mut restored = decoded.game.restore(opening.state()).unwrap().world;
         verify(&restored);
         let host = Host::local(&mut restored, 1, Some("ENG")).unwrap();
