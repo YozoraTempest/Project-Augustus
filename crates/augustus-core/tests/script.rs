@@ -1548,8 +1548,9 @@ fn government_power_effects_validate_shape_scope_frozen_and_companion_rollback()
     for (decision, code) in [
         ("frozen_write", "mechanic.frozen"),
         ("unknown_power", "mechanic.unknown_power"),
-        ("companion_after", "government.unsupported_companion"),
-        ("companion_before", "government.unsupported_companion"),
+        // The first reached error wins, independent of any unexecuted companion.
+        ("companion_after", "mechanic.frozen"),
+        ("companion_before", "script.unavailable"),
         ("unknown_limit", "mechanic.unsupported_trigger"),
         ("wrong_scope", "mechanic.invalid_scope"),
         ("unsupported_alone", "government.unsupported_companion"),
@@ -2530,13 +2531,14 @@ fn faith_script_effects_commit_clip_reset_and_rollback() {
             }],
         ),
         (
-            "fail_unauthorized",
+            "fail_conflicting_switches",
             vec![
                 E::SetCountryFlag("rollback_flag".into()),
                 E::AddFaithResource {
                     kind: Kind::Piety,
                     delta_micro: 100_000,
                 },
+                E::ChangeReligion("conflict_rel".into()),
                 E::AddFaithResource {
                     kind: Kind::Fervor,
                     delta_micro: 100,
@@ -2645,7 +2647,11 @@ fn faith_script_effects_commit_clip_reset_and_rollback() {
     let log = world.take_change_log();
     assert!(!log.domains.contains(DirtyDomains::FAITH));
 
-    for decision in ["fail_unauthorized", "fail_province_scope", "invalid_faith"] {
+    for decision in [
+        "fail_conflicting_switches",
+        "fail_province_scope",
+        "invalid_faith",
+    ] {
         assert!(enact(&mut world, decision).is_err(), "{decision}");
         assert_eq!(balance(&world), Some(-1_000_000), "{decision}");
         assert_eq!(revision(&world), 2, "{decision}");
@@ -2690,7 +2696,13 @@ fn faith_script_effects_commit_clip_reset_and_rollback() {
 
     assert!(enact(&mut world, "convert_unknown").is_err());
     assert!(enact(&mut world, "convert_missing_scope").is_err());
-    assert!(enact(&mut world, "convert_then_piety").is_err());
+    let mut converted = world.clone();
+    enact(&mut converted, "convert_then_piety").unwrap();
+    assert_eq!(
+        converted.country("AAA").unwrap().religion.as_deref(),
+        Some("catholic")
+    );
+    assert_eq!(balance(&converted), None);
     assert_eq!(
         world.country("AAA").unwrap().religion.as_deref(),
         Some("sunni")
@@ -2711,9 +2723,9 @@ fn faith_script_effects_commit_clip_reset_and_rollback() {
         augustus_core::FaithBlock::Inactive
     );
 
-    // 无资格国家上的信仰增量必须失败而不是空过。
+    // A known non-user skips the resource change and still executes the flag.
     let mut other = world.clone();
-    let error = other
+    other
         .execute(
             Command::EnactDecision {
                 country: "BBB".into(),
@@ -2721,13 +2733,13 @@ fn faith_script_effects_commit_clip_reset_and_rollback() {
             },
             date,
         )
-        .unwrap_err();
-    assert_eq!(error.error_code(), "faith.inactive");
+        .unwrap();
+    assert!(other.script_state().country_flags["BBB"].contains("paid"));
     assert!(other.faith_resources("BBB").unwrap().is_empty());
 }
 
 #[test]
-fn faith_pulse_index_gates_newly_reachable_events_and_keeps_old_events() {
+fn faith_pulses_and_ai_decisions_reject_selected_unknown_writes() {
     use augustus_core::{Country, Faith, Province, ProvinceKind, ReligionRules};
 
     let (_, rules) = script_faith_rules();
@@ -2887,8 +2899,8 @@ fn faith_pulse_index_gates_newly_reachable_events_and_keeps_old_events() {
         .cloned()
         .unwrap_or_default();
     assert!(flags.contains("clean_fired"), "{flags:?}");
-    assert!(flags.contains("old_fired"), "{flags:?}");
-    assert!(flags.contains("legacy_fired"), "{flags:?}");
+    assert!(!flags.contains("old_fired"), "{flags:?}");
+    assert!(!flags.contains("legacy_fired"), "{flags:?}");
     assert!(flags.contains("ai_clean_fired"), "{flags:?}");
     // 新词的残缺/未知分支或未支持伴随写不能借新触发词被放出。
     assert!(!flags.contains("broken_tried"), "{flags:?}");
@@ -3162,7 +3174,7 @@ fn faith_runtime_switch_sequence_and_unknown_condition_rollback() {
             .is_some_and(|flags| flags.contains(name))
     };
 
-    assert_eq!(status(&world, "to_catholic_piety"), (true, false));
+    assert_eq!(status(&world, "to_catholic_piety"), (true, true));
     assert_eq!(status(&world, "to_buddhist_karma"), (true, true));
     assert_eq!(status(&world, "unknown_if"), (true, false));
     assert_eq!(status(&world, "known_false_if"), (true, true));
@@ -3170,13 +3182,13 @@ fn faith_runtime_switch_sequence_and_unknown_condition_rollback() {
     let error = enact(&mut world, "unknown_if").unwrap_err();
     assert_eq!(error.error_code(), "faith.unknown_condition");
     assert!(!flag(&world, "else_ran"));
-    let error = enact(&mut world, "to_catholic_piety").unwrap_err();
-    assert_eq!(error.error_code(), "faith.inactive");
+    let mut converted = world.clone();
+    enact(&mut converted, "to_catholic_piety").unwrap();
     assert_eq!(
-        world.country("AAA").unwrap().religion.as_deref(),
-        Some("sunni")
+        converted.country("AAA").unwrap().religion.as_deref(),
+        Some("catholic")
     );
-    assert!(!world.faith_resources("AAA").unwrap().has_content());
+    assert!(!converted.faith_resources("AAA").unwrap().has_content());
 
     enact(&mut world, "known_false_if").unwrap();
     assert!(flag(&world, "else_ok"));
@@ -3206,9 +3218,8 @@ fn faith_runtime_switch_sequence_and_unknown_condition_rollback() {
         100_000
     );
     let before = world.faith_resources("AAA").unwrap().clone();
-    assert_eq!(status(&world, "add_piety"), (true, false));
-    let error = enact(&mut world, "add_piety").unwrap_err();
-    assert_eq!(error.error_code(), "faith.inactive");
+    assert_eq!(status(&world, "add_piety"), (true, true));
+    enact(&mut world, "add_piety").unwrap();
     assert_eq!(world.faith_resources("AAA").unwrap(), &before);
 
     enact(&mut world, "known_true_if").unwrap();
@@ -3294,7 +3305,7 @@ fn faith_event_preflight_rolls_back_mixed_and_after_failures() {
             vec![E::SetCountryFlag("after_blocked_immediate".into())],
             vec![event_option(
                 T::Always(true),
-                vec![E::ChangeReligion("buddhist".into())],
+                vec![E::ChangeReligion("blocked_rel".into())],
             )],
             vec![E::AddFaithResource {
                 kind: Kind::Piety,
@@ -3356,7 +3367,7 @@ fn faith_event_preflight_rolls_back_mixed_and_after_failures() {
             vec![E::SetCountryFlag("hidden_blocked_immediate".into())],
             Vec::new(),
             vec![
-                E::ChangeReligion("buddhist".into()),
+                E::ChangeReligion("mystery".into()),
                 E::AddFaithResource {
                     kind: Kind::Piety,
                     delta_micro: 100_000,
@@ -3412,7 +3423,7 @@ fn faith_event_preflight_rolls_back_mixed_and_after_failures() {
             date,
         )
         .unwrap_err();
-    assert_eq!(wrong.error_code(), "faith.unsupported_effect");
+    assert_eq!(wrong.error_code(), "script.unavailable");
     assert_eq!(world.script_state().pending_events.len(), 1);
     world
         .execute(
@@ -3794,7 +3805,7 @@ fn faith_mechanic_world(interactions: Vec<augustus_core::MechanicInteraction>) -
 }
 
 #[test]
-fn faith_government_interaction_preflight_rolls_back_payment_and_state() {
+fn faith_interaction_checks_selected_writes_and_rolls_back_payment() {
     use augustus_core::FaithResourceKind as Kind;
     use augustus_core::SupportGapCode;
 
@@ -3803,7 +3814,16 @@ fn faith_government_interaction_preflight_rolls_back_payment_and_state() {
         faith_interaction(
             "convert_karma",
             vec![
-                E::ChangeReligion("buddhist".into()),
+                E::If {
+                    branches: vec![(
+                        T::Always(false),
+                        vec![
+                            E::UnsupportedNamed("unavailable_ritual".into()),
+                            E::InvalidGovernmentEffect("bad_reform".into()),
+                        ],
+                    )],
+                    otherwise: vec![E::ChangeReligion("buddhist".into())],
+                },
                 E::AddFaithResource {
                     kind: Kind::Karma,
                     delta_micro: 100_000,
@@ -3813,7 +3833,7 @@ fn faith_government_interaction_preflight_rolls_back_payment_and_state() {
         faith_interaction(
             "convert_blocked",
             vec![
-                E::ChangeReligion("catholic".into()),
+                E::ChangeReligion("blocked_rel".into()),
                 E::AddFaithResource {
                     kind: Kind::Piety,
                     delta_micro: 100_000,
@@ -3828,6 +3848,12 @@ fn faith_government_interaction_preflight_rolls_back_payment_and_state() {
             }],
         ),
     ]);
+    assert!(
+        !world
+            .script_catalog()
+            .interaction_support("faith_mech", "convert_karma")
+            .supported
+    );
     let mixed = world
         .quote_government_interaction("AAA", "faith_mech", "mixed_declared", date, None)
         .unwrap();
@@ -3889,7 +3915,7 @@ fn faith_government_interaction_preflight_rolls_back_payment_and_state() {
     let mut blocked = faith_mechanic_world(vec![faith_interaction(
         "convert_blocked",
         vec![
-            E::ChangeReligion("catholic".into()),
+            E::ChangeReligion("blocked_rel".into()),
             E::AddFaithResource {
                 kind: Kind::Piety,
                 delta_micro: 100_000,
@@ -3939,7 +3965,7 @@ fn faith_government_interaction_preflight_rolls_back_payment_and_state() {
 }
 
 #[test]
-fn faith_pulse_runtime_preflight_rejects_unauthorized_switch_and_fires_clean() {
+fn faith_pulse_rejects_conflicting_switches_and_fires_clean() {
     use augustus_core::FaithResourceKind as Kind;
 
     let mut rejected = faith_event(
@@ -3947,7 +3973,7 @@ fn faith_pulse_runtime_preflight_rejects_unauthorized_switch_and_fires_clean() {
         T::UsesFaithResource(Kind::Piety),
         vec![
             E::SetCountryFlag("rejected_pulse".into()),
-            E::ChangeReligion("catholic".into()),
+            E::ChangeReligion("conflict_rel".into()),
             E::AddFaithResource {
                 kind: Kind::Piety,
                 delta_micro: 100_000,
@@ -4035,7 +4061,7 @@ fn faith_custom_gui_preflight_checks_support_and_context_before_triggering() {
             T::Always(true),
             T::Always(true),
             vec![
-                E::ChangeReligion("catholic".into()),
+                E::ChangeReligion("mystery".into()),
                 E::AddFaithResource {
                     kind: Kind::Piety,
                     delta_micro: 100_000,
@@ -5366,7 +5392,7 @@ fn policy_decision_preflight_rolls_back_and_closes_when_policy_gate_fails() {
             Some(&mut sink),
         )
         .unwrap_err();
-    assert_eq!(mixed.error_code(), "policy.unsupported");
+    assert_eq!(mixed.error_code(), "script.unavailable");
     assert!(sink.drain().next().is_none());
     assert!(!flag(&world, "dec_lead"));
     assert_eq!(world.country("AAA").unwrap().stability, stability);
@@ -5611,7 +5637,7 @@ fn policy_pending_event_revalidates_options_after_restore_and_policy_change() {
     )));
     assert_eq!(
         Evaluator::new(&restored, opening(), None).legal_options(&pending),
-        vec![1]
+        vec![1, 2]
     );
     let stale = restored
         .execute(
@@ -5625,7 +5651,8 @@ fn policy_pending_event_revalidates_options_after_restore_and_policy_change() {
         .unwrap_err();
     assert_eq!(stale.error_code(), "script.invalid_option");
     assert_eq!(restored.script_state().pending_events.len(), 1);
-    let blocked_option = restored
+    let mut other = restored.clone();
+    other
         .execute(
             Command::ResolveEventOption {
                 country: "AAA".into(),
@@ -5634,9 +5661,10 @@ fn policy_pending_event_revalidates_options_after_restore_and_policy_change() {
             },
             opening(),
         )
-        .unwrap_err();
-    assert_eq!(blocked_option.error_code(), "policy.unsupported");
-    assert_eq!(restored.script_state().pending_events.len(), 1);
+        .unwrap();
+    assert!(flag(&other, "blocked_option"));
+    assert!(flag(&other, "after_false"));
+    assert!(other.script_state().pending_events.is_empty());
 
     restored
         .execute(
@@ -6031,7 +6059,7 @@ fn policy_mission_and_custom_gui_preflight_revalidates_and_rolls_back() {
             opening(),
         )
         .unwrap_err();
-    assert_eq!(mixed.error_code(), "policy.unsupported");
+    assert_eq!(mixed.error_code(), "script.unavailable");
     assert!(!completed(&world, "m_policy_mixed"));
     assert!(!flag(&world, "mission_mixed_lead"));
 
@@ -6072,7 +6100,7 @@ fn policy_mission_and_custom_gui_preflight_revalidates_and_rolls_back() {
             opening(),
         )
         .unwrap_err();
-    assert_eq!(companion.error_code(), "policy.unsupported");
+    assert_eq!(companion.error_code(), "script.unavailable");
     assert!(!completed(&world, "m_policy_trigger_companion"));
     assert!(!flag(&world, "mission_companion_lead"));
 
@@ -6177,7 +6205,17 @@ fn transaction_world(hidden: bool) -> World {
             T::HasCountryFlag("ready".into()),
             vec![E::SetCountryFlag("done".into())],
         )],
-        otherwise: vec![E::Release(ScopeRef::Root)],
+        otherwise: vec![
+            E::UnsupportedNamed("unavailable_reward".into()),
+            E::ChangeTag("BBB".into()),
+            E::SetGovernmentRank(3),
+            E::InvalidGovernmentEffect("invalid".into()),
+            E::InvalidFaithEffect("invalid".into()),
+            E::If {
+                branches: vec![(T::Unsupported, vec![])],
+                otherwise: vec![],
+            },
+        ],
     };
     let mut reward = prefix.clone();
     reward.push(tail.clone());
@@ -6406,5 +6444,239 @@ fn monthly_ai_commits_only_executable_mission_rewards_once() {
             ready
         );
         assert!(!w.missions().contains("CCC", "claim"));
+    }
+}
+
+#[test]
+fn custom_gui_runs_only_selected_effects_and_preserves_the_random_stream() {
+    use augustus_core::script::CustomGuiDef;
+    let delayed = E::ScheduleEvent {
+        kind: ScopeKind::Country,
+        id: "arrival".into(),
+        days: 2,
+        random: 17,
+    };
+    let prefix = vec![
+        E::AddTreasury(-100),
+        E::SetCountryFlag("departed".into()),
+        E::Random {
+            chance_milli: 1000,
+            body: vec![E::AddPrestige(100)],
+        },
+        delayed,
+    ];
+    let run = |effect: Vec<E>, succeeds: bool| {
+        let mut catalog = ScriptCatalog::default();
+        catalog.events.insert(
+            "arrival".into(),
+            scheduled_event("arrival", vec![], vec![], true),
+        );
+        let def = CustomGuiDef {
+            widget_name: "voyage".into(),
+            kind: ScopeKind::Country,
+            visible: T::Always(true),
+            enabled: T::Always(true),
+            frames: vec![],
+            label_key: None,
+            hint_key: None,
+            picture_key: None,
+            effect,
+        };
+        catalog.custom_guis.insert("voyage".into(), def.clone());
+        let mut w = world().with_script_catalog(catalog);
+        let before = serde_json::json!(w.script_state());
+        let treasury = w.country("AAA").unwrap().finances.treasury();
+        let (_, visible, enabled) = Evaluator::new(&w, opening(), None)
+            .custom_gui_status("AAA", &def, None, None)
+            .unwrap();
+        assert!(visible);
+        assert_eq!(enabled, succeeds, "{:?}", def.effect);
+        assert_eq!(serde_json::json!(w.script_state()), before);
+        let result = w.execute(
+            Command::TriggerCustomGui {
+                country: "AAA".into(),
+                widget_name: "voyage".into(),
+                scope_country: None,
+                scope_province: None,
+            },
+            opening(),
+        );
+        assert_eq!(result.is_ok(), succeeds, "{result:?}");
+        if succeeds {
+            assert_eq!(w.script_state().scheduled_events.len(), 1);
+            assert_eq!(w.country("AAA").unwrap().prestige_milli, 100);
+            assert!(
+                w.script_state()
+                    .country_flags
+                    .get("AAA")
+                    .unwrap()
+                    .contains("departed")
+            );
+        } else {
+            assert_eq!(serde_json::json!(w.script_state()), before);
+            assert_eq!(w.country("AAA").unwrap().finances.treasury(), treasury);
+        }
+        w
+    };
+    let control = run(prefix.clone(), true);
+    let weighted = |base_milli| {
+        E::RandomList(vec![(
+            WeightSpec {
+                base_milli,
+                modifiers: vec![Factor {
+                    factor_milli: 500,
+                    trigger: T::Unsupported,
+                }],
+            },
+            vec![E::Unsupported],
+        )])
+    };
+    let mut empty = prefix.clone();
+    empty.extend([
+        weighted(0),
+        E::RandomOwnedProvince {
+            limit: T::Always(false),
+            body: vec![E::Unsupported],
+        },
+    ]);
+    assert_eq!(
+        serde_json::json!(run(empty, true).script_state()),
+        serde_json::json!(control.script_state())
+    );
+    for invalid in [
+        weighted(1000),
+        E::UnsupportedNamed("unimplemented_write".into()),
+        E::Scope(ScopeRef::Prev, vec![E::AddTreasury(1)]),
+        E::Scope(
+            ScopeRef::ProvinceId(1),
+            vec![E::SetCountryFlag("wrong".into())],
+        ),
+        E::If {
+            branches: vec![(T::Unsupported, vec![])],
+            otherwise: vec![E::AddPrestige(1)],
+        },
+        E::EveryOwnedProvince {
+            limit: T::Unsupported,
+            body: vec![],
+        },
+    ] {
+        let mut broken = prefix.clone();
+        broken.push(invalid);
+        run(broken.clone(), false);
+        broken.extend([
+            E::ChangeTag("BBB".into()),
+            E::SetGovernmentRank(3),
+            E::InvalidFaithEffect("bad".into()),
+            E::UnsupportedGovernment("bad".into()),
+        ]);
+        let alternative = run(
+            vec![E::If {
+                branches: vec![
+                    (T::And(vec![T::Unsupported, T::Always(false)]), broken),
+                    (T::Or(vec![T::Unsupported, T::Always(true)]), prefix.clone()),
+                    (T::Unsupported, vec![E::Unsupported]),
+                ],
+                otherwise: vec![E::Unsupported],
+            }],
+            true,
+        );
+        assert!(
+            !alternative
+                .script_catalog()
+                .audit_custom_gui("voyage")
+                .unwrap()
+                .is_supported()
+        );
+        assert_eq!(
+            serde_json::json!(alternative.script_state()),
+            serde_json::json!(control.script_state())
+        );
+    }
+}
+
+#[test]
+fn nested_formation_follows_selected_entities_but_keeps_literal_tags() {
+    use ScopeRef::*;
+    use augustus_core::script::CustomGuiDef;
+    let mark = |target, key: &str| E::Scope(target, vec![E::SetCountryFlag(key.into())]);
+    let effect = vec![
+        E::Scope(
+            From,
+            vec![
+                E::SaveEventTargetAs("sender".into()),
+                E::SaveGlobalEventTargetAs("saved".into()),
+            ],
+        ),
+        E::EveryCountry {
+            limit: T::Always(true),
+            body: vec![E::If {
+                branches: vec![(
+                    T::Tag("AAA".into()),
+                    vec![
+                        E::Scope(
+                            From,
+                            vec![
+                                E::Scope(
+                                    Root,
+                                    vec![E::Scope(Prev, vec![E::ChangeTag("BBB".into())])],
+                                ),
+                                mark(Prev, "previous"),
+                                mark(This, "inside"),
+                            ],
+                        ),
+                        mark(This, "outside"),
+                    ],
+                )],
+                otherwise: vec![E::SetCountryFlag("later".into())],
+            }],
+        },
+        mark(Root, "root"),
+        mark(From, "from"),
+        mark(EventTarget("sender".into()), "local"),
+        mark(GlobalEventTarget("saved".into()), "global"),
+        mark(CountryTag("CCC".into()), "literal"),
+    ];
+    let mut catalog = ScriptCatalog::default();
+    catalog.custom_guis.insert(
+        "journey".into(),
+        CustomGuiDef {
+            widget_name: "journey".into(),
+            kind: ScopeKind::Country,
+            visible: T::Always(true),
+            enabled: T::Always(true),
+            frames: vec![],
+            label_key: None,
+            hint_key: None,
+            picture_key: None,
+            effect,
+        },
+    );
+    let mut w = world()
+        .with_age_rules(common::age_rules(), opening())
+        .with_script_catalog(catalog);
+    w.execute(
+        Command::TriggerCustomGui {
+            country: "CCC".into(),
+            scope_country: Some("AAA".into()),
+            scope_province: None,
+            widget_name: "journey".into(),
+        },
+        opening(),
+    )
+    .unwrap();
+    assert_eq!(w.province(2).unwrap().owner.as_deref(), Some("BBB"));
+    for (tag, expected) in [
+        ("AAA", &["outside", "previous", "root"][..]),
+        ("BBB", &["from", "global", "inside", "later", "local"][..]),
+        ("CCC", &["literal"][..]),
+    ] {
+        assert_eq!(
+            w.script_state().country_flags[tag]
+                .iter()
+                .map(String::as_str)
+                .collect::<Vec<_>>(),
+            expected,
+            "{tag}"
+        );
     }
 }

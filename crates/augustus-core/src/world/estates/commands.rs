@@ -500,7 +500,7 @@ impl World {
                     if !privilege.on_revoked.is_empty()
                         || !self
                             .government_rules()
-                            .effects_supported(&privilege.on_invalid)
+                            .direct_effects_supported(&privilege.on_invalid)
                     {
                         return Err(Block::EstatePrivilegeUnsupported);
                     }

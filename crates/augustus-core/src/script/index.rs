@@ -224,15 +224,7 @@ impl ScriptIndex {
             if d.is_triggered_only || d.mtth.is_none() || !possible(&d.trigger, true, 0, dlcs) {
                 continue;
             }
-            // 新信仰词法会让此前因触发器未知而沉睡的事件重新可达；这类事件必须
-            // 先通过整树静态审计，不能带着未支持伴随写或残缺分支进入脉冲计划。
-            if d.references_faith_lexeme()
-                && !catalog
-                    .audit_event(id)
-                    .is_some_and(|audit| audit.dispatchable())
-            {
-                continue;
-            }
+            // Eligibility belongs to the trigger. The runner validates effects as they execute.
             index
                 .pulses
                 .push(PulsePlan::new(id, d.kind, &d.trigger, dlcs));
@@ -241,10 +233,6 @@ impl ScriptIndex {
             if d.ai_will_do.base_milli != 0
                 && possible(&d.potential, true, 0, dlcs)
                 && possible(&d.allow, true, 0, dlcs)
-                && (!d.references_faith_lexeme()
-                    || catalog
-                        .audit_decision(id)
-                        .is_some_and(|audit| audit.is_supported()))
             {
                 index.decisions.insert(
                     id,

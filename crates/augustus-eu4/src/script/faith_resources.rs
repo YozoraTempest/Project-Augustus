@@ -3413,6 +3413,15 @@ fn inspect_effects(
                     );
                 }
             }
+            AddPatriarchAuthority(_) => {
+                features.script_support.add(
+                    FaithSupportStatus::Blocked,
+                    FaithSupportGapCode::UnsupportedEffect,
+                    religion,
+                    format!("religions/{religion}"),
+                    Some("add_patriarch_authority"),
+                );
+            }
             Unsupported
             | UnsupportedNamed(_)
             | UnsupportedGovernment(_)

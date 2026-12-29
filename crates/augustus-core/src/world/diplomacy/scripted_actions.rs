@@ -5,9 +5,7 @@ use serde::{Deserialize, Serialize};
 use crate::{
     DiplomacyError, DiplomatTask, DirtyDomains, EventSink, GameDate, Money, World,
     espionage::CovertScript,
-    script::{
-        EffectStmt, Evaluator, ScopeContext, ScopeTarget, ScriptError, ScriptedDiplomaticAction,
-    },
+    script::{EffectStmt, Evaluator, ScopeContext, ScopeTarget, ScriptedDiplomaticAction},
 };
 
 impl CovertScript {
@@ -69,6 +67,21 @@ impl World {
         };
         match self.evaluate_scripted_action((actor, target, id), date, humans, false, &mut quote) {
             Ok(order) => {
+                // A human reply has no selected branch until the invitation is answered.
+                if let Some(accepted) = order
+                    .ai_accepts
+                    .or_else(|| (!order.rule.require_acceptance).then_some(true))
+                    && let Err(error) = self.scripted_choice_candidate(
+                        (actor, target, id),
+                        date,
+                        humans,
+                        accepted,
+                        order.dispatch,
+                    )
+                {
+                    quote.reason = Some(error.error_code().into());
+                    return quote;
+                }
                 quote.allowed = true;
                 if order.ai_accepts == Some(false) {
                     quote.reason = Some(DiplomacyError::Refused.error_code().into());
@@ -150,20 +163,6 @@ impl World {
             None
         };
 
-        let mut unsupported = Vec::new();
-        if ai_accepts != Some(false) {
-            for effect in &rule.on_accept {
-                effect.unsupported_writes(&mut unsupported);
-            }
-        }
-        if rule.require_acceptance && ai_accepts != Some(true) {
-            for effect in &rule.on_decline {
-                effect.unsupported_writes(&mut unsupported);
-            }
-        }
-        if !unsupported.is_empty() {
-            return Err(E::ScriptEffect(ScriptError::Unavailable));
-        }
         Ok(ScriptedOrder {
             rule,
             dispatch,
@@ -277,6 +276,24 @@ impl World {
         accepted: bool,
         dispatch: Option<(usize, DiplomatTask)>,
     ) -> Result<(), DiplomacyError> {
+        let (candidate, mut staged) =
+            self.scripted_choice_candidate((actor, target, id), date, humans, accepted, dispatch)?;
+        *self = candidate;
+        if let Some(sink) = sink {
+            for event in staged.drain() {
+                sink.push(event.date, event.kind);
+            }
+        }
+        Ok(())
+    }
+    fn scripted_choice_candidate(
+        &self,
+        (actor, target, id): (&str, &str, &str),
+        date: GameDate,
+        humans: Option<&[&str]>,
+        accepted: bool,
+        dispatch: Option<(usize, DiplomatTask)>,
+    ) -> Result<(Self, EventSink), DiplomacyError> {
         let rule = &self.script_catalog.scripted_diplomatic_actions[id];
         let effects: &[EffectStmt] = if accepted {
             &rule.on_accept
@@ -303,12 +320,6 @@ impl World {
                 Some(&mut staged),
             )
             .map_err(DiplomacyError::ScriptEffect)?;
-        *self = candidate;
-        if let Some(sink) = sink {
-            for event in staged.drain() {
-                sink.push(event.date, event.kind);
-            }
-        }
-        Ok(())
+        Ok((candidate, staged))
     }
 }

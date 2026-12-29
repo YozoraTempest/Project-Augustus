@@ -410,6 +410,7 @@ impl SupportReport {
 }
 
 struct SupportAnalyzer<'a> {
+    runtime: bool,
     rules: &'a GovernmentRules,
     events: Option<&'a BTreeMap<String, EventDef>>,
     modifiers: Option<&'a BTreeMap<String, ModifierDef>>,
@@ -439,6 +440,7 @@ impl<'a> SupportAnalyzer<'a> {
             event_path: Vec::new(),
             verified_events: BTreeSet::new(),
             cycle_count: 0,
+            runtime: false,
         }
     }
 
@@ -658,6 +660,9 @@ impl<'a> SupportAnalyzer<'a> {
     }
 
     fn check_effect(&mut self, effect: &EffectStmt, path: &str) {
+        if self.runtime && effect.has_scoped_body() {
+            return;
+        }
         use EffectStmt::*;
         match effect {
             Unsupported => {
@@ -668,6 +673,15 @@ impl<'a> SupportAnalyzer<'a> {
                     Some("unsupported_effect".into()),
                 );
                 self.push_key("unsupported_effect");
+            }
+            AddPatriarchAuthority(_) if !self.runtime => {
+                self.gap(
+                    SupportGapCode::UnsupportedEffect,
+                    SupportCategory::Effect,
+                    path,
+                    Some("add_patriarch_authority".into()),
+                );
+                self.push_key("add_patriarch_authority");
             }
             UnsupportedNamed(key) | UnsupportedGovernment(key) => {
                 self.gap(
@@ -819,7 +833,7 @@ impl<'a> SupportAnalyzer<'a> {
                         path,
                         Some(format!("unknown_reform:{id}")),
                     );
-                } else if matches!(effect, AddGovernmentReform(_)) {
+                } else if !self.runtime && matches!(effect, AddGovernmentReform(_)) {
                     if let Some(support) = self.rules.reform_hook_support(id)
                         && !support.effect_supported
                     {
@@ -830,7 +844,8 @@ impl<'a> SupportAnalyzer<'a> {
                             Some(format!("hook_effect:{id}")),
                         );
                     }
-                } else if matches!(effect, RemoveGovernmentReform(_))
+                } else if !self.runtime
+                    && matches!(effect, RemoveGovernmentReform(_))
                     && let Some(support) = self.rules.reform_hook_support(id)
                     && (!support.removed_effect_supported || !support.post_removed_effect_supported)
                 {
@@ -1389,6 +1404,7 @@ fn analyze_interaction(
 }
 
 struct SupportCatalog<'a> {
+    runtime: bool,
     modifiers: &'a BTreeMap<String, ModifierDef>,
     ambiguous_modifiers: &'a BTreeSet<String>,
     uncovered_power_keys: &'a BTreeSet<String>,
@@ -1402,15 +1418,19 @@ fn analyzer_for<'a>(
     catalog: Option<SupportCatalog<'a>>,
 ) -> SupportAnalyzer<'a> {
     match catalog {
-        Some(catalog) => SupportAnalyzer::with_catalog(
-            rules,
-            events,
-            catalog.modifiers,
-            catalog.ambiguous_modifiers,
-            catalog.uncovered_power_keys,
-            catalog.faith_rules,
-            catalog.policy_rules,
-        ),
+        Some(catalog) => {
+            let mut analyzer = SupportAnalyzer::with_catalog(
+                rules,
+                events,
+                catalog.modifiers,
+                catalog.ambiguous_modifiers,
+                catalog.uncovered_power_keys,
+                catalog.faith_rules,
+                catalog.policy_rules,
+            );
+            analyzer.runtime = catalog.runtime;
+            analyzer
+        }
         None => SupportAnalyzer::new(rules, events),
     }
 }
@@ -1584,8 +1604,9 @@ impl GovernmentRules {
 }
 
 impl ScriptCatalog {
-    fn support_catalog(&self) -> SupportCatalog<'_> {
+    fn support_catalog(&self, runtime: bool) -> SupportCatalog<'_> {
         SupportCatalog {
+            runtime,
             modifiers: &self.modifiers,
             ambiguous_modifiers: &self.ambiguous_modifiers,
             uncovered_power_keys: &self.uncovered_power_modifier_keys,
@@ -1594,12 +1615,46 @@ impl ScriptCatalog {
         }
     }
 
+    // Retain declaration, payment, calibration and capability checks. Full
+    // reports remain available to diagnostics independently of the execution path.
+    pub(crate) fn runtime_mechanic_support(&self, mechanic_id: &str) -> SupportReport {
+        mechanic_support_report(
+            &self.government_rules,
+            Some(&self.events),
+            Some(self.support_catalog(true)),
+            mechanic_id,
+        )
+    }
+
+    pub(crate) fn runtime_power_support(&self, mechanic_id: &str, power_id: &str) -> SupportReport {
+        power_support_report(
+            &self.government_rules,
+            Some(&self.events),
+            Some(self.support_catalog(true)),
+            mechanic_id,
+            power_id,
+        )
+    }
+
+    pub(crate) fn runtime_interaction_support(
+        &self,
+        mechanic_id: &str,
+        interaction_id: &str,
+    ) -> SupportReport {
+        interaction_support_report(
+            &self.government_rules,
+            Some(&self.events),
+            Some(self.support_catalog(true)),
+            mechanic_id,
+            interaction_id,
+        )
+    }
     /// 以完整脚本目录（含事件）纯读检查机制声明与资源。
     pub fn mechanic_support(&self, mechanic_id: &str) -> SupportReport {
         mechanic_support_report(
             &self.government_rules,
             Some(&self.events),
-            Some(self.support_catalog()),
+            Some(self.support_catalog(false)),
             mechanic_id,
         )
     }
@@ -1609,7 +1664,7 @@ impl ScriptCatalog {
         power_support_report(
             &self.government_rules,
             Some(&self.events),
-            Some(self.support_catalog()),
+            Some(self.support_catalog(false)),
             mechanic_id,
             power_id,
         )
@@ -1620,7 +1675,7 @@ impl ScriptCatalog {
         interaction_support_report(
             &self.government_rules,
             Some(&self.events),
-            Some(self.support_catalog()),
+            Some(self.support_catalog(false)),
             mechanic_id,
             interaction_id,
         )

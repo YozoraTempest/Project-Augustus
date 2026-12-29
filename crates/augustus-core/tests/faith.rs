@@ -5151,16 +5151,7 @@ fn script_religion_switch_resets_state_emits_converted_and_switches_resource() {
         Err(FaithBlock::Inactive)
     );
     let before = world.faith_resources("AAA").unwrap().clone();
-    let error = world
-        .execute(
-            Command::EnactDecision {
-                country: "AAA".into(),
-                decision_id: "add_piety".into(),
-            },
-            opening(),
-        )
-        .unwrap_err();
-    assert_eq!(error.error_code(), "faith.inactive");
+    enact(&mut world, "add_piety", &mut sink);
     assert_eq!(world.faith_resources("AAA").unwrap(), &before);
 }
 

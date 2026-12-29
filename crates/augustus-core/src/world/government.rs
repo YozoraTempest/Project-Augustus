@@ -2730,16 +2730,12 @@ impl World {
             .cost_milli
             .is_some_and(|cost| quote.balance_milli < cost);
 
-        let mut unsupported_effect = rules
-            .reform_hook_support(reform_id)
-            .is_some_and(|support| !support.effect_supported);
-        if action == GovernmentReformAction::Replace
-            && let Some(old) = occupant.as_deref()
-            && let Some(support) = rules.reform_hook_support(old)
-            && (!support.removed_effect_supported || !support.post_removed_effect_supported)
-        {
-            unsupported_effect = true;
-        }
+        let unsupported_effect = !rules.direct_effects_supported(&reform.effect)
+            || (action == GovernmentReformAction::Replace
+                && occupant
+                    .as_deref()
+                    .and_then(|old| rules.reform(old))
+                    .is_some_and(|old| !rules.removal_supported(old)));
         let estate_block = if !quote.hidden
             && !self.estate_rules.definitions.is_empty()
             && self.estates.countries.contains_key(tag)
@@ -3392,6 +3388,9 @@ impl World {
             .reform(reform_id)
             .ok_or(GovernmentReformBlock::UnknownReform)?;
         if def.basic_reform.as_deref() == Some(reform_id) {
+            if !rules.base_reform_hooks_supported(reform_id) {
+                return Err(GovernmentReformBlock::UnsupportedEffect.into());
+            }
             return if manual {
                 Err(GovernmentReformBlock::AlreadySelected.into())
             } else {
@@ -3427,21 +3426,14 @@ impl World {
             return Err(GovernmentReformBlock::ExclusiveConflict.into());
         }
         let previous = current_tier_occupant(government, tier_index);
-        let support = rules
-            .reform_hook_support(reform_id)
-            .ok_or(GovernmentReformBlock::UnknownReform)?;
-        if !support.effect_supported {
+        if !rules.direct_effects_supported(&reform.effect) {
             return Err(GovernmentReformBlock::UnsupportedEffect.into());
         }
         let (removed_effect, post_removed_effect) = if let Some(prev) = &previous {
             let prev_def = rules
                 .reform(prev)
                 .ok_or(GovernmentReformBlock::UnknownReform)?;
-            let prev_support = rules
-                .reform_hook_support(prev)
-                .ok_or(GovernmentReformBlock::UnknownReform)?;
-            if !prev_support.removed_effect_supported || !prev_support.post_removed_effect_supported
-            {
+            if !rules.removal_supported(prev_def) {
                 return Err(GovernmentReformBlock::UnsupportedEffect.into());
             }
             (
@@ -3504,10 +3496,7 @@ impl World {
         if !selected {
             return Ok(None);
         }
-        let support = rules
-            .reform_hook_support(reform_id)
-            .ok_or(GovernmentReformBlock::UnknownReform)?;
-        if !support.removed_effect_supported || !support.post_removed_effect_supported {
+        if !rules.removal_supported(reform) {
             return Err(GovernmentReformBlock::UnsupportedEffect.into());
         }
         if !self.estate_rules.definitions.is_empty() && self.estates.countries.contains_key(tag) {
@@ -3574,10 +3563,7 @@ impl World {
             let reform = rules
                 .reform(&id)
                 .ok_or(GovernmentReformBlock::UnknownReform)?;
-            let support = rules
-                .reform_hook_support(&id)
-                .ok_or(GovernmentReformBlock::UnknownReform)?;
-            if !support.removed_effect_supported || !support.post_removed_effect_supported {
+            if !rules.removal_supported(reform) {
                 return Err(GovernmentReformBlock::UnsupportedEffect.into());
             }
             lost_hooks.push((

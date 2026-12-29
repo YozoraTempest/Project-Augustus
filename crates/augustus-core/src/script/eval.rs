@@ -4,6 +4,7 @@ mod scope;
 use scope::{Target, View};
 
 use super::{
+    ScriptError,
     ast::*,
     cache::{EvaluationCache, IncomeCache},
 };
@@ -2316,20 +2317,97 @@ impl<'a> Evaluator<'a> {
         })
     }
 
+    /// A subscriber with an unknown guard is not selected. Within an effect
+    /// chain that same result must abort the chain instead of entering else.
+    pub(super) fn select_branch<'b>(
+        &self,
+        c: &ScopeContext,
+        branches: &'b [(TriggerExpr, Vec<EffectStmt>)],
+        otherwise: &'b [EffectStmt],
+        on_unknown: impl FnOnce(&TriggerExpr) -> Result<&'b [EffectStmt], ScriptError>,
+    ) -> Result<&'b [EffectStmt], ScriptError> {
+        for (limit, branch) in branches {
+            match self.eval_tri(c, limit) {
+                TriBool::True => return Ok(branch),
+                TriBool::False => {}
+                TriBool::Unknown => return on_unknown(limit),
+            }
+        }
+        Ok(otherwise)
+    }
+
+    /// Only the condition being evaluated can determine the failure domain.
+    pub(super) fn effect_condition(
+        &self,
+        c: &ScopeContext,
+        condition: &TriggerExpr,
+    ) -> Result<bool, ScriptError> {
+        match self.eval_tri(c, condition) {
+            TriBool::True => Ok(true),
+            TriBool::False => Ok(false),
+            TriBool::Unknown => Err(Self::unknown_condition(condition)),
+        }
+    }
+
+    pub(super) fn unknown_condition(condition: &TriggerExpr) -> ScriptError {
+        use TriggerExpr::*;
+        let mut leaf = condition;
+        while let Not(inner) | HiddenTrigger(inner) | ScriptDescription(_, inner) = leaf {
+            leaf = inner;
+        }
+        match leaf {
+            HasActivePolicy(_) => crate::PolicyBlock::Unknown.into(),
+            HasGovernmentPower { .. } | HasGovernmentMechanic(_) => {
+                ScriptError::Mechanic(crate::MechanicBlock::UnsupportedTrigger)
+            }
+            UsesFaithResource(_)
+            | HasActiveFervor(_)
+            | HasAspect(..)
+            | AspectCount(_)
+            | IsReformationCenter
+            | Compare(Metric::FaithResource(_), ..) => crate::FaithBlock::UnknownCondition.into(),
+            _ => ScriptError::Unavailable,
+        }
+    }
+
     fn scaled(&self, c: &ScopeContext, base: u64, mods: &[Factor]) -> u64 {
+        self.scale_factors(c, base, mods, false)
+            .expect("optional weights ignore unknown modifiers")
+    }
+
+    pub(super) fn effect_weight_milli(
+        &self,
+        c: &ScopeContext,
+        w: &WeightSpec,
+    ) -> Result<u64, ScriptError> {
+        self.scale_factors(c, w.base_milli, &w.modifiers, true)
+    }
+
+    fn scale_factors(
+        &self,
+        c: &ScopeContext,
+        base: u64,
+        mods: &[Factor],
+        required: bool,
+    ) -> Result<u64, ScriptError> {
         let mut n = u128::from(base);
         for f in mods {
             if n == 0 {
                 break;
             }
-            if self.eval_bool(c, &f.trigger) {
+            let applies = if required {
+                self.effect_condition(c, &f.trigger)?
+            } else {
+                self.eval_bool(c, &f.trigger)
+            };
+            if applies {
                 if f.factor_milli == 0 {
-                    return 0;
+                    return Ok(0);
                 }
                 n = (n.saturating_mul(f.factor_milli.into()) / 1000).max(1)
             }
         }
-        n.min(u64::MAX.into()) as u64
+        Ok(n.min(u64::MAX.into()) as u64)
     }
 
     pub fn eval_disaster_progress_milli(
