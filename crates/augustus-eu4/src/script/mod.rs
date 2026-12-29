@@ -49,7 +49,9 @@ pub use action_declarations::{DiplomaticActionAlert, DiplomaticAlerts};
 use augustus_core::script::ScriptCatalog;
 pub(crate) use compiler::{Compiler, Field, Macros};
 pub use compiler::{ScriptDiagnostic, UnknownContext};
-pub(crate) use event_modifiers::{is_fixed_faith_income_key, parse_modifier_value};
+pub(crate) use event_modifiers::{
+    is_fixed_faith_income_key, parse_modifier_key, parse_modifier_value,
+};
 use jomini::{
     TextTape,
     common::Date,
