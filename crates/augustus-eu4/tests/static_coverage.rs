@@ -792,3 +792,608 @@ fn occupied_tax_uses_only_the_winning_province_block_during_war() {
         }
     }
 }
+
+#[test]
+fn inflation_reprices_infantry_on_the_same_day_and_after_settlement() {
+    use augustus_core::{Command, SavedGame, Simulation, UnitKind::*, World};
+    let (rules, _dir) = layer("prices", &[
+        ("common/buildings/yard.txt", "yard = { cost = 5 time = 1 modifier = { local_regiment_cost = -0.8127 } }"),
+        ("history/provinces/2 - Lark.txt", "owner = FRA controller = FRA add_core = FRA base_tax = 8 base_production = 6 base_manpower = 5 trade_goods = reed yard = yes"),
+        ("common/static_modifiers/prices.txt", "base_values = { inflation_reduction = 1.2 } inflation = { infantry_cost = 0.01 advisor_cost = 0.02 cavalry_cost = 0.09 }"),
+        ("decisions/prices.txt", "country_decisions = {
+            raise = { potential = { always = yes } allow = { always = yes } effect = { add_inflation = 10 } }
+            undo = { potential = { always = yes } allow = { always = yes } effect = { add_inflation = -10 } }
+            failed = { potential = { always = yes } allow = { always = yes } effect = { add_inflation = 2 change_tag = ENG } }
+        }"),
+    ]);
+    let game = opening(&stack(&[rules])).unwrap();
+    let date = game.start_date();
+    let mut w = game.state().clone();
+    let enact = |w: &mut World, id: &str| {
+        w.execute(
+            Command::EnactDecision {
+                country: "FRA".into(),
+                decision_id: id.into(),
+            },
+            date,
+        )
+    };
+    let quote = |w: &World| w.quote_recruitment("FRA", 1, Infantry, date).unwrap();
+    let cash = |w: &World| w.country("FRA").unwrap().finances.treasury();
+    let other = |w: &World| [Cavalry, Artillery].map(|kind| w.recruitment_terms(1, kind));
+    let old = quote(&w);
+    let advisor = |w: &World| {
+        w.country_modifier_breakdown("FRA", ModifierKey::AdvisorCost)
+            .unwrap()
+            .permille_total
+    };
+    let old_advisor = advisor(&w);
+    let yard = |w: &World| w.recruitment_terms(2, Infantry).0;
+    assert_eq!(yard(&w), Money::ONE);
+    let controls = other(&w);
+    let before = cash(&w);
+    assert!(enact(&mut w, "failed").is_err());
+    assert_eq!(quote(&w), old);
+    enact(&mut w, "raise").unwrap();
+    let sim = Simulation::new(date);
+    let query = |player| {
+        let read = augustus_core::debug::protocol::SessionRead {
+            world: &w,
+            simulation: &sim,
+            player,
+            events: None,
+            status: serde_json::Value::Null,
+            country_name: &str::to_owned,
+            province_name: &|id| id.to_string(),
+        };
+        read.query(
+            "modifiers",
+            serde_json::json!({"tag":"FRA","key":"infantry_cost"})
+                .as_object()
+                .unwrap(),
+        )
+        .unwrap()
+    };
+    assert_eq!(query(Some("FRA"))["permille_total"], 100);
+    for player in [Some("ENG"), None] {
+        let foreign = query(player);
+        assert_eq!(foreign["permille_total"], 0);
+        assert!(foreign["entries"].as_array().unwrap().is_empty());
+    }
+    let rng = w.script_state().rng.state();
+    let fresh = quote(&w);
+    assert_eq!(advisor(&w), old_advisor + 200);
+    assert_eq!(yard(&w), Money::new(1436, 3));
+    assert_eq!(
+        w.quote_recruitment("FRA", 2, Infantry, date).unwrap().cost,
+        yard(&w)
+    );
+    assert_eq!(w.script_state().rng.state(), rng);
+    assert_eq!(fresh.cost, old.cost + Money::new(5, 1));
+    assert_eq!(old.completes_on, fresh.completes_on);
+    assert_eq!(other(&w), controls);
+    assert_eq!(w.recruitment_terms(1, Infantry).0, fresh.cost);
+    assert_eq!(
+        w.start_quoted_regiment("FRA", &old, date),
+        Err(augustus_core::RecruitmentError::StaleQuote)
+    );
+    assert_eq!(cash(&w), before);
+    assert!(w.recruitment_queue(1).is_empty());
+    enact(&mut w, "undo").unwrap();
+    assert_eq!(quote(&w), old);
+    enact(&mut w, "raise").unwrap();
+    w.execute(
+        Command::StartRecruitment {
+            country: "FRA".into(),
+            province: 1,
+            kind: Infantry,
+            class: fresh.class,
+            expected: Some(Box::new(fresh.clone())),
+        },
+        date,
+    )
+    .unwrap();
+    assert_eq!(cash(&w), before - fresh.cost);
+    let mut sim = Simulation::new(date);
+    let mut resumed = SavedGame::capture(&w, &sim, "FRA")
+        .restore(game.state())
+        .unwrap();
+    sim.advance_days(&mut w, 20, Some("FRA"));
+    resumed
+        .simulation
+        .advance_days(&mut resumed.world, 20, Some("FRA"));
+    assert_eq!(cash(&w), cash(&resumed.world));
+    assert_eq!(
+        w.script_state().rng.state(),
+        resumed.world.script_state().rng.state()
+    );
+    for w in [&w, &resumed.world] {
+        assert_eq!(
+            w.country("FRA").unwrap().finances.inflation,
+            Money::new(99, 1)
+        );
+        assert_eq!(
+            w.recruitment_terms(1, Infantry).0,
+            old.cost + Money::new(495, 3)
+        );
+    }
+}
+
+#[test]
+fn inflation_uses_last_layer_block_without_replacing_other_infantry_discounts() {
+    let (low, _one) = layer("low", &[
+        ("common/static_modifiers/z.txt", "inflation = { infantry_cost = 0.04 colony_cost_modifier = -0.015 }"),
+        ("decisions/prices.txt", "country_decisions = {
+            fractional = { potential = { always = yes } allow = { always = yes } effect = { add_inflation = 2.56 } }
+        }"),
+    ]);
+    for (name, field, replace, reverse, expected, colony) in [
+        ("a", "infantry_cost = -0.012", false, false, Some(-30), None),
+        (
+            "a",
+            "infantry_cost = -0.012",
+            false,
+            true,
+            Some(102),
+            Some(-38),
+        ),
+        (
+            "z",
+            "infantry_cost = 0.02 infantry_cost = 0.01",
+            false,
+            false,
+            Some(25),
+            None,
+        ),
+        ("z", "infantry_cost = invalid", false, false, None, None),
+        ("a", "infantry_cost = 0", false, false, Some(0), None),
+        ("a", "cavalry_cost = 0.1", false, false, None, None),
+        ("a", "infantry_cost = 0.01", true, false, Some(25), None),
+        ("a", "", true, false, None, None),
+        (
+            "a",
+            "infantry_cost = 0 colony_cost_modifier = 0.01",
+            false,
+            false,
+            Some(0),
+            Some(25),
+        ),
+        (
+            "a",
+            "infantry_cost = 0.01 colony_cost_modifier = 0",
+            false,
+            false,
+            Some(25),
+            Some(0),
+        ),
+        (
+            "a",
+            "colony_cost_modifier = 0.02",
+            true,
+            false,
+            None,
+            Some(51),
+        ),
+    ] {
+        let text = format!("all_nations = {{ land_forcelimit = 6 }}
+            development = {{ land_forcelimit = 0.1 }}
+            base_values = {{ global_manpower = 12 infantry_cost = -0.1 global_regiment_cost = -0.05 }}
+            inflation = {{ infantry_cost = 1 colony_cost_modifier = 1 }} inflation = {{ {field} }}");
+        let (mut high, _two) = layer("high", &[(&format!("{DIR}/{name}.txt"), &text)]);
+        if replace {
+            high.replace_paths.push(DIR.into());
+        }
+        let mut layers = [low.clone(), high];
+        if reverse {
+            layers.reverse();
+        }
+        let content = stack(&layers);
+        let mut game = opening(&content).unwrap();
+        let date = game.start_date();
+        let w = game.state_mut();
+        let detail = |w: &augustus_core::World| {
+            w.country_modifier_breakdown("FRA", ModifierKey::InfantryCost)
+                .unwrap()
+        };
+        assert_eq!(detail(w).permille_total, -100);
+        w.execute(
+            augustus_core::Command::EnactDecision {
+                country: "FRA".into(),
+                decision_id: "fractional".into(),
+            },
+            date,
+        )
+        .unwrap();
+        let delta = expected.unwrap_or_default();
+        assert_eq!(detail(w).permille_total, -100 + delta, "{field}");
+        assert_eq!(
+            w.recruitment_terms(1, augustus_core::UnitKind::Infantry).0,
+            Money::new(4250 + 5 * delta, 3)
+        );
+        let rows = audit::report(&scan::scan(&content).unwrap(), Some(w));
+        let winners: Vec<_> = rows
+            .iter()
+            .filter(|b| b["name"] == "inflation")
+            .flat_map(|b| b["fields"].as_array().unwrap())
+            .filter(|f| f["effective"] == true)
+            .collect();
+        let maintenance = w
+            .country_modifier_breakdown("FRA", ModifierKey::ColonyCostModifier)
+            .unwrap();
+        assert_eq!(maintenance.permille_total, colony.unwrap_or_default());
+        for (key, rate) in [
+            ("infantry_cost", expected),
+            ("colony_cost_modifier", colony),
+        ] {
+            let active: Vec<_> = winners.iter().filter(|f| f["raw_key"] == key).collect();
+            assert_eq!(active.len(), usize::from(rate.is_some()), "{field}");
+            if let Some(rate) = rate {
+                let row = active[0];
+                assert_eq!(row["status"], "已装配");
+                assert_eq!(row["sample"]["expected"], rate);
+                assert_eq!(row["sample"]["matching_entries"], usize::from(rate != 0));
+            }
+        }
+    }
+}
+
+#[test]
+fn inflation_prices_active_colonies_once_and_survives_monthly_settlement() {
+    use augustus_core::{
+        Command, RecruitmentError, SavedGame, Simulation, UnitKind::Infantry, World,
+    };
+    let land = "base_tax = 1 base_production = 1 base_manpower = 1 trade_goods = reed";
+    let (scenario, _dir) = layer("harbour", &[
+        ("history/countries/FRA - Fen.txt","capital = 1 technology_group = belt"),
+        ("history/countries/ENG - Ember.txt","capital = 4 technology_group = belt"),
+        ("history/provinces/2 - Lark.txt", land),
+        ("history/provinces/3 - Gale.txt", land),
+        ("history/provinces/5 - Ash.txt", land),
+        ("common/static_modifiers/port.txt", "base_values = { colonists = 1 inflation_reduction = 1.2 } inflation = { colony_cost_modifier = 0.01 infantry_cost = 0.01 advisor_cost = 0.01 }"),
+        ("common/event_modifiers/port.txt", "fleet = { colonists = 1 colony_cost_modifier = -0.25 } charter = { colony_cost_modifier = -0.1 }"),
+        ("decisions/port.txt", "country_decisions = {
+            fraction = { potential = { always = yes } allow = { always = yes } effect = { add_inflation = 2.560 } }
+            offset = { potential = { always = yes } allow = { always = yes } effect = { add_inflation = 10 add_country_modifier = { name = charter duration = 90 } } }
+            price = { potential = { always = yes } allow = { always = yes } effect = { add_inflation = 10 } }
+            undo = { potential = { always = yes } allow = { always = yes } effect = { add_inflation = -10 } }
+            fail = { potential = { always = yes } allow = { always = yes } effect = { add_inflation = 7 change_tag = ENG } }
+            first = { potential = { always = yes } allow = { always = yes } effect = { 2 = { create_colony = 100 } } }
+            second = { potential = { always = yes } allow = { always = yes } effect = { 3 = { create_colony = 100 } } }
+            third = { potential = { always = yes } allow = { always = yes } effect = { 5 = { create_colony = 100 } } }
+            fleet = { potential = { always = yes } allow = { always = yes } effect = { add_country_modifier = { name = fleet duration = 90 } } }
+            finish = { potential = { always = yes } allow = { always = yes } effect = { 2 = { add_colonysize = 900 } } }
+        }"),
+    ]);
+    let game = opening(&stack(&[scenario])).unwrap();
+    let date = game.start_date();
+    let mut w = game.state().clone();
+    let enact = |w: &mut World, id: &str| {
+        w.execute(
+            Command::EnactDecision {
+                country: "FRA".into(),
+                decision_id: id.into(),
+            },
+            date,
+        )
+    };
+    let bill = |w: &World| w.country_monthly_budget("FRA").unwrap().colony_maintenance;
+    let ledger = |w: &World, date| {
+        use augustus_core::{
+            LedgerPageKind, LedgerPolicy, QueryRequest, QueryResponse, query, sync::SeatSyncTarget,
+        };
+        let QueryResponse::LedgerPage(query::LedgerPage::Economy(rows)) = w.execute_query(
+            &SeatSyncTarget::Country("FRA".into()),
+            &[],
+            LedgerPolicy::Limited,
+            date,
+            &QueryRequest::LedgerPage {
+                page: LedgerPageKind::Economy,
+            },
+        ) else {
+            panic!("missing ledger")
+        };
+        assert!(
+            rows.iter()
+                .filter(|r| r.tag == "ENG")
+                .all(|r| r.stats.is_none())
+        );
+        rows.into_iter()
+            .find(|r| r.tag == "FRA")
+            .unwrap()
+            .stats
+            .unwrap()
+    };
+    assert_eq!(w.colonist_capacity("FRA"), 1);
+    // 同一名额下，逐项核对实付。2.560 点通胀在费用倍率上只贡献 25‰。
+    for (policy, amounts) in [
+        ("fraction", [2050, 6150, 16400]),
+        ("offset", [2000, 6000, 16000]),
+        ("price", [2200, 6600, 17600]),
+    ] {
+        let mut scenario = game.state().clone();
+        let quote = |w: &World| w.quote_recruitment("FRA", 1, Infantry, date).unwrap();
+        let cash = |w: &World| w.country("FRA").unwrap().finances.treasury();
+        let old = quote(&scenario);
+        let start = cash(&scenario);
+        enact(&mut scenario, policy).unwrap();
+        if policy == "fraction" {
+            for (key, expected) in [
+                (ModifierKey::InfantryCost, 25),
+                (ModifierKey::ColonyCostModifier, 25),
+                (ModifierKey::AdvisorCost, 26),
+            ] {
+                let detail = scenario.country_modifier_breakdown("FRA", key).unwrap();
+                let rates: Vec<_> = detail
+                    .entries
+                    .iter()
+                    .filter(|e| e.source == ModifierSource::Inflation)
+                    .map(|e| e.value)
+                    .collect();
+                assert_eq!(rates, [ModifierValue::Permille(expected)]);
+            }
+            assert_eq!(
+                scenario.start_quoted_regiment("FRA", &old, date),
+                Err(RecruitmentError::StaleQuote)
+            );
+            assert_eq!(cash(&scenario), start);
+            assert!(scenario.recruitment_queue(1).is_empty());
+            let fresh = quote(&scenario);
+            assert_eq!(fresh.cost, old.cost + Money::new(125, 3));
+            scenario.start_quoted_regiment("FRA", &fresh, date).unwrap();
+            assert_eq!(cash(&scenario), start - fresh.cost);
+        }
+        for (id, amount) in ["first", "second", "third"].into_iter().zip(amounts) {
+            enact(&mut scenario, id).unwrap();
+            let mut trial = SavedGame::capture(&scenario, &Simulation::new(date), "FRA")
+                .restore(game.state())
+                .unwrap();
+            let expected = Money::new(amount, 3);
+            assert_eq!(bill(&scenario), expected, "{policy} {id}");
+            assert_eq!(bill(&trial.world), expected);
+            let before = cash(&trial.world);
+            trial.simulation.advance_days(&mut trial.world, 20, None);
+            let f = &trial.world.country("FRA").unwrap().finances;
+            let settlement = f.last_settlement().unwrap();
+            assert_eq!(settlement.colony_maintenance, expected);
+            assert_eq!(f.treasury(), before + settlement.balance());
+            assert_eq!(
+                trial.world.colonies().rng.state(),
+                scenario.colonies().rng.state()
+            );
+        }
+    }
+    enact(&mut w, "price").unwrap();
+    assert_eq!(bill(&w), Money::ZERO);
+    for (id, tenths) in [
+        ("first", 22),
+        ("second", 66),
+        ("third", 176),
+        ("undo", 160),
+        ("price", 176),
+        ("fleet", 68),
+    ] {
+        enact(&mut w, id).unwrap();
+        assert_eq!(bill(&w), Money::new(tenths, 1), "{id}");
+    }
+    let before = ledger(&w, date);
+    assert!(enact(&mut w, "fail").is_err());
+    assert_eq!(before, ledger(&w, date));
+    enact(&mut w, "undo").unwrap();
+    assert_eq!(before.expense - ledger(&w, date).expense, Money::new(8, 1));
+    enact(&mut w, "price").unwrap();
+    assert_eq!(w.country("FRA").unwrap().finances.inflation, Money::TEN);
+    let mut sim = Simulation::new(date);
+    let mut resumed = SavedGame::capture(&w, &sim, "FRA")
+        .restore(game.state())
+        .unwrap();
+    let treasury = w.country("FRA").unwrap().finances.treasury();
+    sim.advance_days(&mut w, 19, None);
+    assert_eq!(w.country("FRA").unwrap().finances.treasury(), treasury);
+    sim.advance_days(&mut w, 1, None);
+    let f = &w.country("FRA").unwrap().finances;
+    let paid = f.last_settlement().unwrap();
+    assert_eq!(paid.colony_maintenance, Money::new(68, 1));
+    assert_eq!(f.treasury(), treasury + paid.balance());
+    assert_eq!(ledger(&w, sim.clock().date()).net, paid.balance());
+    assert_eq!(f.inflation, Money::new(99, 1));
+    assert_eq!(bill(&w), Money::new(6792, 3));
+    resumed
+        .simulation
+        .advance_days(&mut resumed.world, 51, None);
+    sim.advance_days(&mut w, 31, None);
+    assert_eq!(
+        resumed.world.country("FRA").unwrap().finances,
+        w.country("FRA").unwrap().finances
+    );
+    assert_eq!(
+        resumed.world.colonies().rng.state(),
+        w.colonies().rng.state()
+    );
+    // 读回年中已有月账与其他收支余量的存档，再跨月比较整份财政状态。
+    sim.advance_days(&mut w, 165, None);
+    let mut midyear = SavedGame::capture(&w, &sim, "FRA")
+        .restore(game.state())
+        .unwrap();
+    let quote = bill(&w);
+    assert_eq!(bill(&midyear.world), quote);
+    sim.advance_days(&mut w, 30, None);
+    midyear
+        .simulation
+        .advance_days(&mut midyear.world, 30, None);
+    let finances = &w.country("FRA").unwrap().finances;
+    assert_eq!(
+        finances.last_settlement().unwrap().colony_maintenance,
+        quote
+    );
+    assert_eq!(&midyear.world.country("FRA").unwrap().finances, finances);
+
+    let mut w = game.state().clone();
+    enact(&mut w, "first").unwrap();
+    w.execute(
+        Command::SendColonist {
+            country: "FRA".into(),
+            province: 2,
+        },
+        date,
+    )
+    .unwrap();
+    w.execute(
+        Command::RecallColonist {
+            country: "FRA".into(),
+            province: 2,
+        },
+        date,
+    )
+    .unwrap();
+    assert_eq!(bill(&w), Money::from(2));
+    enact(&mut w, "second").unwrap();
+    enact(&mut w, "finish").unwrap();
+    assert_eq!(bill(&w), Money::from(2));
+    w.execute(
+        Command::AbandonColony {
+            country: "FRA".into(),
+            province: 3,
+        },
+        date,
+    )
+    .unwrap();
+    assert_eq!(bill(&w), Money::ZERO);
+}
+
+#[test]
+fn colony_inflation_follows_last_visible_block_and_preserves_independent_rates() {
+    use augustus_core::Command;
+    let (low, _low) = layer(
+        "low",
+        &[
+            (
+                "history/provinces/3 - Gale.txt",
+                "base_tax = 1 base_production = 1 base_manpower = 1",
+            ),
+            (
+                "common/static_modifiers/z.txt",
+                "inflation = { colony_cost_modifier = 0.02 }",
+            ),
+            (
+                "decisions/harbour.txt",
+                "country_decisions = { harbour = { potential = { always = yes } allow = { always = yes } effect = { add_inflation = 2.55 3 = { create_colony = 100 } } } }",
+            ),
+        ],
+    );
+    // 通胀为 2.55 点，另有独立的 −10% 基础修正。
+    for (path, raw, replace, reverse, rate, expected, monthly_milli) in [
+        ("a", Some("0.01"), false, false, Some(10), 25, 1850),
+        ("a", Some("0.01"), false, true, Some(20), 51, 1902),
+        ("z", Some("-0.015"), false, false, Some(-15), -38, 1724),
+        ("a", Some("0"), true, false, Some(0), 0, 1800),
+        ("a", None, false, false, None, 0, 1800),
+        ("a", Some("invalid"), false, false, None, 0, 1800),
+        ("a", Some("-0.5"), false, false, Some(-500), -1275, 0),
+    ] {
+        let field = raw
+            .map(|value| format!("colony_cost_modifier = {value}"))
+            .unwrap_or_default();
+        let text = format!(
+            "all_nations = {{ land_forcelimit = 6 }}
+             development = {{ land_forcelimit = 0.1 }}
+             base_values = {{ global_manpower = 12 colonists = 1 colony_cost_modifier = -0.1 }}
+             inflation = {{ colony_cost_modifier = 1 }}
+             inflation = {{ advisor_cost = 0.01 {field} }}"
+        );
+        let (mut high, _high) = layer("high", &[(&format!("{DIR}/{path}.txt"), &text)]);
+        if replace {
+            high.replace_paths.push(DIR.into());
+        }
+        let mut layers = [low.clone(), high];
+        if reverse {
+            layers.reverse();
+        }
+        let stack = stack(&layers);
+        let mut game = opening(&stack).unwrap();
+        let date = game.start_date();
+        let w = game.state_mut();
+        assert_eq!(w.economy_rules().colony_cost_per_inflation, rate);
+        w.execute(
+            Command::EnactDecision {
+                country: "FRA".into(),
+                decision_id: "harbour".into(),
+            },
+            date,
+        )
+        .unwrap();
+        let detail = w
+            .country_modifier_breakdown("FRA", ModifierKey::ColonyCostModifier)
+            .unwrap();
+        assert_eq!(detail.permille_total, expected - 100);
+        assert_eq!(detail.entries.len(), 1 + usize::from(expected != 0));
+        assert_eq!(w.colony_maintenance("FRA"), Money::new(monthly_milli, 3));
+        let blocks = scan::scan(&stack).unwrap();
+        assert_eq!(
+            blocks.iter().any(|b| b.layer_id == "low"),
+            !replace && path != "z"
+        );
+        let rows = audit::report(&blocks, Some(w));
+        let active: Vec<_> = rows
+            .iter()
+            .filter(|r| r["name"] == "inflation")
+            .flat_map(|r| r["fields"].as_array().unwrap())
+            .filter(|f| f["effective"] == true && f["raw_key"] == "colony_cost_modifier")
+            .collect();
+        assert_eq!(active.len(), usize::from(rate.is_some()));
+        if let Some(rate) = rate {
+            assert_eq!(active[0]["scope"], "Country");
+            assert_eq!(active[0]["unit"], "permille/percentage_point");
+            assert_eq!(active[0]["observed"], rate);
+            assert_eq!(active[0]["status"], "已装配");
+        }
+    }
+}
+
+#[test]
+fn colony_ai_reserves_the_adjusted_price_before_dispatch() {
+    use augustus_core::{Command, Simulation};
+    let (rules, _dir) = layer(
+        "voyage",
+        &[
+            (
+                "history/provinces/3 - Gale.txt",
+                "base_tax = 1 base_production = 1 base_manpower = 1 discovered_by = FRA",
+            ),
+            (
+                "common/static_modifiers/voyage.txt",
+                "base_values = { colonists = 1 global_tax_income = 60 } inflation = { colony_cost_modifier = 0.5 }",
+            ),
+            (
+                "decisions/voyage.txt",
+                "country_decisions = { prices = { potential = { always = yes } allow = { always = yes } effect = { add_inflation = 10 } ai_will_do = { factor = 0 } } }",
+            ),
+        ],
+    );
+    let game = opening(&stack(&[rules])).unwrap();
+    let date = game.start_date();
+    for expensive in [false, true] {
+        let mut w = game.state().clone();
+        if expensive {
+            w.execute(
+                Command::EnactDecision {
+                    country: "FRA".into(),
+                    decision_id: "prices".into(),
+                },
+                date,
+            )
+            .unwrap();
+        }
+        assert!(w.quote_colonize("FRA", 3).is_ok());
+        let balance = w
+            .forecast_country_monthly_budget("FRA", date)
+            .unwrap()
+            .balance();
+        assert!(
+            (Money::from(2)..Money::from(12)).contains(&balance),
+            "{balance}"
+        );
+        Simulation::new(date).advance_days(&mut w, 20, Some("ENG"));
+        assert_eq!(w.colonies().tasks("FRA").is_empty(), expensive);
+        assert_eq!(w.colony_maintenance("FRA"), Money::ZERO);
+    }
+}

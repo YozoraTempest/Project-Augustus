@@ -188,9 +188,9 @@ impl World {
 
     pub(super) fn investment_price(&self, tag: &str, base: Money) -> (i64, i64, Money) {
         let rate = self.country_rate(tag, ModifierKey::TradeCompanyInvestmentCost);
-        let inflation = self.countries[tag].finances.inflation
-            * Money::from(self.trade_company_rules().investment_cost_per_inflation);
-        let inflation = i64::try_from(inflation.round()).unwrap_or_default();
+        let inflation = self.countries[tag]
+            .finances
+            .inflation_permille(self.trade_company_rules().investment_cost_per_inflation);
         let price = base * Money::new((1000 + rate + inflation).max(0), 3);
         (rate, inflation, price.round_dp(3))
     }
@@ -217,25 +217,35 @@ impl World {
         key: ModifierKey,
         modifiers: &mut ModifierAccumulator,
     ) {
-        if key == ModifierKey::AdvisorCost
+        let per_point = match key {
+            ModifierKey::AdvisorCost => Some(self.economy_rules.advisor_cost_per_inflation),
+            ModifierKey::InfantryCost => self.economy_rules.infantry_cost_per_inflation,
+            ModifierKey::ColonyCostModifier => self.economy_rules.colony_cost_per_inflation,
+            _ => None,
+        };
+        if let Some(coefficient) = per_point
             && let Some(country) = self.country(tag)
         {
             let finances = &country.finances;
-            let inflation = (finances.inflation
-                * Money::from(self.economy_rules.advisor_cost_per_inflation))
-            .round();
-            if let Ok(rate) = i64::try_from(inflation)
-                && rate != 0
-            {
+            let rate = if matches!(
+                key,
+                ModifierKey::InfantryCost | ModifierKey::ColonyCostModifier
+            ) {
+                finances.truncated_inflation_permille(coefficient)
+            } else {
+                finances.inflation_permille(coefficient)
+            };
+            if rate != 0 {
                 modifiers.push(ModifierEntry {
                     scope: ModifierScope::Country,
                     source: ModifierSource::Inflation,
                     value: ModifierValue::Permille(rate),
                 });
             }
-            if finances
-                .bankrupt_until()
-                .is_some_and(|until| self.government_eval_date() < until)
+            if key == ModifierKey::AdvisorCost
+                && finances
+                    .bankrupt_until()
+                    .is_some_and(|until| self.government_eval_date() < until)
                 && self.economy_rules.bankruptcy_advisor_cost != 0
             {
                 modifiers.push(ModifierEntry {

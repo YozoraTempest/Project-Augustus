@@ -125,7 +125,7 @@ pub(crate) fn catalog(
             "kind" => kind.id(),
             "name" => military::localized_unit_kind(world, kind),
             "unit" => world.display_name(unit).as_str(),
-            "cost" => amount(rules.cost(kind)).as_str(),
+            "cost" => amount(military::overview_cost(state, tag, kind)).as_str(),
             "manpower" => rules.manpower_cost(kind) as i64,
             "days" => rules.recruitment_days(kind),
             "available_provinces" => available,
@@ -368,6 +368,7 @@ impl Query<'_> {
                 match state.quote_recruitment(tag, id, kind, date) {
                     Ok(q) => {
                         row.set("ready", q.completes_on.to_string().as_str());
+                        military::set_recruitment_expectation(&mut row, &q);
                         cost = Some(q.cost);
                         days = TimedTask::new(q.started_on, q.completes_on)
                             .map(|t| t.progress(date).total_days);

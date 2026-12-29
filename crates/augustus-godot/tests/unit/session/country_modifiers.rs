@@ -36,6 +36,11 @@ fn flat_and_percentage_keep_their_units_and_benefit_colors() {
     assert!(amounts(AdvisorCost, &data, &|_| None).is_empty());
     data.permille_total = -100;
     assert_eq!(amounts(AdvisorCost, &data, &|_| None), "§G-10.0%§!");
+    data.permille_total = 100;
+    assert_eq!(amounts(InfantryCost, &data, &|_| None), "§R+10.0%§!");
+    assert_eq!(icon_key(InfantryCost), "infantry_cost");
+    assert_eq!(tooltip::modifier_key(InfantryCost), Some("INFANTRY_COST"));
+    data.permille_total = -100;
     data.flat_total = Money::ONE;
     let both = amounts(AdvisorCost, &data, &|_| None);
     assert_eq!(both, "§R+1§! / §G-10.0%§!");
