@@ -162,6 +162,12 @@ fn generated(w: &World, blocks: &[Block], i: usize, field: &Field, out: &mut Val
     });
     out["first_block"] = json!(report.first_block);
     out["power_supported"] = json!(report.supported);
+    let suppressed = key.kind == Monthly
+        && rules
+            .mechanic(mid)
+            .and_then(|m| m.power(power))
+            .is_some_and(|p| p.increases_with_global == Some(false));
+    out["suppressed"] = json!(suppressed);
     let amount = field
         .raw
         .as_deref()
@@ -192,6 +198,8 @@ fn generated(w: &World, blocks: &[Block], i: usize, field: &Field, out: &mut Val
         out["effective"] = json!(true);
         out["status"] = json!(if !report.supported {
             "资源阻断"
+        } else if suppressed {
+            "全局月增受抑制"
         } else if catalog.tradition_modifiers.contains(id) && key.kind == Monthly {
             "按传统期初值"
         } else if id == "over_extension" {

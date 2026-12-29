@@ -116,6 +116,7 @@ fn tradition_powers_follow_the_active_reform_and_current_country() {
             if replace { 300000 } else { 140000 }
         );
         assert_eq!(active["fields"][0]["scope"], "Country");
+        assert_eq!(active["fields"][1]["suppressed"], true);
         let preview = |w: &augustus_core::World, tag: &str| {
             w.power_monthly_breakdown(tag, "guild", "credit", date, None)
         };
