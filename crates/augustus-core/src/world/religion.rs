@@ -121,6 +121,10 @@ fn conversion_task(date: GameDate, strength: i64) -> Option<TimedTask> {
 }
 
 impl super::World {
+    pub fn religion_rules(&self) -> &ReligionRules {
+        &self.religion_rules
+    }
+
     pub fn with_religion_rules(mut self, rules: ReligionRules) -> Self {
         self.religion_rules = rules.into();
         self.modifier_keys.sources.take();
