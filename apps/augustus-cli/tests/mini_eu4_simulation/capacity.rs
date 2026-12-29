@@ -329,6 +329,28 @@ fn v26_capacity_preserves_paid_conversions_and_offer_order_without_redrawing() {
     check_missionaries(&mirror, &r.simulation, 1, 2);
     assert_eq!(offered(&mirror, date), issues[..2]);
 
+    // 另一席即使看得到这些省份，也不能拿到我方的在途任务和候选。
+    let mut sight = r.world.visibility_for(Some("ENG"));
+    sight[1..=2].fill(2);
+    let (other, _) = r.world.extract_seat_baseline(
+        SeatSyncTarget::Country("ENG".into()),
+        &sight,
+        SeatFrame {
+            date,
+            humans: &[PLAYER, "ENG"],
+            events: &[],
+        },
+    );
+    let own = other.initial.own.as_ref().unwrap();
+    assert_eq!(own.automatic_missionaries, Some(0));
+    assert_eq!(
+        own.parliament.as_ref(),
+        Some(r.world.country("ENG").unwrap().parliament())
+    );
+    for id in 1..=2 {
+        assert_eq!(other.initial.provinces[&id].conversion, Some(None));
+    }
+
     let current = capacity_save(&r.world, &r.simulation, d);
     let bytes = SaveCodec::encode_json(&current).unwrap();
     let mut second = SaveCodec::decode_current_json(&bytes)
@@ -336,6 +358,21 @@ fn v26_capacity_preserves_paid_conversions_and_offer_order_without_redrawing() {
         .game
         .restore(o.state())
         .unwrap();
+    assert_eq!(offered(&second.world, date), issues[..2]);
+    assert_eq!(
+        second.world.script_state().rng.state(),
+        w.script_state().rng.state()
+    );
+    assert_eq!(
+        second.world.country(PLAYER).unwrap().finances.treasury(),
+        w.country(PLAYER).unwrap().finances.treasury()
+    );
+    for id in 1..=2 {
+        assert_eq!(
+            second.world.province(id).unwrap().conversion,
+            w.province(id).unwrap().conversion
+        );
+    }
     for game in [&mut r, &mut second] {
         game.simulation
             .advance_days(&mut game.world, 31, Some(PLAYER));
