@@ -77,7 +77,7 @@ fn subject_tax_ends_on_release_and_income_effect_uses_current_budget() {
         ),
         (
             "common/subject_types/fees.txt",
-            "vassal = { takes_diplo_slot = yes }",
+            "default = { modifier_subject = { modifier = subject_nation } } vassal = { copy_from = default takes_diplo_slot = yes }",
         ),
         (
             "history/diplomacy/fees.txt",
@@ -89,7 +89,8 @@ fn subject_tax_ends_on_release_and_income_effect_uses_current_budget() {
         ),
     ]);
     let date = game.start_date();
-    let mut w = game.into_world();
+    let saved = augustus_core::SavedGame::capture(game.state(), &Simulation::new(date), "FRA");
+    let mut w = saved.restore(game.state()).unwrap().world;
     assert_eq!(flat(&w, "FRA"), Money::new(85, 1));
     assert_eq!(flat(&w, "ENG"), Money::new(45, 1));
     let before = w.country("ENG").unwrap().finances.treasury();
@@ -185,4 +186,50 @@ fn unlanded_countries_and_rebels_do_not_collect_the_national_tax() {
     assert_eq!(flat(&world, "FRA"), Money::from(9));
     assert_eq!(flat(&world, "ENG"), Money::ZERO);
     assert_eq!(flat(&world, REBEL_TAG), Money::ZERO);
+}
+
+#[test]
+fn subject_type_inheritance_controls_the_monthly_tax_penalty() {
+    let game = opening(&[
+        ("common/static_modifiers/z.txt", "all_nations = { land_forcelimit = 6 global_tax_income = 9 } subject_nation = { global_tax_income = -3 }"),
+        ("common/subject_types/dues.txt", "
+            default = { modifier_subject = { modifier = subject_nation } }
+            vassal = { copy_from = default }
+            tributary_state = { copy_from = default modifier_subject = clear can_send_tribute = yes }
+            exempt = { copy_from = vassal modifier_subject = clear }
+            restored = { copy_from = tributary_state modifier_subject = { modifier = subject_nation } }
+        "),
+    ]);
+    for (id, tax) in [
+        ("vassal", 2500),
+        ("tributary_state", 2750),
+        ("exempt", 2750),
+        ("restored", 2500),
+    ] {
+        let mut ties = game.state().diplomacy().clone();
+        if id == "tributary_state" {
+            assert!(ties.add_opening_tributary("FRA", "ENG"));
+        } else {
+            ties.add_subject_type_since(
+                "FRA",
+                "ENG",
+                &game.state().diplomacy_rules().subject_types[id],
+                Some(game.start_date()),
+            );
+        }
+        let mut w = game.state().clone().with_diplomacy(ties);
+        assert_eq!(w.subject_rules("ENG").unwrap().type_id, id);
+        let mut sim = Simulation::new(game.start_date());
+        sim.advance_days(&mut w, 20, None);
+        assert_eq!(
+            w.country("ENG")
+                .unwrap()
+                .finances
+                .last_settlement()
+                .unwrap()
+                .tax,
+            Money::new(tax, 3),
+            "{id}"
+        );
+    }
 }

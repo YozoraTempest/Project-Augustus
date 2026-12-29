@@ -273,6 +273,21 @@ impl World {
         }
     }
 
+    fn subject_nation_kind(&self, tag: &str, key: ModifierKey) -> Option<SubjectKind> {
+        // 固定年税按具体类型判断，包括独立存放的朝贡关系。
+        // 未装配类型定义的世界沿用普通宗属关系的默认修正。
+        if key == ModifierKey::GlobalTaxIncome
+            && let Some(rules) = self.subject_rules(tag)
+            && let Some(applies) = self
+                .economy_rules
+                .subject_nation_tax_by_type
+                .get(&rules.type_id)
+        {
+            return applies.then_some(rules.kind);
+        }
+        self.diplomacy.subject(tag).map(|tie| tie.kind)
+    }
+
     pub(super) fn collect_colony_modifiers(
         &self,
         tag: &str,
@@ -284,13 +299,13 @@ impl World {
             .subject_nation_modifiers
             .iter()
             .any(|(modifier_key, _)| *modifier_key == key)
-            && let Some(tie) = self.diplomacy.subject(tag)
+            && let Some(kind) = self.subject_nation_kind(tag, key)
         {
             for &(modifier_key, value) in &self.colony_rules.subject_nation_modifiers {
                 if modifier_key == key {
                     modifiers.push(ModifierEntry {
                         scope: ModifierScope::Country,
-                        source: ModifierSource::SubjectStatus { kind: tie.kind },
+                        source: ModifierSource::SubjectStatus { kind },
                         value,
                     });
                 }
