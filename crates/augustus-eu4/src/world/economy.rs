@@ -182,6 +182,25 @@ pub(super) fn load(content: &ContentRoot, defines: &crate::Defines) -> Result<Ec
         let tape = script::parse(&file)?;
         for (key, operator, value) in tape.eu4_reader().fields() {
             let block = key.read_str();
+            // v26 及此前的普通表按可见路径顺序逐键覆盖，末段缺键仍保留旧值。
+            // 只重建旧档容量校验需要的两笔输入，不接入现行修正或来源索引。
+            if block == "base_values" {
+                let object = value
+                    .read_object()
+                    .map_err(|e| Error::invalid(&file.path, e.to_string()))?;
+                rules
+                    .legacy_capacity_modifiers
+                    .extend(object.fields().filter_map(|(field, _, value)| {
+                        let name = field.read_str();
+                        match static_modifiers::country(&block, &name)? {
+                            StaticBinding::Base(
+                                ModifierKey::Missionaries | ModifierKey::NumOfParliamentIssues,
+                            ) => static_modifiers::parse_value(&name, &value.read_str().ok()?),
+                            _ => None,
+                        }
+                    }));
+                continue;
+            }
             let field = match block.as_ref() {
                 "provincial_production_size" => "trade_goods_size",
                 "development" => {
