@@ -22,6 +22,9 @@ pub struct CountryIdentity {
     pub is_former_colonial_nation: bool,
 
     pub definition_id: Option<String>,
+    /// An explicit absence survives a changed opening selector and tag migration.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub no_national_ideas: bool,
 }
 
 #[derive(Default, Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -96,6 +99,7 @@ impl World {
         }
         if state.countries.iter().any(|(t, c)| {
             self.country(t).is_none()
+                || (c.no_national_ideas && c.definition_id.is_some())
                 || c.definition_id
                     .as_ref()
                     .is_some_and(|id| self.national_definition(id).is_none())

@@ -1037,6 +1037,22 @@ fn conditional_applies_with_humans(
     date: GameDate,
     humans: Option<&[&str]>,
 ) -> TriBool {
+    evaluate_conditional(
+        &Evaluator::new(world, date, humans),
+        tag,
+        reform_id,
+        index,
+        conditional,
+    )
+}
+
+fn evaluate_conditional(
+    eval: &Evaluator<'_>,
+    tag: &str,
+    reform_id: &str,
+    index: usize,
+    conditional: &ReformConditional,
+) -> TriBool {
     match conditional.gate {
         ConditionalGate::Dlc(value) => TriBool::from(value),
         ConditionalGate::Unknown => TriBool::Unknown,
@@ -1050,9 +1066,8 @@ fn conditional_applies_with_humans(
                 return TriBool::Unknown;
             }
             CONDITIONAL_STACK.with(|stack| stack.borrow_mut().push(key.clone()));
-            let result = if world.country(tag).is_some() {
-                Evaluator::new(world, date, humans)
-                    .eval_tri(&ScopeContext::country(tag), &conditional.allow)
+            let result = if eval.world.country(tag).is_some() {
+                eval.eval_tri(&ScopeContext::country(tag), &conditional.allow)
             } else {
                 TriBool::Unknown
             };
@@ -1070,6 +1085,15 @@ fn conditional_applies_with_humans(
 enum ReformLayerPurpose {
     Effects,
     FixedRank,
+}
+
+impl GovernmentRules {
+    pub(crate) fn has_selected_reform(&self, government: &GovernmentPublic, id: &str) -> bool {
+        let base = self
+            .government(&government.kind)
+            .and_then(|def| def.basic_reform.as_deref());
+        base == Some(id) || government.has_selected(id)
+    }
 }
 
 fn government_reform_layers<'a>(
@@ -1538,11 +1562,7 @@ impl World {
         let Some(government) = self.government(tag) else {
             return Some(false);
         };
-        let rules = self.government_rules();
-        let base = rules
-            .government(&government.kind)
-            .and_then(|def| def.basic_reform.as_deref());
-        Some(base == Some(id) || government.has_selected(id))
+        Some(self.government_rules().has_selected_reform(government, id))
     }
 
     pub fn have_had_reform(&self, tag: &str, id: &str) -> Option<bool> {
@@ -1875,7 +1895,13 @@ impl World {
             return Some(false);
         };
         let definition = self.government_rules().government(&government.kind)?;
-        match self.resolve_government_flag_state(government, definition, key, tag, date, humans) {
+        match self.resolve_government_flag_state(
+            government,
+            definition,
+            key,
+            tag,
+            &Evaluator::new(self, date, humans),
+        ) {
             ResolvedFlag::Known(value) => Some(value),
             ResolvedFlag::Unknown => None,
         }
@@ -1938,14 +1964,31 @@ impl World {
         government_reform_layers(rules, government, definition).any(predicate)
     }
 
+    pub(crate) fn historical_revolutionary(
+        &self,
+        government: &GovernmentPublic,
+        eval: &Evaluator<'_>,
+    ) -> Option<bool> {
+        let definition = self.government_rules().government(&government.kind)?;
+        match self.resolve_government_flag_state(
+            government,
+            definition,
+            "revolutionary",
+            eval.history?.country.tag(),
+            eval,
+        ) {
+            ResolvedFlag::Known(value) => Some(value),
+            ResolvedFlag::Unknown => None,
+        }
+    }
+
     fn resolve_government_flag_state(
         &self,
         government: &GovernmentPublic,
         definition: &GovernmentDef,
         key: &str,
         tag: &str,
-        date: GameDate,
-        humans: Option<&[&str]>,
+        eval: &Evaluator<'_>,
     ) -> ResolvedFlag {
         let mut state = ResolvedFlag::Known(false);
         let rules = self.government_rules();
@@ -1957,15 +2000,7 @@ impl World {
                 let Some(value) = conditional.flags.declared(key).flatten() else {
                     continue;
                 };
-                match conditional_applies_with_humans(
-                    self,
-                    tag,
-                    &reform.id,
-                    index,
-                    conditional,
-                    date,
-                    humans,
-                ) {
+                match evaluate_conditional(eval, tag, &reform.id, index, conditional) {
                     TriBool::True => state = ResolvedFlag::Known(value),
                     TriBool::False => {}
                     TriBool::Unknown => state = ResolvedFlag::Unknown,
@@ -2026,8 +2061,13 @@ impl World {
             }
         }
         if name == "is_nomad" {
-            let flag = self
-                .resolve_government_flag_state(government, definition, "nomad", tag, date, humans);
+            let flag = self.resolve_government_flag_state(
+                government,
+                definition,
+                "nomad",
+                tag,
+                &Evaluator::new(self, date, humans),
+            );
             state = match (state, flag) {
                 (ResolvedFlag::Known(true), _) | (_, ResolvedFlag::Known(true)) => {
                     ResolvedFlag::Known(true)

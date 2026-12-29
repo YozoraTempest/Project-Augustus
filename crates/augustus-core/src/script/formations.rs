@@ -18,8 +18,8 @@ impl Default for FormationHooks {
                     .map(|_| ())
                     .map_err(|_| ScriptError::Unavailable)
             }),
-            swap_free_idea_group: Some(|w, t, _| {
-                w.swap_free_idea_group(t);
+            swap_free_idea_group: Some(|w, t, date| {
+                w.swap_free_idea_group_at(t, date);
                 Ok(())
             }),
         }

@@ -119,6 +119,10 @@ impl<'a> ContentRoot<'a> {
         self.stack.read(relative)
     }
 
+    pub fn ordered_text_files(&self, relative: &str) -> Vec<Result<ContentFile, Error>> {
+        ordered_files(self.stack, relative, "txt", false)
+    }
+
     pub fn text_files(&self, relative: &str) -> Result<Vec<PathBuf>, Error> {
         self.files(relative, "txt")
     }

@@ -119,9 +119,9 @@ impl World {
 
     pub fn with_national_idea_selector(
         mut self,
-        selector: impl NationalIdeaSelector + 'static,
+        selector: std::sync::Arc<dyn NationalIdeaSelector>,
     ) -> Self {
-        self.idea_selector = Some(std::sync::Arc::new(selector));
+        self.idea_selector = Some(selector);
         self.modifier_keys.sources.take();
         self
     }
@@ -131,9 +131,39 @@ impl World {
             .and_then(|s| s.definitions().get(id))
             .or_else(|| self.idea_rules.national.values().find(|n| n.id == id))
     }
+    pub(crate) fn restore_implicit_ideas(
+        &self,
+        lineage: &mut crate::identity::IdentitySyncSnapshot,
+    ) {
+        let Some(selector) = &self.idea_selector else {
+            return;
+        };
+        for tag in self.country_tags() {
+            if lineage
+                .countries
+                .get(tag)
+                .is_some_and(|c| c.definition_id.is_some())
+            {
+                continue;
+            }
+            let old = selector.legacy_opening(tag);
+            if old != self.idea_rules.national.get(tag).map(|g| g.id.as_str()) {
+                let identity = lineage.countries.entry(tag.clone()).or_default();
+                identity.definition_id = old.map(str::to_owned);
+                identity.no_national_ideas = old.is_none();
+            }
+        }
+    }
+
     pub fn effective_national_ideas(&self, tag: &str) -> Option<&NationalIdeaRules> {
         if self.has_revolutionary_ideas(tag) {
-            return self.idea_rules.national.get("FRA_ideas_2");
+            return self.national_definition("FRA_ideas_2");
+        }
+        if self
+            .country_identity(tag)
+            .is_some_and(|c| c.no_national_ideas)
+        {
+            return None;
         }
         if let Some(id) = self
             .country_identity(tag)
@@ -144,6 +174,9 @@ impl World {
         self.idea_rules.national.get(tag)
     }
     pub fn swap_free_idea_group(&mut self, tag: &str) {
+        self.swap_free_idea_group_at(tag, self.government_eval_date());
+    }
+    pub(crate) fn swap_free_idea_group_at(&mut self, tag: &str, date: crate::GameDate) {
         use crate::DirtyDomains as D;
         if !self.owned_land.contains_key(tag) {
             return;
@@ -153,7 +186,7 @@ impl World {
             return;
         }
         let selected = match &self.idea_selector {
-            Some(selector) => selector.select(self, tag),
+            Some(selector) => selector.select(self, tag, date),
             None => self.idea_rules.national.get(tag).map(|n| n.id.as_str()),
         };
         let Some(id) = selected.map(str::to_owned) else {
@@ -161,11 +194,9 @@ impl World {
         };
         let instance = self.country_instance(tag);
         self.revolution.history.ideas.remove(&instance);
-        self.lineage
-            .countries
-            .entry(tag.into())
-            .or_default()
-            .definition_id = Some(id);
+        let identity = self.lineage.countries.entry(tag.into()).or_default();
+        identity.definition_id = Some(id);
+        identity.no_national_ideas = false;
         self.modifier_keys.sources.take();
         self.clamp_country_army_morale(tag);
         self.change_log.country(
@@ -346,5 +377,6 @@ impl NationalIdeaRules {
 /// Content adapter for evaluating free group triggers in declaration order.
 pub trait NationalIdeaSelector: std::fmt::Debug + Send + Sync {
     fn definitions(&self) -> &BTreeMap<String, NationalIdeaRules>;
-    fn select(&self, world: &World, tag: &str) -> Option<&str>;
+    fn select(&self, world: &World, tag: &str, date: crate::GameDate) -> Option<&str>;
+    fn legacy_opening(&self, tag: &str) -> Option<&str>;
 }

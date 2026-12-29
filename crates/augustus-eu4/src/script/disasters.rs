@@ -204,66 +204,6 @@ fn weight_fact(m: &Field) -> Option<ProvinceCondition> {
     None
 }
 
-fn french_ideas(stack: &ContentStack, world: World) -> World {
-    use augustus_core::{Idea, IdeaEffect, NationalIdeaRules};
-    let mut selected = None;
-    declarations(
-        stack,
-        "common/ideas",
-        &Macros::default(),
-        &mut vec![],
-        |_, f| {
-            if f.key != "FRA_ideas_2" {
-                return;
-            }
-            let idea = |item: &Field| {
-                let effects = item
-                    .fields
-                    .iter()
-                    .filter_map(|m| {
-                        let (key, value) =
-                            super::parse_modifier_value(&m.key, m.value.as_deref()?)?;
-                        Some(IdeaEffect {
-                            key,
-                            value,
-                            script_key: m.key.clone(),
-                        })
-                    })
-                    .collect::<Vec<_>>();
-                Idea {
-                    id: item.key.clone(),
-                    icon: item
-                        .fields
-                        .first()
-                        .map_or_else(String::new, |v| v.key.clone()),
-                    effects,
-                }
-            };
-            selected = f.yes("free").then(|| NationalIdeaRules {
-                id: f.key.clone(),
-                traditions: f.get("start").map_or_else(Vec::new, |s| idea(s).effects),
-                ambition: f.get("bonus").map(idea).unwrap_or_default(),
-                ideas: f
-                    .fields
-                    .iter()
-                    .filter(|i| {
-                        i.value.is_none()
-                            && !matches!(
-                                i.key.as_str(),
-                                "start" | "bonus" | "trigger" | "ai_will_do"
-                            )
-                    })
-                    .map(idea)
-                    .collect(),
-            });
-        },
-    );
-    let Some(ideas) = selected else { return world };
-    let mut rules = world.idea_rules().clone();
-    rules.national.insert(ideas.id.clone(), ideas);
-    world.with_idea_rules(rules)
-}
-
 impl Declarations {
     /// Installs the winning declarations after the script and disaster catalogs.
     /// Rule selection remains the caller's responsibility.
@@ -392,11 +332,6 @@ impl Declarations {
                 }
             }
         }
-        let world = if world.script_catalog().enabled_dlcs.contains("Domination") {
-            french_ideas(stack, world)
-        } else {
-            world
-        };
         let state = world.disasters().clone();
         let mapped = |ms: &[super::revolution::Modifier]| {
             ms.iter()
