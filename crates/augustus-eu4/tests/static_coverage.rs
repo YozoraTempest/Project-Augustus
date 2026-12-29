@@ -1698,3 +1698,99 @@ fn colony_ai_reserves_the_adjusted_price_before_dispatch() {
         assert_eq!(w.colony_maintenance("FRA"), Money::ZERO);
     }
 }
+
+#[test]
+fn subject_nation_uses_layer_block_and_rebuilds_conditions_on_restore() {
+    use ModifierKey::{GlobalTaxIncome, LandForcelimitFlat, NavalForcelimitFlat};
+    use augustus_core::{SavedGame, Simulation};
+    let (low, _a) = layer(
+        "dues",
+        &[
+            (
+                "history/diplomacy/dues.txt",
+                "vassal = { first = FRA second = ENG start_date = 1444.11.11 }",
+            ),
+            (
+                "common/subject_types/shared.txt",
+                "vassal = { modifier_subject = { modifier = subject_nation } }",
+            ),
+            (
+                "common/static_modifiers/z.txt",
+                "subject_nation = { global_tax_income = -6 land_forcelimit = -3 naval_forcelimit = -6 }",
+            ),
+        ],
+    );
+    let (mut high,_b)=layer("override",&[
+        ("common/subject_types/shared.txt","vassal = { modifier_subject = { modifier = subject_nation trigger = { always = yes } } }"),
+        ("common/static_modifiers/a.txt","development = { land_forcelimit = 0.1 } base_values = { global_manpower = 12 } all_nations = { land_forcelimit = 6 global_tax_income = 12 }
+        subject_nation = { global_tax_income = -20 }
+        subject_nation = { global_tax_income = -4 land_forcelimit = -7 land_forcelimit_flat = 0 naval_forcelimit = invalid }"),
+    ]);
+    let keys = [GlobalTaxIncome, LandForcelimitFlat, NavalForcelimitFlat];
+    let dues = |w: &augustus_core::World| {
+        keys.map(|key| {
+            w.country_modifier_breakdown("ENG", key)
+                .unwrap()
+                .entries
+                .into_iter()
+                .filter(|e| matches!(e.source, ModifierSource::SubjectStatus { .. }))
+                .map(|e| e.value)
+                .collect::<Vec<_>>()
+        })
+    };
+    for (reverse, replace) in [(false, false), (true, false), (false, true)] {
+        if replace {
+            high.replace_paths.push(DIR.into());
+        }
+        let content = if reverse {
+            stack(&[high.clone(), low.clone()])
+        } else {
+            stack(&[low.clone(), high.clone()])
+        };
+        let game = opening(&content).unwrap();
+        let w = game.state();
+        let flat = |v: i32| vec![ModifierValue::Flat(v.into())];
+        assert_eq!(
+            dues(w),
+            if reverse {
+                [flat(-6), flat(-3), flat(-6)]
+            } else {
+                [flat(-4), flat(0), vec![]]
+            }
+        );
+        assert_eq!(
+            w.country_monthly_budget("ENG").unwrap().tax,
+            Money::from(if reverse { 30 } else { 32 }) / Money::from(12)
+        );
+        let rows = audit::report(&scan::scan(&content).unwrap(), Some(w));
+        let winners = rows
+            .iter()
+            .filter(|b| b["name"] == "subject_nation")
+            .flat_map(|b| b["fields"].as_array().unwrap())
+            .filter(|f| f["effective"] == true)
+            .collect::<Vec<_>>();
+        assert_eq!(winners.len(), if reverse { 3 } else { 2 });
+        assert!(
+            winners
+                .iter()
+                .all(|f| f["status"] == "已装配" && f["sample"]["country"] == "ENG"),
+            "{winners:?}"
+        );
+    }
+    let game = opening(&stack(std::slice::from_ref(&low))).unwrap();
+    let saved = SavedGame::capture(game.state(), &Simulation::new(game.start_date()), "FRA");
+    let (patch, _c) = layer(
+        "waiver",
+        &[(
+            "common/subject_types/shared.txt",
+            "vassal = { modifier_subject = { modifier = subject_nation trigger = { always = no } } }",
+        )],
+    );
+    let waived = opening(&stack(&[low, patch])).unwrap();
+    let restored = saved.restore(waived.state()).unwrap().world;
+    assert_eq!(dues(&restored), [vec![], vec![], vec![]]);
+    assert_eq!(
+        restored.country_monthly_budget("ENG").unwrap().tax,
+        Money::from(2)
+    );
+}

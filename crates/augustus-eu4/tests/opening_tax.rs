@@ -786,3 +786,206 @@ fn real_war_goods_reach_production_and_trade_bills() {
         assert_eq!((bill.production, bill.trade), (expected.3, expected.4));
     }
 }
+
+fn subject_opening(files: &[(&str, &str)]) -> OpeningWorld {
+    let mut overlays = vec![
+        (
+            "common/country_tags/third.txt",
+            "CAS = \"countries/Fen.txt\"",
+        ),
+        (
+            "history/countries/CAS - Lake.txt",
+            "capital = 2 technology_group = belt",
+        ),
+        (
+            "history/provinces/2 - Lark.txt",
+            "owner = CAS controller = CAS add_core = CAS base_tax = 8 base_manpower = 5 base_production = 6 trade_goods = reed",
+        ),
+    ];
+    overlays.extend_from_slice(files);
+    opening(&overlays)
+}
+
+#[test]
+fn subject_status_tracks_current_pair_without_stacking_or_recursion() {
+    use augustus_core::sync::{SeatFrame, SeatSyncTarget};
+    use augustus_core::{ModifierKey::*, ModifierSource, SavedGame};
+    let game = subject_opening(&[
+        ("common/static_modifiers/z.txt","all_nations = { land_forcelimit = 9 global_tax_income = 9 }
+        subject_nation = { global_tax_income = -6 land_forcelimit = -3 naval_forcelimit = -6 }"),
+        ("common/subject_types/z.txt","
+        default = { modifier_subject = { modifier = subject_nation } }
+        vassal = { copy_from = default modifier_subject = clear takes_diplo_slot = yes
+            modifier_subject = { modifier = subject_nation trigger = { NOT = { unknown_condition = yes } } }
+            modifier_subject = { modifier = subject_nation trigger = { NOT = { land_forcelimit = 100 } } }
+            modifier_subject = { modifier = subject_nation trigger = {
+                tag = ENG ROOT = { tag = ENG } FROM = { tag = FRA } overlord = { tag = FRA }
+                OR = { unknown_condition = yes has_country_flag = due }
+            } }
+            modifier_subject = { modifier = subject_nation trigger = { has_country_flag = duplicate FROM = { tag = FRA } } }
+        }
+        tributary_state = { copy_from = default modifier_subject = clear can_send_tribute = yes
+            modifier_subject = { modifier = subject_nation trigger = { overlord = { tag = FRA } } }
+        }"),
+        ("history/diplomacy/fees.txt","vassal = { first = FRA second = ENG start_date = 1444.11.11 }"),
+        ("decisions/dues.txt","country_decisions = {
+            due = { effect = { set_country_flag = due add_years_of_income = 1 } }
+            duplicate = { effect = { set_country_flag = duplicate } }
+        }"),
+    ]);
+    let date = game.start_date();
+    let mut w = game.state().clone();
+    let check = |w: &World, due: bool| {
+        for key in [GlobalTaxIncome, LandForcelimitFlat, NavalForcelimitFlat] {
+            let row = w.country_modifier_breakdown("ENG", key).unwrap();
+            assert_eq!(
+                row.entries
+                    .iter()
+                    .filter(|e| matches!(e.source, ModifierSource::SubjectStatus { .. }))
+                    .count(),
+                usize::from(due),
+                "{key:?}"
+            );
+        }
+        let mut paid = w.clone();
+        Simulation::new(date).advance_days(&mut paid, 20, None);
+        assert_eq!(
+            paid.country("ENG")
+                .unwrap()
+                .finances
+                .last_settlement()
+                .unwrap()
+                .tax,
+            Money::new(if due { 225 } else { 275 }, 2)
+        );
+    };
+    check(&w, false);
+    assert!(w.country("CAS").is_some());
+    let frame = || SeatFrame {
+        date,
+        humans: &["ENG"],
+        events: &[],
+    };
+    let (base, mut cursor) =
+        w.extract_seat_baseline(SeatSyncTarget::Country("ENG".into()), &[2; 7], frame());
+    assert_eq!(base.initial.budget.unwrap().tax, Money::new(275, 2));
+    let release = |actor: &str| Command::ReleaseSubject {
+        actor: actor.into(),
+        target: "ENG".into(),
+    };
+    assert!(w.execute(release("CAS"), date).is_err());
+    check(&w, false);
+    let before = w.country("ENG").unwrap().finances.treasury();
+    w.execute(
+        Command::EnactDecision {
+            country: "ENG".into(),
+            decision_id: "due".into(),
+        },
+        date,
+    )
+    .unwrap();
+    check(&w, true);
+    assert_eq!(
+        w.country("ENG").unwrap().finances.treasury() - before,
+        w.country_monthly_budget("ENG").unwrap().total_income() * Money::from(12)
+    );
+    w.execute(
+        Command::EnactDecision {
+            country: "ENG".into(),
+            decision_id: "duplicate".into(),
+        },
+        date,
+    )
+    .unwrap();
+    check(&w, true);
+    let delta = w.extract_seat_delta(&mut cursor, frame(), &Default::default(), None);
+    assert_eq!(delta.budget.unwrap().tax, Money::new(225, 2));
+    assert!(
+        w.extract_seat_delta(&mut cursor, frame(), &Default::default(), None)
+            .budget
+            .is_none()
+    );
+    let save = SavedGame::capture(&w, &Simulation::new(date), "FRA");
+    let mut w = save.restore(game.state()).unwrap().world;
+    check(&w, true);
+    w.execute(release("FRA"), date).unwrap();
+    check(&w, false);
+    for owner in ["FRA", "CAS"] {
+        let mut ties = w.diplomacy().clone();
+        ties.add_subject_type_since(
+            owner,
+            "ENG",
+            &w.diplomacy_rules().subject_types["vassal"],
+            Some(date),
+        );
+        check(&w.clone().with_diplomacy(ties), owner == "FRA");
+    }
+    let mut ties = w.diplomacy().clone();
+    assert!(ties.add_opening_tributary("FRA", "ENG"));
+    check(&w.with_diplomacy(ties), true);
+}
+
+#[test]
+fn subject_dues_reach_wartime_recruitment_and_excess_maintenance() {
+    for (tax, land, reason) in [
+        ("0", 0, "recruitment_ordered"),
+        ("-13.5", 0, "recruitment_ordered"),
+        ("-13.512", 0, "maintenance_exceeds_tax"),
+        ("0", -9, "force_limit_reached"),
+    ] {
+        let game = subject_opening(&[
+            (
+                "common/static_modifiers/z.txt",
+                &format!(
+                    "all_nations = {{ land_forcelimit = 9 }} subject_nation = {{ global_tax_income = {tax} land_forcelimit = {land} }}"
+                ),
+            ),
+            (
+                "common/subject_types/z.txt",
+                "vassal = { modifier_subject = { modifier = subject_nation trigger = { is_at_war = yes } } }",
+            ),
+        ]);
+        let date = game.start_date();
+        let mut w = game.state().clone();
+        w.declare_war("CAS", "ENG", date).unwrap();
+        let mut ties = w.diplomacy().clone();
+        ties.add_subject_type_since(
+            "FRA",
+            "ENG",
+            &w.diplomacy_rules().subject_types["vassal"],
+            Some(date),
+        );
+        let mut w = w.with_diplomacy(ties);
+        let budget = w.country_monthly_budget("ENG").unwrap();
+        let mut paid = w.clone();
+        Simulation::new(date).advance_days(&mut paid, 20, None);
+        let bill = paid
+            .country("ENG")
+            .unwrap()
+            .finances
+            .last_settlement()
+            .unwrap();
+        assert_eq!(bill.army_maintenance, budget.army_maintenance);
+        assert_eq!(bill.tax, budget.tax);
+        let result = Simulation::new(date).advance_days(&mut w, 1, Some("CAS"));
+        let recruit = &result
+            .decisions
+            .iter()
+            .find(|d| d.country == "ENG")
+            .unwrap()
+            .recruit;
+        assert_eq!(recruit.reason, reason);
+        assert_eq!(
+            budget.tax,
+            (Money::from(24) + tax.parse::<Money>().unwrap()) / Money::from(12)
+        );
+        assert_eq!(
+            budget.excess_army_maintenance,
+            if land == 0 {
+                Money::ZERO
+            } else {
+                Money::new(35, 2)
+            }
+        );
+    }
+}

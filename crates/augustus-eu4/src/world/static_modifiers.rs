@@ -36,7 +36,10 @@ pub fn resolve_binding(block: &str, field: &str, scope: ModifierScope) -> Option
     }
     let key = script::parse_modifier_key(field)?;
     Some(match (block, key) {
-        ("all_nations" | "subject_nation", GlobalTaxIncome) => Settlement(key),
+        ("all_nations", GlobalTaxIncome)
+        | ("subject_nation", GlobalTaxIncome | LandForcelimitFlat | NavalForcelimitFlat) => {
+            Settlement(key)
+        }
         ("inflation", InfantryCost | ColonyCostModifier) | ("war_exhaustion", GlobalUnrest) => {
             Modifier(key)
         }

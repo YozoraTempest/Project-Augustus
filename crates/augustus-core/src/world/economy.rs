@@ -284,18 +284,37 @@ impl World {
     }
 
     fn subject_nation_kind(&self, tag: &str, key: ModifierKey) -> Option<SubjectKind> {
-        // 固定年税按具体类型判断，包括独立存放的朝贡关系。
-        // 未装配类型定义的世界沿用普通宗属关系的默认修正。
-        if key == ModifierKey::GlobalTaxIncome
-            && let Some(rules) = self.subject_rules(tag)
-            && let Some(applies) = self
-                .economy_rules
-                .subject_nation_tax_by_type
-                .get(&rules.type_id)
-        {
-            return applies.then_some(rules.kind);
+        use crate::script::{Evaluator, ScopeContext, ScopeTarget, TriBool, TriggerExpr};
+        use ModifierKey::{GlobalTaxIncome, LandForcelimitFlat, NavalForcelimitFlat};
+
+        let ordinary = || self.diplomacy.subject(tag).map(|tie| tie.kind);
+        if !matches!(
+            key,
+            GlobalTaxIncome | LandForcelimitFlat | NavalForcelimitFlat
+        ) {
+            return ordinary();
         }
-        self.diplomacy.subject(tag).map(|tie| tie.kind)
+        let (owner, id) = self.subject_tie(tag)?;
+        let Some(conditions) = self.economy_rules.subject_nation_by_type.get(id) else {
+            // 手工构造且没有类型声明的普通关系沿用默认修正。
+            return ordinary();
+        };
+        if conditions.is_empty() {
+            return None;
+        }
+        // 同名修正只计一次。原版的无条件声明不构造脚本作用域。
+        if !conditions.contains(&TriggerExpr::Always(true)) {
+            let mut scope = ScopeContext::country(tag);
+            scope.from = ScopeTarget::Country(owner.into());
+            let evaluator = Evaluator::new(self, self.government_eval_date(), None);
+            if !conditions
+                .iter()
+                .any(|expr| evaluator.eval_subject_modifier(&scope, expr) == TriBool::True)
+            {
+                return None;
+            }
+        }
+        Some(self.diplomacy_rules.subject_types.get(id)?.kind)
     }
 
     pub(super) fn collect_colony_modifiers(
