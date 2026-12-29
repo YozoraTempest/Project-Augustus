@@ -222,6 +222,9 @@ impl<'a> Text<'a> {
                     ("GREAT_PROJECT_OUTLINER".into(), format!(" {province}"))
                 }
                 ModifierSource::PeaceStatus => ("IS_ATPEACE".into(), String::new()),
+                ModifierSource::UnderSiege => ("under_siege".into(), String::new()),
+                ModifierSource::Devastation => ("devastation".into(), String::new()),
+                ModifierSource::Prosperity => ("prosperity".into(), String::new()),
                 ModifierSource::Occupied => ("occupied".into(), String::new()),
                 ModifierSource::CulturalDifference => ("culture".into(), String::new()),
                 ModifierSource::Separatism => ("nationalism".into(), String::new()),

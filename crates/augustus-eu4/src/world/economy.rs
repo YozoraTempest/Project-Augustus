@@ -46,7 +46,7 @@ fn filtered_modifier_values(
     Ok(rates)
 }
 
-// 国家年税、通胀、厌战与占领修正按段替换，经济基础按键扩展，均按可见层从低到高装配。
+// 国家年税、通胀、厌战与地方修正按段替换，经济基础按键扩展，均按可见层从低到高装配。
 fn load_layered_modifiers(content: &ContentRoot, rules: &mut EconomyRules) -> Result<(), Error> {
     for file in content.ordered_text_files("common/static_modifiers") {
         let file = file?;
@@ -55,7 +55,14 @@ fn load_layered_modifiers(content: &ContentRoot, rules: &mut EconomyRules) -> Re
             let block = key.read_str();
             if !matches!(
                 block.as_ref(),
-                "all_nations" | "base_values" | "war_exhaustion" | "occupied" | "inflation"
+                "all_nations"
+                    | "base_values"
+                    | "war_exhaustion"
+                    | "inflation"
+                    | "occupied"
+                    | "under_siege"
+                    | "devastation"
+                    | "prosperity"
             ) {
                 continue;
             }
@@ -63,15 +70,28 @@ fn load_layered_modifiers(content: &ContentRoot, rules: &mut EconomyRules) -> Re
             let object = value
                 .read_object()
                 .map_err(|e| Error::invalid(&file.path, e.to_string()))?;
-            if block == "occupied" {
-                rules.occupied_modifiers =
-                    filtered_modifier_values(&file, &object, |name, key| {
-                        static_modifiers::resolve_binding(
-                            &block,
-                            name,
-                            augustus_core::ModifierScope::Province,
-                        ) == Some(StaticBinding::Modifier(key))
-                    })?;
+            if matches!(
+                block.as_ref(),
+                "occupied" | "under_siege" | "devastation" | "prosperity"
+            ) {
+                let rates = filtered_modifier_values(&file, &object, |name, key| {
+                    static_modifiers::resolve_binding(
+                        &block,
+                        name,
+                        augustus_core::ModifierScope::Province,
+                    ) == Some(StaticBinding::Modifier(key))
+                })?;
+                let rate = match rates.get(&ModifierKey::GoodsProducedModifier) {
+                    Some(ModifierValue::Permille(rate)) => Some(*rate),
+                    _ => None,
+                };
+                match block.as_ref() {
+                    "occupied" => rules.occupied_modifiers = rates,
+                    "under_siege" => rules.siege_goods_permille = rate,
+                    "devastation" => rules.devastation_goods_permille = rate,
+                    "prosperity" => rules.prosperity_goods_permille = rate,
+                    _ => unreachable!(),
+                }
                 continue;
             }
             if matches!(block.as_ref(), "war_exhaustion" | "inflation") {

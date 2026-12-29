@@ -97,7 +97,7 @@ enum Preparation {
 }
 
 enum Prepared {
-    BudgetForecast(Budgets),
+    BudgetForecast((Budgets, Option<crate::world::prosperity::LandMonth>)),
     TributeTerms(TributeTerms),
 }
 
@@ -349,6 +349,7 @@ pub(super) fn run_day(
     let mut war = Vec::new();
     let mut peace = Vec::new();
     let mut budgets = None;
+    let mut land_month = None;
     let mut tribute_terms = None;
     // 月内已中断的议题和刚清空的候选留到下月再抽。自然到期可以同月重新抽题。
     let mut in_progress = BTreeSet::new();
@@ -380,7 +381,10 @@ pub(super) fn run_day(
                     |&(_, job)| job.run(world),
                 ) {
                     match result {
-                        Prepared::BudgetForecast(value) => budgets = Some(value),
+                        Prepared::BudgetForecast((value, month)) => {
+                            budgets = Some(value);
+                            land_month = month;
+                        }
                         Prepared::TributeTerms(value) => tribute_terms = Some(value),
                     }
                 }
@@ -443,7 +447,7 @@ pub(super) fn run_day(
             }
             Government => {
                 world.settle_court_accounts(date);
-                world.settle_land_conditions();
+                world.settle_land_conditions(land_month.take());
                 world.settle_monthly_government(date);
                 world.settle_monthly_mechanics(date, humans, sink.as_deref_mut());
                 world.settle_monthly_faith(date, humans, sink.as_deref_mut());

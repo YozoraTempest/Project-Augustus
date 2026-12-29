@@ -152,6 +152,20 @@ fn merge_private(
             {
                 fields.port_devastation.remove(&id);
             }
+            if fields
+                .devastation_goods
+                .get(&id)
+                .is_some_and(Option::is_some)
+            {
+                fields.devastation_goods.remove(&id);
+            }
+            if fields
+                .prosperous_goods
+                .get(&id)
+                .is_some_and(Option::is_some)
+            {
+                fields.prosperous_goods.remove(&id);
+            }
             fields
                 .reformation_progress
                 .retain(|origin, row| row.is_none_or(|(target, _)| *origin != id && target != id));

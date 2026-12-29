@@ -631,9 +631,25 @@ fn siege_tradition_requires_a_fort_and_an_actual_change_of_control() {
     assert_eq!(w.traditions("AAA").unwrap().army.balance_micro, 0);
     w.military.armies.get_mut(&1).unwrap().province = 2;
     w.military.armies.get_mut(&2).unwrap().province = 3;
+    let mut economy = w.economy_rules().clone();
+    economy.siege_goods_permille = Some(-317);
+    w = w.with_economy_rules(economy);
+    let rate = |w: &World| {
+        w.province_modifier_breakdown(2, ModifierKey::GoodsProducedModifier)
+            .unwrap()
+            .permille_total
+    };
+    w.tick_sieges(date().checked_add_days(28).unwrap(), None);
+    assert!(w.province(2).unwrap().siege.is_some());
+    assert_eq!(rate(&w), -317);
+    w.military.armies.get_mut(&1).unwrap().province = 4;
+    w.tick_sieges(date().checked_add_days(29).unwrap(), None);
+    assert_eq!(rate(&w), 0);
+    w.military.armies.get_mut(&1).unwrap().province = 2;
     w.provinces.get_mut(&2).unwrap().garrison = Some(0);
     w.tick_sieges(date().checked_add_days(30).unwrap(), None);
     assert_eq!(w.province(2).unwrap().controller.as_deref(), Some("AAA"));
+    assert_eq!(rate(&w), 0);
     let captured = w.traditions("AAA").unwrap();
     assert!(captured.army.balance_micro > 0);
     w.tick_sieges(date().checked_add_days(31).unwrap(), None);

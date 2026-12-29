@@ -142,6 +142,15 @@ impl Value for (u32, u32) {
         Ok((u32::get(r)?, u32::get(r)?))
     }
 }
+impl Value for i64 {
+    fn put(&self, w: &mut Writer) -> Result<()> {
+        write_signed(w, *self);
+        Ok(())
+    }
+    fn get(r: &mut Reader) -> Result<Self> {
+        read_signed(r)
+    }
+}
 impl Value for u64 {
     fn put(&self, w: &mut Writer) -> Result<()> {
         w.var(*self);
@@ -660,6 +669,8 @@ registry! {
         4 => mercenary_quote_version: Rows<String,u64>, countries;
         5 => assignment_version: Rows<String,u64>, countries;
         6 => port_devastation: Rows<u32,u32>, provinces;
+        7 => devastation_goods: Rows<u32,i64>, provinces;
+        8 => prosperous_goods: Rows<u32,bool>, provinces;
 
     }
 8 {

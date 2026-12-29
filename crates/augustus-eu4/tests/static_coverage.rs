@@ -659,11 +659,15 @@ fn occupied_tax_uses_only_the_winning_province_block_during_war() {
         &[
             (
                 "common/static_modifiers/z.txt",
-                "occupied = { local_tax_modifier = -0.25 }",
+                "occupied = { local_tax_modifier = -0.25 }
+                 under_siege = { trade_goods_size_modifier = 0.031 }
+                 prosperity = { trade_goods_size_modifier = -0.247 }
+                 devastation = { trade_goods_size_modifier = 0.512 }",
             ),
             (
                 "common/static_modifiers/shared.txt",
-                "occupied = { local_tax_modifier = -0.75 }",
+                "occupied = { local_tax_modifier = -0.75 }
+                 prosperity = { trade_goods_size_modifier = 0.75 }",
             ),
         ],
     );
@@ -681,12 +685,16 @@ fn occupied_tax_uses_only_the_winning_province_block_during_war() {
                 (
                     "common/static_modifiers/a.txt",
                     &format!(
-                        "occupied = {{ local_tax_modifier = 0.5 }} occupied = {{ {field} trade_goods_size_modifier = -1 }}"
+                        "occupied = {{ local_tax_modifier = 0.5 }} occupied = {{ {field} trade_goods_size_modifier = -1 }}
+                         under_siege = {{ trade_goods_size_modifier = 1 }}
+                         under_siege = {{ trade_goods_size_modifier = 0 trade_goods_size_modifier = invalid }}
+                         prosperity = {{ global_trade_goods_size_modifier = 1 local_goods_produced_modifier = 0.4 goods_produced_modifier = 0.3 }}
+                         devastation = {{ trade_goods_size_modifier = invalid }}"
                     ),
                 ),
                 (
                     "common/static_modifiers/shared.txt",
-                    "base_values = { global_manpower = 12 global_tax_modifier = 0.25 } all_nations = { land_forcelimit = 6 global_tax_income = 12 } development = { land_forcelimit = 0.1 }",
+                    "base_values = { global_manpower = 12 global_tax_modifier = 0.25 global_trade_goods_size_modifier = 0.125 } all_nations = { land_forcelimit = 6 global_tax_income = 12 } development = { land_forcelimit = 0.1 }",
                 ),
             ],
         );
@@ -716,12 +724,41 @@ fn occupied_tax_uses_only_the_winning_province_block_during_war() {
             let date = game.start_date();
             assert_eq!(w.province(3).unwrap().controller.as_deref(), Some("ENG"));
             assert_eq!(w.province_annual_tax(3), Some(Money::from(base)));
+            let rules = w.economy_rules();
+            let high_wins = base == 10;
+            assert_eq!(
+                rules.siege_goods_permille,
+                Some(if high_wins { 0 } else { 31 })
+            );
+            assert_eq!(
+                rules.prosperity_goods_permille,
+                (!high_wins).then_some(-247)
+            );
+            assert_eq!(
+                rules.devastation_goods_permille,
+                (!high_wins).then_some(512)
+            );
             let production = w.province_monthly_production(3);
+            assert_eq!(
+                production,
+                Some(if high_wins {
+                    Money::new(225, 3)
+                } else {
+                    Money::new(2, 1)
+                })
+            );
             w.declare_war("ENG", "FRA", date).unwrap();
             let tax =
                 (Money::from(base) + Money::new(rate.unwrap_or_default() * 8, 3)).max(Money::ZERO);
             assert_eq!(w.province_annual_tax(3), Some(tax));
-            assert_eq!(w.province_monthly_production(3), production);
+            assert_eq!(
+                w.province_monthly_production(3),
+                if high_wins {
+                    Some(Money::new(25, 3))
+                } else {
+                    production
+                }
+            );
             let detail = w
                 .province_modifier_breakdown(3, ModifierKey::LocalTaxModifier)
                 .unwrap();
@@ -743,8 +780,11 @@ fn occupied_tax_uses_only_the_winning_province_block_during_war() {
                 .flat_map(|b| b["fields"].as_array().unwrap())
                 .filter(|f| f["effective"] == true)
                 .collect();
-            assert_eq!(winners.len(), usize::from(rate.is_some()));
-            if let Some(row) = winners.first() {
+            assert_eq!(
+                winners.len(),
+                usize::from(rate.is_some()) + usize::from(high_wins)
+            );
+            for row in winners {
                 assert_eq!(row["scope"], "Province");
                 assert_eq!(row["status"], "已装配");
                 assert_eq!(row["sample"]["matching_entries"], 1);
@@ -1009,10 +1049,13 @@ fn inflation_prices_active_colonies_once_and_survives_monthly_settlement() {
         ("history/provinces/2 - Lark.txt", land),
         ("history/provinces/3 - Gale.txt", land),
         ("history/provinces/5 - Ash.txt", land),
-        ("common/static_modifiers/port.txt", "base_values = { colonists = 1 inflation_reduction = 1.2 } inflation = { colony_cost_modifier = 0.01 infantry_cost = 0.01 advisor_cost = 0.01 }"),
+        ("common/defines/port.lua", "NDefines.NMilitary.CONTROL_DEVASTATION_IMPACT = -60"),
+        ("common/tradenodes/port.txt", "port = { location = 1 members = { 1 } }"),
+        ("common/static_modifiers/port.txt", "base_values = { colonists = 1 inflation_reduction = 1.2 } inflation = { colony_cost_modifier = 0.01 infantry_cost = 0.01 advisor_cost = 0.01 } devastation = { trade_goods_size_modifier = -1 }"),
         ("common/event_modifiers/port.txt", "fleet = { colonists = 1 colony_cost_modifier = -0.25 } charter = { colony_cost_modifier = -0.1 }"),
         ("decisions/port.txt", "country_decisions = {
-            fraction = { potential = { always = yes } allow = { always = yes } effect = { add_inflation = 2.560 } }
+            fraction = { potential = { always = yes } allow = { always = yes } effect = { add_inflation = 2.560 1 = { add_devastation = 25 } } }
+            levy = { effect = { add_years_of_income = 1 } }
             offset = { potential = { always = yes } allow = { always = yes } effect = { add_inflation = 10 add_country_modifier = { name = charter duration = 90 } } }
             price = { potential = { always = yes } allow = { always = yes } effect = { add_inflation = 10 } }
             undo = { potential = { always = yes } allow = { always = yes } effect = { add_inflation = -10 } }
@@ -1111,10 +1154,41 @@ fn inflation_prices_active_colonies_once_and_survives_monthly_settlement() {
             assert_eq!(bill(&scenario), expected, "{policy} {id}");
             assert_eq!(bill(&trial.world), expected);
             let before = cash(&trial.world);
+            let forecast = trial
+                .world
+                .forecast_country_monthly_budget("FRA", date)
+                .unwrap();
+            assert_eq!(forecast.colony_maintenance, expected);
+            if policy == "fraction" && id == "first" {
+                // 当前贸易与脚本读取 25 点荒废，月初生产按恢复后的 20 点入账。
+                let current = scenario.country_monthly_budget("FRA").unwrap();
+                assert_eq!(current.production, Money::new(15, 2));
+                assert_eq!(forecast.production, Money::new(16, 2));
+                assert!(current.trade > Money::ZERO);
+                assert_eq!(forecast.trade, current.trade);
+                let mut levy = scenario.clone();
+                enact(&mut levy, "levy").unwrap();
+                assert_eq!(
+                    cash(&levy) - before,
+                    current.total_income() * Money::from(12)
+                );
+                assert_eq!(cash(&scenario), before);
+            }
             trial.simulation.advance_days(&mut trial.world, 20, None);
             let f = &trial.world.country("FRA").unwrap().finances;
             let settlement = f.last_settlement().unwrap();
             assert_eq!(settlement.colony_maintenance, expected);
+            assert_eq!(settlement.production, forecast.production);
+            assert_eq!(settlement.trade, forecast.trade);
+            if policy == "fraction" && id == "first" {
+                assert_eq!(trial.world.province_devastation(1), Some(Money::from(20)));
+                assert!(trial.world.trade_projection().income["FRA"] > settlement.trade);
+                assert_eq!(bill(&trial.world), Money::new(2048, 3));
+                assert_eq!(
+                    trial.world.recruitment_terms(1, Infantry).0,
+                    old.cost + Money::new(120, 3)
+                );
+            }
             assert_eq!(f.treasury(), before + settlement.balance());
             assert_eq!(
                 trial.world.colonies().rng.state(),
@@ -1320,12 +1394,16 @@ fn colony_ai_reserves_the_adjusted_price_before_dispatch() {
                 "base_tax = 1 base_production = 1 base_manpower = 1 discovered_by = FRA",
             ),
             (
+                "common/defines/voyage.lua",
+                "NDefines.NMilitary.CONTROL_DEVASTATION_IMPACT = -60",
+            ),
+            (
                 "common/static_modifiers/voyage.txt",
-                "base_values = { colonists = 1 global_tax_income = 60 } inflation = { colony_cost_modifier = 0.5 }",
+                "base_values = { colonists = 1 global_tax_income = 60 } inflation = { colony_cost_modifier = 0.5 infantry_cost = 0.01 } devastation = { trade_goods_size_modifier = -1 }",
             ),
             (
                 "decisions/voyage.txt",
-                "country_decisions = { prices = { potential = { always = yes } allow = { always = yes } effect = { add_inflation = 10 } ai_will_do = { factor = 0 } } }",
+                "country_decisions = { damage = { effect = { 1 = { add_devastation = 25 } } ai_will_do = { factor = 0 } } prices = { potential = { always = yes } allow = { always = yes } effect = { add_inflation = 10 } ai_will_do = { factor = 0 } } }",
             ),
         ],
     );
@@ -1333,6 +1411,14 @@ fn colony_ai_reserves_the_adjusted_price_before_dispatch() {
     let date = game.start_date();
     for expensive in [false, true] {
         let mut w = game.state().clone();
+        w.execute(
+            Command::EnactDecision {
+                country: "FRA".into(),
+                decision_id: "damage".into(),
+            },
+            date,
+        )
+        .unwrap();
         if expensive {
             w.execute(
                 Command::EnactDecision {
@@ -1344,15 +1430,23 @@ fn colony_ai_reserves_the_adjusted_price_before_dispatch() {
             .unwrap();
         }
         assert!(w.quote_colonize("FRA", 3).is_ok());
-        let balance = w
-            .forecast_country_monthly_budget("FRA", date)
-            .unwrap()
-            .balance();
+        let forecast = w.forecast_country_monthly_budget("FRA", date).unwrap();
+        assert_eq!(forecast.production, Money::new(36, 2));
+        let balance = forecast.balance();
         assert!(
             (Money::from(2)..Money::from(12)).contains(&balance),
             "{balance}"
         );
         Simulation::new(date).advance_days(&mut w, 20, Some("ENG"));
+        assert_eq!(
+            w.country("FRA")
+                .unwrap()
+                .finances
+                .last_settlement()
+                .unwrap()
+                .production,
+            forecast.production
+        );
         assert_eq!(w.colonies().tasks("FRA").is_empty(), expensive);
         assert_eq!(w.colony_maintenance("FRA"), Money::ZERO);
     }

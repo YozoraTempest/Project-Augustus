@@ -471,6 +471,9 @@ pub enum ModifierSource {
     ReligiousIntolerance,
     CulturalDifference,
     Occupied,
+    UnderSiege,
+    Devastation,
+    Prosperity,
     AutonomyChange,
     ArmyMaintenance {
         permille: u32,

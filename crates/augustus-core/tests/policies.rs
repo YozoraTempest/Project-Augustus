@@ -5082,13 +5082,15 @@ fn policy_invalid_unit_blocks_all_benefits_and_old_checkpoints_are_rejected() {
     let host = Host::local(&mut w, 1, Some("AAA")).unwrap();
     let checkpoint = host.checkpoint(&w, &Simulation::new(opening())).unwrap();
     let mut value = serde_json::to_value(&checkpoint).unwrap();
-    value["protocol"] = (PROTOCOL_VERSION - 1).into();
-    assert!(matches!(
-        serde_json::from_value::<Checkpoint>(value)
-            .unwrap()
-            .restore(&w, 1),
-        Err(FrameError::Checkpoint)
-    ));
+    for old in 37..PROTOCOL_VERSION {
+        value["protocol"] = old.into();
+        assert!(matches!(
+            serde_json::from_value::<Checkpoint>(value.clone())
+                .unwrap()
+                .restore(&w, 1),
+            Err(FrameError::Checkpoint)
+        ));
+    }
     let restored = checkpoint.restore(&w, 1).unwrap().0;
     assert_eq!(
         restored

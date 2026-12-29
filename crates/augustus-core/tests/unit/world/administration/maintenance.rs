@@ -338,7 +338,7 @@ fn occupied_tax_keeps_owner_local_rates_and_controller_income_separate() {
         Some(monthly.total_income())
     );
     assert_eq!(
-        w.prepare_monthly_budgets()["BBB"].monthly().tax,
+        w.prepare_monthly_budgets().0["BBB"].monthly().tax,
         monthly.tax
     );
     assert!(w.declare_war("BBB", "AAA", start()).is_err());

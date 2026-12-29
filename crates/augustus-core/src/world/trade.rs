@@ -859,7 +859,10 @@ impl World {
                     key,
                     base,
                     || self.intolerance_tax(id),
-                    Some(regions),
+                    super::LocalContext {
+                        regions: Some(regions),
+                        ..Default::default()
+                    },
                 )
             };
             if LOCAL && let Some(output) = self.goods_with_modifiers(province, &mut modifiers) {
