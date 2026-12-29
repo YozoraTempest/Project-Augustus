@@ -57,7 +57,7 @@ fn preview_and_opening_follow_the_same_dated_idea_override() {
 }
 
 #[test]
-fn bad_slot_source_values_keep_source_diagnostics_for_bound_declarations() {
+fn bad_slot_source_values_track_selectable_packs_without_blocking_unrelated_countries() {
     let overlay = tempfile::tempdir().unwrap();
     let file = overlay.path().join("common/ideas/00_bad_slots.txt");
     fs::create_dir_all(file.parent().unwrap()).unwrap();
@@ -69,6 +69,11 @@ fn bad_slot_source_values_keep_source_diagnostics_for_bound_declarations() {
     bad_group_idea = {
         possible_adm_policy = 0.5
     }
+}
+dormant_charters = {
+    start = { free_dip_policy = 0.125 }
+    trigger = { tag = XYZ }
+    free = yes
 }
 ENG_bad_ideas = {
     start = {
@@ -108,12 +113,38 @@ ENG_bad_ideas = {
     .unwrap()
     .0;
     let world = opening.state();
+    let mut catalog = world.script_catalog().clone();
+    catalog.policy_rules.params = augustus_core::PolicyParams {
+        possible_per_kind: Some(3),
+        free_per_kind: Some(1),
+        alternative_free: Some(1),
+        total_limit: Some(5),
+        monthly_cost: Some(1),
+        minimum_years: Some(10),
+    };
+    let world = world.clone().with_script_catalog(catalog);
+    assert_eq!(
+        world.policy_capacity("ENG"),
+        Err(augustus_core::PolicyBlock::InvalidParameter)
+    );
+    assert!(world.policy_capacity("FRA").is_ok());
     let issues = &world.script_catalog().policy_rules.slot_value_issues;
-    assert_eq!(issues.len(), 4, "{issues:?}");
+    assert_eq!(issues.len(), 5, "{issues:?}");
+    assert!(issues.iter().any(|issue| issue.source
+        == PolicySlotSourceRef::NationalTraditions {
+            pack: "dormant_charters".into()
+        }
+        && issue.key == augustus_core::ModifierKey::FreeDipPolicy));
+    assert!(
+        !world
+            .idea_rules()
+            .national
+            .values()
+            .any(|p| p.id == "dormant_charters")
+    );
     assert!(issues.iter().any(|issue| {
         issue.source
             == PolicySlotSourceRef::NationalTraditions {
-                tag: "ENG".into(),
                 pack: "ENG_bad_ideas".into(),
             }
             && issue.key == augustus_core::ModifierKey::FreePolicy
@@ -124,7 +155,6 @@ ENG_bad_ideas = {
     assert!(issues.iter().any(|issue| {
         issue.source
             == PolicySlotSourceRef::NationalAmbition {
-                tag: "ENG".into(),
                 pack: "ENG_bad_ideas".into(),
             }
             && issue.key == augustus_core::ModifierKey::PossiblePolicy
@@ -133,7 +163,6 @@ ENG_bad_ideas = {
     assert!(issues.iter().any(|issue| {
         issue.source
             == PolicySlotSourceRef::NationalIdea {
-                tag: "ENG".into(),
                 pack: "ENG_bad_ideas".into(),
                 idea: "bad_note".into(),
             }

@@ -120,6 +120,7 @@ const EFFECTS: &[(ModifierKey, &str)] = &[
     (MonthlyMandate, "imperial_mandate"),
     (YearlyMeritocracy, "meritocracy"),
     (AdvisorCost, "advisor_cost"),
+    (SameCultureAdvisorCost, "same_culture_advisor_cost"),
     (AdvisorPool, "advisor_pool"),
     (YearlyCorruption, "yearly_corruption"),
     (YearlyLegitimacy, "legitimacy"),

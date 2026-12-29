@@ -3112,6 +3112,16 @@ impl World {
             if let Some(own) = &p.own {
                 let country = self.countries.get_mut(tag).unwrap();
                 let previous_mil = country.monarch_power.mil;
+                if let Some(next) = &own.policies {
+                    let old = country.policies().active();
+                    let new = next.active();
+                    let changed = old
+                        .keys()
+                        .chain(new.keys())
+                        .filter(|id| old.contains_key(*id) != new.contains_key(*id))
+                        .filter_map(|id| self.script_catalog.policy_rules.definition(id));
+                    log.country(Self::policy_change_domains(changed), tag);
+                }
                 own.write(country);
                 if own.finances.is_some() {
                     log.country(D::TREASURY | D::MILITARY, tag);
@@ -3145,9 +3155,6 @@ impl World {
                 }
                 if own.parliament.is_some() {
                     log.country(D::PARLIAMENT | D::SCRIPT | D::MODIFIERS, tag);
-                }
-                if own.policies.is_some() {
-                    log.country(D::POLICIES | D::SCRIPT | D::MODIFIERS, tag);
                 }
             }
             if p.monthly_power.is_some() {

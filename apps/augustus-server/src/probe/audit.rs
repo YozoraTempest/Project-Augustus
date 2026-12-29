@@ -5949,7 +5949,8 @@ pub(super) fn faith_bandwidth(o: &Opening, game_dir: &std::path::Path) -> Result
 // M6-D D1: 国家政策探针（真实内容栈、迁移、隐私与带宽）
 // ---------------------------------------------------------------------------
 
-const POLICY_PROTOTYPES: [&str; 8] = [
+const POLICY_PROTOTYPES: [&str; 9] = [
+    "financial_miracle_act",
     "the_royal_commission_act",
     "the_dissolution_act",
     "the_statute_of_monopolies",
@@ -6211,7 +6212,7 @@ fn policy_declaration_audit(
         ("modifier_entries", counts.modifier_entries, 387),
         ("mapped_modifiers", counts.mapped_modifiers, 309),
         ("unmapped_modifiers", counts.unmapped_modifiers, 78),
-        ("consumed_modifiers", consumed_modifiers, 95),
+        ("consumed_modifiers", consumed_modifiers, 96),
         (
             "distinct_unmapped_modifier_keys",
             counts.distinct_unmapped_modifier_keys,
@@ -6220,7 +6221,7 @@ fn policy_declaration_audit(
         (
             "missing_consumer_modifiers",
             counts.missing_consumer_modifiers,
-            214,
+            213,
         ),
         ("invalid_modifiers", counts.invalid_modifiers, 0),
         (
@@ -6278,7 +6279,7 @@ fn policy_declaration_audit(
         classes.adm.c,
         classes.adm.p,
         classes.adm.unresolved,
-    ) != (33, 7, 24, 3, 0)
+    ) != (33, 7, 23, 4, 0)
         || (
             classes.dip.g,
             classes.dip.u,
@@ -6350,6 +6351,21 @@ fn policy_declaration_audit(
             MonarchPowerKind,
             Vec<(&str, ModifierKey, ModifierValue)>,
         ) = match id {
+            "financial_miracle_act" => (
+                MonarchPowerKind::Adm,
+                vec![
+                    (
+                        "production_efficiency",
+                        ModifierKey::ProductionEfficiency,
+                        ModifierValue::Permille(100),
+                    ),
+                    (
+                        "same_culture_advisor_cost",
+                        ModifierKey::SameCultureAdvisorCost,
+                        ModifierValue::Permille(-100),
+                    ),
+                ],
+            ),
             "the_royal_commission_act" => (
                 MonarchPowerKind::Adm,
                 vec![
@@ -6524,17 +6540,29 @@ fn policy_declaration_audit(
     {
         return Err(format!("real mandatory_service support mismatch: {mandatory:?}").into());
     }
-    let financial = rules
-        .definition("financial_miracle_act")
-        .ok_or("missing financial_miracle_act")?;
-    if financial.class != PolicyClass::BeyondFirstBatch
-        || !financial.modifiers.iter().any(|m| {
-            m.key == "same_culture_advisor_cost"
-                && m.target == Some(ModifierKey::SameCultureAdvisorCost)
-                && m.state == PolicyModifierState::MissingConsumer
-        })
+    let executable: Vec<_> = rules
+        .definitions
+        .values()
+        .filter(|def| def.is_executable())
+        .map(|def| &def.id)
+        .collect();
+    if executable.len() != classes.adm.p + classes.dip.p + classes.mil.p {
+        return Err(
+            format!("policy executable set disagrees with classification: {executable:?}").into(),
+        );
+    }
+    let mut gaps = BTreeMap::new();
+    for modifier in rules
+        .definitions
+        .values()
+        .flat_map(|def| &def.modifiers)
+        .filter(|m| !m.is_consumed())
     {
-        return Err("unexpected same-culture advisor cost support".into());
+        *gaps
+            .entry(modifier.state)
+            .or_insert_with(BTreeMap::new)
+            .entry(&modifier.key)
+            .or_insert(0usize) += 1;
     }
     let spy = rules
         .definition("the_spy_discovery_act")
@@ -6645,6 +6673,8 @@ fn policy_declaration_audit(
     Ok(json!({
         "counts": counts,
         "consumed_modifiers": consumed_modifiers,
+        "executable": executable,
+        "modifier_gaps_by_key": gaps,
         "params": report.params.iter().map(|record| json!({
             "field": record.field,
             "key": record.key,
@@ -8520,15 +8550,27 @@ fn policy_consumer_probe(late_world: &World, date: GameDate) -> Result<Value> {
         Ok(events)
     };
 
-    {
+    for (id, groups, key, companion) in [
+        (
+            "the_royal_commission_act",
+            ["spy_ideas", "administrative_ideas"],
+            ModifierKey::AdvisorCost,
+            ModifierKey::YearlyCorruption,
+        ),
+        (
+            "financial_miracle_act",
+            ["court_ideas", "economic_ideas"],
+            ModifierKey::SameCultureAdvisorCost,
+            ModifierKey::ProductionEfficiency,
+        ),
+    ] {
         use augustus_core::{Command, LedgerPolicy, sync::SeatSyncTarget};
-        let id = "the_royal_commission_act";
         let mut world = policy_seeded_world(
             late_world,
             date,
             &[PolicySeedSpec {
                 tag: "FRA",
-                groups: &["spy_ideas", "administrative_ideas"],
+                groups: &groups,
                 power: Some(100),
                 policies: None,
             }],
@@ -8546,9 +8588,25 @@ fn policy_consumer_probe(late_world: &World, date: GameDate) -> Result<Value> {
                 _ => Err("advisor query failed".into()),
             }
         };
+        let definition = world
+            .script_catalog()
+            .policy_rules
+            .definition(id)
+            .ok_or("missing advisor policy")?;
+        let declared = |target| {
+            definition
+                .modifiers
+                .iter()
+                .find(|m| m.target == Some(target))
+                .and_then(|m| m.value)
+        };
+        let Some(ModifierValue::Permille(rate)) = declared(key) else {
+            return Err("missing advisor rate".into());
+        };
+        let other = declared(companion).ok_or("missing companion modifier")?;
         let before = quotes(&world)?;
         let cost = |w: &World| {
-            w.country_modifier_breakdown("FRA", ModifierKey::AdvisorCost)
+            w.country_modifier_breakdown("FRA", key)
                 .unwrap()
                 .permille_total
         };
@@ -8557,19 +8615,27 @@ fn policy_consumer_probe(late_world: &World, date: GameDate) -> Result<Value> {
         let after = cost(&world);
         let q = quotes(&world)?
             .into_iter()
-            .find(|q| world.is_generated_advisor(q) && q.can_hire && q.skill == 1)
-            .ok_or("no affordable generated advisor")?;
+            .filter(|q| {
+                world.is_generated_advisor(q)
+                    && q.can_hire
+                    && (key == ModifierKey::AdvisorCost
+                        || (!q.culture.is_empty()
+                            && world.country("FRA").unwrap().primary_culture.as_deref()
+                                == Some(q.culture.as_str())))
+            })
+            .min_by_key(|q| q.hiring)
+            .ok_or_else(|| format!("{id}: no matching affordable generated advisor"))?;
         let old = before
             .iter()
             .find(|b| b.power == q.power && b.id == q.id)
             .ok_or("missing prior quote")?;
-        if after != initial - 200
+        if after != initial + rate
+            || q.skill != old.skill
             || q.monthly >= old.monthly
             || q.hiring >= old.hiring
-            || policy_policy_source_value(&world, "FRA", ModifierKey::YearlyCorruption, id)
-                != Some(ModifierValue::Flat(Money::new(-15, 2)))
+            || policy_policy_source_value(&world, "FRA", companion, id) != Some(other)
         {
-            return Err("commission modifier mismatch".into());
+            return Err("advisor policy modifier mismatch".into());
         }
         let hire = |expected| Command::HireAdvisor {
             country: "FRA".into(),
@@ -8590,7 +8656,7 @@ fn policy_consumer_probe(late_world: &World, date: GameDate) -> Result<Value> {
                 .advisor_salaries
                 != q.monthly
         {
-            return Err("commission hiring charge mismatch".into());
+            return Err("advisor policy hiring charge mismatch".into());
         }
         Simulation::new(date).advance_days(&mut world, 9, None);
         let bill = world
@@ -8600,9 +8666,9 @@ fn policy_consumer_probe(late_world: &World, date: GameDate) -> Result<Value> {
             .last_settlement()
             .ok_or("no advisor settlement")?;
         if bill.advisor_salaries != q.monthly {
-            return Err("commission salary mismatch".into());
+            return Err("advisor policy salary mismatch".into());
         }
-        rows.insert(id.into(),json!({"pass":true,"country":"FRA","before":old.monthly,"monthly":q.monthly,"paid":bill.advisor_salaries,"hiring":q.hiring}));
+        rows.insert(id.into(),json!({"pass":true,"country":"FRA","skill":q.skill,"rate_permille":rate,"before":old.monthly,"monthly":q.monthly,"paid":bill.advisor_salaries,"hiring":q.hiring}));
     }
     // 1) 税收/自治：the_dissolution_act
     {

@@ -433,7 +433,6 @@ fn policy_capacity_blocks_missing_parameters_and_invalid_slot_values() {
     // 传统槽位坏值始终阻断。
     rules.slot_value_issues = vec![PolicySlotValueIssue {
         source: PolicySlotSourceRef::NationalTraditions {
-            tag: "AAA".into(),
             pack: "test_ideas".into(),
         },
         key: ModifierKey::FreePolicy,
@@ -1312,7 +1311,6 @@ fn policy_state_fingerprints_in_countries_and_rules_change_policy_content_domain
         .slot_value_issues
         .push(PolicySlotValueIssue {
             source: PolicySlotSourceRef::NationalTraditions {
-                tag: "AAA".into(),
                 pack: "test_ideas".into(),
             },
             key: ModifierKey::FreePolicy,
@@ -1353,7 +1351,13 @@ fn policy_sync_baseline_delta_validation_and_dirty_domains_keep_private_rows_own
             default_params(),
             vec![
                 allowed_def("adm_a", MonarchPowerKind::Adm),
-                allowed_def("adm_b", MonarchPowerKind::Adm),
+                definition_with_modifier(
+                    "adm_b",
+                    MonarchPowerKind::Adm,
+                    "same_culture_advisor_cost",
+                    ModifierKey::SameCultureAdvisorCost,
+                    ModifierValue::Permille(-125),
+                ),
             ],
         ),
         idea_rules(vec![]),
@@ -1461,6 +1465,21 @@ fn policy_sync_baseline_delta_validation_and_dirty_domains_keep_private_rows_own
             .is_err()
     );
     assert_eq!(shadow.country("AAA").unwrap().policies().revision(), 4);
+
+    let mut fees = shadow.clone();
+    for next in [state(5, &[("adm_b", opening())]), state(6, &[])] {
+        let mut patch = delta.clone();
+        patch.own.as_mut().unwrap().policies = Some(next);
+        fees.take_change_log();
+        fees.apply_authoritative_patch(&opening_world, &patch)
+            .unwrap();
+        assert!(
+            fees.change_log()
+                .domains
+                .contains(DirtyDomains::TREASURY | DirtyDomains::POLICIES)
+        );
+        assert!(!fees.change_log().domains.intersects(DirtyDomains::MILITARY));
+    }
 
     // 基线缺私行、无 own 目标的私有补丁被拒绝。
     let mut missing_baseline = baseline.clone();
@@ -4596,4 +4615,334 @@ fn abandon_idea_group_uses_receipts_and_rejects_pure_files() {
     let legacy: augustus_core::IdeaGroupProgress =
         serde_json::from_value(json!({"group":"trade","purchased":2})).unwrap();
     assert!(legacy.paid.is_empty());
+}
+
+#[test]
+fn policy_advisor_quotes_charges_and_restoration_follow_primary_culture() {
+    use augustus_core::{
+        AdvisorRules, AdvisorType, EconomyRules, HistoricalAdvisor, LedgerPolicy, QueryRequest,
+        QueryResponse,
+    };
+    let day = opening();
+    let build = |primary: Option<&str>, rate| {
+        let mut country = Country::new("AAA");
+        country.primary_culture = primary.map(str::to_owned);
+        country.accepted_cultures.insert("river".into());
+        country.religion = Some("sun".into());
+        let mut grant = definition_with_modifier(
+            "guild_stipend",
+            MonarchPowerKind::Adm,
+            "same_culture_advisor_cost",
+            ModifierKey::SameCultureAdvisorCost,
+            ModifierValue::Permille(rate),
+        );
+        grant.allow = TriggerExpr::FullIdeaGroup("guild".into());
+        let catalog = ScriptCatalog {
+            policy_rules: rules_with(
+                PolicyParams {
+                    minimum_years: Some(0),
+                    ..default_params()
+                },
+                vec![grant],
+            ),
+            enabled_dlcs: ["Art of War".into(), "Cradle of Civilization".into()].into(),
+            ..Default::default()
+        };
+        realm_catalog(
+            country,
+            catalog,
+            idea_rules(vec![("guild", MonarchPowerKind::Adm, &["seal"])]),
+        )
+        .with_religion_rules(augustus_core::ReligionRules {
+            faiths: [("sun".into(), Default::default())].into(),
+            ..Default::default()
+        })
+        .with_age_rules(common::age_rules(), day)
+        .with_economy_rules(EconomyRules {
+            min_loan_size: Money::from(200),
+            base_modifiers: [
+                (ModifierKey::AdvisorPool, ModifierValue::Flat(3.into())),
+                (ModifierKey::AdvisorCost, ModifierValue::Permille(-100)),
+                (
+                    ModifierKey::SameReligionAdvisorCost,
+                    ModifierValue::Permille(-50),
+                ),
+            ]
+            .into(),
+            ..Default::default()
+        })
+        .with_advisors(
+            AdvisorRules {
+                opening: day,
+                start_year: 1444,
+                base: Money::ONE,
+                yearly: Money::ZERO,
+                discount: Money::ONE,
+                max_skill: 3,
+                types: [(
+                    "scribe".into(),
+                    AdvisorType {
+                        power: MonarchPowerKind::Adm,
+                        generate: false,
+                        modifiers: Default::default(),
+                    },
+                )]
+                .into(),
+            },
+            ["coast", "river", ""]
+                .into_iter()
+                .map(|culture| HistoricalAdvisor {
+                    kind: "scribe".into(),
+                    name: format!("Clerk {culture}"),
+                    skill: 1,
+                    location: 1,
+                    culture: culture.into(),
+                    religion: "sun".into(),
+                    age_at_start: Some(30),
+                    from: day,
+                    until: date(1480, 1, 1),
+                    discounted: false,
+                })
+                .collect(),
+        )
+        .with_advisor_promotion(Some(7.into()))
+    };
+    let offer = |w: &World, culture: &str| {
+        let QueryResponse::Advisors(rows) = w.execute_query(
+            &SeatSyncTarget::Country("AAA".into()),
+            &[],
+            LedgerPolicy::Standard,
+            day,
+            &QueryRequest::Advisors,
+        ) else {
+            panic!()
+        };
+        rows.into_iter().find(|q| q.culture == culture).unwrap()
+    };
+    let set = |w: &mut World, active| {
+        let cmd = quote_command(w, "AAA", "guild_stipend", active, day);
+        w.take_change_log();
+        w.execute(cmd.clone(), day).unwrap();
+        assert!(w.execute(cmd, day).is_err());
+        assert!(
+            w.change_log()
+                .domains
+                .contains(DirtyDomains::TREASURY | DirtyDomains::MODIFIERS)
+        );
+        assert!(!w.change_log().domains.intersects(DirtyDomains::MILITARY));
+    };
+    let full = Money::new(85, 2);
+    let reduced = Money::new(675, 3);
+    for (primary, rate, price) in [
+        (None, -175, full),
+        (Some(""), -175, full),
+        (Some("coast"), -850, Money::new(1, 1)),
+    ] {
+        let mut world = build(primary, rate);
+        select_and_complete_group(&mut world, "guild", &["seal"]);
+        set(&mut world, true);
+        assert_eq!(offer(&world, "coast").monthly, price);
+        assert_eq!(offer(&world, "").monthly, full);
+    }
+    let base = build(Some("coast"), -175);
+    let mut world = base.clone();
+    select_and_complete_group(&mut world, "guild", &["seal"]);
+    world.take_loan("AAA", day).unwrap();
+    let old = offer(&world, "coast");
+    assert_eq!(old.monthly, full);
+    set(&mut world, true);
+    let q = offer(&world, "coast");
+    assert_eq!(
+        (q.id, q.skill, q.monthly, q.hiring),
+        (old.id, old.skill, reduced, reduced * Money::from(16))
+    );
+    for other in ["river", ""] {
+        let peer = offer(&world, other);
+        assert_eq!((peer.skill, peer.monthly), (q.skill, full));
+    }
+    let cash = |w: &World| w.country("AAA").unwrap().finances.treasury();
+    let before = cash(&world);
+    let hire = |expected| Command::HireAdvisor {
+        country: "AAA".into(),
+        expected,
+    };
+    assert!(world.execute(hire(old), day).is_err());
+    world.execute(hire(q.clone()), day).unwrap();
+    assert_eq!(before - cash(&world), q.hiring);
+    let employed = offer(&world, "coast");
+    let next = reduced * Money::from(4);
+    assert_eq!(employed.promoted_monthly, Some(next));
+    let before = cash(&world);
+    world
+        .execute(
+            Command::PromoteAdvisor {
+                country: "AAA".into(),
+                expected: employed,
+            },
+            day,
+        )
+        .unwrap();
+    assert_eq!(before - cash(&world), reduced * Money::from(7));
+    let salaries = |w: &World| w.country_monthly_budget("AAA").unwrap().advisor_salaries;
+    assert_eq!(salaries(&world), next);
+    set(&mut world, false);
+    assert_eq!(salaries(&world), full * Money::from(4));
+    set(&mut world, true);
+    let saved = SavedGame::capture(&world, &Simulation::new(day), "AAA");
+    let restored = serde_json::from_slice::<SavedGame>(&serde_json::to_vec(&saved).unwrap())
+        .unwrap()
+        .restore(&base)
+        .unwrap()
+        .world;
+    assert_eq!(salaries(&restored), next);
+    let abandon = world.quote_abandon_idea_group("AAA", "guild", day).unwrap();
+    world
+        .execute(
+            Command::AbandonIdeaGroup {
+                country: "AAA".into(),
+                expected: Box::new(abandon),
+            },
+            day,
+        )
+        .unwrap();
+    assert_eq!(salaries(&world), full * Money::from(4));
+    let settle = |mut w: World, expected| {
+        let before = cash(&w);
+        Simulation::new(day).advance_days(&mut w, 20, None);
+        let bill = w
+            .country("AAA")
+            .unwrap()
+            .finances
+            .last_settlement()
+            .unwrap();
+        assert_eq!(bill.advisor_salaries, expected);
+        assert_eq!(cash(&w) - before, bill.balance());
+        cash(&w)
+    };
+    let normal = full * Money::from(4);
+    assert_eq!(
+        settle(restored, next) - settle(world, normal),
+        normal - next
+    );
+}
+
+#[test]
+fn policy_invalid_unit_blocks_all_benefits_and_old_checkpoints_are_rejected() {
+    use augustus_core::lockstep::{Checkpoint, FrameError, PROTOCOL_VERSION};
+    let mut def = prototype_policy_def(
+        "civic",
+        MonarchPowerKind::Adm,
+        &[
+            (
+                "same_culture_advisor_cost",
+                ModifierKey::SameCultureAdvisorCost,
+                ModifierValue::Permille(-275),
+            ),
+            (
+                "advisor_pool",
+                ModifierKey::AdvisorPool,
+                ModifierValue::Flat(Money::ONE),
+            ),
+        ],
+    );
+    let build = |def| policy_world(rules_with(default_params(), vec![def]), idea_rules(vec![]));
+    let mut w = build(def.clone());
+    enable_policy_at(&mut w, "civic", opening());
+    let host = Host::local(&mut w, 1, Some("AAA")).unwrap();
+    let checkpoint = host.checkpoint(&w, &Simulation::new(opening())).unwrap();
+    let mut value = serde_json::to_value(&checkpoint).unwrap();
+    value["protocol"] = (PROTOCOL_VERSION - 1).into();
+    assert!(matches!(
+        serde_json::from_value::<Checkpoint>(value)
+            .unwrap()
+            .restore(&w, 1),
+        Err(FrameError::Checkpoint)
+    ));
+    let restored = checkpoint.restore(&w, 1).unwrap().0;
+    assert_eq!(
+        restored
+            .country_modifier_breakdown("AAA", ModifierKey::SameCultureAdvisorCost)
+            .unwrap()
+            .permille_total,
+        -275
+    );
+    def.modifiers[0].value = Some(ModifierValue::Flat(-Money::ONE));
+    let broken = build(def);
+    assert_eq!(
+        broken
+            .quote_policy("AAA", "civic", true, opening(), None)
+            .block,
+        Some(PolicyBlock::Unsupported)
+    );
+    assert!(restore_state(&broken, state(1, &[("civic", opening())])).is_err());
+}
+
+#[test]
+fn policy_slot_diagnostics_follow_retained_then_reselected_national_ideas() {
+    for bad_pack in ["old", "new"] {
+        for source in [
+            PolicySlotSourceRef::NationalTraditions {
+                pack: bad_pack.into(),
+            },
+            PolicySlotSourceRef::NationalIdea {
+                pack: bad_pack.into(),
+                idea: "charter".into(),
+            },
+            PolicySlotSourceRef::NationalAmbition {
+                pack: bad_pack.into(),
+            },
+        ] {
+            let mut ideas = idea_rules(vec![("guild", MonarchPowerKind::Adm, &["a", "b", "c"])]);
+            for (tag, pack) in [("AAA", "old"), ("ZZZ", "new")] {
+                ideas.national.insert(
+                    tag.into(),
+                    NationalIdeaRules {
+                        id: pack.into(),
+                        ideas: vec![Idea {
+                            id: "charter".into(),
+                            ..Default::default()
+                        }],
+                        ..Default::default()
+                    },
+                );
+            }
+            let mut rules = rules_with(default_params(), vec![]);
+            let tradition = matches!(source, PolicySlotSourceRef::NationalTraditions { .. });
+            rules.slot_value_issues.push(PolicySlotValueIssue {
+                source,
+                key: ModifierKey::FreePolicy,
+                script_key: "free_policy".into(),
+                raw: "0.5".into(),
+                detail: "non_integer_policy_slot".into(),
+            });
+            let mut world = realm_with_templates(
+                Country::new("AAA"),
+                ScriptCatalog {
+                    policy_rules: rules,
+                    ..Default::default()
+                },
+                ideas,
+                [Country::new("ZZZ")],
+            );
+            let check = |world: &World, tag: &str, blocked| {
+                let result = world.policy_capacity(tag);
+                if blocked {
+                    assert_eq!(
+                        result,
+                        Err(PolicyBlock::InvalidParameter),
+                        "{tag} {bad_pack}"
+                    );
+                } else {
+                    result.unwrap();
+                }
+            };
+            check(&world, "AAA", tradition && bad_pack == "old");
+            select_and_complete_group(&mut world, "guild", &["a", "b", "c"]);
+            check(&world, "AAA", bad_pack == "old");
+            world.change_tag_atomic("AAA", "ZZZ", opening()).unwrap();
+            check(&world, "ZZZ", bad_pack == "old");
+            world.swap_free_idea_group("ZZZ");
+            check(&world, "ZZZ", bad_pack == "new");
+        }
+    }
 }

@@ -4155,7 +4155,7 @@ fn policy_trigger_rules() -> augustus_core::PolicyRules {
             PolicySupportGapCode::UnsupportedModifier,
             "blocked_act",
             "common/policies/test.txt",
-            Some("same_culture_advisor_cost"),
+            Some("mil_advisor_cost"),
         )],
     };
     let mut hooked = policy_trigger_def(

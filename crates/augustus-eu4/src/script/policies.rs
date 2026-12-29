@@ -726,15 +726,11 @@ fn parse_declaration(c: &mut Compiler<'_>, decl: &Field, id: &str, path: &str) -
         } else {
             None
         };
+        let consumer = PolicyConsumer::for_modifier(target);
         match parsed {
-            Some((linked, value)) => {
-                if PolicyConsumer::for_modifier(linked).is_some() {
-                    modifiers.push(PolicyModifier {
-                        key,
-                        target: Some(linked),
-                        value: Some(value),
-                        state: PolicyModifierState::Consumed,
-                    });
+            Some((_, value)) if consumer.is_none_or(|consumer| consumer.accepts(value)) => {
+                let state = if consumer.is_some() {
+                    PolicyModifierState::Consumed
                 } else {
                     base_gaps.push(PolicySupportGap::new(
                         PolicySupportGapCode::MissingConsumer,
@@ -742,15 +738,16 @@ fn parse_declaration(c: &mut Compiler<'_>, decl: &Field, id: &str, path: &str) -
                         path,
                         Some(&key),
                     ));
-                    modifiers.push(PolicyModifier {
-                        key,
-                        target: Some(linked),
-                        value: Some(value),
-                        state: PolicyModifierState::MissingConsumer,
-                    });
-                }
+                    PolicyModifierState::MissingConsumer
+                };
+                modifiers.push(PolicyModifier {
+                    key,
+                    target: Some(target),
+                    value: Some(value),
+                    state,
+                });
             }
-            None => {
+            _ => {
                 base_gaps.push(
                     PolicySupportGap::new(
                         PolicySupportGapCode::InvalidParameter,

@@ -380,71 +380,55 @@ impl Catalog {
                 );
             }
         }
-        let issues = slot_value_issues(&rules, &self.raw_slot_issues);
+        let issues = slot_value_issues(&rules, &selector.definitions, &self.raw_slot_issues);
         (presentation, rules, issues, selector)
     }
 }
 
 fn slot_value_issues(
     rules: &IdeaRules,
+    national_definitions: &BTreeMap<String, NationalIdeaRules>,
     raw_slot_issues: &BTreeMap<String, Vec<RawSlotIssue>>,
 ) -> Vec<PolicySlotValueIssue> {
     let mut slot_value_issues = Vec::new();
     for (decl_id, issues) in raw_slot_issues {
-        if let Some(group) = rules.groups.get(decl_id) {
-            for issue in issues {
-                let source = if issue.block == "bonus" {
-                    PolicySlotSourceRef::IdeaGroupBonus {
-                        group: decl_id.clone(),
-                    }
-                } else if group.ideas.iter().any(|idea| idea.id == issue.block) {
+        // 开局未选中的国家理念也可能在建国后生效。
+        let group = rules.groups.get(decl_id);
+        let national = national_definitions.get(decl_id);
+        for issue in issues {
+            let source = match (group, national, issue.block.as_str()) {
+                (Some(_), _, "bonus") => PolicySlotSourceRef::IdeaGroupBonus {
+                    group: decl_id.clone(),
+                },
+                (Some(group), _, idea) if group.ideas.iter().any(|entry| entry.id == idea) => {
                     PolicySlotSourceRef::Idea {
                         group: decl_id.clone(),
-                        idea: issue.block.clone(),
+                        idea: idea.into(),
                     }
-                } else {
-                    continue;
-                };
-                slot_value_issues.push(PolicySlotValueIssue {
-                    source,
-                    key: issue.key,
-                    script_key: issue.script_key.clone(),
-                    raw: issue.raw.clone(),
-                    detail: issue.detail.clone(),
-                });
-            }
-        }
-        for (tag, national) in &rules.national {
-            if national.id != *decl_id {
-                continue;
-            }
-            for issue in issues {
-                let source = match issue.block.as_str() {
-                    "start" => PolicySlotSourceRef::NationalTraditions {
-                        tag: tag.clone(),
+                }
+                (_, Some(_), "start") => PolicySlotSourceRef::NationalTraditions {
+                    pack: decl_id.clone(),
+                },
+                (_, Some(_), "bonus") => PolicySlotSourceRef::NationalAmbition {
+                    pack: decl_id.clone(),
+                },
+                (_, Some(national), idea)
+                    if national.ideas.iter().any(|entry| entry.id == idea) =>
+                {
+                    PolicySlotSourceRef::NationalIdea {
                         pack: decl_id.clone(),
-                    },
-                    "bonus" => PolicySlotSourceRef::NationalAmbition {
-                        tag: tag.clone(),
-                        pack: decl_id.clone(),
-                    },
-                    idea if national.ideas.iter().any(|entry| entry.id == idea) => {
-                        PolicySlotSourceRef::NationalIdea {
-                            tag: tag.clone(),
-                            pack: decl_id.clone(),
-                            idea: idea.to_owned(),
-                        }
+                        idea: idea.into(),
                     }
-                    _ => continue,
-                };
-                slot_value_issues.push(PolicySlotValueIssue {
-                    source,
-                    key: issue.key,
-                    script_key: issue.script_key.clone(),
-                    raw: issue.raw.clone(),
-                    detail: issue.detail.clone(),
-                });
-            }
+                }
+                _ => continue,
+            };
+            slot_value_issues.push(PolicySlotValueIssue {
+                source,
+                key: issue.key,
+                script_key: issue.script_key.clone(),
+                raw: issue.raw.clone(),
+                detail: issue.detail.clone(),
+            });
         }
     }
     slot_value_issues.sort();
