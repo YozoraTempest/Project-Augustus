@@ -2531,13 +2531,14 @@ fn faith_script_effects_commit_clip_reset_and_rollback() {
             }],
         ),
         (
-            "fail_unauthorized",
+            "fail_conflicting_switches",
             vec![
                 E::SetCountryFlag("rollback_flag".into()),
                 E::AddFaithResource {
                     kind: Kind::Piety,
                     delta_micro: 100_000,
                 },
+                E::ChangeReligion("conflict_rel".into()),
                 E::AddFaithResource {
                     kind: Kind::Fervor,
                     delta_micro: 100,
@@ -2646,7 +2647,11 @@ fn faith_script_effects_commit_clip_reset_and_rollback() {
     let log = world.take_change_log();
     assert!(!log.domains.contains(DirtyDomains::FAITH));
 
-    for decision in ["fail_unauthorized", "fail_province_scope", "invalid_faith"] {
+    for decision in [
+        "fail_conflicting_switches",
+        "fail_province_scope",
+        "invalid_faith",
+    ] {
         assert!(enact(&mut world, decision).is_err(), "{decision}");
         assert_eq!(balance(&world), Some(-1_000_000), "{decision}");
         assert_eq!(revision(&world), 2, "{decision}");
@@ -2691,7 +2696,13 @@ fn faith_script_effects_commit_clip_reset_and_rollback() {
 
     assert!(enact(&mut world, "convert_unknown").is_err());
     assert!(enact(&mut world, "convert_missing_scope").is_err());
-    assert!(enact(&mut world, "convert_then_piety").is_err());
+    let mut converted = world.clone();
+    enact(&mut converted, "convert_then_piety").unwrap();
+    assert_eq!(
+        converted.country("AAA").unwrap().religion.as_deref(),
+        Some("catholic")
+    );
+    assert_eq!(balance(&converted), None);
     assert_eq!(
         world.country("AAA").unwrap().religion.as_deref(),
         Some("sunni")
@@ -2712,9 +2723,9 @@ fn faith_script_effects_commit_clip_reset_and_rollback() {
         augustus_core::FaithBlock::Inactive
     );
 
-    // 无资格国家上的信仰增量必须失败而不是空过。
+    // A known non-user skips the resource change and still executes the flag.
     let mut other = world.clone();
-    let error = other
+    other
         .execute(
             Command::EnactDecision {
                 country: "BBB".into(),
@@ -2722,8 +2733,8 @@ fn faith_script_effects_commit_clip_reset_and_rollback() {
             },
             date,
         )
-        .unwrap_err();
-    assert_eq!(error.error_code(), "faith.inactive");
+        .unwrap();
+    assert!(other.script_state().country_flags["BBB"].contains("paid"));
     assert!(other.faith_resources("BBB").unwrap().is_empty());
 }
 
@@ -3163,7 +3174,7 @@ fn faith_runtime_switch_sequence_and_unknown_condition_rollback() {
             .is_some_and(|flags| flags.contains(name))
     };
 
-    assert_eq!(status(&world, "to_catholic_piety"), (true, false));
+    assert_eq!(status(&world, "to_catholic_piety"), (true, true));
     assert_eq!(status(&world, "to_buddhist_karma"), (true, true));
     assert_eq!(status(&world, "unknown_if"), (true, false));
     assert_eq!(status(&world, "known_false_if"), (true, true));
@@ -3171,13 +3182,13 @@ fn faith_runtime_switch_sequence_and_unknown_condition_rollback() {
     let error = enact(&mut world, "unknown_if").unwrap_err();
     assert_eq!(error.error_code(), "faith.unknown_condition");
     assert!(!flag(&world, "else_ran"));
-    let error = enact(&mut world, "to_catholic_piety").unwrap_err();
-    assert_eq!(error.error_code(), "faith.inactive");
+    let mut converted = world.clone();
+    enact(&mut converted, "to_catholic_piety").unwrap();
     assert_eq!(
-        world.country("AAA").unwrap().religion.as_deref(),
-        Some("sunni")
+        converted.country("AAA").unwrap().religion.as_deref(),
+        Some("catholic")
     );
-    assert!(!world.faith_resources("AAA").unwrap().has_content());
+    assert!(!converted.faith_resources("AAA").unwrap().has_content());
 
     enact(&mut world, "known_false_if").unwrap();
     assert!(flag(&world, "else_ok"));
@@ -3207,9 +3218,8 @@ fn faith_runtime_switch_sequence_and_unknown_condition_rollback() {
         100_000
     );
     let before = world.faith_resources("AAA").unwrap().clone();
-    assert_eq!(status(&world, "add_piety"), (true, false));
-    let error = enact(&mut world, "add_piety").unwrap_err();
-    assert_eq!(error.error_code(), "faith.inactive");
+    assert_eq!(status(&world, "add_piety"), (true, true));
+    enact(&mut world, "add_piety").unwrap();
     assert_eq!(world.faith_resources("AAA").unwrap(), &before);
 
     enact(&mut world, "known_true_if").unwrap();
@@ -3295,7 +3305,7 @@ fn faith_event_preflight_rolls_back_mixed_and_after_failures() {
             vec![E::SetCountryFlag("after_blocked_immediate".into())],
             vec![event_option(
                 T::Always(true),
-                vec![E::ChangeReligion("buddhist".into())],
+                vec![E::ChangeReligion("blocked_rel".into())],
             )],
             vec![E::AddFaithResource {
                 kind: Kind::Piety,
@@ -3357,7 +3367,7 @@ fn faith_event_preflight_rolls_back_mixed_and_after_failures() {
             vec![E::SetCountryFlag("hidden_blocked_immediate".into())],
             Vec::new(),
             vec![
-                E::ChangeReligion("buddhist".into()),
+                E::ChangeReligion("mystery".into()),
                 E::AddFaithResource {
                     kind: Kind::Piety,
                     delta_micro: 100_000,
@@ -3823,7 +3833,7 @@ fn faith_interaction_checks_selected_writes_and_rolls_back_payment() {
         faith_interaction(
             "convert_blocked",
             vec![
-                E::ChangeReligion("catholic".into()),
+                E::ChangeReligion("blocked_rel".into()),
                 E::AddFaithResource {
                     kind: Kind::Piety,
                     delta_micro: 100_000,
@@ -3905,7 +3915,7 @@ fn faith_interaction_checks_selected_writes_and_rolls_back_payment() {
     let mut blocked = faith_mechanic_world(vec![faith_interaction(
         "convert_blocked",
         vec![
-            E::ChangeReligion("catholic".into()),
+            E::ChangeReligion("blocked_rel".into()),
             E::AddFaithResource {
                 kind: Kind::Piety,
                 delta_micro: 100_000,
@@ -3955,7 +3965,7 @@ fn faith_interaction_checks_selected_writes_and_rolls_back_payment() {
 }
 
 #[test]
-fn faith_pulse_runtime_preflight_rejects_unauthorized_switch_and_fires_clean() {
+fn faith_pulse_rejects_conflicting_switches_and_fires_clean() {
     use augustus_core::FaithResourceKind as Kind;
 
     let mut rejected = faith_event(
@@ -3963,7 +3973,7 @@ fn faith_pulse_runtime_preflight_rejects_unauthorized_switch_and_fires_clean() {
         T::UsesFaithResource(Kind::Piety),
         vec![
             E::SetCountryFlag("rejected_pulse".into()),
-            E::ChangeReligion("catholic".into()),
+            E::ChangeReligion("conflict_rel".into()),
             E::AddFaithResource {
                 kind: Kind::Piety,
                 delta_micro: 100_000,
@@ -4051,7 +4061,7 @@ fn faith_custom_gui_preflight_checks_support_and_context_before_triggering() {
             T::Always(true),
             T::Always(true),
             vec![
-                E::ChangeReligion("catholic".into()),
+                E::ChangeReligion("mystery".into()),
                 E::AddFaithResource {
                     kind: Kind::Piety,
                     delta_micro: 100_000,

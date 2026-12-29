@@ -674,6 +674,15 @@ impl<'a> SupportAnalyzer<'a> {
                 );
                 self.push_key("unsupported_effect");
             }
+            AddPatriarchAuthority(_) if !self.runtime => {
+                self.gap(
+                    SupportGapCode::UnsupportedEffect,
+                    SupportCategory::Effect,
+                    path,
+                    Some("add_patriarch_authority".into()),
+                );
+                self.push_key("add_patriarch_authority");
+            }
             UnsupportedNamed(key) | UnsupportedGovernment(key) => {
                 self.gap(
                     SupportGapCode::UnsupportedEffect,

@@ -784,16 +784,22 @@ impl Compiler<'_> {
             "clr_global_flag" => E::ClrGlobalFlag(v?.into()),
             "set_province_flag" => E::SetProvinceFlag(v?.into()),
             "clr_province_flag" => E::ClrProvinceFlag(v?.into()),
-            "add_church_power" | "add_piety" | "add_karma" | "add_harmony" | "add_fervor" => {
-                let kind = faith_kind(k)?;
-                match effect_micro(f) {
-                    Some(delta_micro) => E::AddFaithResource { kind, delta_micro },
-                    None => {
-                        self.invalid(f);
-                        E::InvalidFaithEffect(k.to_owned())
-                    }
+            "add_church_power"
+            | "add_piety"
+            | "add_karma"
+            | "add_harmony"
+            | "add_fervor"
+            | "add_patriarch_authority" => match effect_micro(f) {
+                Some(delta) if k == "add_patriarch_authority" => E::AddPatriarchAuthority(delta),
+                Some(delta_micro) => E::AddFaithResource {
+                    kind: faith_kind(k)?,
+                    delta_micro,
+                },
+                None => {
+                    self.invalid(f);
+                    E::InvalidFaithEffect(k.to_owned())
                 }
-            }
+            },
             "change_religion" => match religion_effect(f) {
                 Some(effect) => effect,
                 None => {

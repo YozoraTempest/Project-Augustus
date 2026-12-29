@@ -15565,3 +15565,135 @@ fn mod_decisions_keep_dormant_macro_diagnostics_out_of_replay_and_ai() {
         assert!(w.script_state().country_flags[tag].contains("harbor_open"));
     }
 }
+
+#[test]
+fn mod_faith_effects_apply_only_to_current_religion_and_keep_later_writes() {
+    use augustus_core::{Command, EventKind, EventSink, FaithResourceKind, Simulation};
+    let game = opening(
+        &[
+            (
+                "common/religions/harbors.txt",
+                r#"
+            coast = {
+                beacon = { icon = 1 papacy = { papal_tag = ENG } }
+                sail = { icon = 2 uses_piety = yes }
+                cliff = { icon = 3 has_patriarchs = yes }
+            }
+        "#,
+            ),
+            (
+                "common/defines/harbors.lua",
+                "NDefines.NReligion.MAX_PAPAL_INFLUENCE = 80",
+            ),
+            (
+                "common/static_modifiers/harbors.txt",
+                FAITH_TEST_EMPTY_STATIC,
+            ),
+            (
+                "history/countries/FRA - Fen.txt",
+                "capital = 2 technology_group = belt religion = beacon",
+            ),
+            (
+                "history/countries/ENG - Ember.txt",
+                "capital = 5 technology_group = belt religion = sail",
+            ),
+            (
+                "common/scripted_effects/harbors.txt",
+                r#"
+            hold_council = {
+                random = { chance = 100 set_country_flag = met }
+                add_papal_influence = 7
+                add_piety = 0.16
+                add_patriarch_authority = 0.25
+                set_country_flag = concluded
+                add_prestige = 3
+            }
+        "#,
+            ),
+            (
+                "decisions/harbors.txt",
+                r#"
+            country_decisions = {
+                council = {
+                    potential = { NOT = { has_country_flag = concluded } }
+                    effect = { hold_council = yes }
+                    ai_will_do = { factor = 1 }
+                }
+                shift = { effect = { change_religion = cliff hold_council = yes } ai_will_do = { factor = 0 } }
+                malformed = { effect = { add_patriarch_authority = broken } ai_will_do = { factor = 0 } }
+            }
+        "#,
+            ),
+        ],
+        "1444.11.11",
+    );
+    let date = game.start_date();
+    let initial = game.state();
+    let decision = |tag: &str, id: &str| Command::EnactDecision {
+        country: tag.into(),
+        decision_id: id.into(),
+    };
+    let status = |tag: &str, id: &str| {
+        Evaluator::new(initial, date, None)
+            .decision_status(tag, &initial.script_catalog().decisions[id])
+    };
+    let rng = |world: &augustus_core::World| serde_json::json!(world.script_state().rng);
+    let mut expected = initial.script_state().rng.clone();
+    expected.next_u64();
+    for tag in ["FRA", "ENG"] {
+        let mut w = initial.clone();
+        let mut sink = EventSink::for_commit();
+        assert_eq!(status(tag, "council"), (true, true));
+        w.execute_with_events(decision(tag, "council"), date, Some(&mut sink))
+            .unwrap();
+        assert_eq!(
+            sink.drain()
+                .filter(|e| matches!(e.kind, EventKind::DecisionEnacted { .. }))
+                .count(),
+            1
+        );
+        assert_eq!(rng(&w), serde_json::json!(expected));
+        assert!(w.script_state().country_flags[tag].contains("concluded"));
+        assert_eq!(
+            w.country(tag).unwrap().prestige_milli,
+            initial.country(tag).unwrap().prestige_milli + 3000
+        );
+        if tag == "FRA" {
+            assert_eq!(w.papacy().countries[tag].influence_milli, 7000);
+            assert!(!w.faith_resources(tag).unwrap().has_content());
+        } else {
+            assert!(!w.papacy().countries.contains_key(tag));
+            assert_eq!(
+                w.faith_resource(tag, FaithResourceKind::Piety)
+                    .unwrap()
+                    .value_micro,
+                160_000
+            );
+        }
+    }
+    for (id, code) in [
+        ("shift", "faith.unsupported_effect"),
+        ("malformed", "faith.invalid_value"),
+    ] {
+        let mut w = initial.clone();
+        let mut sink = EventSink::for_commit();
+        assert_eq!(status("FRA", id), (true, false));
+        let error = w
+            .execute_with_events(decision("FRA", id), date, Some(&mut sink))
+            .unwrap_err();
+        assert_eq!(error.error_code(), code);
+        assert!(sink.drain().next().is_none());
+        assert_eq!(
+            w.country("FRA").unwrap().religion,
+            initial.country("FRA").unwrap().religion
+        );
+        assert_eq!(
+            serde_json::json!(w.script_state()),
+            serde_json::json!(initial.script_state())
+        );
+    }
+    let mut ai = initial.clone();
+    Simulation::new(date).advance_days(&mut ai, 35, Some("FRA"));
+    assert!(ai.script_state().country_flags["ENG"].contains("concluded"));
+    assert!(!ai.papacy().countries.contains_key("ENG"));
+}

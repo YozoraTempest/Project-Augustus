@@ -658,6 +658,8 @@ pub enum CourtAttributeSource {
 pub enum EffectStmt {
     AddImperialInfluence(i32),
     AddPapalInfluence(i32),
+    /// Parsed in micro units. The authority balance is not yet modelled.
+    AddPatriarchAuthority(i64),
     AddReformDesire(i32),
     AddReformDesireScale(i32),
     AddCuriaTreasury(i32),
@@ -1288,6 +1290,7 @@ impl EffectStmt {
             }
             AddImperialInfluence(_) => push(out, "add_imperial_influence"),
             AddPapalInfluence(_) => push(out, "add_papal_influence"),
+            AddPatriarchAuthority(_) => push(out, "add_patriarch_authority"),
             AddReformDesire(_) => push(out, "add_reform_desire"),
             AddReformDesireScale(_) => push(out, "add_reform_desire_scale"),
             AddCuriaTreasury(_) => push(out, "add_curia_treasury"),
@@ -1692,6 +1695,7 @@ impl EffectStmt {
         use EffectStmt::*;
         match self {
             ChurchAspect(_)
+            | AddPatriarchAuthority(_)
             | AddFaithResource { .. }
             | ChangeReligion(_)
             | ChangeReligionScoped(_)
@@ -2993,7 +2997,11 @@ impl<'a> ScriptAuditor<'a> {
                 );
                 self.push_unsupported_effect("unsupported_effect");
             }
-            UnsupportedNamed(key) => {
+            AddPatriarchAuthority(_) | UnsupportedNamed(_) => {
+                let key = match effect {
+                    UnsupportedNamed(key) => key.as_str(),
+                    _ => "add_patriarch_authority",
+                };
                 if is_known_unsupported_faith_effect(key) {
                     self.gap(
                         ScriptSupportCode::UnsupportedFaithEffect,
@@ -3003,7 +3011,7 @@ impl<'a> ScriptAuditor<'a> {
                         None,
                     );
                     self.faith_writes
-                        .push(FaithWriteRef::Unsupported(key.clone()));
+                        .push(FaithWriteRef::Unsupported(key.to_owned()));
                 } else {
                     self.gap(
                         ScriptSupportCode::UnsupportedEffect,

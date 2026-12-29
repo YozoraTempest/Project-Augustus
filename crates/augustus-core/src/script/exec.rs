@@ -1540,15 +1540,6 @@ impl Runner<'_> {
                     }
                     self.world.change_log.mark(D::HRE | D::DIPLOMACY);
                 }
-                AddPapalInfluence(delta) => {
-                    let tag = c.current.country().ok_or(ScriptError::InvalidScope)?;
-                    let slot = self.world.papacy.countries.entry(tag.into()).or_default();
-                    slot.influence_milli = slot
-                        .influence_milli
-                        .saturating_add_signed(*delta)
-                        .min(self.world.papacy_rules.max_papal_influence_milli);
-                    self.world.change_log.country(D::PAPACY, tag);
-                }
                 AddPowerProjection(key, delta) => {
                     let a = c.current.country().ok_or(ScriptError::InvalidScope)?;
                     self.world.add_power_projection(a, key, *delta)

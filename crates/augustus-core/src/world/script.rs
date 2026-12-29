@@ -1072,11 +1072,9 @@ impl World {
                 None,
                 sink,
             )?,
-            AddFaithResource { kind, delta_micro } => {
-                let Some(tag) = c.current.country() else {
-                    return Err(ScriptError::Faith(FaithBlock::InvalidScope));
-                };
-                self.script_adjust_faith_resource(tag, *kind, *delta_micro)?;
+            AddPapalInfluence(_) | AddPatriarchAuthority(_) | AddFaithResource { .. } => {
+                let tag = c.current.country().ok_or(FaithBlock::InvalidScope)?;
+                self.script_faith_write(tag, e)?;
             }
             ChangeReligion(religion) => {
                 self.validate_script_religion(religion)?;
@@ -1260,6 +1258,66 @@ impl World {
     fn validate_script_religion(&self, religion: &str) -> Result<(), ScriptError> {
         self.validate_script_religion_target(religion)
             .map_err(ScriptError::Faith)
+    }
+
+    /// Inapplicable script gains are no-ops. Never infer inapplicability from a
+    /// failed payment or resource lookup: those can also signal invalid rules.
+    fn script_faith_write(&mut self, tag: &str, effect: &EffectStmt) -> Result<(), ScriptError> {
+        use EffectStmt::*;
+        let country = self.country(tag).ok_or(FaithBlock::UnknownCountry)?;
+        if !self.is_playable_country(tag) {
+            return Err(FaithBlock::Inactive.into());
+        }
+        let religion = country
+            .religion
+            .as_deref()
+            .ok_or(FaithBlock::UnknownReligion)?;
+        let features = || {
+            self.script_catalog
+                .faith_rules
+                .feature(religion)
+                .ok_or(FaithBlock::UnknownReligion)
+        };
+        match effect {
+            AddPapalInfluence(delta) => {
+                // The papacy has its own registered religion, independent of
+                // the optional resource catalog used by the other switches.
+                self.validate_script_religion(religion)?;
+                if self.papacy_rules.religion.is_empty() || self.papacy_rules.papal_tag.is_empty() {
+                    return Err(FaithBlock::UnsupportedRule.into());
+                }
+                if self.catholic(tag) {
+                    let slot = self.papacy.countries.entry(tag.into()).or_default();
+                    slot.influence_milli = slot
+                        .influence_milli
+                        .saturating_add_signed(*delta)
+                        .min(self.papacy_rules.max_papal_influence_milli);
+                    self.change_log.country(D::PAPACY, tag);
+                }
+            }
+            AddPatriarchAuthority(_) => {
+                let feature = features()?;
+                if feature.invalid_keys.iter().any(|k| k == "has_patriarchs") {
+                    return Err(FaithBlock::UnsupportedRule.into());
+                }
+                if feature.special_switches.get("has_patriarchs") == Some(&true) {
+                    return Err(FaithBlock::UnsupportedEffect.into());
+                }
+            }
+            AddFaithResource { kind, delta_micro } => {
+                let feature = features()?;
+                if feature.has_switch_conflict()
+                    || feature.support.status == crate::FaithSupportStatus::Blocked
+                {
+                    return Err(FaithBlock::UnsupportedRule.into());
+                }
+                if feature.switch_state(*kind) == crate::FaithSwitchState::Yes {
+                    self.script_adjust_faith_resource(tag, *kind, *delta_micro)?;
+                }
+            }
+            _ => unreachable!(),
+        }
+        Ok(())
     }
 
     fn script_adjust_faith_resource(
