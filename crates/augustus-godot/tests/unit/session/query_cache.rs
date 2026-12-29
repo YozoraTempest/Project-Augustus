@@ -770,3 +770,26 @@ fn policy_query_cache_discards_stale_revision_tick_seat_and_reset_replies() {
     assert!(hit.is_none(), "foreign seat clears prior policy entries");
     assert!(issued.is_some());
 }
+
+#[test]
+fn economy_page_drops_pre_occupation_rows_when_control_changes() {
+    use augustus_core::query::{LedgerPage, LedgerPageKind};
+    let mut cache = QueryCache::default();
+    let now = Instant::now();
+    let req = QueryRequest::LedgerPage {
+        page: LedgerPageKind::Economy,
+    };
+    let response = QueryResponse::LedgerPage(LedgerPage::Economy(vec![]));
+    let (id, _) = cache.request(req.clone(), 4, now).1.unwrap();
+    cache.receive(Some(4), false, vec![(id, 4, response.clone())]);
+    assert!(cache.request(req.clone(), 4, now).0.is_some());
+    let (rows, next) = cache.request(req.clone(), 5, now);
+    assert!(rows.is_none());
+    let (old, _) = next.unwrap();
+    assert!(cache.request(req, 6, now).1.is_some());
+    assert!(
+        cache
+            .receive(Some(6), false, vec![(old, 6, response)])
+            .is_empty()
+    );
+}

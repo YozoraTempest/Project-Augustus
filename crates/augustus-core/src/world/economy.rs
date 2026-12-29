@@ -388,7 +388,7 @@ impl World {
     }
 
     /// 按国家标签返回指定国家的实收月税估算，不计算贸易、生产或军费。
-    pub(crate) fn monthly_taxes<'a>(
+    pub fn monthly_taxes<'a>(
         &self,
         tags: impl IntoIterator<Item = &'a str>,
     ) -> Vec<(&'a str, Money)> {
