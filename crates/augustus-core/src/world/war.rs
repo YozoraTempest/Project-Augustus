@@ -304,7 +304,7 @@ impl World {
             country.war_exhaustion_milli =
                 (country.war_exhaustion_milli + delta).min(MAX_WAR_EXHAUSTION_MILLI);
             self.change_log.country(
-                D::MODIFIERS | D::SCRIPT | D::BLOCKADES | D::PROVINCE_ECO,
+                super::politics::war_exhaustion_domains() | D::BLOCKADES,
                 &tag,
             );
         }
@@ -770,8 +770,10 @@ impl World {
             let to = from + cost.stability_delta;
             country.stability = to;
             country.war_exhaustion_milli += cost.war_exhaustion_milli;
-            self.change_log
-                .country(D::TREASURY | D::MODIFIERS, attacker);
+            self.change_log.country(
+                D::TREASURY | super::politics::war_exhaustion_domains(),
+                attacker,
+            );
             if from != to {
                 emit(sink, date, || EventKind::StabilityChanged {
                     country: attacker.to_owned(),

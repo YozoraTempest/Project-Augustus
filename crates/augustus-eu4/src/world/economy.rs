@@ -46,14 +46,17 @@ fn filtered_modifier_values(
     Ok(rates)
 }
 
-// 国家年税与占领修正按段替换，经济基础按键扩展。两者按可见内容层从低到高装配。
+// 国家年税、厌战与占领修正按段替换，经济基础按键扩展，均按可见层从低到高装配。
 fn load_layered_modifiers(content: &ContentRoot, rules: &mut EconomyRules) -> Result<(), Error> {
     for file in content.ordered_text_files("common/static_modifiers") {
         let file = file?;
         let tape = script::parse(&file)?;
         for (key, operator, value) in tape.eu4_reader().fields() {
             let block = key.read_str();
-            if !matches!(block.as_ref(), "all_nations" | "base_values" | "occupied") {
+            if !matches!(
+                block.as_ref(),
+                "all_nations" | "base_values" | "war_exhaustion" | "occupied"
+            ) {
                 continue;
             }
             script::equal(&file, operator, &block)?;
@@ -69,6 +72,16 @@ fn load_layered_modifiers(content: &ContentRoot, rules: &mut EconomyRules) -> Re
                             augustus_core::ModifierScope::Province,
                         ) == Some(StaticBinding::Modifier(key))
                     })?;
+                continue;
+            }
+            if block == "war_exhaustion" {
+                let rates = filtered_modifier_values(&file, &object, |name, key| {
+                    static_modifiers::country(&block, name) == Some(StaticBinding::Modifier(key))
+                })?;
+                rules.unrest_per_war_exhaustion = match rates.get(&ModifierKey::GlobalUnrest) {
+                    Some(ModifierValue::Flat(rate)) => Some(*rate),
+                    _ => None,
+                };
                 continue;
             }
             if block == "all_nations" {

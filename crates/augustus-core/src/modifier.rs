@@ -421,6 +421,7 @@ pub enum ModifierSource {
     TimedModifier {
         id: String,
     },
+    WarExhaustion,
     Prestige,
     Legitimacy,
     Mercantilism,

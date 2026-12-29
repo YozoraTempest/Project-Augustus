@@ -1640,8 +1640,9 @@ impl World {
             AddWarExhaustion(n) => {
                 a.war_exhaustion_milli = n
                     .saturating_add(a.war_exhaustion_milli.into())
-                    .clamp(0, 20000) as u16;
-                D::MODIFIERS | D::MILITARY
+                    .clamp(0, i32::from(crate::country::MAX_WAR_EXHAUSTION_MILLI))
+                    as u16;
+                super::politics::war_exhaustion_domains() | D::MILITARY
             }
             AddManpower(_) | AddYearlyManpower(_) => {
                 let n = if let AddManpower(n) = e { *n } else { men };

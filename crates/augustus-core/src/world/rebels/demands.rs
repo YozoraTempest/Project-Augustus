@@ -400,6 +400,8 @@ impl World {
             let c = self.countries.get_mut(&tag).unwrap();
             c.stability = 0;
             c.war_exhaustion_milli = 0;
+            self.change_log
+                .country(super::super::politics::war_exhaustion_domains(), &tag);
             self.end_disaster_on_break(&tag, date, humans, sink.as_deref_mut());
             self.court_hook(crate::script::OnAction::RebelsBreakCountry, &tag, date);
         }

@@ -37,9 +37,9 @@ fn policy(block: &Block, route: StaticBinding) -> Option<Policy> {
     match (block.name.as_str(), route) {
         ("base_values", Modifier(_) | Base(Missionaries)) => Some(Policy::LayerKey),
         ("base_values", Base(NumOfParliamentIssues)) => Some(Policy::LayerBlockFirst),
-        ("all_nations", Settlement(GlobalTaxIncome)) | ("occupied", Modifier(LocalTaxModifier)) => {
-            Some(Policy::LayerBlockLast)
-        }
+        ("all_nations", Settlement(GlobalTaxIncome))
+        | ("occupied", Modifier(LocalTaxModifier))
+        | ("war_exhaustion", Modifier(GlobalUnrest)) => Some(Policy::LayerBlockLast),
         ("subject_nation", Modifier(_) | Settlement(_)) => Some(Policy::PathBlockAll),
         (
             "peace" | "stability" | "positive_stability" | "negative_stability" | "prestige"
@@ -103,6 +103,10 @@ pub fn report(blocks: &[Block], world: Option<&World>) -> Vec<Value> {
                     json!(route.map_or_else(|| "未登记".to_owned(), |r| format!("{r:?}")));
                 out["status"] = json!("定义可见");
                 out["ordinary"] = json!(parsed(field));
+                if block.name == "war_exhaustion" && route.is_none() {
+                    out["scope"] = json!("Country");
+                    out["status"] = json!("此来源未接入");
+                }
                 let Some(route) = route else { continue };
                 if route == StaticBinding::Unsupported {
                     out["status"] = json!("明确未支持");
@@ -165,6 +169,51 @@ fn observe(w: &World, block: &str, route: StaticBinding, field: &Field, out: &mu
             } else {
                 out["status"] = json!("专用值待核");
             }
+            return;
+        }
+        ("war_exhaustion", Modifier(GlobalUnrest)) => {
+            out["unit"] = json!("unrest/point");
+            out["consumer"] = json!(
+                "war_exhaustion_milli → collect_politics_country_modifiers → province_unrest → refresh_factions"
+            );
+            out["observed"] = json!(rules.unrest_per_war_exhaustion);
+            let Some(rate) = rules
+                .unrest_per_war_exhaustion
+                .filter(|n| Some(ModifierValue::Flat(*n)) == value)
+            else {
+                out["status"] = json!("系数待核");
+                return;
+            };
+            let Some((tag, country)) = w
+                .country_entries()
+                .find(|(tag, c)| c.war_exhaustion_milli > 0 && w.is_playable_country(tag))
+            else {
+                out["status"] = json!("系数已装配，当前无厌战");
+                return;
+            };
+            let milli = country.war_exhaustion_milli;
+            let expected = Money::new(i64::from(milli), 3) * rate;
+            let detail = w.country_modifier_breakdown(tag, GlobalUnrest).unwrap();
+            let entries: Vec<_> = detail
+                .entries
+                .iter()
+                .filter(|e| e.source == ModifierSource::WarExhaustion)
+                .collect();
+            let matches = entries
+                .iter()
+                .filter(|e| {
+                    e.scope == ModifierScope::Country && e.value == ModifierValue::Flat(expected)
+                })
+                .count();
+            out["sample"] =
+                json!({"country":tag,"milli":milli,"expected":expected,"matching_entries":matches});
+            out["status"] = json!(if entries.len() == matches
+                && matches == usize::from(!expected.is_zero())
+            {
+                "已装配"
+            } else {
+                "索引或明细待核"
+            });
             return;
         }
         ("all_nations", Settlement(GlobalTaxIncome)) => {
