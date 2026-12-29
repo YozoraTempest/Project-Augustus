@@ -2995,6 +2995,124 @@ fn advance_to(world: &mut World, from: GameDate, days: u32) -> GameDate {
 }
 
 #[test]
+fn tradition_monthly_power_uses_opening_balance_and_resumes_without_replay() {
+    use augustus_core::tradition::{Branch, TraditionSource};
+    let start = day(1450, 1, 31);
+    let pid = "militarized_society";
+    for (opening, coefficient, first, second, total, tail) in [
+        (0, 100_000, 0, 0, 1846, 0),
+        (50_000_000, 100_000, 50_000, 49_000, 1945, 0),
+        (99_990_000, 100_000, 99_000, 99_000, 2043, 0),
+        (100_000_000, 100_000, 100_000, 99_000, 2044, 0),
+        (55_550_000, -100_000, -55_000, -55_000, 1736, 400),
+    ] {
+        let mut power = mechanic_power(pid, 100);
+        // 同局对照的共同项，最后一组由原创规则另加亚毫点余数。
+        power.base_monthly_growth = Some(925_000 + i64::from(tail));
+        let mut decay = power_window(PowerModifierKind::Scaled, 0, 100_000, vec![]);
+        decay.power_values.push(PowerModifierValue {
+            power_id: pid.into(),
+            kind: PowerModifierValueKind::Monthly,
+            amount: -500_000,
+        });
+        power.modifiers.push(decay);
+        let mut world = mechanics_world(vec![mechanic("guild", vec![power])], |catalog, _| {
+            catalog.tradition_modifiers.insert("army_tradition".into());
+            catalog.modifiers.insert(
+                "army_tradition".into(),
+                augustus_core::script::ModifierDef {
+                    id: "army_tradition".into(),
+                    values: BTreeMap::new(),
+                    unsupported_keys: vec![],
+                    invalid_keys: vec![],
+                    power_values: vec![PowerModifierValue {
+                        power_id: pid.into(),
+                        kind: PowerModifierValueKind::Monthly,
+                        amount: coefficient,
+                    }],
+                },
+            );
+        });
+        let query = |w: &World, date| {
+            w.power_monthly_breakdown("AAA", "guild", pid, date, None)
+                .unwrap()
+        };
+        assert_eq!(query(&world, start).monthly_sources_micro, 0);
+        for tag in ["AAA", "BBB"] {
+            world
+                .change_tradition(tag, Branch::Army, opening, TraditionSource::Script, start)
+                .unwrap();
+        }
+        assert!(
+            world
+                .power_balance("BBB", "guild", pid, start, None)
+                .is_err()
+        );
+        let preview = query(&world, start);
+        assert_eq!(preview.monthly_sources_micro, first);
+        let seat = |target| {
+            world.execute_query(
+                &target,
+                &[],
+                LedgerPolicy::Standard,
+                start,
+                &QueryRequest::GovernmentMechanics,
+            )
+        };
+        let QueryResponse::GovernmentMechanics(view) = seat(SeatSyncTarget::Country("AAA".into()))
+        else {
+            panic!("missing own mechanics")
+        };
+        assert_eq!(view.mechanics[0].powers[0].passive_sources, preview.sources);
+        assert!(!matches!(
+            seat(SeatSyncTarget::Observer { focus: None }),
+            QueryResponse::GovernmentMechanics(_)
+        ));
+        assert_eq!(preview.balance.value_milli, 0);
+        let mut sim = Simulation::new(start);
+        sim.advance_days(&mut world, 1, None);
+        let date = sim.clock().date();
+        let next = query(&world, date);
+        assert_eq!(
+            (next.balance.value_milli, next.balance.remainder_micro),
+            (925 + first / 1000, tail)
+        );
+        assert_eq!(
+            next.sources
+                .iter()
+                .filter(|s| matches!(s.source, ModifierSource::Tradition { .. }))
+                .map(|s| s.amount_micro)
+                .sum::<i64>(),
+            second
+        );
+        let save = SaveEnvelope {
+            rules_selection: Default::default(),
+            schema_version: SAVE_SCHEMA_VERSION,
+            module_id: "test".into(),
+            content_root: "test".into(),
+            debug_tainted: false,
+            opening_date: start,
+            game: SavedGame::capture(&world, &sim, "AAA"),
+        };
+        let mut restored = SaveCodec::decode_json(&SaveCodec::encode_json(&save).unwrap())
+            .unwrap()
+            .game
+            .restore(&world)
+            .unwrap()
+            .world;
+        assert_eq!(query(&restored, date), next);
+        for w in [&mut world, &mut restored] {
+            let march = advance_to(w, date, 28);
+            let actual = query(w, march).balance;
+            assert_eq!(
+                (actual.value_milli, actual.remainder_micro),
+                (total, 2 * tail)
+            );
+        }
+    }
+}
+
+#[test]
 fn monthly_mechanics_accumulate_remainders_clamp_and_use_month_start_snapshot() {
     let mut slow = mechanic_power("p_slow", 100);
     slow.base_monthly_growth = Some(400);

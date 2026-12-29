@@ -11,6 +11,7 @@ pub struct Field {
     pub ordinal: usize,
     pub raw_key: String,
     pub raw: Option<String>,
+    pub assignment: bool,
 }
 
 #[derive(Serialize)]
@@ -56,7 +57,8 @@ pub fn scan(stack: &ContentStack) -> Result<Vec<Block>, Box<dyn Error + Send + S
             let fields = body
                 .fields()
                 .enumerate()
-                .map(|(i, (key, _, value))| Field {
+                .map(|(i, (key, op, value))| Field {
+                    assignment: op.is_none_or(|op| op == jomini::text::Operator::Equal),
                     line: line(key.read_scalar().as_bytes()),
                     ordinal: i + 1,
                     raw_key: key.read_str().into_owned(),

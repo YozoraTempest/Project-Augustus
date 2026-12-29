@@ -15,29 +15,6 @@ use augustus_core::{CombatRules, CountryMilitary, Money, UnitCombat, UnitKind, U
 
 use crate::{Error, content::ContentRoot, script};
 
-/// 从开局静态声明读取两军种修正，后一个同名段整体替换前一个。关闭事件脚本时仍生效。
-pub(super) fn load_tradition_modifier(
-    compiler: &mut script::Compiler<'_>,
-    field: &script::Field,
-    catalog: &mut augustus_core::script::ScriptCatalog,
-) {
-    if !matches!(field.key.as_str(), "army_tradition" | "navy_tradition") {
-        return;
-    }
-    let (values, power_values, unsupported_keys, invalid_keys) =
-        compiler.modifiers_with_power_values(field, &catalog.government_rules);
-    catalog.modifiers.insert(
-        field.key.clone(),
-        augustus_core::script::ModifierDef {
-            id: field.key.clone(),
-            values: values.into_iter().collect(),
-            power_values,
-            unsupported_keys,
-            invalid_keys,
-        },
-    );
-}
-
 pub(super) fn load(
     content: &ContentRoot,
     defines: &crate::Defines,

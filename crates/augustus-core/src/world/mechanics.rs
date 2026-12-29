@@ -933,7 +933,7 @@ impl World {
     fn power_modifier_totals(
         &self,
         tag: &str,
-        mechanic_id: &str,
+        settling: bool,
         power_id: &str,
         date: GameDate,
         humans: Option<&[&str]>,
@@ -986,6 +986,37 @@ impl World {
                 };
                 for value in &def.power_values {
                     add_value(value, source.clone(), &mut monthly, &mut gain, &mut sources)?;
+                }
+            }
+        }
+        if let Some(ids) = self.script_index.tradition_powers.get(power_id)
+            && let Some(state) = self.traditions(tag)
+        {
+            for id in ids {
+                let Some(def) = catalog.modifiers.get(id) else {
+                    continue;
+                };
+                let Some(balance_micro) = state.power_basis(id, settling.then_some(date)) else {
+                    continue;
+                };
+                for value in &def.power_values {
+                    if value.power_id != power_id || value.kind != PowerModifierValueKind::Monthly {
+                        continue;
+                    }
+                    let mut scaled = value.clone();
+                    // 传统这一来源先向零截到毫点；其他来源与账户余数仍按微点。
+                    scaled.amount =
+                        super::tradition::tradition_monthly_power(value.amount, balance_micro);
+                    add_value(
+                        &scaled,
+                        ModifierSource::Tradition {
+                            id: id.clone(),
+                            balance_micro,
+                        },
+                        &mut monthly,
+                        &mut gain,
+                        &mut sources,
+                    )?;
                 }
             }
         }
@@ -1111,8 +1142,24 @@ impl World {
                         if value.power_id != power_id {
                             continue;
                         }
-                        let amount = scale_power_amount(value.amount, ratio_num, ratio_den)
-                            .ok_or(MechanicError::Overflow)?;
+                        // 基础军事化的负向自身衰减按毫点截断。其他窗口保持微点精度。
+                        let amount = if power.id == "militarized_society"
+                            && power_id == power.id
+                            && modifier.kind == PowerModifierKind::Scaled
+                            && value.kind == PowerModifierValueKind::Monthly
+                            && value.amount < 0
+                        {
+                            let scaled = i128::from(value.amount)
+                                .checked_mul(ratio_num)
+                                .ok_or(MechanicError::Overflow)?
+                                / ratio_den;
+                            i64::try_from(scaled).map_err(|_| MechanicError::Overflow)?
+                                / POWER_MICRO_PER_MILLI
+                                * POWER_MICRO_PER_MILLI
+                        } else {
+                            scale_power_amount(value.amount, ratio_num, ratio_den)
+                                .ok_or(MechanicError::Overflow)?
+                        };
                         if amount == 0 {
                             continue;
                         }
@@ -1137,7 +1184,7 @@ impl World {
                 }
             }
         }
-        let _ = (mechanic_id, rules);
+
         Ok((
             i64::try_from(monthly).map_err(|_| MechanicError::Overflow)?,
             i64::try_from(gain).map_err(|_| MechanicError::Overflow)?,
@@ -1153,6 +1200,18 @@ impl World {
         power_id: &str,
         date: GameDate,
         humans: Option<&[&str]>,
+    ) -> Result<PowerMonthlyBreakdown, MechanicError> {
+        self.monthly_breakdown(tag, mechanic_id, power_id, date, humans, false)
+    }
+
+    fn monthly_breakdown(
+        &self,
+        tag: &str,
+        mechanic_id: &str,
+        power_id: &str,
+        date: GameDate,
+        humans: Option<&[&str]>,
+        settling: bool,
     ) -> Result<PowerMonthlyBreakdown, MechanicError> {
         self.country(tag).ok_or(MechanicError::UnknownCountry)?;
         let catalog = self.script_catalog.clone();
@@ -1219,7 +1278,7 @@ impl World {
             });
         }
         let (monthly_total, gain, sources) =
-            self.power_modifier_totals(tag, mechanic_id, power_id, date, humans)?;
+            self.power_modifier_totals(tag, settling, power_id, date, humans)?;
         let increases_with_global = power.increases_with_global != Some(false);
         let (included_monthly, suppressed_monthly) = if increases_with_global {
             (i128::from(monthly_total), 0)
@@ -1647,7 +1706,7 @@ impl World {
                 let mut scaled = delta_micro;
                 if delta != 0 && matches!(change, PowerChange::AddMilli(_)) {
                     let (_, gain, _) =
-                        self.power_modifier_totals(tag, mechanic_id, power_id, date, humans)?;
+                        self.power_modifier_totals(tag, false, power_id, date, humans)?;
                     if gain < 0 || (delta < 0 && gain != 0) {
                         return Err(MechanicError::UncalibratedGain {
                             mechanic: mechanic_id.to_owned(),
@@ -1899,7 +1958,7 @@ impl World {
                         continue;
                     }
                     let breakdown =
-                        match self.power_monthly_breakdown(&tag, mid, &power.id, date, humans) {
+                        match self.monthly_breakdown(&tag, mid, &power.id, date, humans, true) {
                             Ok(breakdown) => breakdown,
                             Err(error) => {
                                 self.push_government_diagnostic(

@@ -235,6 +235,7 @@ impl<'a> Text<'a> {
                     ("GOV_RANK".into(), String::new())
                 }
                 ModifierSource::GovernmentRank { rank } => ("GOV_RANK".into(), format!(" {rank}")),
+                ModifierSource::Tradition { id, .. } => (id, String::new()),
                 ModifierSource::GovernmentPower { power_id, .. } => (power_id, String::new()),
                 ModifierSource::FaithResource { section, .. } => (section, String::new()),
                 ModifierSource::FervorFocus { focus_id } => (focus_id, String::new()),

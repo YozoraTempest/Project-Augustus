@@ -162,6 +162,7 @@ pub(crate) fn compile_with_macros(
     let (mut faith_rules, mut faith_report) =
         faith_resources::compile(stack, macros, defines, diagnostics);
     let mut referenced_static = referenced_static_modifiers(&government_rules);
+    referenced_static.extend(TRADITIONS.map(str::to_owned));
     referenced_static.insert("over_extension".into());
     referenced_static.insert("over_governing_capacity_modifier".into());
     declarations(
@@ -239,6 +240,7 @@ pub(crate) fn compile_with_macros(
     );
     catalog.uncovered_power_modifier_keys =
         scan_uncovered_power_modifier_keys(stack, &government_rules, &static_compiled);
+    link_traditions(&mut catalog, &static_compiled);
     let ambiguous_fixed_keys: std::collections::BTreeSet<String> = diagnostics
         .iter()
         .filter_map(|diagnostic| match diagnostic {
@@ -337,6 +339,48 @@ pub(crate) fn referenced_static_modifiers(
         collect_effect_modifier_names(&reform.post_removed_effect, &mut names);
     }
     names
+}
+
+const TRADITIONS: [&str; 2] = ["army_tradition", "navy_tradition"];
+
+fn link_traditions(catalog: &mut ScriptCatalog, compiled: &std::collections::BTreeSet<String>) {
+    catalog.tradition_modifiers.clear();
+    for id in TRADITIONS {
+        if !compiled.contains(id) || catalog.ambiguous_modifiers.contains(id) {
+            continue;
+        }
+        catalog.tradition_modifiers.insert(id.into());
+        for value in &catalog.modifiers[id].power_values {
+            if value.kind == augustus_core::PowerModifierValueKind::Gain && value.amount != 0 {
+                catalog
+                    .uncovered_power_modifier_keys
+                    .insert(format!("{}_gain_modifier", value.power_id));
+            }
+        }
+    }
+}
+
+pub(crate) fn compile_traditions(
+    stack: &ContentStack,
+    macros: &Macros,
+    diagnostics: &mut Vec<ScriptDiagnostic>,
+    catalog: &mut ScriptCatalog,
+    rules: &augustus_core::GovernmentRules,
+) {
+    let mut compiled = std::collections::BTreeSet::new();
+    declarations(
+        stack,
+        "common/static_modifiers",
+        macros,
+        diagnostics,
+        |c, f| {
+            if TRADITIONS.contains(&f.key.as_str()) {
+                event_modifiers::compile(c, f, catalog, rules);
+                compiled.insert(f.key.clone());
+            }
+        },
+    );
+    link_traditions(catalog, &compiled);
 }
 
 fn collect_generated_key_values(
@@ -640,7 +684,8 @@ impl Compiler<'_> {
     }
 }
 
-pub(crate) fn parse_power_modifier_amount(raw: &str) -> Option<i64> {
+/// 生成资源修正使用六位定点值，读取和声明导出共享同一精度限制。
+pub fn parse_power_modifier_amount(raw: &str) -> Option<i64> {
     let value = raw.parse::<augustus_core::Money>().ok()?;
     let scaled = value.checked_mul(augustus_core::Money::from(
         augustus_core::POWER_MICRO_PER_POINT,

@@ -1056,7 +1056,6 @@ fn analyze_power(a: &mut SupportAnalyzer<'_>, index: usize, power: &MechanicPowe
         a.push_key(key.clone());
     }
     if let Some(uncovered) = a.uncovered_power_keys {
-        let overextension = a.modifiers.and_then(|defs| defs.get("over_extension"));
         for (key, suppressed) in [
             (
                 format!("monthly_{}", power.id),
@@ -1064,21 +1063,39 @@ fn analyze_power(a: &mut SupportAnalyzer<'_>, index: usize, power: &MechanicPowe
             ),
             (format!("{}_gain_modifier", power.id), false),
         ] {
-            // A catalog-wide reference (custom ideas, monuments, etc.) does not
-            // invalidate the linked self-decay on the base Prussian power.
-            // Retain the uncovered source in the catalog for diagnostics.
-            let linked_decay = key == "monthly_militarized_society"
-                && power.modifiers.iter().any(|m| {
-                    m.kind == PowerModifierKind::Scaled
-                        && m.power_values.iter().any(|v| {
-                            v.power_id == power.id && v.kind == PowerModifierValueKind::Monthly
-                        })
-                });
-            if overextension.is_some_and(|def| def.invalid_keys.contains(&key)) {
+            // 只有已核对的军事化月增可独立结算已连接的自身衰减。
+            // 未接入的理念、奇观等仍列在覆盖缺口中，不能据此放行 Gain 或其他资源。
+            let linked_decay = matches!(
+                key.as_str(),
+                "monthly_militarized_society"
+                    | "monthly_prussian_militarized_society_1"
+                    | "monthly_prussian_militarized_society_2"
+                    | "monthly_prussian_militarized_society_3"
+            ) && power.modifiers.iter().any(|m| {
+                m.kind == PowerModifierKind::Scaled
+                    && m.power_values.iter().any(|v| {
+                        v.power_id == power.id
+                            && v.kind == PowerModifierValueKind::Monthly
+                            && v.amount < 0
+                    })
+            });
+            for id in [
+                "over_extension",
+                "over_governing_capacity_modifier",
+                "army_tradition",
+                "navy_tradition",
+            ] {
+                if !a
+                    .modifiers
+                    .and_then(|defs| defs.get(id))
+                    .is_some_and(|def| def.invalid_keys.contains(&key))
+                {
+                    continue;
+                }
                 a.gap(
                     SupportGapCode::InvalidModifier,
                     SupportCategory::Modifier,
-                    format!("{base}.over_extension"),
+                    format!("{base}.{id}"),
                     Some(key.clone()),
                 );
                 a.push_key(key.clone());

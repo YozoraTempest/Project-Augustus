@@ -12,7 +12,7 @@ fn binding(block: &Block, field: &Field) -> Option<StaticBinding> {
 fn scope(block: &Block) -> ModifierScope {
     if matches!(
         block.name.as_str(),
-        "occupied" | "under_siege" | "devastation" | "prosperity"
+        "occupied" | "under_siege" | "devastation" | "prosperity" | "non_accepted_culture"
     ) {
         ModifierScope::Province
     } else {
@@ -117,6 +117,11 @@ pub fn report(blocks: &[Block], world: Option<&World>) -> Vec<Value> {
                     out["scope"] = json!(format!("{:?}", scope(block)));
                     out["status"] = json!("此来源未接入");
                 }
+                if let Some(w) = world
+                    && generated(w, blocks, i, field, out)
+                {
+                    continue;
+                }
                 let Some(route) = route else { continue };
                 if route == StaticBinding::Unsupported {
                     out["status"] = json!("明确未支持");
@@ -142,6 +147,81 @@ pub fn report(blocks: &[Block], world: Option<&World>) -> Vec<Value> {
             row
         })
         .collect()
+}
+
+// 生成键依赖最终政府目录，普通 ModifierKey 无法表达资源和 Monthly/Gain 的区别。
+fn generated(w: &World, blocks: &[Block], i: usize, field: &Field, out: &mut Value) -> bool {
+    use augustus_core::PowerModifierValueKind::{Gain, Monthly};
+    let block = &blocks[i];
+    let id = block.name.as_str();
+    let catalog = w.script_catalog();
+    let rules = w.government_rules();
+    let Some(key) = rules.resolve_generated_power_key(&field.raw_key) else {
+        return false;
+    };
+    let power = &key.power_id;
+    let mid = rules.power_occurrences()[power.as_str()][0];
+    let report = catalog.power_support(mid, power);
+    out["binding"] = json!(format!("GovernmentPower({:?})", key.kind));
+    out["scope"] = json!(format!("{:?}", scope(block)));
+    out["power_id"] = json!(power);
+    out["mechanic_id"] = json!(mid);
+    out["unit"] = json!(match key.kind {
+        Monthly => "micro_points/month",
+        Gain => "millionths",
+    });
+    out["first_block"] = json!(report.first_block);
+    out["power_supported"] = json!(report.supported);
+    let suppressed = key.kind == Monthly
+        && rules
+            .mechanic(mid)
+            .and_then(|m| m.power(power))
+            .is_some_and(|p| p.increases_with_global == Some(false));
+    out["suppressed"] = json!(suppressed);
+    let amount = field
+        .raw
+        .as_deref()
+        .and_then(augustus_eu4::script::parse_power_modifier_amount)
+        .filter(|_| field.assignment);
+    out["amount_micro"] = json!(amount);
+    let Some(def) = catalog.modifiers.get(id) else {
+        return true;
+    };
+    if catalog.ambiguous_modifiers.contains(id) {
+        out["status"] = json!("跨目录同名冲突");
+        return true;
+    }
+    out["override"] = json!("LayerBlockAll");
+    if blocks
+        .iter()
+        .enumerate()
+        .any(|(j, b)| b.name == id && (b.layer, j) > (block.layer, i))
+    {
+        out["status"] = json!("已覆盖");
+    } else if amount.is_none() || def.invalid_keys.contains(&field.raw_key) {
+        out["status"] = json!("资源值非法");
+    } else if def
+        .power_values
+        .iter()
+        .any(|v| v.power_id == *power && v.kind == key.kind && Some(v.amount) == amount)
+    {
+        out["effective"] = json!(true);
+        out["status"] = json!(if !report.supported {
+            "资源阻断"
+        } else if suppressed {
+            "全局月增受抑制"
+        } else if catalog.tradition_modifiers.contains(id) && key.kind == Monthly {
+            "按传统期初值"
+        } else if id == "over_extension" {
+            "按过度扩张比例"
+        } else if w.administration_rules().penalty_id.as_deref() == Some(id) && key.kind == Monthly
+        {
+            "按超额比例"
+        } else {
+            "仅声明已装配"
+        });
+    }
+    true
 }
 
 fn observe(w: &World, block: &str, route: StaticBinding, field: &Field, out: &mut Value) {

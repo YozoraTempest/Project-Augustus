@@ -4910,8 +4910,44 @@ fn real_eu4_government_mechanics_assembly_counts() {
             .iter()
             .any(|v| v.power_id == "militarized_society" && v.amount == -1_000_000)
     );
-    assert_eq!(modifiers_with_power_values, 29);
-    assert_eq!(modifier_power_values, 47);
+    assert_eq!(modifiers_with_power_values, 31);
+    assert_eq!(modifier_power_values, 49);
+    for (id, power, amount) in [
+        ("army_tradition", "militarized_society", 100_000),
+        ("navy_tradition", "arabic_trade_influence_power", 200_000),
+    ] {
+        assert_eq!(
+            catalog.modifiers[id].power_values,
+            [PowerModifierValue {
+                power_id: power.into(),
+                kind: PowerModifierValueKind::Monthly,
+                amount
+            }]
+        );
+    }
+    for n in 1..=3 {
+        let report = catalog.power_support(
+            &format!("prussian_militarization_mechanic_{n}"),
+            &format!("prussian_militarized_society_{n}"),
+        );
+        assert!(
+            report.supported
+                && report.gaps.iter().any(
+                    |g| g.code == SupportGapCode::UnverifiedSource && !g.category.is_blocking()
+                ),
+            "{report:?}"
+        );
+    }
+    for (mid, pid) in [
+        ("council_of_ten", "authority_power"),
+        ("persian_influence_mechanic", "persian_influence"),
+        ("the_three_royal_fires_mechanic", "asha_vahishta"),
+    ] {
+        assert_eq!(
+            catalog.power_support(mid, pid).first_block,
+            Some(SupportGapCode::UnverifiedSource)
+        );
+    }
     assert_eq!(
         catalog.modifiers["non_accepted_culture"].power_values,
         [PowerModifierValue {
@@ -5355,6 +5391,69 @@ country_event = {
             "missing invalid diagnostic {key}"
         );
     }
+}
+
+#[test]
+fn tradition_power_links_only_final_static_blocks_and_preserves_independent_sources() {
+    use augustus_core::SupportGapCode;
+    let base = [
+        (
+            "common/government_mechanics/guild.txt",
+            "guild = { available = { always = yes } powers = { credit = { max = 100 } } }",
+        ),
+        (
+            "common/static_modifiers/a.txt",
+            "army_tradition = { monthly_credit = broken }",
+        ),
+        (
+            "common/static_modifiers/z.txt",
+            "navy_tradition = { monthly_credit = -0.01234 }",
+        ),
+    ];
+    for (body, amounts) in [
+        (
+            "monthly_credit = 0.123456 monthly_credit = -0.012",
+            vec![123456, -12000],
+        ),
+        ("monthly_credit = 0", vec![0]),
+        ("land_morale = 0.1", vec![]),
+    ] {
+        let file = format!(
+            "army_tradition = {{ monthly_credit = 7 }} army_tradition = {{ {body} }} navy_tradition = {{ monthly_credit = 8 }}"
+        );
+        let (catalog, _) =
+            layered_declaration_catalog(&[&base, &[("common/static_modifiers/a.txt", &file)]]);
+        assert_eq!(
+            catalog.modifiers["army_tradition"]
+                .power_values
+                .iter()
+                .map(|v| v.amount)
+                .collect::<Vec<_>>(),
+            amounts
+        );
+        assert_eq!(
+            catalog.modifiers["navy_tradition"].power_values[0].amount,
+            8_000_000
+        );
+        assert!(catalog.tradition_modifiers.contains("army_tradition"));
+        assert!(catalog.power_support("guild", "credit").supported);
+    }
+    let (catalog, _) = declaration_catalog(&base, &[]);
+    assert_eq!(
+        catalog.power_support("guild", "credit").first_block,
+        Some(SupportGapCode::InvalidModifier)
+    );
+    let (catalog, _) = layered_declaration_catalog(&[
+        &base,
+        &[(
+            "common/static_modifiers/a.txt",
+            "army_tradition = { monthly_credit = 0 } unknown = { monthly_credit = 1 }",
+        )],
+    ]);
+    assert_eq!(
+        catalog.power_support("guild", "credit").first_block,
+        Some(SupportGapCode::UnverifiedSource)
+    );
 }
 
 #[test]
@@ -15302,6 +15401,215 @@ fn celestial_rules_keep_units_conditions_and_block_partial_effects() {
 }
 
 #[test]
+#[ignore = "requires EU4 1.37.5 and Domination"]
+fn real_prussian_stages_settle_only_the_enabled_power_over_capacity() {
+    use crate::assets::{
+        dlc::{RulesPreset, assemble_rules},
+        mods::ModCatalog,
+    };
+    use augustus_core::{
+        AdministrationRules, Country, EconomyRules, GovernmentPublic, ModifierSource, Money,
+        PowerChange, Province, ProvinceKind, Simulation, World,
+    };
+    let root = std::env::var_os("EU4_GAME_DIR").unwrap();
+    let mut selection = RulesPreset::Base1375Free.selection();
+    selection
+        .dlcs
+        .push("dlc/dlc119_domination/dlc119.zip".into());
+    let mounted = assemble_rules(
+        std::path::Path::new(&root),
+        &ModCatalog::default(),
+        selection,
+    )
+    .unwrap();
+    let (catalog, _) = crate::compile_script_catalog(&mounted.stack);
+    assert!(catalog.enabled_dlcs.contains("Domination"));
+    let base = opening(&[], "1444.11.30");
+    let date = base.start_date();
+    let catalog = std::sync::Arc::new(catalog);
+    let make_world = |reform: &str, tax: u32, limit: i64| {
+        let gov = catalog.government_rules.government("monarchy").unwrap();
+        let mut slots = vec![None; gov.tiers.len()];
+        slots[gov.reform_tiers[reform]] = Some(reform.into());
+        let mut nation = Country::new("RIV");
+        nation.capital = Some(1);
+        nation.government = Some(GovernmentPublic {
+            kind: "monarchy".into(),
+            base_rank: 1,
+            slots,
+            legacy: None,
+        });
+        let history = augustus_core::default_government_history(
+            &catalog.government_rules,
+            nation.government.as_ref().unwrap(),
+        );
+        let mut land = Province::new(ProvinceKind::Land);
+        land.owner = Some("RIV".into());
+        land.controller = land.owner.clone();
+        land.development.tax = Some(tax);
+        land.development.production = Some(3);
+        land.development.manpower = Some(2);
+        World::new(
+            [nation],
+            [(1, land)].into(),
+            [1],
+            [],
+            base.state().military_rules().clone(),
+            [],
+        )
+        .unwrap()
+        .with_script_catalog(catalog.clone())
+        .with_government_history([("RIV".into(), history)].into())
+        .with_script_geography(
+            [(
+                1,
+                augustus_core::script::ProvinceGeography {
+                    area: Some("bay".into()),
+                    ..Default::default()
+                },
+            )]
+            .into(),
+        )
+        .with_opening_states()
+        .with_government_progress_rules(augustus_core::GovernmentProgressRules {
+            development_scale: crate::Defines::load(&mounted.stack)
+                .unwrap()
+                .i64("NCountry", "COUNTRY_DEVELOPMENT_SCALE")
+                .unwrap()
+                .unwrap(),
+            ..Default::default()
+        })
+        .with_administration_rules(AdministrationRules {
+            penalty_id: Some("over_governing_capacity_modifier".into()),
+            ..Default::default()
+        })
+        .with_economy_rules(EconomyRules {
+            base_modifiers: [(
+                ModifierKey::GoverningCapacity,
+                ModifierValue::Flat(Money::from(limit)),
+            )]
+            .into(),
+            ..Default::default()
+        })
+    };
+    let mut court = make_world("ottoman_government", 295, 50).with_politics_rules(
+        augustus_core::PoliticsRules {
+            overextension_per_dev_permille: 2,
+            ..Default::default()
+        },
+    );
+    let mid = "ottoman_decadence_mechanic";
+    let pid = "ottoman_decadence";
+    let preview = court
+        .power_monthly_breakdown("RIV", mid, pid, date, None)
+        .unwrap();
+    assert_eq!(
+        preview.suppressed_monthly_sources_micro, 1_000_000,
+        "{preview:?}"
+    );
+    // 超容一半同时降低行政效率，600‰ 名义过度扩张变为实际 750‰。
+    assert_eq!(court.country_overextension_permille("RIV"), Some(750));
+    assert_eq!((preview.gain_micro, preview.monthly_micro), (187_500, 0));
+    court
+        .change_government_power(
+            "RIV",
+            mid,
+            pid,
+            PowerChange::AddMilli(10_000),
+            date,
+            None,
+            None,
+        )
+        .unwrap();
+    let mut sim = Simulation::new(date);
+    sim.advance_days(&mut court, 1, Some("RIV"));
+    let actual = court
+        .power_balance("RIV", mid, pid, sim.clock().date(), None)
+        .unwrap();
+    assert_eq!((actual.value_milli, actual.remainder_micro), (11_875, 0));
+    let mut plain = make_world("prussian_monarchy_base", 10, 20);
+    let mid = "militarization_mechanic";
+    let pid = "militarized_society";
+    plain
+        .change_government_power(
+            "RIV",
+            mid,
+            pid,
+            PowerChange::SetMilli(50_000),
+            date,
+            None,
+            None,
+        )
+        .unwrap();
+    let projected = plain
+        .power_monthly_breakdown("RIV", mid, pid, date, None)
+        .unwrap();
+    assert_eq!(projected.monthly_micro, -750_000, "{projected:?}");
+    let mut sim = Simulation::new(date);
+    sim.advance_days(&mut plain, 1, Some("RIV"));
+    let actual = plain
+        .power_balance("RIV", mid, pid, sim.clock().date(), None)
+        .unwrap();
+    assert_eq!((actual.value_milli, actual.remainder_micro), (49_250, 0));
+
+    let world = make_world("prussian_monarchy", 10, 20);
+    for (level, flag) in [
+        (1, None),
+        (2, Some("enable_second_mil_level_flag")),
+        (3, Some("enable_third_mil_level_flag")),
+    ] {
+        let mut w = world.clone().with_initial_country_flags(
+            [("RIV".into(), flag.into_iter().map(str::to_owned).collect())].into(),
+        );
+        let mid = format!("prussian_militarization_mechanic_{level}");
+        let pid = format!("prussian_militarized_society_{level}");
+        for n in 1..=3 {
+            assert_eq!(
+                w.has_government_mechanic("RIV", &format!("prussian_militarization_mechanic_{n}")),
+                Some(n == level)
+            );
+        }
+        w.change_government_power(
+            "RIV",
+            &mid,
+            &pid,
+            PowerChange::SetMilli(50_000),
+            date,
+            None,
+            None,
+        )
+        .unwrap();
+        let preview = w
+            .power_monthly_breakdown("RIV", &mid, &pid, date, None)
+            .unwrap();
+        let capacity = w.administration_assessment("RIV").unwrap();
+        assert!(capacity.excess_ratio > Money::ZERO, "{capacity:?}");
+        assert_eq!(
+            preview
+                .sources
+                .iter()
+                .filter(|s| s.source == ModifierSource::OverGoverningCapacity)
+                .map(|s| Money::from(s.amount_micro))
+                .collect::<Vec<_>>(),
+            [-capacity.excess_ratio * Money::from(1_000_000)]
+        );
+        let mut sim = Simulation::new(date);
+        sim.advance_days(&mut w, 1, Some("RIV"));
+        let next = w
+            .power_balance("RIV", &mid, &pid, sim.clock().date(), None)
+            .unwrap();
+        eprintln!("level={level} {preview:?} actual={next:?}");
+        assert_eq!(
+            (next.value_milli, next.remainder_micro),
+            (
+                preview.projected_value_milli,
+                preview.projected_remainder_micro
+            )
+        );
+    }
+}
+
+#[test]
 #[ignore = "requires EU4 1.37.5 and bundled packs"]
 fn real_d4_militarization_and_policies() {
     use crate::assets::{
@@ -15392,6 +15700,57 @@ fn real_d4_militarization_and_policies() {
             augustus_core::script::TriBool::False
         );
         assert_ne!(w.has_government_mechanic("PRU", &id), Some(true));
+    }
+    // 保持真实声明的自身衰减。独立的传统项在第一次结算前为零余额提供正增长。
+    for (army, first, second_source) in [
+        (0, 0, 0),
+        (50_000_000, 50, 49_000),
+        (99_990_000, 99, 99_000),
+        (100_000_000, 100, 99_000),
+    ] {
+        let mut trial = w.clone();
+        trial
+            .change_tradition(
+                "PRU",
+                augustus_core::tradition::Branch::Army,
+                army,
+                augustus_core::tradition::TraditionSource::Script,
+                date,
+            )
+            .unwrap();
+        let before = trial
+            .power_monthly_breakdown("PRU", mid, pid, date, None)
+            .unwrap();
+        assert_eq!(before.monthly_micro, first * 1000);
+        let mut sim = Simulation::new(date);
+        sim.advance_days(&mut trial, 1, Some("PRU"));
+        let next = trial
+            .power_monthly_breakdown("PRU", mid, pid, sim.clock().date(), None)
+            .unwrap();
+        assert_eq!(
+            (next.balance.value_milli, next.balance.remainder_micro),
+            (first, 0)
+        );
+        assert_eq!(
+            next.sources
+                .iter()
+                .filter(|s| matches!(s.source, augustus_core::ModifierSource::Tradition { .. }))
+                .map(|s| s.amount_micro)
+                .sum::<i64>(),
+            second_source
+        );
+        sim.advance_days(&mut trial, 31, Some("PRU"));
+        let actual = trial
+            .power_balance("PRU", mid, pid, sim.clock().date(), None)
+            .unwrap();
+        assert_eq!(
+            (actual.value_milli, actual.remainder_micro),
+            (next.projected_value_milli, next.projected_remainder_micro)
+        );
+        eprintln!(
+            "army={army} first={first} second={:?} actual={actual:?}",
+            next.sources
+        );
     }
     let quote = |w: &World| {
         w.quote_government_interaction("PRU", mid, action, date, None)

@@ -167,6 +167,7 @@ pub(crate) struct ScriptIndex {
     decision_gates: BTreeMap<String, DecisionGates>,
     pub(crate) reform_keys: BTreeSet<crate::ModifierKey>,
     pub(crate) rank_keys: BTreeSet<crate::ModifierKey>,
+    pub(crate) tradition_powers: BTreeMap<String, BTreeSet<String>>,
     pub(crate) mechanic_keys: BTreeSet<crate::ModifierKey>,
     pub(crate) celestial_modifiers:
         BTreeMap<crate::ModifierKey, Vec<(usize, crate::ModifierValue)>>,
@@ -178,6 +179,21 @@ impl ScriptIndex {
         let dlcs = &catalog.enabled_dlcs;
         // 规则决定可产出的键，国家和日期决定具体值。只索引前者。
         let rules = &catalog.government_rules;
+        for id in &catalog.tradition_modifiers {
+            if let Some(def) = catalog.modifiers.get(id)
+                && !catalog.ambiguous_modifiers.contains(id)
+            {
+                for value in &def.power_values {
+                    if value.kind == crate::PowerModifierValueKind::Monthly {
+                        index
+                            .tradition_powers
+                            .entry(value.power_id.clone())
+                            .or_default()
+                            .insert(id.clone());
+                    }
+                }
+            }
+        }
         for reform in rules.reforms.values() {
             index
                 .reform_keys

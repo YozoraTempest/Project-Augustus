@@ -841,6 +841,13 @@ impl OpeningWorld {
                 defines,
                 &mut script_diagnostics,
             );
+            crate::script::compile_traditions(
+                stack,
+                &macros,
+                &mut script_diagnostics,
+                &mut catalog,
+                &rules,
+            );
             catalog.government_rules = rules;
             catalog.government_report = report;
             let (mut faith_rules, mut faith_report) = crate::script::faith_resources::compile(
@@ -979,8 +986,7 @@ impl OpeningWorld {
             "common/static_modifiers",
             &macros,
             &mut script_diagnostics,
-            |compiler, field| {
-                combat::load_tradition_modifier(compiler, field, &mut catalog);
+            |_, field| {
                 let (target, key) = match field.key.as_str() {
                     "provincial_tax_income" => (
                         &mut construction_rules.great_project_time_per_tax,

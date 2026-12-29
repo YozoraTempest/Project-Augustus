@@ -2256,6 +2256,9 @@ pub struct ScriptCatalog {
     /// 在未接入来源目录中发现非零值的生成资源修正键；对应被动族不得结算。
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     pub uncovered_power_modifier_keys: BTreeSet<String>,
+    /// 实际来自静态目录的传统段。只声明同名事件修正不会自动激活。
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub tradition_modifiers: BTreeSet<String>,
     // 装配报告只含路径、来源序号与诊断，不进入内容序列化或指纹。
     #[serde(skip)]
     pub government_report: crate::GovernmentAssemblyReport,
