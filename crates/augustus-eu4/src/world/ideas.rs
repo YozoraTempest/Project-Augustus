@@ -6,7 +6,13 @@ use crate::encoding::{Eu4Tape, Utf8OrWindows1252};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
-use jomini::text::ValueReader;
+use augustus_core::{
+    GameDate, World,
+    script::{CountryHistoryFacts, Evaluator, ScopeContext, TriBool, TriggerExpr},
+};
+use script::{Compiler, Field};
+use std::{path::PathBuf, sync::Arc};
+mod legacy;
 
 use crate::{
     Error,
@@ -49,98 +55,110 @@ pub(super) enum ModifierAmount {
     Yes,
 }
 
-/// 开局采用当日历史，主动重选采用当前国家。
-pub(super) struct IdeaSubject<'a> {
-    pub tag: &'a str,
-    pub culture: Option<&'a str>,
-    pub religion: Option<&'a str>,
-    pub religion_rules: Option<&'a augustus_core::ReligionRules>,
-    pub culture_group: Option<&'a str>,
-    pub dynasty: Option<&'a str>,
-    pub government: Option<&'a str>,
-    pub reforms: &'a [String],
-    pub technology_group: Option<&'a str>,
-    pub flags: &'a BTreeSet<String>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(super) enum Cond {
-    All(Vec<Cond>),
-    Any(Vec<Cond>),
-    Not(Box<Cond>),
-    Tag(String),
-    Flag(String),
-    Culture(String),
-    Religion(String),
-    ReligionGroup(String),
-    CultureGroup(String),
-    Dynasty(String),
-    Government(String),
-    TechGroup(String),
-    Reform(String),
-    /// 1444 年还没有的身份，按字面 yes/no 判断。
-    StartFalse(bool),
-    Unknown,
-}
-
 #[derive(Debug, Default)]
 pub(super) struct Selector {
     definitions: BTreeMap<String, NationalIdeaRules>,
-    conditions: Vec<(Cond, String)>,
-    cultures: BTreeMap<String, String>,
-    technology: BTreeMap<String, String>,
+    conditions: Vec<(TriggerExpr, String)>,
+    legacy: legacy::Opening,
 }
+
+impl Selector {
+    fn first(
+        &self,
+        evaluator: Evaluator<'_>,
+        tag: &str,
+        eligible: impl Fn(&str) -> bool,
+    ) -> Option<&str> {
+        let scope = ScopeContext::country(tag);
+        self.conditions
+            .iter()
+            .find(|(condition, id)| {
+                eligible(id) && evaluator.eval_tri(&scope, condition) == TriBool::True
+            })
+            .map(|(_, id)| id.as_str())
+    }
+
+    pub(super) fn historical(
+        &self,
+        world: &World,
+        date: GameDate,
+        facts: CountryHistoryFacts<'_>,
+    ) -> Option<&str> {
+        self.first(
+            Evaluator::for_country_history(world, date, facts),
+            facts.country.tag(),
+            |_| true,
+        )
+    }
+
+    pub(super) fn assign(
+        &self,
+        world: &World,
+        date: GameDate,
+        history: &CountryHistory,
+        rules: &mut IdeaRules,
+    ) {
+        for (tag, country) in world.countries() {
+            if let Some(id) =
+                self.historical(world, date, facts(country, history, world.diplomacy()))
+            {
+                rules
+                    .national
+                    .insert(tag.clone(), self.definitions[id].clone());
+            }
+        }
+    }
+}
+
+pub(super) fn facts<'a>(
+    country: &'a Country,
+    history: &'a CountryHistory,
+    diplomacy: &'a augustus_core::DiplomacyState,
+) -> CountryHistoryFacts<'a> {
+    let tag = country.tag();
+    let info = history.presentations.get(tag);
+    CountryHistoryFacts {
+        country,
+        diplomacy,
+        technology_group: history
+            .groups
+            .get(tag)
+            .and_then(|g| g.technology_group.as_deref()),
+        flags: history.flags.get(tag),
+        government: info.and_then(|p| p.government.as_deref()),
+        reforms: info.map(|p| p.government_reforms.as_slice()),
+        declared_revolution_target: history.revolution_targets.contains(tag),
+    }
+}
+
 impl augustus_core::NationalIdeaSelector for Selector {
     fn definitions(&self) -> &BTreeMap<String, NationalIdeaRules> {
         &self.definitions
     }
-    fn select(&self, world: &augustus_core::World, tag: &str) -> Option<&str> {
-        let c = world.country(tag)?;
-        let empty = BTreeSet::new();
-        let reforms: Vec<_> = c
-            .government
-            .as_ref()
-            .into_iter()
-            .flat_map(|g| g.selected_reforms())
-            .map(str::to_owned)
-            .collect();
-        let subject = IdeaSubject {
-            tag,
-            culture: c.primary_culture.as_deref(),
-            culture_group: c
-                .primary_culture
-                .as_ref()
-                .and_then(|k| self.cultures.get(k))
-                .map(String::as_str),
-            religion: c.religion.as_deref(),
-            religion_rules: Some(world.religion_rules()),
-            dynasty: c.monarch.as_ref().and_then(|p| p.dynasty.as_deref()),
-            government: c.government.as_ref().map(|g| g.kind.as_str()),
-            reforms: &reforms,
-            technology_group: self.technology.get(tag).map(String::as_str),
-            flags: world
-                .script_state()
-                .country_flags
-                .get(tag)
-                .unwrap_or(&empty),
-        };
-        self.conditions
-            .iter()
-            .find(|(cond, id)| id != "FRA_ideas_2" && matches_trigger(cond, &subject) == Some(true))
-            .map(|(_, id)| id.as_str())
+    fn select(&self, world: &World, tag: &str, date: GameDate) -> Option<&str> {
+        world.country(tag)?;
+        // Only an in-game switch must go through the dedicated revolution event.
+        self.first(Evaluator::new(world, date, None), tag, |id| {
+            id != "FRA_ideas_2"
+        })
+    }
+    fn legacy_opening(&self, tag: &str) -> Option<&str> {
+        self.legacy.select(tag)
     }
 }
 
 #[derive(Debug)]
 struct IdeaGroup {
     ideas: NationalIdeas,
-    trigger: Cond,
+    path: PathBuf,
+    triggers: Vec<Field>,
 }
 
 /// 同一内容栈的理念声明。选国和正式开局共用触发条件，国家归属随日期重算。
 #[derive(Debug, Default)]
 pub(super) struct Catalog {
     groups: Vec<IdeaGroup>,
+    legacy: Arc<legacy::Declarations>,
     rules: IdeaRules,
     raw_slot_issues: BTreeMap<String, Vec<RawSlotIssue>>,
 }
@@ -180,19 +198,19 @@ pub(super) fn culture_groups(content: &ContentRoot) -> Result<BTreeMap<String, S
 }
 
 pub(super) fn catalog(content: &ContentRoot, defines: &crate::Defines) -> Result<Catalog, Error> {
-    let files = match content.text_files("common/ideas") {
-        Ok(files) => files,
-        Err(Error::Read { source, .. }) if source.kind() == std::io::ErrorKind::NotFound => {
-            return Ok(Catalog::default());
-        }
-        Err(error) => return Err(error),
-    };
+    let files = content.ordered_text_files("common/ideas");
+    let mut legacy = legacy::Declarations::default();
     let mut groups = Vec::new();
     let mut positions = BTreeMap::new();
     let mut rules = IdeaRules::default();
     let mut raw_slot_issues: BTreeMap<String, Vec<RawSlotIssue>> = BTreeMap::new();
-    for path in files {
-        let file = content.read(path)?;
+    for file in files {
+        let file = match file {
+            Err(Error::Read { source, .. }) if source.kind() == std::io::ErrorKind::NotFound => {
+                continue;
+            }
+            other => other?,
+        };
         let tape = script::parse(&file)?;
         for (key, operator, value) in tape.eu4_reader().fields() {
             let id = key.read_str().into_owned();
@@ -214,6 +232,7 @@ pub(super) fn catalog(content: &ContentRoot, defines: &crate::Defines) -> Result
                 raw_slot_issues.insert(id.clone(), issues);
             }
             if !is_free(&file, &object)? {
+                legacy.record(&file.virtual_path, &id, None);
                 let branch = match object
                     .fields()
                     .find(|(key, _, _)| key.read_str() == "category")
@@ -250,7 +269,12 @@ pub(super) fn catalog(content: &ContentRoot, defines: &crate::Defines) -> Result
                 continue;
             }
             // 没写 trigger 的 free 组视为通过。default_ideas 因此能当最后的保底。
-            let trigger = trigger_of(&file, &object)?;
+            let triggers: Vec<_> = Field::read(object.clone(), 0)
+                .map_err(|message| Error::invalid(&file.path, message))?
+                .into_iter()
+                .filter(|f| f.key == "trigger")
+                .collect();
+            legacy.record(&file.virtual_path, &id, Some(&triggers));
             groups[index] = Some(IdeaGroup {
                 ideas: NationalIdeas {
                     id: id.clone(),
@@ -260,7 +284,8 @@ pub(super) fn catalog(content: &ContentRoot, defines: &crate::Defines) -> Result
                         .effects,
                     ambition: section(content, &file, &object, "bonus", format!("{id}_bonus"))?,
                 },
-                trigger,
+                triggers,
+                path: file.virtual_path.clone(),
             });
         }
     }
@@ -268,90 +293,57 @@ pub(super) fn catalog(content: &ContentRoot, defines: &crate::Defines) -> Result
         rules.refund_rate = defines.money("NCountry", "ABANDON_IDEAGROUP_REFUND")?;
         rules.cost = defines.u32("NCountry", "PS_BUY_IDEA")?.unwrap_or(400);
     }
+    let mut groups: Vec<_> = groups.into_iter().flatten().collect();
+    // Explicit conditions keep declaration order, unconditional packs are fallbacks.
+    groups.sort_by_key(|group| group.triggers.is_empty());
     Ok(Catalog {
-        groups: groups.into_iter().flatten().collect(),
+        groups,
+        legacy: Arc::new(legacy),
         rules,
         raw_slot_issues,
     })
 }
 
 impl Catalog {
-    pub(super) fn national(
-        &self,
-        country: &Country,
-        history: &CountryHistory,
-        cultures: &BTreeMap<String, String>,
-    ) -> Option<&NationalIdeas> {
-        if self.groups.is_empty() {
-            return None;
-        }
-        let empty_flags = BTreeSet::new();
-        let presentation = history.presentations.get(country.tag());
-        let runtime_reforms: Vec<String> = country
-            .government
-            .as_ref()
-            .map(|government| {
-                government
-                    .selected_reforms()
-                    .into_iter()
-                    .map(str::to_owned)
-                    .collect()
-            })
-            .unwrap_or_default();
-        let runtime_government = country
-            .government
-            .as_ref()
-            .map(|government| government.kind.as_str());
-        let subject = IdeaSubject {
-            tag: country.tag(),
-            culture: country.primary_culture.as_deref(),
-            dynasty: presentation.and_then(|p| p.dynasty.as_deref()),
-            culture_group: country
-                .primary_culture
-                .as_ref()
-                .and_then(|c| cultures.get(c))
-                .map(String::as_str),
-            religion: country.religion.as_deref(),
-            // Preview, opening assignment and unselected saves share this historical lookup.
-            religion_rules: None,
-            government: runtime_government
-                .or_else(|| presentation.and_then(|p| p.government.as_deref())),
-            reforms: if runtime_government.is_some() {
-                runtime_reforms.as_slice()
-            } else {
-                presentation.map_or(&[][..], |presentation| {
-                    presentation.government_reforms.as_slice()
-                })
-            },
-            technology_group: history
-                .groups
-                .get(country.tag())
-                .and_then(|group| group.technology_group.as_deref()),
-            flags: history.flags.get(country.tag()).unwrap_or(&empty_flags),
-        };
-        self.groups
-            .iter()
-            .find(|group| matches_trigger(&group.trigger, &subject) == Some(true))
-            .map(|group| &group.ideas)
-    }
-
-    pub(super) fn assign(
+    pub(super) fn compile(
         &self,
         countries: &BTreeMap<String, Country>,
         history: &CountryHistory,
         cultures: &BTreeMap<String, String>,
+        macros: &script::Macros,
+        diagnostics: &mut Vec<crate::ScriptDiagnostic>,
     ) -> LoadedIdeas {
         let mut presentation = BTreeMap::new();
-        let mut rules = self.rules.clone();
+        let rules = self.rules.clone();
         let mut selector = Selector {
-            cultures: cultures.clone(),
+            legacy: legacy::Opening::new(self.legacy.clone(), countries, history, cultures),
             ..Default::default()
         };
         for group in &self.groups {
             let pack = group.ideas.clone();
+            let mut compiler = Compiler {
+                path: group.path.clone(),
+                macros,
+                diagnostics,
+                calls: vec![],
+                depth: 0,
+                macro_budget: None,
+            };
+            let conditions = group
+                .triggers
+                .iter()
+                .map(|f| {
+                    if f.op != jomini::text::Operator::Equal {
+                        compiler.invalid(f);
+                        TriggerExpr::Unsupported
+                    } else {
+                        compiler.conditions(f, &[], false)
+                    }
+                })
+                .collect();
             selector
                 .conditions
-                .push((group.trigger.clone(), pack.id.clone()));
+                .push((TriggerExpr::And(conditions), pack.id.clone()));
             selector.definitions.insert(
                 pack.id.clone(),
                 NationalIdeaRules {
@@ -367,19 +359,6 @@ impl Catalog {
                 },
             );
             presentation.insert(pack.id.clone(), pack);
-        }
-        for (tag, group) in &history.groups {
-            if let Some(tech) = &group.technology_group {
-                selector.technology.insert(tag.clone(), tech.clone());
-            }
-        }
-        for country in countries.values() {
-            if let Some(pack) = self.national(country, history, cultures) {
-                rules.national.insert(
-                    country.tag().to_owned(),
-                    selector.definitions[&pack.id].clone(),
-                );
-            }
         }
         let issues = slot_value_issues(&rules, &selector.definitions, &self.raw_slot_issues);
         (presentation, rules, issues, selector)
@@ -583,127 +562,6 @@ fn is_free(
         return Ok(text == "yes");
     }
     Ok(false)
-}
-
-pub(super) fn trigger_of(
-    file: &ContentFile,
-    group: &jomini::text::ObjectReader<'_, '_, Utf8OrWindows1252>,
-) -> Result<Cond, Error> {
-    for (key, operator, value) in group.fields() {
-        if key.read_str() != "trigger" {
-            continue;
-        }
-        script::equal(file, operator, "trigger")?;
-        let trigger = value
-            .read_object()
-            .map_err(|error| Error::invalid(&file.path, error.to_string()))?;
-        return parse_all(file, &trigger);
-    }
-    Ok(Cond::All(Vec::new()))
-}
-
-fn parse_all(
-    file: &ContentFile,
-    object: &jomini::text::ObjectReader<'_, '_, Utf8OrWindows1252>,
-) -> Result<Cond, Error> {
-    let mut parts = Vec::new();
-    for (key, operator, value) in object.fields() {
-        let name = key.read_str();
-        script::equal(file, operator, &name)?;
-        parts.push(parse_one(file, &name, &value)?);
-    }
-    Ok(Cond::All(parts))
-}
-
-fn parse_one(
-    file: &ContentFile,
-    name: &str,
-    value: &ValueReader<'_, '_, Utf8OrWindows1252>,
-) -> Result<Cond, Error> {
-    match name {
-        "AND" => {
-            let nested = value
-                .read_object()
-                .map_err(|error| Error::invalid(&file.path, error.to_string()))?;
-            parse_all(file, &nested)
-        }
-        "OR" => {
-            let nested = value
-                .read_object()
-                .map_err(|error| Error::invalid(&file.path, error.to_string()))?;
-            let mut parts = Vec::new();
-            for (key, operator, value) in nested.fields() {
-                let name = key.read_str();
-                script::equal(file, operator, &name)?;
-                parts.push(parse_one(file, &name, &value)?);
-            }
-            Ok(Cond::Any(parts))
-        }
-        "NOT" => {
-            let nested = value
-                .read_object()
-                .map_err(|error| Error::invalid(&file.path, error.to_string()))?;
-            Ok(Cond::Not(Box::new(parse_all(file, &nested)?)))
-        }
-        "tag" => Ok(Cond::Tag(text(file, value)?)),
-        "has_country_flag" => Ok(Cond::Flag(text(file, value)?)),
-        "primary_culture" => Ok(Cond::Culture(text(file, value)?)),
-        "culture_group" => Ok(Cond::CultureGroup(text(file, value)?)),
-        "dynasty" => Ok(Cond::Dynasty(text(file, value)?)),
-        "religion" => Ok(Cond::Religion(text(file, value)?)),
-        "religion_group" => Ok(Cond::ReligionGroup(text(file, value)?)),
-        "government" => Ok(Cond::Government(text(file, value)?)),
-        "technology_group" => Ok(Cond::TechGroup(text(file, value)?)),
-        "has_reform" => Ok(Cond::Reform(text(file, value)?)),
-        "always" => {
-            // yes 直接通过，no 直接不通过。compatibility 用 always = no 挡住保底。
-            let pass = text(file, value)? == "yes";
-            Ok(Cond::StartFalse(!pass))
-        }
-        "is_revolutionary" | "is_revolution_target" | "is_colonial_nation" | "is_client_nation" => {
-            match text(file, value)?.as_str() {
-                "yes" => Ok(Cond::StartFalse(true)),
-                "no" => Ok(Cond::StartFalse(false)),
-                _ => Ok(Cond::Unknown),
-            }
-        }
-        _ => Ok(Cond::Unknown),
-    }
-}
-
-pub(super) fn matches_trigger(cond: &Cond, country: &IdeaSubject<'_>) -> Option<bool> {
-    Some(match cond {
-        Cond::All(parts) | Cond::Any(parts) => {
-            let all = matches!(cond, Cond::All(_));
-            let mut result = Some(all);
-            for part in parts {
-                match matches_trigger(part, country) {
-                    Some(value) if value != all => return Some(value),
-                    None => result = None,
-                    _ => {}
-                }
-            }
-            return result;
-        }
-        Cond::Not(inner) => !matches_trigger(inner, country)?,
-        Cond::CultureGroup(group) => country.culture_group == Some(group.as_str()),
-        Cond::Dynasty(name) => country.dynasty == Some(name.as_str()),
-        Cond::Tag(tag) => country.tag == tag,
-        Cond::Flag(flag) => country.flags.contains(flag),
-        Cond::Culture(culture) => country.culture == Some(culture.as_str()),
-        Cond::Religion(religion) => country.religion == Some(religion.as_str()),
-        Cond::ReligionGroup(group) => {
-            return country
-                .religion_rules?
-                .matches_group(country.religion?, group, || country.religion);
-        }
-        Cond::Government(government) => country.government == Some(government.as_str()),
-        Cond::TechGroup(group) => country.technology_group == Some(group.as_str()),
-        Cond::Reform(reform) => country.reforms.iter().any(|owned| owned == reform),
-        // 开局还没有革命、殖民或附庸国这类身份。
-        Cond::StartFalse(expect_yes) => !expect_yes,
-        Cond::Unknown => return None,
-    })
 }
 
 fn idea_entries(
@@ -916,16 +774,6 @@ fn format_number(value: f64) -> String {
         text.trim_end_matches('0').trim_end_matches('.').to_owned()
     }
 }
-
-fn text(
-    file: &ContentFile,
-    value: &ValueReader<'_, '_, Utf8OrWindows1252>,
-) -> Result<String, Error> {
-    value
-        .read_string()
-        .map_err(|error| Error::invalid(&file.path, error.to_string()))
-}
-
 #[cfg(test)]
 #[path = "../../tests/unit/world/ideas.rs"]
 mod tests;

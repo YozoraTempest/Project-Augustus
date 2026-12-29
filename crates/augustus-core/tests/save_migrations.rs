@@ -2429,7 +2429,7 @@ mod government_persistence {
                     let mut old = progressed_save;
                     if version < 24 {
                         v18::remove_v24_fields(&mut old);
-                    } else {
+                    } else if version < 25 {
                         old["game"].as_object_mut().unwrap().remove("lineage");
                     }
                     if version < 22 {

@@ -168,6 +168,12 @@ impl<'de> Visitor<'de> for Check<'_> {
                 "data" => "data".to_owned(),
                 _ => format!("{parent}.{key}"),
             };
+            if self.version < 26
+                && parent.starts_with("game.lineage.countries.")
+                && field == "no_national_ideas"
+            {
+                return Err(de::Error::custom("unexpected legacy idea selection"));
+            }
             if self.version < 25
                 && ((parent == "game"
                     && matches!(

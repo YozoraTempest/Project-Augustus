@@ -14,6 +14,7 @@ pub(super) struct Inputs {
     pub countries: Vec<ContentFile>,
     index: BTreeMap<String, Option<usize>>,
     pub ideas: ideas::Catalog,
+    pub relations: Vec<super::diplomacy::OpeningRelation>,
     pub tech: technologies::TechTables,
 }
 
@@ -32,6 +33,7 @@ impl Inputs {
             countries,
             index,
             ideas: ideas::catalog(content, defines)?,
+            relations: super::diplomacy::opening_relations(content)?,
             tech: technologies::load(content)?,
         })
     }
@@ -128,10 +130,11 @@ impl OpeningWorld {
         });
         let mut provinces = BTreeMap::new();
         let mut parsed = Vec::new();
+        let mut owners = vec![false; geo.timeline.tags.len()];
         for &province in geo.map.mapped_province_ids() {
-            if geo.timeline.sample(province as usize, at).0 != id as u32
-                && !(replay && country.capital == Some(province))
-            {
+            let owner = geo.timeline.sample(province as usize, at).0;
+            owners[owner as usize] = true;
+            if owner != id as u32 && !(replay && country.capital == Some(province)) {
                 continue;
             }
             let Some(&i) = sources.file_by_province.get(&province) else {
@@ -151,9 +154,56 @@ impl OpeningWorld {
             &mut provinces,
             self.state.building_definitions(),
         )?;
-        let pack = inputs
-            .ideas
-            .national(&country, &history, &geo.province_view.cultures);
+        let landed = geo
+            .timeline
+            .tags
+            .iter()
+            .zip(owners)
+            .filter(|(_, seen)| *seen)
+            .map(|(tag, _)| tag.clone())
+            .collect();
+        let (diplomacy, _) = super::diplomacy::apply(
+            inputs
+                .relations
+                .iter()
+                .filter(|record| record.concerns_subject(tag)),
+            at,
+            &landed,
+            &self.state.diplomacy_rules().subject_types,
+            &self.names.subject_presentations,
+            false, // Tributaries are resolved separately and cannot be colonies.
+            &mut Vec::new(),
+            &mut BTreeMap::new(),
+            &geo.localisation.values,
+        )?;
+
+        // with_diplomacy binds a junior's ruler to its senior before ideas are chosen.
+        // Replay just that additional history file, never the lobby date's court.
+        if let Some(relation) = diplomacy.subject(tag)
+            && relation.kind == augustus_core::SubjectKind::PersonalUnion
+            && let Some(&Some(senior)) = inputs.index.get(&relation.overlord)
+        {
+            let (senior, _) = history::preview_country(
+                &inputs.countries[senior],
+                at,
+                &self.state.script_catalog().enabled_dlcs,
+            )?;
+            if let Some(monarch) = senior.monarch {
+                if let Some(presentation) = history.presentations.get_mut(tag) {
+                    presentation.dynasty.clone_from(&monarch.dynasty);
+                }
+                country.monarch = Some(monarch);
+            }
+        }
+        let date = super::game_date(at, &inputs.countries[index].path)?;
+        let pack = self
+            .idea_selector
+            .historical(
+                &self.state,
+                date,
+                ideas::facts(&country, &history, &diplomacy),
+            )
+            .and_then(|id| self.national_ideas.get(id));
         let mut summary = CountrySummary::default();
         if replay {
             if !provinces.values().any(|p| p.owner.as_deref() == Some(tag)) {

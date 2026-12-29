@@ -153,6 +153,7 @@ impl World {
         self.mark_colonial_independence(a);
         m.account(&mut self.lineage.countries);
         let state = self.lineage.countries.entry(b.clone()).or_default();
+        state.no_national_ideas = ideas.is_none();
         state.definition_id = ideas;
         self.identity
             .generations

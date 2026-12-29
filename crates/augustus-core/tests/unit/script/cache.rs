@@ -219,13 +219,8 @@ fn revision_invalidates_mission_and_income_caches_across_religion_change() {
     let mut world = world();
     let cache = EvaluationCache::default();
     let eval = Evaluator {
-        world: &world,
-        date,
-        humans: None,
-        income: None,
         cache: Some(&cache),
-        discovery: None,
-        trade_rank: None,
+        ..Evaluator::new(&world, date, None)
     };
     assert_eq!(eval.has_mission("AAA", "m1", 0), TriBool::True);
 
@@ -240,13 +235,8 @@ fn revision_invalidates_mission_and_income_caches_across_religion_change() {
         )
         .unwrap();
     let eval = Evaluator {
-        world: &world,
-        date,
-        humans: None,
-        income: None,
         cache: Some(&cache),
-        discovery: None,
-        trade_rank: None,
+        ..Evaluator::new(&world, date, None)
     };
     // 改教推进了世界修订号，缓存的使命资格必须失效并重算。
     assert_eq!(eval.has_mission("AAA", "m1", 0), TriBool::False);
@@ -361,13 +351,8 @@ fn policy_change_revision_invalidates_cached_mission_and_income() {
     let cache = EvaluationCache::default();
     let income = IncomeCache::default();
     let eval = Evaluator {
-        world: &world,
-        date,
-        humans: None,
-        income: None,
         cache: Some(&cache),
-        discovery: None,
-        trade_rank: None,
+        ..Evaluator::new(&world, date, None)
     };
     assert_eq!(eval.has_mission("AAA", "m1", 0), TriBool::False);
     let before_income = income.monthly(&world, "AAA").unwrap();
@@ -380,13 +365,8 @@ fn policy_change_revision_invalidates_cached_mission_and_income() {
         .unwrap();
 
     let eval = Evaluator {
-        world: &world,
-        date,
-        humans: None,
-        income: None,
         cache: Some(&cache),
-        discovery: None,
-        trade_rank: None,
+        ..Evaluator::new(&world, date, None)
     };
     assert_eq!(eval.has_mission("AAA", "m1", 0), TriBool::True);
     let after_income = income.monthly(&world, "AAA").unwrap();

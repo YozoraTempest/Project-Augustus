@@ -333,8 +333,14 @@ fn later_bookmarks_apply_history_and_keep_explicit_war_goals() {
                     state.country("USA").unwrap().capital
                 );
             }
-            "1792.9.21" | "1804.5.18" => assert!(state.is_revolution_target("FRA")),
-            "1814.4.11" => assert!(!state.is_revolution_target("FRA")),
+            "1792.9.21" | "1804.5.18" => {
+                assert!(state.is_revolution_target("FRA"));
+                assert_eq!(card.idea_group, Some("FRA_ideas_2"));
+            }
+            "1814.4.11" => {
+                assert!(!state.is_revolution_target("FRA"));
+                assert_eq!(card.idea_group, Some("FRA_ideas"));
+            }
             _ => unreachable!(),
         }
     }

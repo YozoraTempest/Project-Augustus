@@ -1034,6 +1034,7 @@ impl Runner<'_> {
     fn eval(&self) -> Evaluator<'_> {
         Evaluator {
             world: self.world,
+            history: None,
             income: Some(&self.income),
             cache: self.cache.as_ref(),
             discovery: None,

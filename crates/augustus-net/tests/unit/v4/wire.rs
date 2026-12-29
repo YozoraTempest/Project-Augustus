@@ -20,7 +20,7 @@ fn default_versions_keep_tcp_and_reject_old_combinations() {
         protocol: 28,
         rules: 27,
         rng: 1,
-        schema: 25,
+        schema: 26,
     };
     for old in [
         Versions {

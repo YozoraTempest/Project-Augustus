@@ -55,7 +55,7 @@ pub(super) enum FieldKind {
 }
 
 // Preserve duplicate fields, source order and operators across macro calls.
-#[derive(Clone)]
+#[derive(Debug, Clone)]
 pub(crate) struct Field {
     pub key: String,
     pub op: Operator,

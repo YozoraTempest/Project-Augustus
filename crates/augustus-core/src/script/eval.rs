@@ -429,10 +429,24 @@ fn has_active_fervor_value(w: &World, tag: &str, selector: &FervorSelector) -> O
     })
 }
 
+/// Dated inputs borrowed from history, without constructing a preview world.
+#[derive(Clone, Copy)]
+pub struct CountryHistoryFacts<'a> {
+    pub country: &'a crate::Country,
+    pub technology_group: Option<&'a str>,
+    pub government: Option<&'a str>,
+    pub reforms: Option<&'a [String]>,
+    pub flags: Option<&'a BTreeSet<String>>,
+    /// A declaration can outlive the revolutionary government that made it eligible.
+    pub declared_revolution_target: bool,
+    pub diplomacy: &'a crate::DiplomacyState,
+}
+
 /// None disables AI for every seat.
 #[derive(Clone, Copy)]
 pub struct Evaluator<'a> {
     pub world: &'a World,
+    pub(crate) history: Option<CountryHistoryFacts<'a>>,
     pub date: GameDate,
     pub humans: Option<&'a [&'a str]>,
     pub(crate) discovery: Option<&'a std::cell::OnceCell<(String, Vec<u8>)>>,
@@ -445,6 +459,7 @@ impl<'a> Evaluator<'a> {
     pub fn new(world: &'a World, date: GameDate, humans: Option<&'a [&'a str]>) -> Self {
         Self {
             world,
+            history: None,
             date,
             humans,
             income: None,
@@ -569,6 +584,24 @@ impl<'a> Evaluator<'a> {
         self.evaluate_view(&view, None, expr, 0)
     }
 
+    pub fn for_country_history(
+        world: &'a World,
+        date: GameDate,
+        facts: CountryHistoryFacts<'a>,
+    ) -> Self {
+        Self {
+            history: Some(facts),
+            ..Self::new(world, date, None)
+        }
+    }
+
+    fn country_at(&self, tag: &str) -> Option<&'a crate::Country> {
+        match self.history {
+            Some(h) => (h.country.tag() == tag).then_some(h.country),
+            None => self.world.country(tag),
+        }
+    }
+
     pub fn eval_tri(&self, c: &ScopeContext, e: &TriggerExpr) -> TriBool {
         // A single region condition may visit hundreds of provinces for one country.
         let cache = std::cell::OnceCell::new();
@@ -592,6 +625,51 @@ impl<'a> Evaluator<'a> {
     ) -> TriBool {
         use TriggerExpr::*;
         if depth > MAX_SCOPE_DEPTH {
+            return TriBool::Unknown;
+        }
+        // Keep missing domains unknown inside recursion so a known sibling can still decide.
+        if self.history.is_some()
+            && !matches!(
+                e,
+                And(_)
+                    | Or(_)
+                    | Not(_)
+                    | FirstMatch(_)
+                    | TriggerIf { .. }
+                    | ScriptDescription(..)
+                    | HiddenTrigger(_)
+                    | CalcTrueIf { .. }
+                    | Scope(ScopeRef::Root | ScopeRef::This | ScopeRef::Prev, _)
+                    | Always(_)
+                    | Tag(_)
+                    | TagScope(ScopeRef::Root | ScopeRef::This | ScopeRef::Prev)
+                    | HasCountryFlag(_)
+                    | HasDlc(_)
+                    | Religion(_)
+                    | ReligionGroup(_)
+                    | PrimaryCulture(_)
+                    | CultureGroup(_)
+                    | AcceptedCulture(_)
+                    | Dynasty(_)
+                    | SameDynasty(_)
+                    | TechnologyGroup(_)
+                    | Government(_)
+                    | HasReform(_)
+                    | IsColonialNation
+                    | HasColonialParent
+                    | IsColonialNationOf(ScopeRef::CountryTag(_) | ScopeRef::Root | ScopeRef::This)
+                    | IsRevolutionary
+                    | IsRevolutionTarget
+                    | Compare(
+                        Metric::Year
+                            | Metric::Month
+                            | Metric::AdmTech
+                            | Metric::DipTech
+                            | Metric::MilTech,
+                        ..
+                    )
+            )
+        {
             return TriBool::Unknown;
         }
         let eval = |x: &TriggerExpr| self.evaluate_view(c, parent, x, depth + 1);
@@ -634,6 +712,9 @@ impl<'a> Evaluator<'a> {
                     }
                 }
                 TriBool::True
+            }
+            CalcTrueIf { amount, terms } if self.history.is_some() => {
+                at_least(*amount, terms.iter().map(eval))
             }
             CalcTrueIf { amount, terms } => match terms.as_slice() {
                 [AllTradeNode(body)] => at_least(
@@ -941,7 +1022,7 @@ impl<'a> Evaluator<'a> {
         let s = &w.script_state;
         let tag = c.current.country();
         let id = c.current.province();
-        let country = || w.country(tag?);
+        let country = || self.country_at(tag?);
         let province = || w.province(id?);
         let other = |r| c.resolve(w, r)?.country();
         let pid = |r: &ScopeRef| c.resolve(w, r)?.province();
@@ -997,7 +1078,13 @@ impl<'a> Evaluator<'a> {
             HasRevolutionInProvince => {
                 w.revolution_progress(id?) == crate::revolution_types::Progress::COMPLETE
             }
-            IsRevolutionTarget => w.is_revolution_target(tag?),
+            IsRevolutionTarget => match self.history {
+                Some(h) => {
+                    h.declared_revolution_target
+                        && w.historical_revolutionary(h.country.government.as_ref()?, self)?
+                }
+                None => w.is_revolution_target(tag?),
+            },
             RevolutionTargetExists => w.revolution_target().is_some(),
             UsesRevolutionaryZeal => w.uses_revolutionary_zeal(tag?),
             HadGlobalFlag(x, days) => {
@@ -1008,7 +1095,10 @@ impl<'a> Evaluator<'a> {
                             .is_some_and(|d| d <= self.date)
                     })
             }
-            IsRevolutionary => w.is_revolutionary(tag?)?,
+            IsRevolutionary => match self.history {
+                Some(h) => w.historical_revolutionary(h.country.government.as_ref()?, self)?,
+                None => w.government_flag_at(tag?, "revolutionary", self.date)?,
+            },
             HasParliament => w.has_parliament(tag?)?,
             HasActiveDebate => matches!(
                 self.parliament(tag?)?.phase,
@@ -1486,6 +1576,9 @@ impl<'a> Evaluator<'a> {
             PapacyActive => !w.papacy_rules.papal_tag.is_empty(),
             Dynasty(key) => {
                 let ruler = |t: &str| {
+                    if self.history.is_some() {
+                        return self.country_at(t)?.monarch.as_ref()?.dynasty.as_deref();
+                    }
                     w.officeholder(t, crate::court::Role::Ruler)?
                         .dynasty_id
                         .as_deref()
@@ -1496,9 +1589,12 @@ impl<'a> Evaluator<'a> {
                     t if w.country(t).is_some() => ruler(t)?,
                     _ => key,
                 };
-                ruler(tag?).is_some_and(|d| d.eq_ignore_ascii_case(target))
+                ruler(tag?)?.eq_ignore_ascii_case(target)
             }
-            HasCountryFlag(x) => s.has_country_flag(tag?, x),
+            HasCountryFlag(x) => match self.history {
+                Some(h) => h.flags?.contains(x),
+                None => s.has_country_flag(tag?, x),
+            },
             HasProvinceFlag(x) => s.province_flags.get(&id?).is_some_and(|f| f.contains(x)),
             HasCountryModifier(x) => {
                 w.has_ruler_modifier(tag?, x, self.date)
@@ -1534,13 +1630,10 @@ impl<'a> Evaluator<'a> {
             }
             IsRival(r) => w.diplomacy().rival(tag?, other(r)?),
             IsEnemy(r) => w.diplomacy().enemy(tag?, other(r)?),
-            IsColonialNation => w
-                .diplomacy()
-                .subject(tag?)
-                .is_some_and(|s| s.kind == crate::SubjectKind::Colony),
-            IsColonialNationOf(_) | HasColonialParent => {
-                let parent = w
-                    .diplomacy()
+            IsColonialNation | IsColonialNationOf(_) | HasColonialParent => {
+                let parent = self
+                    .history
+                    .map_or_else(|| w.diplomacy(), |h| h.diplomacy)
                     .subject(tag?)
                     .filter(|s| s.kind == crate::SubjectKind::Colony);
                 if let IsColonialNationOf(r) = e {
@@ -1566,24 +1659,31 @@ impl<'a> Evaluator<'a> {
                 Target::Country(t) => w.institutions.embraced(t, key),
             },
             IsInstitutionEnabled(key) => w.institutions.origins.contains_key(key),
-            TechnologyGroup(x) => w.active_technology_group(tag?)? == x,
+            TechnologyGroup(x) => match self.history {
+                Some(h) => h.technology_group? == x,
+                None => w.active_technology_group(tag?)? == x,
+            },
             Government(x) => {
                 if w.has_government_content() {
-                    let t = tag?;
-                    w.country(t)?;
                     // 未知政体 ID 不能退化为确定否定，否则 NOT 会越权为真。
                     w.government_rules().government(x)?;
-                    w.government(t)
-                        .is_some_and(|government| government.kind == *x)
+                    country()?.government.as_ref()?.kind == *x
                 } else {
-                    w.institution_rules().governments.get(tag?)? == x
+                    match self.history {
+                        Some(h) => h.government? == x,
+                        None => w.institution_rules().governments.get(tag?)? == x,
+                    }
                 }
             }
             HasReform(x) => {
                 if w.has_government_content() {
-                    w.has_reform(tag?, x)?
+                    w.government_rules()
+                        .has_selected_reform(country()?.government.as_ref()?, x)
                 } else {
-                    w.institution_rules().reforms.get(tag?)?.contains(x)
+                    match self.history {
+                        Some(h) => h.reforms?.contains(x),
+                        None => w.institution_rules().reforms.get(tag?)?.contains(x),
+                    }
                 }
             }
             ProvinceHasCenterOfTradeOfLevel(level) => w.trade_center_level(id?) >= *level,
@@ -1691,7 +1791,12 @@ impl<'a> Evaluator<'a> {
             }
             SameDynasty(r) => {
                 let left = country()?.monarch.as_ref()?.dynasty.as_ref()?;
-                let right = w.country(other(r)?)?.monarch.as_ref()?.dynasty.as_ref()?;
+                let right = self
+                    .country_at(other(r)?)?
+                    .monarch
+                    .as_ref()?
+                    .dynasty
+                    .as_ref()?;
                 left == right
             }
             IsAtWar => w.wars_of(tag?).next().is_some(),
@@ -1767,7 +1872,7 @@ impl<'a> Evaluator<'a> {
             ReligionGroup(x) => {
                 w.religion_rules()
                     .matches_group(faith()?, x, || match &c.origin.root {
-                        ScopeTarget::Country(tag) => w.country(tag)?.religion.as_deref(),
+                        ScopeTarget::Country(tag) => self.country_at(tag)?.religion.as_deref(),
                         ScopeTarget::Province(id) => w.province(*id)?.religion.as_deref(),
                     })?
             }
@@ -1871,7 +1976,7 @@ impl<'a> Evaluator<'a> {
         let w = self.world;
         let t = target.country();
         let p = target.province();
-        let a = || w.country(t?);
+        let a = || self.country_at(t?);
         let d = || Some(w.province(p?)?.development);
         let milli = |v: Money| i64::try_from((v * Money::from(1000)).trunc()).ok();
         let income = || match self.income {

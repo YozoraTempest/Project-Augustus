@@ -19,7 +19,7 @@ use crate::{
 };
 
 /// Save schema version used by every core save envelope.
-pub const SAVE_SCHEMA_VERSION: u32 = 25;
+pub const SAVE_SCHEMA_VERSION: u32 = 26;
 pub const GREAT_POWERS_SCHEMA_VERSION: u32 = 21;
 pub const REVOLUTION_SCHEMA_VERSION: u32 = 21;
 pub const REVOLUTIONARY_GUARD_SCHEMA_VERSION: u32 = 21;
@@ -157,6 +157,8 @@ pub struct SavedGame {
     lineage: crate::identity::IdentitySyncSnapshot,
     #[serde(skip)]
     legacy_ideas: bool,
+    #[serde(skip)]
+    legacy_national_ideas: bool,
     identity: crate::identity::IdentityHistory,
     trade_centers: crate::TradeCentersAndPorts,
     rivalry: crate::rivalry::History,
@@ -331,6 +333,7 @@ impl SavedGame {
             identity: world.capture_identity(),
             lineage: world.capture_identity_lineage(),
             legacy_ideas: false,
+            legacy_national_ideas: false,
             trade_centers: world.capture_trade_centers_and_ports(),
             rivalry: world.capture_rivalry(),
             great_powers: world.capture_great_powers(),
@@ -442,6 +445,10 @@ impl SavedGame {
             return Err(SaveError::InvalidScript);
         }
         let tracked = self.exploration.contains_key(&self.player_country);
+        let mut lineage = self.lineage;
+        if self.legacy_national_ideas {
+            content.restore_implicit_ideas(&mut lineage);
+        }
         let mut world = content.restore_state(
             self.countries,
             self.provinces,
@@ -456,7 +463,7 @@ impl SavedGame {
                 trading_policies: self.trading_policies,
                 trade_propagation: self.trade_propagation,
                 identity: self.identity,
-                lineage: self.lineage,
+                lineage,
                 legacy_ideas: self.legacy_ideas,
                 trade_centers: self.trade_centers,
                 rivalry: self.rivalry,
@@ -556,7 +563,8 @@ impl SavedGame {
 impl SaveCodec {
     pub fn encode_json(envelope: &SaveEnvelope) -> Result<Vec<u8>, SaveCodecError> {
         ensure_schema_version(envelope.schema_version)?;
-        if envelope.game.legacy_court
+        if envelope.game.legacy_national_ideas
+            || envelope.game.legacy_court
             || envelope.game.legacy_trade
             || envelope.game.administration.is_none()
             || envelope.game.traditions.is_none()
@@ -749,6 +757,10 @@ impl SaveCodec {
                                 json!(crate::identity::IdentitySyncSnapshot::default());
                             value
                         }
+                        25 => {
+                            value["schema_version"] = json!(26);
+                            value
+                        }
                         _ => unreachable!(),
                     };
                 }
@@ -762,6 +774,7 @@ impl SaveCodec {
         }
         envelope.game.rules_selection = envelope.rules_selection.clone();
         envelope.game.legacy_ideas = source_version < 25;
+        envelope.game.legacy_national_ideas = source_version < 26;
         envelope.game.legacy_court = source_version < 24;
         envelope.game.legacy_trade = source_version < TRADING_POLICIES_SCHEMA_VERSION;
         envelope.game.legacy_land = source_version < LAND_CONDITIONS_SCHEMA_VERSION;

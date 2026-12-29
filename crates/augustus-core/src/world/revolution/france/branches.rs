@@ -34,7 +34,7 @@ impl World {
     }
     pub(in crate::world::revolution) fn can_swap_french_ideas(&self, tag: &str) -> bool {
         self.french_idea_event(tag, "ideagroups.1")
-            && self.idea_rules.national.contains_key("FRA_ideas_2")
+            && self.national_definition("FRA_ideas_2").is_some()
             && self
                 .effective_national_ideas(tag)
                 .is_some_and(|n| n.id == "FRA_ideas")

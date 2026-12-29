@@ -534,7 +534,7 @@ fn formation_checkpoint_rejects_pre_reselection_protocol() {
     let host = Host::local(&mut w, 1, Some("ZZZ")).unwrap();
     let checkpoint = host.checkpoint(&w, &Simulation::new(date())).unwrap();
     let mut old = serde_json::to_value(&checkpoint).unwrap();
-    old["protocol"] = 25.into();
+    old["protocol"] = 27.into();
     let previous: Checkpoint = serde_json::from_value(old).unwrap();
     assert!(matches!(
         previous.restore(&opening, 1),
