@@ -23,6 +23,14 @@ pub(super) fn modifier_values(
     file: &ContentFile,
     object: &ObjectReader<'_, '_, Utf8OrWindows1252>,
 ) -> Result<ModifierValues, Error> {
+    filtered_modifier_values(file, object, |_, _| true)
+}
+
+fn filtered_modifier_values(
+    file: &ContentFile,
+    object: &ObjectReader<'_, '_, Utf8OrWindows1252>,
+    accept: impl Fn(&str, ModifierKey) -> bool,
+) -> Result<ModifierValues, Error> {
     let mut rates = ModifierValues::new();
     for (key, operator, value) in object.fields() {
         let name = key.read_str();
@@ -30,7 +38,9 @@ pub(super) fn modifier_values(
             && let Some((key, amount)) = script::parse_modifier_value(&name, &raw)
         {
             script::equal(file, operator, &name)?;
-            rates.insert(key, amount);
+            if accept(&name, key) {
+                rates.insert(key, amount);
+            }
         }
     }
     Ok(rates)
@@ -238,20 +248,9 @@ pub(super) fn load(content: &ContentRoot, defines: &crate::Defines) -> Result<Ec
                 rules.bankruptcy_advisor_cost = cost;
             }
             if field.is_empty() {
-                let rates = object
-                    .fields()
-                    .filter_map(|(field, op, value)| {
-                        let field = field.read_str();
-                        let raw = value.read_str().ok()?;
-                        let parsed = static_modifiers::parse_value(&field, &raw)?;
-                        match static_modifiers::country(&block, &field)? {
-                            StaticBinding::Modifier(_) => {
-                                Some(script::equal(&file, op, &field).map(|_| parsed))
-                            }
-                            _ => None,
-                        }
-                    })
-                    .collect::<Result<_, _>>()?;
+                let rates = filtered_modifier_values(&file, &object, |name, key| {
+                    static_modifiers::country(&block, name) == Some(StaticBinding::Modifier(key))
+                })?;
                 match block.as_ref() {
                     "stability" => rules.stability_modifiers = rates,
                     "positive_stability" => rules.positive_stability_modifiers = rates,

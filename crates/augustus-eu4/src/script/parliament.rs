@@ -1000,13 +1000,10 @@ pub(crate) fn compile(
         };
         match key {
             "base_values" => {
-                use crate::world::static_modifiers::{StaticBinding, country};
-                let issue = f.fields.iter().find(|field| {
-                    country(key, &field.key)
-                        == Some(StaticBinding::Base(
-                            augustus_core::ModifierKey::NumOfParliamentIssues,
-                        ))
-                });
+                let issue = crate::world::static_modifiers::base_field(
+                    f,
+                    ModifierKey::NumOfParliamentIssues,
+                );
                 r.params.issue_base = issue.and_then(amount).and_then(whole);
                 if issue.is_some() && r.params.issue_base.is_none() {
                     gap(

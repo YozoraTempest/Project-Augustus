@@ -1,10 +1,11 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
 use super::{Compiler, Field, Macros, ScriptDiagnostic, declarations};
+use crate::world::static_modifiers::base_field;
 use crate::{Defines, Error, content::ContentStack};
 use augustus_core::{
     AbsolutismAction, AgeAbilityDef, AgeDef, AgeModifierHook, AgeObjectiveDef, AgeRules,
-    script::EffectStmt,
+    ModifierKey, script::EffectStmt,
 };
 use jomini::text::Operator;
 use std::collections::BTreeSet;
@@ -41,18 +42,27 @@ pub(crate) fn compile(
         macros,
         diagnostics,
         |c, f| {
-            let apply_points = |key, target: &mut i32| {
-                if let Some(value) = f.get(key).and_then(|v| v.number(1)) {
+            let apply_points = |field: Option<&Field>, target: &mut i32| {
+                if let Some(value) = field.and_then(|v| v.number(1)) {
                     *target = value;
                 }
             };
             match f.key.as_str() {
                 "base_values" => {
-                    apply_points("max_absolutism", &mut rules.base_max_absolutism);
-                    apply_points("monthly_splendor", &mut rules.base_monthly_splendor);
+                    apply_points(
+                        base_field(f, ModifierKey::MaxAbsolutism),
+                        &mut rules.base_max_absolutism,
+                    );
+                    apply_points(
+                        base_field(f, ModifierKey::MonthlySplendor),
+                        &mut rules.base_monthly_splendor,
+                    );
                 }
                 "num_objectives_fullfilled" => {
-                    apply_points("monthly_splendor", &mut rules.objective_monthly_splendor);
+                    apply_points(
+                        f.get("monthly_splendor"),
+                        &mut rules.objective_monthly_splendor,
+                    );
                 }
                 "in_golden_era" => rules.golden_era_modifiers = c.modifiers(f),
                 "absolutism" => rules.absolutism_modifiers = c.modifiers(f),

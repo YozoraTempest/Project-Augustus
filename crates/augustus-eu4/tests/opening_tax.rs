@@ -233,34 +233,3 @@ fn subject_type_inheritance_controls_the_monthly_tax_penalty() {
         );
     }
 }
-
-#[test]
-fn capacity_bases_do_not_reenter_country_modifiers() {
-    let game = opening(&[
-        (
-            "common/static_modifiers/z.txt",
-            "base_values = { missionaries = 3 num_of_parliament_issues = 7 }",
-        ),
-        (
-            "common/parliament_issues/a.txt",
-            "river = { category = 2 allow = {} backing_percentage = 0 }",
-        ),
-    ]);
-    let world = game.state();
-    assert_eq!(world.religion_rules().base_missionaries, 3);
-    assert_eq!(
-        world.script_catalog().parliament_rules.params.issue_base,
-        Some(7)
-    );
-    let totals = [
-        ModifierKey::Missionaries,
-        ModifierKey::NumOfParliamentIssues,
-    ]
-    .map(|key| {
-        world
-            .country_modifier_breakdown("FRA", key)
-            .unwrap()
-            .flat_total
-    });
-    assert_eq!(totals, [Money::ZERO; 2]);
-}

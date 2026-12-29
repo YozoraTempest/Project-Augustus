@@ -31,11 +31,12 @@ pub fn resolve_binding(block: &str, field: &str, scope: ModifierScope) -> Option
         ("base_values", GlobalMissionaryStrength) if field == "local_missionary_strength" => {
             Unsupported
         }
+        // TraditionAccount 使用固定基础衰减，不读取该声明。独立来源仍可调整衰减率。
+        ("base_values", NavyTraditionDecay) => Unsupported,
         ("base_values", MonthlyMandate | YearlyMeritocracy | VassalIncome) => Settlement(key),
         (
             "base_values",
-            NavyTraditionDecay
-            | Merchants
+            Merchants
             | NumAcceptedCultures
             | GlobalManpower
             | ToleranceOwn
@@ -52,14 +53,24 @@ pub fn resolve_binding(block: &str, field: &str, scope: ModifierScope) -> Option
             | "prestige" | "legitimacy",
             _,
         ) => {
-            if script::is_fixed_faith_income_key(key) {
+            if !script::is_fixed_faith_income_key(key) {
+                Modifier(key)
+            } else if augustus_core::FaithIncomeCondition::from_segment(block).is_some() {
                 Settlement(key)
             } else {
-                Modifier(key)
+                Unsupported
             }
         }
         _ => return None,
     })
+}
+
+/// 脚本领域沿用 Field::get 的段内首项语义。
+pub(crate) fn base_field(block: &script::Field, key: ModifierKey) -> Option<&script::Field> {
+    block
+        .fields
+        .iter()
+        .find(|field| country(&block.key, &field.key) == Some(StaticBinding::Base(key)))
 }
 
 /// 普通修正的单位转换。专用基础仍由领域读取器校验。
