@@ -5,7 +5,6 @@ use crate::{
     ParliamentStatus, SeatVote, World,
     script::{EffectStmt, Evaluator, ScopeContext, ScopeRef, ScopeTarget, TriBool},
 };
-use std::collections::BTreeSet;
 mod seats;
 pub use seats::SeatPlan;
 
@@ -200,22 +199,12 @@ impl World {
                 if *drawn_on > date {
                     return Err(Block::InvalidDate);
                 }
-                let base = rules
-                    .params
-                    .issue_base
-                    .or(rules.params.issue_count)
-                    .ok_or(Block::InvalidIssue)?;
-                let extra = self.country_flat(tag, ModifierKey::NumOfParliamentIssues);
-                let total = extra
-                    .checked_add(crate::Money::from(base))
-                    .ok_or(Block::InvalidIssue)?;
-                if total != total.trunc() {
-                    return Err(Block::InvalidIssue);
-                }
-                let limit = usize::try_from(total).map_err(|_| Block::InvalidIssue)?;
+                // 与月抽、刷新共用资格及容量。找不到、重复或权重失效的项也不能入档。
                 if issues.is_empty()
-                    || issues.len() > limit
-                    || issues.iter().collect::<BTreeSet<_>>().len() != issues.len()
+                    || self
+                        .reconcile_offered_issues(tag, date, None, Some(Ok(())), issues)
+                        .map_err(|_| Block::InvalidIssue)?
+                        .is_some()
                 {
                     return Err(Block::InvalidIssue);
                 }

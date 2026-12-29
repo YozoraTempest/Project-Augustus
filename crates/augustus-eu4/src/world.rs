@@ -35,6 +35,7 @@ mod province_view;
 mod rebels;
 mod religions;
 mod rivals;
+pub mod static_modifiers;
 mod subject_types;
 mod subject_upgrades;
 mod technologies;

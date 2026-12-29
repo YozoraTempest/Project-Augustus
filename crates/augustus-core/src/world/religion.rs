@@ -352,7 +352,16 @@ impl super::World {
     }
 
     pub(super) fn missionary_capacity(&self, tag: &str) -> Option<u32> {
-        let bonus = self.state_faith(tag)?.missionaries;
+        let faith = self.state_faith(tag)?;
+        // 国教全量修正和专用字段来自同一声明，仅旧式领域定义需要后者兜底。
+        let bonus = if faith
+            .modifiers
+            .contains_key(&crate::ModifierKey::Missionaries)
+        {
+            0
+        } else {
+            faith.missionaries
+        };
         Some(
             self.religion_rules
                 .base_missionaries

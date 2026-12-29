@@ -1000,11 +1000,12 @@ pub(crate) fn compile(
         };
         match key {
             "base_values" => {
-                r.params.issue_base = f
-                    .get("num_of_parliament_issues")
-                    .and_then(amount)
-                    .and_then(whole);
-                if f.get("num_of_parliament_issues").is_some() && r.params.issue_base.is_none() {
+                let issue = crate::world::static_modifiers::base_field(
+                    f,
+                    ModifierKey::NumOfParliamentIssues,
+                );
+                r.params.issue_base = issue.and_then(amount).and_then(whole);
+                if issue.is_some() && r.params.issue_base.is_none() {
                     gap(
                         &mut r.support,
                         InvalidParameter,

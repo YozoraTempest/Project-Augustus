@@ -47,7 +47,11 @@ pub(crate) fn attach(
                 culture.demote_local_unrest = n;
             }
             if f.key == "base_values"
-                && let Some(n) = f.get("num_accepted_cultures").and_then(|v| v.number(1))
+                && let Some(n) = crate::world::static_modifiers::base_field(
+                    f,
+                    augustus_core::ModifierKey::NumAcceptedCultures,
+                )
+                .and_then(|v| v.number(1))
             {
                 culture.base_max_accepted_cultures = n;
             }

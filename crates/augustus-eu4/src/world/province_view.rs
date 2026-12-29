@@ -45,10 +45,17 @@ impl Catalog {
                         let modifiers = body
                             .fields()
                             .filter_map(|(name, _, val)| {
-                                script::parse_modifier_value(
-                                    &name.read_str(),
-                                    &val.read_str().ok()?,
-                                )
+                                use super::static_modifiers::{self, StaticBinding};
+                                let name = name.read_str();
+                                if key == "subject_nation"
+                                    && !matches!(
+                                        static_modifiers::country(&key, &name)?,
+                                        StaticBinding::Settlement(_) | StaticBinding::Modifier(_)
+                                    )
+                                {
+                                    return None;
+                                }
+                                static_modifiers::parse_value(&name, &val.read_str().ok()?)
                             })
                             .collect();
                         catalog.colonial_modifiers.insert(key.clone(), modifiers);

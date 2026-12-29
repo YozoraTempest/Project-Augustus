@@ -12,13 +12,24 @@ use crate::{
     script,
 };
 
-use super::prices;
+use super::{
+    prices,
+    static_modifiers::{self, StaticBinding},
+};
 
 pub(super) type ModifierValues = BTreeMap<ModifierKey, ModifierValue>;
 
 pub(super) fn modifier_values(
     file: &ContentFile,
     object: &ObjectReader<'_, '_, Utf8OrWindows1252>,
+) -> Result<ModifierValues, Error> {
+    filtered_modifier_values(file, object, |_, _| true)
+}
+
+fn filtered_modifier_values(
+    file: &ContentFile,
+    object: &ObjectReader<'_, '_, Utf8OrWindows1252>,
+    accept: impl Fn(&str, ModifierKey) -> bool,
 ) -> Result<ModifierValues, Error> {
     let mut rates = ModifierValues::new();
     for (key, operator, value) in object.fields() {
@@ -27,33 +38,74 @@ pub(super) fn modifier_values(
             && let Some((key, amount)) = script::parse_modifier_value(&name, &raw)
         {
             script::equal(file, operator, &name)?;
-            rates.insert(key, amount);
+            if accept(&name, key) {
+                rates.insert(key, amount);
+            }
         }
     }
     Ok(rates)
 }
 
-// 后加载层的同名段整段替换，未声明税收时不继承下层金额。
-fn all_nations_tax(content: &ContentRoot) -> Result<Option<Money>, Error> {
-    let mut tax = None;
+// 国家年税按段替换，经济基础按键扩展。两者按可见内容层从低到高装配。
+fn load_country_bases(content: &ContentRoot, rules: &mut EconomyRules) -> Result<(), Error> {
     for file in content.ordered_text_files("common/static_modifiers") {
         let file = file?;
         let tape = script::parse(&file)?;
         for (key, operator, value) in tape.eu4_reader().fields() {
-            if key.read_str() != "all_nations" {
+            let block = key.read_str();
+            if !matches!(block.as_ref(), "all_nations" | "base_values") {
                 continue;
             }
-            script::equal(&file, operator, "all_nations")?;
+            script::equal(&file, operator, &block)?;
             let object = value
                 .read_object()
-                .map_err(|error| Error::invalid(&file.path, error.to_string()))?;
-            tax = match modifier_values(&file, &object)?.get(&ModifierKey::GlobalTaxIncome) {
-                Some(ModifierValue::Flat(amount)) => Some(*amount),
-                _ => None,
-            };
+                .map_err(|e| Error::invalid(&file.path, e.to_string()))?;
+            if block == "all_nations" {
+                rules.all_nations_tax = None;
+            }
+            let mut merchant_seen = false;
+            for (field, op, value) in object.fields() {
+                let field = field.read_str();
+                let binding = static_modifiers::country(&block, &field);
+                if binding == Some(StaticBinding::Base(ModifierKey::Merchants)) && !merchant_seen {
+                    merchant_seen = true;
+                    script::equal(&file, op, &field)?;
+                    rules.base_merchants = value
+                        .read_str()
+                        .ok()
+                        .and_then(|v| v.parse().ok())
+                        .ok_or_else(|| {
+                            Error::invalid(&file.path, "merchants must be a nonnegative integer")
+                        })?;
+                    continue;
+                }
+                let Ok(raw) = value.read_str() else { continue };
+                let Some((key, amount)) = static_modifiers::parse_value(&field, &raw) else {
+                    continue;
+                };
+                script::equal(&file, op, &field)?;
+                match (binding, amount) {
+                    (Some(StaticBinding::Modifier(_)), _) => {
+                        rules.base_modifiers.insert(key, amount);
+                    }
+                    (
+                        Some(StaticBinding::Settlement(ModifierKey::VassalIncome)),
+                        ModifierValue::Permille(n),
+                    ) => {
+                        rules.base_vassal_tribute_permille = n;
+                    }
+                    (
+                        Some(StaticBinding::Settlement(ModifierKey::GlobalTaxIncome)),
+                        ModifierValue::Flat(n),
+                    ) => {
+                        rules.all_nations_tax = Some(n);
+                    }
+                    _ => {}
+                }
+            }
         }
     }
-    Ok(tax)
+    Ok(())
 }
 
 pub(super) fn load(content: &ContentRoot, defines: &crate::Defines) -> Result<EconomyRules, Error> {
@@ -88,9 +140,9 @@ pub(super) fn load(content: &ContentRoot, defines: &crate::Defines) -> Result<Ec
         home_merchant_income_bonus: economy("TRADE_MERCHANT_PRESENT")?,
         merchant_power: economy("MERCHANT_MAX_POWER_BONUS")?,
         trade_good_prices: prices::load(content)?,
-        all_nations_tax: all_nations_tax(content)?,
         ..EconomyRules::default()
     };
+    load_country_bases(content, &mut rules)?;
     if let Some(rate) = defines.money("NEconomy", "BASE_INTERESTS")? {
         rules.base_interest_permille = rate
             .checked_mul(Money::TEN)
@@ -140,6 +192,25 @@ pub(super) fn load(content: &ContentRoot, defines: &crate::Defines) -> Result<Ec
         let tape = script::parse(&file)?;
         for (key, operator, value) in tape.eu4_reader().fields() {
             let block = key.read_str();
+            // v26 及此前的普通表按可见路径顺序逐键覆盖，末段缺键仍保留旧值。
+            // 只重建旧档容量校验需要的两笔输入，不接入现行修正或来源索引。
+            if block == "base_values" {
+                let object = value
+                    .read_object()
+                    .map_err(|e| Error::invalid(&file.path, e.to_string()))?;
+                rules
+                    .legacy_capacity_modifiers
+                    .extend(object.fields().filter_map(|(field, _, value)| {
+                        let name = field.read_str();
+                        match static_modifiers::country(&block, &name)? {
+                            StaticBinding::Base(
+                                ModifierKey::Missionaries | ModifierKey::NumOfParliamentIssues,
+                            ) => static_modifiers::parse_value(&name, &value.read_str().ok()?),
+                            _ => None,
+                        }
+                    }));
+                continue;
+            }
             let field = match block.as_ref() {
                 "provincial_production_size" => "trade_goods_size",
                 "development" => {
@@ -157,8 +228,8 @@ pub(super) fn load(content: &ContentRoot, defines: &crate::Defines) -> Result<Ec
                 }
                 "inflation" => "advisor_cost",
                 "bankruptcy" => "land_morale",
-                "base_values" | "peace" | "stability" | "positive_stability"
-                | "negative_stability" | "prestige" | "legitimacy" => "",
+                "peace" | "stability" | "positive_stability" | "negative_stability"
+                | "prestige" | "legitimacy" => "",
                 _ => continue,
             };
             script::equal(&file, operator, &block)?;
@@ -177,62 +248,17 @@ pub(super) fn load(content: &ContentRoot, defines: &crate::Defines) -> Result<Ec
                 rules.bankruptcy_advisor_cost = cost;
             }
             if field.is_empty() {
-                let mut rates = modifier_values(&file, &object)?;
-                // 四类信仰固定收入键由信仰规则的条件收入解析统一结算，不进入普通静态修正表，
-                // 避免同一段声明既按月结解释器又按 BaseRule 重复计入。
-                rates.retain(|key, _| !script::is_fixed_faith_income_key(*key));
-                if block == "base_values" {
-                    // 天朝按生效的完整同名段结算，避免基础收入重复。
-                    rates.remove(&ModifierKey::MonthlyMandate);
-                    rates.remove(&ModifierKey::YearlyMeritocracy);
-                    // TraditionAccount applies the base annual decay before modifiers.
-                    rates.remove(&ModifierKey::NavyTraditionDecay);
-                    rates.remove(&ModifierKey::Merchants);
-                    rates.remove(&ModifierKey::NumAcceptedCultures);
-                    // 基础人力由 MilitaryRules 计入上限。
-                    rates.remove(&ModifierKey::GlobalManpower);
-                    if let Some((_, op, value)) = object
-                        .fields()
-                        .find(|(key, _, _)| key.read_str() == "merchants")
-                    {
-                        script::equal(&file, op, "merchants")?;
-                        rules.base_merchants = value
-                            .read_str()
-                            .ok()
-                            .and_then(|v| v.parse().ok())
-                            .ok_or_else(|| {
-                            Error::invalid(&file.path, "merchants must be a nonnegative integer")
-                        })?;
-                    }
-                    if let Some(ModifierValue::Permille(tribute)) =
-                        rates.remove(&ModifierKey::VassalIncome)
-                    {
-                        rules.base_vassal_tribute_permille = tribute;
-                    }
-                    rules
-                        .base_modifiers
-                        .extend(rates.into_iter().filter(|(k, _)| {
-                            !matches!(
-                                k,
-                                ModifierKey::ToleranceOwn
-                                    | ModifierKey::ToleranceHeretic
-                                    | ModifierKey::ToleranceHeathen
-                                    | ModifierKey::GlobalMissionaryStrength
-                                    // Count these bases once, through AgeRules.
-                                    | ModifierKey::MaxAbsolutism
-                                    | ModifierKey::MonthlySplendor
-                            )
-                        }));
-                } else {
-                    match block.as_ref() {
-                        "stability" => rules.stability_modifiers = rates,
-                        "positive_stability" => rules.positive_stability_modifiers = rates,
-                        "negative_stability" => rules.negative_stability_modifiers = rates,
-                        "prestige" => rules.prestige_modifiers = rates,
-                        "legitimacy" => rules.legitimacy_modifiers = rates,
-                        "peace" => rules.peace_modifiers = rates,
-                        _ => unreachable!(),
-                    }
+                let rates = filtered_modifier_values(&file, &object, |name, key| {
+                    static_modifiers::country(&block, name) == Some(StaticBinding::Modifier(key))
+                })?;
+                match block.as_ref() {
+                    "stability" => rules.stability_modifiers = rates,
+                    "positive_stability" => rules.positive_stability_modifiers = rates,
+                    "negative_stability" => rules.negative_stability_modifiers = rates,
+                    "prestige" => rules.prestige_modifiers = rates,
+                    "legitimacy" => rules.legitimacy_modifiers = rates,
+                    "peace" => rules.peace_modifiers = rates,
+                    _ => unreachable!(),
                 }
                 continue;
             }

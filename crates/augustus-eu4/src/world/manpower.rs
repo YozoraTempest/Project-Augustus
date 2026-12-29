@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
+use super::static_modifiers::{self, StaticBinding};
 use crate::encoding::Eu4Tape;
 use std::path::Path;
 
@@ -31,7 +32,11 @@ pub(super) fn load(
                 .read_object()
                 .map_err(|error| Error::invalid(&file.path, error.to_string()))?;
             for (key, operator, value) in object.fields() {
-                if key.read_str() == "global_manpower" {
+                if static_modifiers::country("base_values", &key.read_str())
+                    == Some(StaticBinding::Base(
+                        augustus_core::ModifierKey::GlobalManpower,
+                    ))
+                {
                     script::equal(&file, operator, "global_manpower")?;
                     let value = value
                         .read_string()

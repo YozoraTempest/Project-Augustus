@@ -8,12 +8,13 @@ use std::collections::BTreeMap;
 use jomini::text::{ObjectReader, ValueReader};
 
 use super::economy::{modifier_values, parse_money};
+use super::static_modifiers::{self, StaticBinding};
 use crate::{
     Error,
     content::{ContentFile, ContentStack, ordered_files},
     script,
 };
-use augustus_core::Money;
+use augustus_core::{ModifierKey, Money};
 
 #[derive(Default)]
 pub(super) struct Religions {
@@ -112,27 +113,38 @@ fn load_static_rules(
                             .map_err(|e| Error::invalid(&file.path, e.to_string()))?;
                         parse_money(&raw, &file.path, &key)
                     };
+                    if section == "base_values" {
+                        let Some(StaticBinding::Base(kind)) =
+                            static_modifiers::country(&section, &key)
+                        else {
+                            continue;
+                        };
+                        match kind {
+                            ModifierKey::GlobalMissionaryStrength => {
+                                rules.base_strength_permille = scaled_rate(&file, number()?, 1_000)?
+                            }
+                            ModifierKey::Missionaries => {
+                                rules.base_missionaries = scaled_rate(&file, number()?.trunc(), 1)?
+                            }
+                            ModifierKey::ToleranceOwn => {
+                                rules.base_tolerance[0] = scaled_rate(&file, number()?.trunc(), 1)?
+                            }
+                            ModifierKey::ToleranceHeretic => {
+                                rules.base_tolerance[1] = scaled_rate(&file, number()?.trunc(), 1)?
+                            }
+                            ModifierKey::ToleranceHeathen => {
+                                rules.base_tolerance[2] = scaled_rate(&file, number()?.trunc(), 1)?
+                            }
+                            _ => {}
+                        }
+                        continue;
+                    }
                     match (section.as_ref(), key.as_ref()) {
                         ("inflation", "missionary_maintenance_cost") => {
                             rules.maintenance_per_inflation = number()?
                         }
-                        ("base_values", "global_missionary_strength") => {
-                            rules.base_strength_permille = scaled_rate(&file, number()?, 1_000)?
-                        }
                         ("development", "local_missionary_strength") => {
                             rules.strength_penalty_per_dev = scaled_rate(&file, number()?, -1_000)?
-                        }
-                        ("base_values", "missionaries") => {
-                            rules.base_missionaries = scaled_rate(&file, number()?.trunc(), 1)?
-                        }
-                        ("base_values", "tolerance_own") => {
-                            rules.base_tolerance[0] = scaled_rate(&file, number()?.trunc(), 1)?
-                        }
-                        ("base_values", "tolerance_heretic") => {
-                            rules.base_tolerance[1] = scaled_rate(&file, number()?.trunc(), 1)?
-                        }
-                        ("base_values", "tolerance_heathen") => {
-                            rules.base_tolerance[2] = scaled_rate(&file, number()?.trunc(), 1)?
                         }
                         ("intolerance", "local_tax_modifier") => {
                             rules.intolerance_tax_permille =
