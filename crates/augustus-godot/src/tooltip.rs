@@ -205,6 +205,7 @@ impl<'a> Text<'a> {
                     "local_autonomy".into(),
                     format!(" {}%", Money::new(i64::from(permille), 1)),
                 ),
+                ModifierSource::WarExhaustion => ("war_exhaustion".into(), String::new()),
                 ModifierSource::Overextension { permille } => (
                     "GOVSC_OVEREXTENSION".into(),
                     format!(" {}%", Money::new(i64::from(permille), 1)),

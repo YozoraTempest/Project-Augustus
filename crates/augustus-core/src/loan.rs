@@ -82,6 +82,8 @@ pub struct EconomyRules {
     pub stability_modifiers: BTreeMap<ModifierKey, crate::ModifierValue>,
     pub positive_stability_modifiers: BTreeMap<ModifierKey, crate::ModifierValue>,
     pub negative_stability_modifiers: BTreeMap<ModifierKey, crate::ModifierValue>,
+    /// Flat national unrest per full point of war exhaustion.
+    pub unrest_per_war_exhaustion: Option<Money>,
     pub peace_modifiers: BTreeMap<ModifierKey, crate::ModifierValue>,
 }
 
@@ -161,6 +163,7 @@ impl Default for EconomyRules {
                     crate::ModifierValue::Flat(-Money::TWO),
                 ),
             ]),
+            unrest_per_war_exhaustion: None,
             peace_modifiers: BTreeMap::new(),
         }
     }

@@ -349,3 +349,298 @@ fn coverage_distinguishes_zero_removal_and_invalid_capacity_from_double_counting
     assert_eq!(row["fields"][0]["raw"], "broken");
     assert_eq!(row["fields"][0]["status"], "定义可见");
 }
+
+#[test]
+fn exhaustion_tracks_current_owner_points_and_winning_block() {
+    let (low, _one) = layer("low", &[
+        ("common/static_modifiers/z.txt", "war_exhaustion = { global_unrest = 1 }"),
+        ("decisions/strain.txt", "country_decisions = {
+            strain = { potential = { always = yes } allow = { always = yes } effect = { add_war_exhaustion = 0.5 } }
+            press = { potential = { always = yes } allow = { always = yes } effect = { add_war_exhaustion = 4.5 } }
+            exhaust = { potential = { always = yes } allow = { always = yes } effect = { add_war_exhaustion = 20 } }
+            rest = { potential = { always = yes } allow = { always = yes } effect = { add_war_exhaustion = -20 } }
+        }"),
+    ]);
+    for (name, field, replace, reverse, rate) in [
+        ("a", "global_unrest = -0.125", false, false, Some(-125)),
+        ("a", "global_unrest = -0.125", false, true, Some(1000)),
+        ("z", "global_unrest = 0.333", false, false, Some(333)),
+        ("z", "global_unrest = bad", false, false, None),
+        ("a", "global_unrest = 0", false, false, Some(0)),
+        ("a", "local_unrest = 7", false, false, None),
+        ("a", "global_unrest = 4", true, false, Some(4000)),
+        ("a", "", true, false, None),
+    ] {
+        let mut text = String::from(
+            "all_nations = { land_forcelimit = 6 }
+             development = { land_forcelimit = 0.1 }
+             base_values = { global_manpower = 12 global_unrest = 2 }",
+        );
+        if !field.is_empty() {
+            text.push_str(&format!(
+                " war_exhaustion = {{ global_unrest = 9 }}
+                  war_exhaustion = {{ {field} manpower_recovery_speed = -1 }}"
+            ));
+        }
+        let (mut high, _two) = layer("high", &[(&format!("{DIR}/{name}.txt"), &text)]);
+        if replace {
+            high.replace_paths.push(DIR.into());
+        }
+        let mut layers = [low.clone(), high];
+        if reverse {
+            layers.reverse();
+        }
+        let content = stack(&layers);
+        let mut game = opening(&content).unwrap();
+        let date = game.start_date();
+        let w = game.state_mut();
+        let national = |w: &augustus_core::World| {
+            w.country_modifier_breakdown("FRA", ModifierKey::GlobalUnrest)
+                .unwrap()
+                .flat_total
+        };
+        let provinces =
+            |w: &augustus_core::World| [1, 2, 3, 4].map(|id| w.province_unrest(id, date).unwrap());
+        let base = national(w);
+        assert_eq!(base, Money::from(2));
+        let [a, b, c, foreign] = provinces(w);
+        assert!([1, 2, 3].iter().any(|id| {
+            w.province_unrest_breakdown(*id, date)
+                .unwrap()
+                .entries
+                .iter()
+                .any(|e| e.source == ModifierSource::RebelSuppression)
+        }));
+        let blocks = scan::scan(&content).unwrap();
+        assert_eq!(
+            blocks.iter().any(|b| b.layer_id == "low"),
+            !replace && name != "z"
+        );
+        for (id, milli) in [
+            ("strain", 500),
+            ("press", 5000),
+            ("exhaust", 20000),
+            ("rest", 0),
+        ] {
+            w.execute(
+                augustus_core::Command::EnactDecision {
+                    country: "FRA".into(),
+                    decision_id: id.into(),
+                },
+                date,
+            )
+            .unwrap();
+            assert_eq!(w.country("FRA").unwrap().war_exhaustion_milli, milli);
+            let delta = Money::new(i64::from(milli) * rate.unwrap_or_default(), 6);
+            assert_eq!(national(w), base + delta, "{field} {id}");
+            assert_eq!(provinces(w), [a + delta, b + delta, c + delta, foreign]);
+            if milli == 5000 {
+                let rows = audit::report(&blocks, Some(w));
+                let winners: Vec<_> = rows
+                    .iter()
+                    .filter(|b| b["name"] == "war_exhaustion")
+                    .flat_map(|b| b["fields"].as_array().unwrap())
+                    .filter(|f| f["effective"] == true)
+                    .collect();
+                assert_eq!(winners.len(), usize::from(rate.is_some()));
+                if let Some(row) = winners.first() {
+                    assert_eq!(row["status"], "已装配");
+                    assert_eq!(
+                        row["sample"]["matching_entries"],
+                        usize::from(!delta.is_zero())
+                    );
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn exhaustion_is_live_for_commands_but_only_monthly_for_rebel_progress() {
+    use augustus_core::{Command, SavedGame, Simulation, World};
+    let (rules, _dir) = layer("strain", &[
+        ("common/static_modifiers/strain.txt", "base_values = { global_unrest = -10 war_exhaustion = -0.5 } war_exhaustion = { global_unrest = 4 }"),
+        ("common/ideas/strain.txt","civic = { free = yes trigger = { tag = FRA } start = { global_unrest = -1 } }"),
+        ("common/event_modifiers/strain.txt","vigil = { global_unrest = 0.75 }"),
+        ("common/rebel_types/strain.txt", "particularist_rebels = { infantry = 1 }"),
+        ("decisions/strain.txt", "country_decisions = {
+            strain = { potential = { always = yes } allow = { always = yes } effect = { add_war_exhaustion = 5 } }
+            failed_union = { potential = { always = yes } allow = { always = yes } effect = { add_war_exhaustion = 7 change_tag = ENG } }
+            prepare = { potential = { always = yes } allow = { always = yes } effect = {
+                add_country_modifier = { name = vigil duration = 90 }
+                1 = { add_nationalism = 4 }
+            } }
+            concede = { potential = { always = yes } allow = { any_owned_province = { unrest = 5 } } effect = { 3 = { cede_province = ENG } } }
+        }"),
+    ]);
+    let game = opening(&stack(&[rules])).unwrap();
+    let date = game.start_date();
+    let mut rebels = game.state().rebel_rules().clone();
+    rebels.chance_per_point_bp = 10000;
+    let initial = game.state().clone().with_rebel_rules(rebels);
+    let mut w = initial.clone();
+    let enact = |w: &mut World, id: &str| {
+        w.execute(
+            Command::EnactDecision {
+                country: "FRA".into(),
+                decision_id: id.into(),
+            },
+            date,
+        )
+    };
+    let mut sim = Simulation::new(date);
+    enact(&mut w, "prepare").unwrap();
+    let before = w.province_unrest(1, date).unwrap();
+    assert!(enact(&mut w, "failed_union").is_err());
+    assert_eq!(w.country("FRA").unwrap().war_exhaustion_milli, 0);
+    assert_eq!(w.province_unrest(1, date), Some(before));
+    assert!(enact(&mut w, "concede").is_err());
+    assert_eq!(w.province(3).unwrap().owner.as_deref(), Some("FRA"));
+    enact(&mut w, "strain").unwrap();
+    let mut untouched = w.clone();
+    let entries = w.province_unrest_breakdown(1, date).unwrap().entries;
+    assert!(
+        entries
+            .iter()
+            .any(|e| matches!(e.source, ModifierSource::NationalTraditions { .. }))
+    );
+    assert!(
+        entries
+            .iter()
+            .any(|e| matches!(&e.source, ModifierSource::TimedModifier { id } if id == "vigil"))
+    );
+    assert!(
+        entries
+            .iter()
+            .any(|e| e.source == ModifierSource::Separatism)
+    );
+    for _ in 0..2 {
+        assert_eq!(w.province_unrest(1, date), Some(before + Money::from(20)));
+        assert!(w.rebels().factions.is_empty());
+    }
+    assert_eq!(w.rebels().rng.state(), untouched.rebels().rng.state());
+    assert_eq!(
+        w.script_state().rng.state(),
+        untouched.script_state().rng.state()
+    );
+    enact(&mut w, "concede").unwrap();
+    assert_eq!(w.province(3).unwrap().owner.as_deref(), Some("ENG"));
+    assert!(
+        w.province_unrest_breakdown(3, date)
+            .unwrap()
+            .entries
+            .iter()
+            .all(|e| e.source != ModifierSource::WarExhaustion)
+    );
+    enact(&mut untouched, "concede").unwrap();
+    let mut resumed = SavedGame::capture(&w, &sim, "FRA")
+        .restore(&initial)
+        .unwrap();
+    let mut direct = sim.clone();
+    direct.advance_days(&mut untouched, 20, Some("FRA"));
+    sim.advance_days(&mut w, 20, Some("FRA"));
+    resumed
+        .simulation
+        .advance_days(&mut resumed.world, 20, Some("FRA"));
+    for world in [&w, &untouched, &resumed.world] {
+        assert_eq!(world.country("FRA").unwrap().war_exhaustion_milli, 4500);
+        let f = world
+            .rebels()
+            .factions
+            .values()
+            .find(|f| f.owner_country == "FRA")
+            .unwrap();
+        assert_eq!(f.provinces, [1, 2].into());
+        assert_eq!(f.progress, 10000);
+        let total: Money = [1, 2]
+            .into_iter()
+            .map(|p| world.province_unrest(p, sim.clock().date()).unwrap())
+            .sum();
+        assert_eq!(Money::from(f.total_unrest_milli), total * Money::from(1000));
+        assert_eq!(world.rebels().rng.state(), w.rebels().rng.state());
+    }
+}
+
+#[test]
+fn war_exhaustion_survives_seat_updates_and_identity_changes() {
+    use augustus_core::{
+        Command, DirtyDomains as D,
+        sync::{SeatFrame, SeatSyncTarget},
+    };
+    let (rules, _dir) = layer(
+        "strain",
+        &[
+            (
+                "common/static_modifiers/strain.txt",
+                "war_exhaustion = { global_unrest = 1.5 }",
+            ),
+            (
+                "common/country_tags/reform.txt",
+                r#"RIV = "countries/Shoal.txt""#,
+            ),
+            ("common/countries/Shoal.txt", "color = { 88 111 44 }"),
+            (
+                "history/countries/RIV - Shoal.txt",
+                "capital = 1 technology_group = belt government = monarchy",
+            ),
+        ],
+    );
+    let game = opening(&stack(&[rules])).unwrap();
+    let date = game.start_date();
+    let mut w = game.state().clone();
+    let sight = w.visibility_for(Some("FRA"));
+    let frame = || SeatFrame {
+        date,
+        humans: &["FRA"],
+        events: &[],
+    };
+    let (base, mut cursor) =
+        w.extract_seat_baseline(SeatSyncTarget::Country("FRA".into()), &sight, frame());
+    let mut mirror = w.clone();
+    mirror
+        .apply_authoritative_baseline(game.state(), &base)
+        .unwrap();
+    w.take_change_log();
+    w.execute(
+        Command::DeclareWarWithOptions {
+            attacker: "FRA".into(),
+            defender: "ENG".into(),
+            cb: Some(CasusBelli::NoCb),
+            call_allies: vec![],
+        },
+        date,
+    )
+    .unwrap();
+    let milli = w.country("FRA").unwrap().war_exhaustion_milli;
+    assert!(milli > 0);
+    let delta = w.extract_seat_delta(&mut cursor, frame(), w.change_log(), None);
+    mirror
+        .apply_authoritative_patch(game.state(), &delta)
+        .unwrap();
+    let amount = Money::new(i64::from(milli) * 15, 4);
+    let check = |world: &augustus_core::World| {
+        let detail = world.province_unrest_breakdown(1, date).unwrap();
+        assert_eq!(
+            detail
+                .entries
+                .iter()
+                .filter(|e| e.source == ModifierSource::WarExhaustion
+                    && e.scope == ModifierScope::Country
+                    && e.value == ModifierValue::Flat(amount))
+                .count(),
+            1
+        );
+    };
+    check(&w);
+    check(&mirror);
+    assert!(
+        w.change_log()
+            .domains
+            .contains(D::MODIFIERS | D::SCRIPT | D::REBELS | D::PROVINCE_ECO)
+    );
+    assert!(w.change_tag_atomic("FRA", "ENG", date).is_err());
+    check(&w);
+    w.change_tag_atomic("FRA", "RIV", date).unwrap();
+    assert_eq!(w.province(1).unwrap().owner.as_deref(), Some("RIV"));
+    check(&w);
+}
