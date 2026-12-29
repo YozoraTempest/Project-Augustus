@@ -467,6 +467,7 @@ pub enum ModifierSource {
     NonCorePenalty,
     ReligiousIntolerance,
     CulturalDifference,
+    Occupied,
     AutonomyChange,
     ArmyMaintenance {
         permille: u32,

@@ -46,20 +46,31 @@ fn filtered_modifier_values(
     Ok(rates)
 }
 
-// 国家年税按段替换，经济基础按键扩展。两者按可见内容层从低到高装配。
-fn load_country_bases(content: &ContentRoot, rules: &mut EconomyRules) -> Result<(), Error> {
+// 国家年税与占领修正按段替换，经济基础按键扩展。两者按可见内容层从低到高装配。
+fn load_layered_modifiers(content: &ContentRoot, rules: &mut EconomyRules) -> Result<(), Error> {
     for file in content.ordered_text_files("common/static_modifiers") {
         let file = file?;
         let tape = script::parse(&file)?;
         for (key, operator, value) in tape.eu4_reader().fields() {
             let block = key.read_str();
-            if !matches!(block.as_ref(), "all_nations" | "base_values") {
+            if !matches!(block.as_ref(), "all_nations" | "base_values" | "occupied") {
                 continue;
             }
             script::equal(&file, operator, &block)?;
             let object = value
                 .read_object()
                 .map_err(|e| Error::invalid(&file.path, e.to_string()))?;
+            if block == "occupied" {
+                rules.occupied_modifiers =
+                    filtered_modifier_values(&file, &object, |name, key| {
+                        static_modifiers::resolve_binding(
+                            &block,
+                            name,
+                            augustus_core::ModifierScope::Province,
+                        ) == Some(StaticBinding::Modifier(key))
+                    })?;
+                continue;
+            }
             if block == "all_nations" {
                 rules.all_nations_tax = None;
             }
@@ -142,7 +153,7 @@ pub(super) fn load(content: &ContentRoot, defines: &crate::Defines) -> Result<Ec
         trade_good_prices: prices::load(content)?,
         ..EconomyRules::default()
     };
-    load_country_bases(content, &mut rules)?;
+    load_layered_modifiers(content, &mut rules)?;
     if let Some(rate) = defines.money("NEconomy", "BASE_INTERESTS")? {
         rules.base_interest_permille = rate
             .checked_mul(Money::TEN)

@@ -1113,6 +1113,20 @@ impl World {
         intolerance: impl FnOnce() -> i64,
         regions: Option<&trade_companies::RegionCache>,
     ) -> ModifierAccumulator {
+        if self.modifier_sources(key).occupied
+            && let Some(owner) = province.owner.as_deref()
+            && let Some(controller) = province.controller.as_deref()
+            && owner != controller
+            && self.is_city(id)
+            && controller != crate::REBEL_TAG
+            && self.at_war(owner, controller)
+        {
+            modifiers.push(crate::ModifierEntry {
+                scope: crate::ModifierScope::Province,
+                source: crate::ModifierSource::Occupied,
+                value: self.economy_rules.occupied_modifiers[&key],
+            });
+        }
         self.collect_center_modifiers(id, key, &mut modifiers);
         self.collect_company_modifiers(id, key, &mut modifiers, regions);
         if province.hre && !self.hre.dissolved {
@@ -1354,6 +1368,7 @@ impl World {
         self.rebels.province_occupiers.remove(&id);
         self.rebels.occupied_since.remove(&id);
         let domains = DirtyDomains::REBELS
+            | DirtyDomains::MODIFIERS
             | DirtyDomains::MAP_CONTROL
             | DirtyDomains::PROVINCE_ECO
             | DirtyDomains::TREASURY

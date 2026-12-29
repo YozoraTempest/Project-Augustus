@@ -6,7 +6,15 @@ use augustus_eu4::world::static_modifiers::{StaticBinding, parse_value, resolve_
 use serde_json::{Value, json};
 
 fn binding(block: &Block, field: &Field) -> Option<StaticBinding> {
-    resolve_binding(&block.name, &field.raw_key, ModifierScope::Country)
+    resolve_binding(&block.name, &field.raw_key, scope(block))
+}
+
+fn scope(block: &Block) -> ModifierScope {
+    if block.name == "occupied" {
+        ModifierScope::Province
+    } else {
+        ModifierScope::Country
+    }
 }
 
 fn parsed(field: &Field) -> Option<ModifierValue> {
@@ -29,7 +37,9 @@ fn policy(block: &Block, route: StaticBinding) -> Option<Policy> {
     match (block.name.as_str(), route) {
         ("base_values", Modifier(_) | Base(Missionaries)) => Some(Policy::LayerKey),
         ("base_values", Base(NumOfParliamentIssues)) => Some(Policy::LayerBlockFirst),
-        ("all_nations", Settlement(GlobalTaxIncome)) => Some(Policy::LayerBlockLast),
+        ("all_nations", Settlement(GlobalTaxIncome)) | ("occupied", Modifier(LocalTaxModifier)) => {
+            Some(Policy::LayerBlockLast)
+        }
         ("subject_nation", Modifier(_) | Settlement(_)) => Some(Policy::PathBlockAll),
         (
             "peace" | "stability" | "positive_stability" | "negative_stability" | "prestige"
@@ -88,7 +98,7 @@ pub fn report(blocks: &[Block], world: Option<&World>) -> Vec<Value> {
                 .zip(row["fields"].as_array_mut().unwrap())
             {
                 let route = binding(block, field);
-                out["scope"] = json!(route.map(|_| "Country"));
+                out["scope"] = json!(route.map(|_| format!("{:?}", scope(block))));
                 out["binding"] =
                     json!(route.map_or_else(|| "未登记".to_owned(), |r| format!("{r:?}")));
                 out["status"] = json!("定义可见");
@@ -185,6 +195,41 @@ fn observe(w: &World, block: &str, route: StaticBinding, field: &Field, out: &mu
                     .filter(|(k, _)| *k == key)
                     .collect::<Vec<_>>()
             );
+            return;
+        }
+        ("occupied", Modifier(key)) => {
+            out["consumer"] = json!("add_local_modifiers → Revenue::tax");
+            out["unit"] = json!("permille");
+            out["observed"] = json!(rules.occupied_modifiers.get(&key));
+            if rules.occupied_modifiers.get(&key).copied() != value {
+                out["status"] = json!("普通表待核");
+                return;
+            }
+            for (&id, p) in w.province_entries() {
+                let (Some(owner), Some(controller)) = (&p.owner, &p.controller) else {
+                    continue;
+                };
+                if !w.is_city(id) || !w.at_war(owner, controller) {
+                    continue;
+                }
+                let detail = w.province_modifier_breakdown(id, key).unwrap();
+                let matches = detail
+                    .entries
+                    .iter()
+                    .filter(|e| {
+                        e.scope == ModifierScope::Province
+                            && e.source == ModifierSource::Occupied
+                            && Some(e.value) == value
+                    })
+                    .count();
+                out["sample"] = json!({"province":id,"owner":owner,"controller":controller,"matching_entries":matches,"annual_tax":w.province_annual_tax(id)});
+                out["status"] = json!(if matches == 1 {
+                    "已装配"
+                } else {
+                    "索引或明细待核"
+                });
+                break;
+            }
             return;
         }
         ("base_values", Modifier(key)) | ("peace", Modifier(key)) => {

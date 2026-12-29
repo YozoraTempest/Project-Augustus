@@ -68,6 +68,7 @@ pub struct EconomyRules {
     pub liberty_desire_per_development: BTreeMap<crate::SubjectKind, Money>,
     /// 固定年税，仅对拥有陆地的非叛军国家生效。
     pub all_nations_tax: Option<Money>,
+    pub occupied_modifiers: BTreeMap<ModifierKey, crate::ModifierValue>,
     /// 由生效属国类型重建，不随存档中的外交规则冻结。
     pub subject_nation_tax_by_type: BTreeMap<String, bool>,
     pub base_modifiers: BTreeMap<ModifierKey, crate::ModifierValue>,
@@ -126,6 +127,7 @@ impl Default for EconomyRules {
             base_vassal_tribute_permille: 100,
             liberty_desire_per_development: BTreeMap::new(),
             all_nations_tax: None,
+            occupied_modifiers: BTreeMap::new(),
             subject_nation_tax_by_type: BTreeMap::new(),
             legacy_capacity_modifiers: BTreeMap::new(),
             base_modifiers: BTreeMap::from([(
