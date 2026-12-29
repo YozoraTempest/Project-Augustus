@@ -3,7 +3,7 @@ use super::*;
 use crate::{
     CenterCondition, CenterRule, ChurchAspect, Country, Faith, FaithChangeOrigin, FaithFeatures,
     FaithSwitchState, ModifierKey, ModifierValue, Province, ProvinceKind, ReligionRules,
-    script::{ModifierDef, ScriptCatalog, TimedModifier},
+    script::{EffectStmt, ModifierDef, ScriptCatalog, TimedModifier},
     world::trade::test_fixtures::military_rules,
 };
 fn date() -> GameDate {
@@ -80,7 +80,7 @@ fn fixture(active: bool) -> World {
                         ModifierValue::Permille(-1000),
                     )]
                     .into(),
-                    _ => Default::default(),
+                    _ => [(ModifierKey::ChurchPowerModifier, ModifierValue::Permille(1))].into(),
                 },
                 power_values: vec![],
                 invalid_keys: vec![],
@@ -91,9 +91,16 @@ fn fixture(active: bool) -> World {
             name.into(),
             ChurchAspect {
                 cost_micro: 100_000_000,
-                requires_unlock: name == "anglican_aspect",
-                buff,
-                days: 3650,
+                potential: if name == "anglican_aspect" {
+                    crate::script::TriggerExpr::HasAspect(name.into(), true)
+                } else {
+                    crate::script::TriggerExpr::Always(true)
+                },
+                effect: vec![EffectStmt::AddModifier {
+                    id: buff,
+                    duration: Some(3650),
+                    hidden: true,
+                }],
                 modifiers: vec![(
                     ModifierKey::ChurchPowerModifier,
                     ModifierValue::Permille(10),
@@ -155,7 +162,7 @@ fn apply(w: &mut World, a: AspectChange) {
 fn church_eligibility_and_interactions() {
     let w = fixture(false);
     assert_eq!(
-        w.quote_church_aspect("AAA", &AspectChange::Add("a".into()), 0),
+        w.quote_church_aspect("AAA", &AspectChange::Add("a".into()), 0, date()),
         Err(Block::Inactive)
     );
     let view = |t| crate::query::build_faith_resources(&w, t, date(), None, false);
@@ -175,7 +182,12 @@ fn church_eligibility_and_interactions() {
             .all(|r| r.block == Some(Block::Insufficient))
     );
     assert_eq!(
-        w.quote_church_aspect("AAA", &AspectChange::Add("anglican_aspect".into()), 0),
+        w.quote_church_aspect(
+            "AAA",
+            &AspectChange::Add("anglican_aspect".into()),
+            0,
+            date()
+        ),
         Err(Block::ConditionFailed)
     );
 }
@@ -197,7 +209,8 @@ fn church_slots_buffs_and_conversion() {
         w.quote_church_aspect(
             "AAA",
             &Add("d".into()),
-            w.faith_resources("AAA").unwrap().revision()
+            w.faith_resources("AAA").unwrap().revision(),
+            date()
         )
         .is_err()
     );
@@ -211,7 +224,7 @@ fn church_slots_buffs_and_conversion() {
     let saved = w.capture_church_power_and_reformation();
     w.restore_church_power_and_reformation(saved, date())
         .unwrap();
-    assert_eq!(w.script_state.country_modifiers["AAA"].len(), 3);
+    assert_eq!(w.script_state.country_modifiers["AAA"].len(), 4);
     w.expire_script_modifiers(date().checked_add_days(3650).unwrap(), None);
     assert!(!w.script_state.country_modifiers.contains_key("AAA"));
     assert_eq!(w.church_account("AAA").unwrap().selected.len(), 3);
@@ -292,7 +305,7 @@ fn church_script_unlock_does_not_grant_a_player_unlock_command() {
         None,
     )
     .unwrap();
-    assert!(w.church_account("AAA").unwrap().selected.is_empty());
+    assert!(w.church_account("AAA").is_none());
 }
 
 #[test]
@@ -439,7 +452,166 @@ fn m7c_mcp_church_war_modifiers() {
     assert_eq!(w.religious_warscore_factor("AAA", "CCC"), 900);
     assert_eq!(w.religious_warscore_factor("AAA", "AAA"), 1000);
     apply(&mut w, AspectChange::Remove("a".into()));
-    assert_eq!(w.religious_warscore_factor("AAA", "CCC"), 1000);
+    // No cleanup script in this catalog. Only the permanent entry is removed.
+    assert_eq!(w.religious_warscore_factor("AAA", "CCC"), 900);
     w.expire_script_modifiers(date().checked_add_days(3650).unwrap(), None);
+    assert_eq!(w.religious_warscore_factor("AAA", "CCC"), 1000);
     assert_eq!(w.war_taxes_monthly_cost("AAA"), Some(2));
+}
+
+#[test]
+fn legacy_unlock_survives_conversion_and_does_not_replay_equipment() {
+    let mut w = fixture(true);
+    credit(&mut w);
+    apply(&mut w, AspectChange::Add("a".into()));
+    let id = "anglican_aspect";
+    let save = crate::SavedGame::capture(&w, &crate::Simulation::new(date()), "AAA");
+    let mut json = serde_json::to_value(save).unwrap();
+    json["church"]["accounts"]["AAA"]["unlocked"] = serde_json::json!([id]);
+    let legacy: crate::SavedGame = serde_json::from_value(json).unwrap();
+    let mut restored = legacy.restore(&fixture(true)).unwrap().world;
+    let flag = "unlocked_church_aspect_anglican_aspect";
+    assert!(restored.script_state().country_flags["AAA"].contains(flag));
+    assert!(restored.church_account("AAA").unwrap().unlocked.is_empty());
+    assert_eq!(restored.faith_resources("AAA"), w.faith_resources("AAA"));
+    assert_eq!(
+        restored.script_state().country_modifiers["AAA"],
+        w.script_state().country_modifiers["AAA"]
+    );
+    apply(
+        &mut restored,
+        AspectChange::Replace {
+            old: "a".into(),
+            new: id.into(),
+        },
+    );
+    let later = date().checked_add_days(7).unwrap();
+    let save = crate::SavedGame::capture(&restored, &crate::Simulation::new(later), "AAA");
+    let mut again = save.restore(&fixture(true)).unwrap().world;
+    assert_eq!(again.script_state().country_modifiers["AAA"].len(), 2);
+    assert_eq!(
+        again.script_state().country_modifiers["AAA"],
+        restored.script_state().country_modifiers["AAA"]
+    );
+    assert_eq!(
+        again.faith_resources("AAA"),
+        restored.faith_resources("AAA")
+    );
+    again
+        .change_state_religion("AAA", "catholic", later, FaithChangeOrigin::Manual, None)
+        .unwrap();
+    assert!(again.church_account("AAA").is_none());
+    assert!(again.script_state().country_flags["AAA"].contains(flag));
+    assert_eq!(again.script_state().country_modifiers["AAA"].len(), 2);
+}
+
+#[test]
+fn aspect_failure_discards_cost_selection_rng_and_notifications() {
+    use crate::{Command, EventSink};
+    let mut w = fixture(true);
+    credit(&mut w);
+    apply(&mut w, AspectChange::Add("a".into()));
+    let mut catalog = w.script_catalog().clone();
+    let effects = &mut catalog
+        .faith_rules
+        .church
+        .aspects
+        .get_mut("b")
+        .unwrap()
+        .effect;
+    effects.insert(
+        0,
+        EffectStmt::Random {
+            chance_milli: 1000,
+            body: vec![
+                EffectStmt::SetCountryFlag("announced".into()),
+                EffectStmt::RemoveModifier("a_buff".into()),
+            ],
+        },
+    );
+    effects.push(EffectStmt::AddModifier {
+        id: "a_buff".into(),
+        duration: Some(u32::MAX),
+        hidden: false,
+    });
+    let mut w = w.with_script_catalog(catalog);
+    let before = w.clone();
+    let revision = w.faith_resources("AAA").unwrap().revision();
+    let action = AspectChange::Replace {
+        old: "a".into(),
+        new: "b".into(),
+    };
+    assert_eq!(
+        w.quote_church_aspect("AAA", &action, revision, date()),
+        Err(Block::Overflow)
+    );
+    let mut sink = EventSink::default();
+    assert!(
+        w.execute_with_events(
+            Command::ChangeChurchAspect {
+                country: "AAA".into(),
+                action,
+                revision
+            },
+            date(),
+            Some(&mut sink)
+        )
+        .is_err()
+    );
+    assert_eq!(sink.latest_seq(), 0);
+    assert_eq!(
+        serde_json::to_value(w.script_state()).unwrap(),
+        serde_json::to_value(before.script_state()).unwrap()
+    );
+    assert_eq!(w.faith_resources("AAA"), before.faith_resources("AAA"));
+    assert_eq!(w.church_account("AAA"), before.church_account("AAA"));
+    assert_eq!(w.change_log().revision, before.change_log().revision);
+}
+
+#[test]
+fn ai_observes_the_same_potential_and_effects_as_player_quotes() {
+    use crate::script::TriggerExpr;
+    let mut w = fixture(true);
+    w.install_opening_faith_history(
+        "AAA",
+        &[
+            crate::FaithHistoryOp::SetReligion("protestant".into()),
+            crate::FaithHistoryOp::Adjust {
+                kind: ChurchPower,
+                delta_micro: 120_000_000,
+            },
+        ],
+    )
+    .unwrap();
+    let mut catalog = w.script_catalog().clone();
+    let defs = &mut catalog.faith_rules.church.aspects;
+    defs.get_mut("a").unwrap().ai.base_milli = 3000;
+    defs.get_mut("a").unwrap().potential = TriggerExpr::HasCountryFlag("absent".into());
+    let b = defs.get_mut("b").unwrap();
+    b.ai.base_milli = 2000;
+    b.effect.push(EffectStmt::SetCountryFlag("chosen".into()));
+    let mut w = w.with_script_catalog(catalog);
+    let crate::QueryResponse::FaithResources(view) = w.execute_query(
+        &crate::sync::SeatSyncTarget::Country("AAA".into()),
+        &[],
+        Default::default(),
+        date(),
+        &crate::QueryRequest::FaithResources,
+    ) else {
+        panic!("missing faith view")
+    };
+    assert!(
+        !view
+            .aspects
+            .iter()
+            .any(|row| row.action == AspectChange::Add("a".into()))
+    );
+    assert!(
+        view.aspects
+            .iter()
+            .any(|row| row.action == AspectChange::Add("b".into()) && row.block.is_none())
+    );
+    crate::Simulation::new(date()).advance_days_observe_with_events(&mut w, 31, None);
+    assert!(w.church_account("AAA").unwrap().selected.contains("b"));
+    assert!(w.script_state().country_flags["AAA"].contains("chosen"));
 }

@@ -76,41 +76,30 @@ pub(super) fn compile(
                 return;
             }
             church.aspects.remove(&f.key);
-            let read = || {
-                let requires_unlock = if let Some(p) = f.get("potential") {
-                    if p.fields.len() != 1
-                        || p.get("has_unlocked_church_aspect")?.text("church_aspect")? != f.key
-                    {
-                        return None;
-                    }
-                    true
-                } else {
-                    false
-                };
-                let effect = f.get("effect")?;
-                if effect.fields.len() != 1 {
+            let mut read = || {
+                if f.non_object
+                    || f.named("potential").count() > 1
+                    || f.named("effect").any(|field| field.non_object)
+                {
                     return None;
                 }
-                let hidden = effect.get("hidden_effect")?;
-                if hidden.fields.len() != 2 || !hidden.yes("clr_protestant_aspects_buffs") {
-                    return None;
-                }
-                let buff = hidden.get("add_country_modifier")?;
                 let cost_micro: i64 = f.get("cost")?.number(UNIT)?;
                 if cost_micro < 0 || cost_micro.checked_add(cost).is_none() {
                     return None;
                 }
                 Some(ChurchAspect {
                     cost_micro,
-                    requires_unlock,
+                    potential: c.condition(f, "potential"),
+                    effect: f
+                        .named("effect")
+                        .flat_map(|field| c.effects(field, &[]))
+                        .collect(),
                     modifiers: f
                         .get("modifier")?
                         .fields
                         .iter()
                         .map(|m| parse_modifier_value(&m.key, m.value.as_deref()?))
                         .collect::<Option<_>>()?,
-                    buff: buff.text("name")?.into(),
-                    days: buff.get("duration")?.number(1)?,
                     ai: Default::default(),
                 })
             };

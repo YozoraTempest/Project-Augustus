@@ -1268,7 +1268,7 @@ impl World {
                 continue;
             }
             if humans.is_some_and(|h| !h.contains(&plan.tag.as_str())) {
-                self.choose_aspect(&plan.tag, date);
+                self.choose_aspect(&plan.tag, date, humans, sink.as_deref_mut());
             }
             for stop in plan.stops {
                 let country = plan.tag.clone();
@@ -1444,7 +1444,7 @@ impl World {
             return false;
         };
         let new_state = FaithResourceState::new(revision, None, BTreeSet::new());
-        self.clear_church(tag, date);
+        self.clear_church(tag);
         if !self.write_faith_state(tag, new_state) {
             return false;
         }
@@ -1500,7 +1500,7 @@ impl World {
         let new_state = FaithResourceState::new(revision, None, BTreeSet::new());
         let domains = self.faith_change_domains(&old_state, &new_state);
         self.end_defender_term(tag, date);
-        self.clear_church(tag, date);
+        self.clear_church(tag);
         self.clear_trade_propagation(tag);
         let country = self.country_mut(tag).expect("checked country");
         country.religion = Some(target.to_owned());

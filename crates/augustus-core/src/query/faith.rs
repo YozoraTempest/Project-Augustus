@@ -269,16 +269,28 @@ pub(crate) fn build_faith_resources(
         let account = world.church_account(tag).cloned().unwrap_or_default();
         let rules = &world.script_catalog().faith_rules.church;
         for (id, def) in &rules.aspects {
-            if def.requires_unlock && !account.unlocked.contains(id) {
+            if !account.selected.contains(id)
+                && world.aspect_potential(tag, def, date, humans).is_err()
+            {
                 continue;
             }
             let mut push = |action, cost_micro| {
-                let block = world.quote_church_aspect(tag, &action, revision).err();
+                let block = world
+                    .quote_aspect_for(tag, &action, revision, date, humans)
+                    .err();
                 base.aspects.push(AspectRow {
                     action,
                     cost_micro,
                     block,
-                    buff_days: def.days,
+                    buff_days: def
+                        .effect
+                        .iter()
+                        .filter_map(|e| match e {
+                            crate::script::EffectStmt::AddModifier { duration, .. } => *duration,
+                            _ => None,
+                        })
+                        .max()
+                        .unwrap_or_default(),
                     modifiers: def.modifiers.clone(),
                 });
             };
@@ -357,12 +369,11 @@ pub(crate) fn build_faith_resources_summary(world: &World, tag: &str) -> FaithRe
 
 impl View<'_> {
     pub(super) fn faith_resources(&self, tag: &str) -> FaithResourcesView {
-        let humans = [tag];
         build_faith_resources(
             self.world,
             tag,
             self.date,
-            Some(&humans),
+            self.humans,
             self.viewer.observer(),
         )
     }

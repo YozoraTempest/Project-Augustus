@@ -16,7 +16,7 @@ use augustus_core::{
     script::{ScriptCatalog, ScriptSection},
     *,
 };
-use jomini::{TextTape, TextToken, text::Operator};
+use jomini::{TextTape, text::Operator};
 use std::collections::{BTreeMap, BTreeSet};
 
 fn gap(s: &mut ParliamentSupport, code: ParliamentGapCode, path: &str, key: &str) {
@@ -45,108 +45,6 @@ fn percent(n: Money) -> Option<Money> {
 fn fields(bytes: &[u8]) -> Result<Vec<Field>, String> {
     let tape = TextTape::from_slice(bytes).map_err(|e| e.to_string())?;
     Field::read(tape.eu4_reader(), 0)
-}
-
-// jomini 将裸语句参数读成数组或混合对象。只在议会局部副本中将其标成字段，
-// 让通用展开器先处理可选参数、嵌套与预算，再解析实参。引号与注释由词法器区分。
-const SLOT: &str = "__augustus_parliament_statement";
-fn mark_slots(node: &mut Field) {
-    for child in &mut node.fields {
-        if child.key == SLOT {
-            child.kind = FieldKind::Statement
-        } else {
-            mark_slots(child)
-        }
-    }
-}
-
-fn templates(
-    stack: &ContentStack,
-    diagnostics: &mut Vec<ScriptDiagnostic>,
-    report: &mut ParliamentAssemblyReport,
-) -> BTreeMap<String, Field> {
-    let mut out = BTreeMap::new();
-    for file in ordered_files(stack, "common/scripted_effects", "txt", false)
-        .into_iter()
-        .flatten()
-    {
-        let bytes = &file.bytes;
-        let Ok(tape) = TextTape::from_slice(bytes) else {
-            continue;
-        };
-        let Ok(defs) = Field::read(tape.eu4_reader(), 0) else {
-            continue;
-        };
-        for (i, def) in defs.iter().enumerate() {
-            out.remove(&def.key);
-            report.macro_sources.insert(
-                def.key.clone(),
-                ParliamentSource {
-                    file: file.virtual_path.to_string_lossy().replace('\\', "/"),
-                    layer: file.layer_id.clone(),
-                    ordinal: i + 1,
-                },
-            );
-        }
-        if tape.tokens().iter().any(|t| {
-            t.as_scalar()
-                .is_some_and(|v| v.as_bytes() == SLOT.as_bytes())
-        }) {
-            diagnostics.push(ScriptDiagnostic::File {
-                path: file.virtual_path,
-                message: "reserved parliament statement token".into(),
-            });
-            continue;
-        }
-        let mut marked = Vec::new();
-        let mut cursor = 0;
-        for token in tape.tokens() {
-            let TextToken::Unquoted(s) = token else {
-                continue;
-            };
-            let word = s.as_bytes();
-            if word.len() < 3
-                || !word.starts_with(b"$")
-                || !word.ends_with(b"$")
-                || word[1..word.len() - 1].contains(&b'$')
-            {
-                continue;
-            }
-            // TextTape 的未加引号标量借用文件切片，位置来自词法器，重复同名参数不会混淆。
-            let start = word.as_ptr() as usize - bytes.as_ptr() as usize;
-            let end = start + word.len();
-            let prev = bytes[..start]
-                .iter()
-                .rev()
-                .find(|c| !c.is_ascii_whitespace());
-            let next = bytes[end..].iter().find(|c| !c.is_ascii_whitespace());
-            if matches!(prev, Some(b'=' | b'<' | b'>')) || matches!(next, Some(b'=' | b'<' | b'>'))
-            {
-                continue;
-            }
-            marked.extend_from_slice(&bytes[cursor..start]);
-            marked.extend_from_slice(SLOT.as_bytes());
-            marked.extend_from_slice(b" = ");
-            cursor = start;
-        }
-        if cursor == 0 {
-            continue;
-        }
-        marked.extend_from_slice(&bytes[cursor..]);
-        match fields(&marked) {
-            Ok(defs) => {
-                for mut f in defs {
-                    mark_slots(&mut f);
-                    out.insert(f.key.clone(), f);
-                }
-            }
-            Err(message) => diagnostics.push(ScriptDiagnostic::File {
-                path: file.virtual_path,
-                message,
-            }),
-        }
-    }
-    out
 }
 
 fn fragment(f: &Field) -> Option<Field> {
@@ -1035,10 +933,11 @@ pub(crate) fn compile(
         catalog.parliament_report = report;
         return;
     }
-    let templates = templates(stack, ds, &mut report);
+    let templates = &macros.statement_effects;
+    report.macro_sources.clone_from(&macros.effect_sources);
     let mut a = Assembly {
         catalog,
-        templates: &templates,
+        templates,
         report,
         rules: Default::default(),
     };
@@ -1157,7 +1056,7 @@ pub(crate) fn compile(
                 macro_budget: None,
             };
             let mut trial = Trial {
-                templates: &templates,
+                templates,
                 calls: vec![],
                 support: Default::default(),
             };

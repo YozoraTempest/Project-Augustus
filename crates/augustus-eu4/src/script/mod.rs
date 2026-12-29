@@ -293,6 +293,8 @@ fn collect_effect_modifier_names(
                 collect_effect_modifier_names(otherwise, out);
             }
             Random { body, .. }
+            | While { body, .. }
+            | Iterate { body, .. }
             | GeoEffect { body, .. }
             | EveryProvince { body, .. }
             | EveryOwnedProvince { body, .. }
@@ -800,15 +802,46 @@ pub(crate) fn load_macros_and_institutions(
             .map(|g| g.key.clone())
             .collect();
     }
+    // Only content without either script library can use the stand-alone
+    // compatibility primitives. Even an empty replacement hides the original.
+    macros.synthetic = true;
     for (dir, table) in [
         ("common/scripted_triggers", &mut macros.triggers),
         ("common/scripted_effects", &mut macros.effects),
     ] {
-        for_file(stack, dir, diagnostics, |_, fields, _| {
+        macros.synthetic = macros.synthetic && !stack.declares_tree(dir);
+        let start = diagnostics.len();
+        for_source_file(stack, dir, diagnostics, |file, fields, diagnostics| {
+            macros.synthetic = false;
+            if dir == "common/scripted_effects" {
+                for (i, field) in fields.iter().enumerate() {
+                    macros.statement_effects.remove(&field.key);
+                    macros.effect_sources.insert(
+                        field.key.clone(),
+                        augustus_core::ParliamentSource {
+                            layer: file.layer_id.clone(),
+                            file: file.virtual_path.to_string_lossy().replace('\\', "/"),
+                            ordinal: i + 1,
+                        },
+                    );
+                }
+                match compiler::statement_templates(&file.bytes) {
+                    Ok(templates) => {
+                        for field in templates {
+                            macros.statement_effects.insert(field.key.clone(), field);
+                        }
+                    }
+                    Err(message) => diagnostics.push(ScriptDiagnostic::File {
+                        path: file.virtual_path,
+                        message,
+                    }),
+                }
+            }
             for f in fields {
                 table.insert(f.key.clone(), f);
             }
         });
+        macros.synthetic &= diagnostics.len() == start;
     }
     for_file(
         stack,

@@ -517,9 +517,7 @@ impl Compiler<'_> {
     }
     pub(super) fn trigger(&mut self, f: &Field) -> Option<T> {
         let k = f.key.as_str();
-        if k != "has_unlocked_church_aspect"
-            && let Some(def) = self.macros.triggers.get(k)
-        {
+        if let Some(def) = self.macros.triggers.get(k) {
             let positive = f.positive_call_for_negation();
             let gate = self.expand(positive.as_ref().unwrap_or(f), def, |c, b| {
                 c.conditions(b, &[], false)
@@ -740,6 +738,7 @@ impl Compiler<'_> {
             "uses_karma" => boolean(T::UsesFaithResource(FaithResourceKind::Karma))?,
             "uses_church_aspects" => boolean(T::UsesFaithResource(FaithResourceKind::ChurchPower))?,
             "num_of_aspects" => T::AspectCount(f.number(1)?),
+            "has_unlocked_church_aspect" if !self.macros.synthetic => return None,
             "has_church_aspect" | "has_unlocked_church_aspect" => T::HasAspect(
                 v.or_else(|| f.text("church_aspect"))?.into(),
                 k == "has_unlocked_church_aspect",

@@ -101,6 +101,16 @@ fn effect_micro(f: &Field) -> Option<i64> {
     i64::try_from(scaled).ok()
 }
 
+fn aspect_operation(key: &str) -> Option<fn(String) -> augustus_core::AspectChange> {
+    use augustus_core::AspectChange::*;
+    match key {
+        "add_church_aspect" => Some(Add),
+        "remove_church_aspect" => Some(Remove),
+        "unlock_church_aspect" => Some(Unlock),
+        _ => None,
+    }
+}
+
 fn faith_kind(key: &str) -> Option<FaithResourceKind> {
     Some(match key {
         "add_piety" => FaithResourceKind::Piety,
@@ -255,15 +265,27 @@ impl Compiler<'_> {
                         otherwise,
                     }];
                 }
-                if let Some(def) = c.macros.effects.get(&x.key)
+                if let Some(def) = c.effect_definition(&x.key)
                     // Mission preview buttons have no simulation state. Expanding the
                     // complete UI macro here exhausts the parent effect's node budget.
-                    && !matches!(x.key.as_str(),"unlock_church_aspect"|"update_mission_previews")
+                    && x.key != "update_mission_previews"
                     && !(x.key == "add_stability_or_adm_power" && x.number::<i32>(1).is_some())
                 {
-                    return c
+                    let effects = c
                         .expand(x, def, |c, b| c.effects(b, &[]))
                         .unwrap_or_else(|| vec![E::Unsupported]);
+                    // A failed override must retain the domain error even if
+                    // expansion produced no other typed faith writes.
+                    if aspect_operation(&x.key).is_some() {
+                        let mut gaps = Vec::new();
+                        for effect in &effects {
+                            effect.unsupported_writes(&mut gaps);
+                        }
+                        if !gaps.is_empty() {
+                            return vec![E::InvalidFaithEffect(x.key.clone())];
+                        }
+                    }
+                    return effects;
                 }
                 // 紧邻的保存和取用合成一条指令，临时名字和人物不会越过本次效果链。
                 if c.diplomatic_court_effects() {
@@ -333,6 +355,22 @@ impl Compiler<'_> {
             "no" | "false" => Some(false),
             _ => None,
         };
+        if let Some(operation) = aspect_operation(k) {
+            let action = v
+                .or_else(|| f.text("church_aspect"))
+                .map(|id| operation(id.to_owned()));
+            return Some(match action {
+                Some(augustus_core::AspectChange::Unlock(_)) if !self.macros.synthetic => {
+                    self.invalid(f);
+                    E::InvalidFaithEffect(k.into())
+                }
+                Some(action) => E::ChurchAspect(action),
+                None => {
+                    self.invalid(f);
+                    E::InvalidFaithEffect(k.into())
+                }
+            });
+        }
         let days = |key| f.get(key).map_or(Some(0), |x| x.number(1));
         Some(match k {
             "trigger_switch" => {
@@ -751,15 +789,6 @@ impl Compiler<'_> {
             "clr_global_flag" => E::ClrGlobalFlag(v?.into()),
             "set_province_flag" => E::SetProvinceFlag(v?.into()),
             "clr_province_flag" => E::ClrProvinceFlag(v?.into()),
-            "add_church_aspect" | "remove_church_aspect" | "unlock_church_aspect" => {
-                use augustus_core::AspectChange::*;
-                let id = v.or_else(|| f.text("church_aspect"))?.to_owned();
-                E::ChurchAspect(match k {
-                    "unlock_church_aspect" => Unlock(id),
-                    "remove_church_aspect" => Remove(id),
-                    _ => Add(id),
-                })
-            }
             "add_church_power" | "add_piety" | "add_karma" | "add_harmony" | "add_fervor" => {
                 let kind = faith_kind(k)?;
                 match effect_micro(f) {

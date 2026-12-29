@@ -61,6 +61,23 @@ impl Deref for ContentStack {
 }
 
 impl ContentStack {
+    /// Whether the stack declares this tree, even when a later layer hides
+    /// every file. Effective definitions still come exclusively from the VFS.
+    pub(crate) fn declares_tree(&self, dir: &str) -> bool {
+        let dir = Path::new(dir);
+        self.layers().iter().any(|layer| {
+            layer.replace_paths.iter().any(|path| {
+                let path = PathBuf::from(path.as_os_str().to_ascii_lowercase());
+                dir.starts_with(&path) || path.starts_with(dir)
+            }) || match &layer.source {
+                MountSource::Directory(root) => root.join(dir).exists(),
+                MountSource::Zip(archive) => archive
+                    .list_entries()
+                    .any(|(key, _)| Path::new(key).starts_with(dir)),
+            }
+        })
+    }
+
     pub fn single_base(root: impl Into<PathBuf>) -> Self {
         Self(EngineContentStack::single_base(root))
     }

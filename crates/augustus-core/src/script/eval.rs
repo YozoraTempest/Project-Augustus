@@ -1230,13 +1230,14 @@ impl<'a> Evaluator<'a> {
                 .is_some_and(|state| state.has_had_golden_age),
             IsReligionEnabled(id) => w.enabled_religions.contains(id),
             UsesFaithResource(kind) => faith_uses_authorized(w, tag?, *kind)?,
-            HasAspect(id, unlock) => w.church_account(tag?).is_some_and(|a| {
-                if *unlock {
-                    a.unlocked.contains(id)
-                } else {
-                    a.selected.contains(id)
-                }
-            }),
+            HasAspect(id, true) => w
+                .script_state()
+                .country_flags
+                .get(tag?)
+                .is_some_and(|flags| flags.contains(&crate::world::legacy_aspect_flag(id))),
+            HasAspect(id, false) => w
+                .church_account(tag?)
+                .is_some_and(|a| a.selected.contains(id)),
             AspectCount(n) => w
                 .church_account(tag?)
                 .is_some_and(|a| a.selected.len() >= *n),
