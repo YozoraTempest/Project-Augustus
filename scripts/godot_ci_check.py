@@ -248,6 +248,9 @@ def main():
             encoding="utf-8",
         )
         for relative, data in [
+            ("common/static_modifiers/prices.txt", "inflation = { infantry_cost = 0.01 }"),
+            ("decisions/prices.txt", "country_decisions = { raise_prices = { potential = { always = yes } "
+             "allow = { always = yes } effect = { add_inflation = 2.56 } } }"),
             ("common/advisortypes/court.txt", "archivist = { monarch_power = ADM }"),
             ("common/defines/office.lua", "NDefines.NEconomy.ADVISOR_COST = 0"),
         ]:

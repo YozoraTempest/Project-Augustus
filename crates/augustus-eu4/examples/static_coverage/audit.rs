@@ -37,8 +37,8 @@ fn policy(block: &Block, route: StaticBinding) -> Option<Policy> {
     match (block.name.as_str(), route) {
         ("base_values", Modifier(_) | Base(Missionaries)) => Some(Policy::LayerKey),
         ("base_values", Base(NumOfParliamentIssues)) => Some(Policy::LayerBlockFirst),
-        ("all_nations", Settlement(GlobalTaxIncome))
-        | ("inflation", Modifier(ColonyCostModifier))
+        ("inflation", Modifier(InfantryCost | ColonyCostModifier))
+        | ("all_nations", Settlement(GlobalTaxIncome))
         | ("occupied", Modifier(LocalTaxModifier))
         | ("war_exhaustion", Modifier(GlobalUnrest)) => Some(Policy::LayerBlockLast),
         ("subject_nation", Modifier(_) | Settlement(_)) => Some(Policy::PathBlockAll),
@@ -172,54 +172,73 @@ fn observe(w: &World, block: &str, route: StaticBinding, field: &Field, out: &mu
             }
             return;
         }
-        ("inflation", Modifier(ColonyCostModifier)) => {
-            out["unit"] = json!("permille/point");
-            out["consumer"] = json!(
-                "finances.inflation → collect_country_rule_modifiers → colony_maintenance → country_monthly_budget"
-            );
-            out["observed"] = json!(rules.colony_cost_per_inflation);
-            let Some(rate) = rules
-                .colony_cost_per_inflation
-                .filter(|n| Some(ModifierValue::Permille(*n)) == value)
+        ("inflation", Modifier(key @ (InfantryCost | ColonyCostModifier))) => {
+            let colony = key == ColonyCostModifier;
+            let (coefficient, consumer) = if colony {
+                (
+                    rules.colony_cost_per_inflation,
+                    "finances.inflation → ColonyCostModifier → colony_maintenance → country_monthly_budget",
+                )
+            } else {
+                (
+                    rules.infantry_cost_per_inflation,
+                    "finances.inflation → InfantryCost → recruitment_modifiers → quote_regiment",
+                )
+            };
+            out["unit"] = json!("permille/percentage_point");
+            out["consumer"] = json!(consumer);
+            out["observed"] = json!(coefficient);
+            let Some(rate) = coefficient.filter(|n| Some(ModifierValue::Permille(*n)) == value)
             else {
                 out["status"] = json!("系数待核");
                 return;
             };
-            let Some((tag, c)) = w
-                .country_entries()
-                .filter(|(tag, c)| c.finances.inflation > Money::ZERO && w.is_playable_country(tag))
-                .max_by_key(|(tag, _)| {
-                    w.colonies()
-                        .active_colonies
-                        .values()
-                        .any(|colony| &colony.owner == *tag)
+            let eligible = |tag: &str, c: &augustus_core::Country| {
+                c.finances.inflation > Money::ZERO && w.is_playable_country(tag)
+            };
+            let sample = if colony {
+                w.colonies().active_colonies.values().find_map(|site| {
+                    let c = w.country(&site.owner)?;
+                    eligible(&site.owner, c).then_some((&site.owner, c))
                 })
+            } else {
+                None
+            };
+            let Some((tag, country)) =
+                sample.or_else(|| w.country_entries().find(|(tag, c)| eligible(tag, c)))
             else {
                 out["status"] = json!("系数已装配，当前无通胀");
                 return;
             };
-            let points = c.finances.inflation;
-            let expected = points
-                .checked_mul(Money::from(rate))
-                .and_then(|n| i64::try_from(n.trunc()).ok());
-            let detail = w
-                .country_modifier_breakdown(tag, ColonyCostModifier)
-                .unwrap();
+            let points = country.finances.inflation;
+            let Some(expected) = points
+                .checked_mul(rate.into())
+                .and_then(|v| i64::try_from(v.trunc()).ok())
+            else {
+                out["status"] = json!("费率超出范围");
+                return;
+            };
+            let detail = w.country_modifier_breakdown(tag, key).unwrap();
             let entries: Vec<_> = detail
                 .entries
                 .iter()
                 .filter(|e| e.source == ModifierSource::Inflation)
                 .collect();
-            let monthly = w.colony_maintenance(tag);
-            out["sample"] = json!({"country":tag,"points":points,"expected":expected,"inflation_entries":entries.len(),"monthly":monthly});
-            out["status"] = json!(if expected.is_some_and(|n| match entries.as_slice() {
-                [] => n == 0,
-                [e] =>
-                    n != 0
-                        && e.scope == ModifierScope::Country
-                        && e.value == ModifierValue::Permille(n),
-                _ => false,
-            }) {
+            let matches = entries
+                .iter()
+                .filter(|e| {
+                    e.scope == ModifierScope::Country
+                        && e.value == ModifierValue::Permille(expected)
+                })
+                .count();
+            out["sample"] = json!({"country":tag, "points":points, "expected":expected, "matching_entries":matches});
+            if colony {
+                out["sample"]["monthly"] = json!(w.colony_maintenance(tag));
+                out["sample"]["inflation_entries"] = json!(entries.len());
+            }
+            out["status"] = json!(if entries.len() == matches
+                && matches == usize::from(expected != 0)
+            {
                 "已装配"
             } else {
                 "索引或明细待核"

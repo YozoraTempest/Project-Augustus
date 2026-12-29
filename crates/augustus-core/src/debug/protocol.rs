@@ -983,7 +983,8 @@ fn modifier_breakdown_value(
         for entry in breakdown.entries {
             if !matches!(
                 entry.source,
-                crate::ModifierSource::FaithResource { .. }
+                crate::ModifierSource::Inflation
+                    | crate::ModifierSource::FaithResource { .. }
                     | crate::ModifierSource::FervorFocus { .. }
                     | crate::ModifierSource::GovernmentPower { .. }
                     | crate::ModifierSource::CelestialReform { .. }

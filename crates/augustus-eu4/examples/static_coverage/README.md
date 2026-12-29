@@ -26,7 +26,7 @@ cargo run --locked -p augustus-eu4 --example static_coverage -- "$EU4_GAME_DIR" 
 - `binding` 直接取自生产 `resolve_binding`。占领块查询 Province，其他块查询 Country。未登记时作用域留空，领域可能另有入口。`ordinary` 来自普通解析器，flat 是平值，permille 是换算后的千分数，null 表示普通读取未得到值。专用 `unit` 单列。旧档容量校验表不参与当前贡献。
 - `override` 只解释已跟踪的读取器。LayerKey 按层逐键扩展，LayerBlockFirst 和 LayerBlockLast 按层取末段中的首项或末个有效项，PathBlockLast 按路径取末段末个有效项，PathBlockAll 保留路径末段内全部有效项。末段缺键也会清除前段。字段以生产规范键及归属区分别名。`effective` 仅标识上述规则的胜出者。未核清的领域不猜测优先级。
 - `status` 默认只到定义可见。专用数量核对实际规则值及普通表排他性。国家年税、普通基础与和平还要求合格国家的 `country_modifier_breakdown` 中对应作用域、来源、值恰好一次。观察见 `observed`、`sample`、`consumer`。占领地方税要求交战双方的有效城市，记录省份、所有者、控制者、地方明细匹配数与省年税。单个开局最多标为已装配，未能挑出合格对象时不升级。属国金额保留逐项观察，条件资格仍部分。稳定度、威望等只跟踪覆盖，专用基础的其他领域只列归属。
-- `inflation.colony_cost_modifier` 按每点通胀的费用千分率导出。无通胀时只核对系数，有通胀时优先采样正在殖民的国家，核对通胀来源明细并显示月费。月费为零可能是没有在建殖民地或折扣抵消。
+- `inflation.infantry_cost` 与 `inflation.colony_cost_modifier` 从同一个生效段分别读取，单位均为每点通胀的费用千分率。无通胀时只核对系数，有通胀时按键核对乘后截位的通胀明细。殖民费用优先采样正在殖民的国家并显示月费。月费为零可能是没有在建殖民地或折扣抵消。
 - `war_exhaustion.global_unrest` 按每点厌战的动乱平值导出。无厌战开局只能核对系数。有厌战时核对国家明细中按当前毫点缩放的贡献，系数为零时应无该来源条目。该块其他键仅标记此来源的接入情况。
 - 历史序号为旧表去掉表头后从 1 开始的数据行号。按原始块键关联，再区分本体文件及行号一致、同名其他声明、新增和缺失。重复声明可对应同一历史序号。位置相同也不保证数值相同。旧主状态只作对照，#312 已修国家年税，#311 涉及的 61 个脚本组合仍需分别复测。
 
@@ -39,6 +39,7 @@ cargo run --locked -p augustus-eu4 --example static_coverage -- "$EU4_GAME_DIR" 
 |capacity_bases_leave_independent_faith_and_peace_bonuses_intact|路径接通。RIV 基础 3、国教 2、和平 4，逐项改变，和平合计 9、战时 5，明细分别为 6、2。国教与和平抵消时保留两条来源。兼容表有值也不重入。议题只断言基础和独立加成，正式抽取由议会测试验证。|
 |occupied_tax_uses_only_the_winning_province_block_during_war|同一控制关系先和平再交战，核对覆盖层、同路径、替换目录、非法与零值、地方明细、钳零及省年税。军队攻陷、收复和跨月读档另见 opening_tax。|
 |layered_tax_tracks_one_winner_and_the_independent_global_source|行为验证到月预算报价。两层反转、同路径替换、同文件重段、目录替换，核对独立基础年税、国家年税、利率别名及未知键。月结和资格撤销另见 opening_tax。|
+|inflation_uses_last_layer_block_without_replacing_other_infantry_discounts|同段步兵与殖民键共同生效，分层、缺省、零和独立折扣分别核对。|
 |colony_ai_reserves_the_adjusted_price_before_dispatch|同一月结余下，费率变化决定是否向可达地点派人，在途不扣款。|
 |colony_inflation_follows_last_visible_block_and_preserves_independent_rates|同路径、层序、整段替换、目录替换、非法与零值、独立折扣和零下限。|
 |inflation_prices_active_colonies_once_and_survives_monthly_settlement|逐地超额、名额变化、召回、成城、放弃、当日预算、账本与月初结算。|

@@ -69,6 +69,34 @@ func _check_settlement_batches() -> bool:
 	return mesh.visible_instance_count == 0
 
 
+func _check_infantry_quotes() -> String:
+	var old: Dictionary = game.session.get_recruitment_info(1).offers[0]
+	if old.cost != "5.000" or not old.has("expected"):
+		return "Missing initial infantry offer"
+	if not game.session.get_recruitment_info(4).offers.is_empty():
+		return "Foreign recruitment prices are visible"
+	var change: Dictionary = await game.dispatch_command("enact_decision", {"decision_id": "raise_prices"})
+	if not change.ok:
+		return "Inflation decision failed: " + str(change)
+	var fresh: Dictionary = game.session.get_recruitment_info(1).offers[0]
+	var catalog: Dictionary = game.session.get_macrobuilder_catalog()
+	if fresh.cost != "5.125" or catalog.land_units[0].cost != fresh.cost:
+		return "Infantry prices did not refresh together"
+	var args := {"province_id": 1, "kind": "infantry", "expected": old.expected}
+	var stale: Dictionary = await game.dispatch_command("start_recruitment", args)
+	if stale.ok or stale.code != "recruitment.stale_quote" or str(stale.message).is_empty():
+		return "Old infantry price should fail as stale: " + str(stale)
+	var rows: Dictionary = game.session.get_macrobuilder_rows("land", "infantry", "id", false, 0)
+	for row: Dictionary in rows.rows:
+		if row.id != 1: continue
+		if row.cost != fresh.cost or row.expected != fresh.expected:
+			return "Province and macrobuilder infantry quotes differ"
+		args.expected = row.expected
+		var hired: Dictionary = await game.dispatch_command("start_recruitment", args)
+		return "" if hired.ok else "Fresh infantry quote rejected: " + str(hired)
+	return "Missing macrobuilder infantry quote"
+
+
 func _exercise(directory: String, path: String) -> String:
 	var high := AugustusSession.DIRTY_GREAT_POWERS | AugustusSession.DIRTY_RIVALRY | AugustusSession.DIRTY_IDENTITY
 	var merged: Dictionary = load("res://ui/runtime/ui_refresh_controller.gd")._merge(
@@ -188,6 +216,9 @@ func _exercise(directory: String, path: String) -> String:
 		return "Restored session lost player or charter reward"
 	if not await _advance(1):
 		return "Restored runtime did not advance"
+	var prices := await _check_infantry_quotes()
+	if not prices.is_empty():
+		return prices
 	print("Saved %s, advanced to %s, restored and resumed to %s" % [saved, later, game.get_clock_state().date])
 	game.clear_game()
 	if not game.session.get_parliament_overview().is_empty():

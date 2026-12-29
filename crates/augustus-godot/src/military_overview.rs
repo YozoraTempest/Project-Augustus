@@ -459,7 +459,7 @@ pub(crate) fn land_models(world: &OpeningWorld, tag: &str) -> VarDictionary {
         let entry = godot::builtin::vdict! {
             "selected" => unit.map_or("", |_| military.unit_name(kind)), "candidates" => &candidates,
             "count" => unit.and_then(|_| regiments.get(kind.id())).copied().unwrap_or_default(),
-            "cost" => number(unit.map_or(Money::ZERO, |_| state.military_rules().cost(kind))),
+            "cost" => number(unit.map_or(Money::ZERO, |_| military::overview_cost(state, tag, kind))),
             "fire" => number(unit.map_or(Money::ZERO, |unit| unit.fire_damage)),
             "shock" => number(unit.map_or(Money::ZERO, |unit| unit.shock_damage)),
             "power" => unit.map_or(0, |_| modifier(power)),

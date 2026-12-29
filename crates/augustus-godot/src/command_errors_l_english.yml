@@ -86,6 +86,9 @@ l_english:
  AUGUSTUS_ERROR_LEADER_FLEET_UNAVAILABLE:0 "This fleet cannot change its admiral right now."
  AUGUSTUS_ERROR_LEADER_LIMIT:0 "You cannot recruit any more generals."
 
+ AUGUSTUS_ERROR_RECRUITMENT_STALE_QUOTE:0 "Recruitment terms have changed. Review the current offer before placing your order."
+ AUGUSTUS_ERROR_RECRUITMENT_GUARD_FULL:0 "You have reached the Revolutionary Guard limit."
+ AUGUSTUS_ERROR_RECRUITMENT_GUARD_UNAVAILABLE:0 "You cannot recruit this Revolutionary Guard regiment."
  AUGUSTUS_ERROR_RECRUITMENT_UNKNOWN_COUNTRY:0 "No country selected."
  AUGUSTUS_ERROR_RECRUITMENT_INVALID_PROVINCE:0 "Select a land province to recruit in."
  AUGUSTUS_ERROR_RECRUITMENT_NOT_OWNED_AND_CONTROLLED:0 "You must own and control this province to recruit here."
