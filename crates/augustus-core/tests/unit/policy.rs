@@ -223,6 +223,14 @@ fn policy_consumers_match_supported_modifier_keys() {
         (ModifierKey::ArtilleryPower, PolicyConsumer::ArtilleryPower),
         (ModifierKey::InfantryPower, PolicyConsumer::InfantryPower),
         (ModifierKey::AdvisorCost, PolicyConsumer::AdvisorCost),
+        (
+            ModifierKey::SameCultureAdvisorCost,
+            PolicyConsumer::SameCultureAdvisorCost,
+        ),
+        (
+            ModifierKey::SameReligionAdvisorCost,
+            PolicyConsumer::SameReligionAdvisorCost,
+        ),
         (ModifierKey::AdvisorPool, PolicyConsumer::AdvisorPool),
         (ModifierKey::Discipline, PolicyConsumer::Discipline),
         (
@@ -233,6 +241,46 @@ fn policy_consumers_match_supported_modifier_keys() {
     let mut unique = BTreeSet::new();
     for (key, consumer) in consumers {
         assert_eq!(PolicyConsumer::for_modifier(key), Some(consumer));
+        use crate::DirtyDomains as D;
+        use PolicyConsumer::*;
+        let expected = match consumer {
+            GlobalTax | MonthlyAutonomy => D::TREASURY | D::PROVINCE_ECO,
+            ProductionEfficiency | TradeEfficiency | GoodsProduced => {
+                D::TREASURY | D::PROVINCE_ECO | D::TRADE
+            }
+            AdvisorPool | AdvisorCost | SameCultureAdvisorCost | SameReligionAdvisorCost => {
+                D::TREASURY | D::MODIFIERS
+            }
+            YearlyCorruption => D::CELESTIAL | D::SCRIPT,
+            ArtilleryPower
+            | InfantryPower
+            | Discipline
+            | MovementSpeed
+            | LandAttrition
+            | ReinforceSpeed
+            | ShockDamage
+            | FireDamage
+            | ShipDurability
+            | CaptureShipChance
+            | RecoverNavyMoraleSpeed
+            | SunkShipMoraleHitRecieved
+            | HostileAttrition => D::MILITARY,
+            CavalryCost
+            | InfantryCost
+            | GlobalRegimentCost
+            | NavalMaintenanceModifier
+            | GlobalShipCost
+            | GlobalShipRecruitSpeed
+            | VassalForcelimitBonus => D::MILITARY | D::TREASURY,
+            ChurchLoyaltyModifier | NoblesLoyaltyModifier => D::ESTATES,
+            SpyOffence | GlobalSpyDefence => D::DIPLOMACY,
+            HeirChance => D::COURT,
+            Missionaries | ChurchPowerModifier | ReligiousUnity => D::FAITH,
+            LocalProsperityGrowth | LocalMonthlyDevastation | DevelopmentCostInPrimaryCulture => {
+                D::PROVINCE_ECO
+            }
+        };
+        assert_eq!(consumer.domains(), expected, "{key:?}");
         assert!(unique.insert(consumer.as_str()));
     }
     assert_eq!(unique.len(), PolicyConsumer::ALL.len());

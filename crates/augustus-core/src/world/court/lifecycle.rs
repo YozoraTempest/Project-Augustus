@@ -45,19 +45,22 @@ impl World {
             .map(|(t, _)| t.clone())
             .collect()
     }
-    pub(crate) fn script_court_change(&mut self, tag: &str, e: &crate::script::EffectStmt) -> bool {
+    pub(crate) fn script_court_change(
+        &mut self,
+        tag: &str,
+        ctx: &crate::script::ScopeContext,
+        e: &crate::script::EffectStmt,
+    ) -> Result<(), crate::script::ScriptError> {
         use crate::script::EffectStmt::*;
-        let role = if let SetCourtCulture(role, _) = e {
-            *role
-        } else {
-            Role::Ruler
+        use crate::script::ScriptError;
+        let role = match e {
+            SetCourtCulture(role, _) | SetCourtReligion(role, _) => *role,
+            _ => Role::Ruler,
         };
-        let Some(id) = self.person_id(tag, role) else {
-            return false;
-        };
-        let person = self.court.people.get_mut(&id).unwrap();
+        let id = self.person_id(tag, role).ok_or(ScriptError::Unavailable)?;
         match e {
             ChangeSkill(power, delta) => {
+                let person = self.court.people.get_mut(&id).unwrap();
                 let skill = match power {
                     crate::MonarchPowerKind::Adm => &mut person.profile.adm,
                     crate::MonarchPowerKind::Dip => &mut person.profile.dip,
@@ -66,16 +69,14 @@ impl World {
                 *skill = skill.saturating_add_signed(*delta).min(6);
             }
             SetCourtCulture(_, culture) => {
-                person
-                    .office
-                    .flags
-                    .retain(|k| !k.starts_with("augustus_culture_"));
-                person
-                    .office
-                    .flags
-                    .insert(format!("augustus_culture_{culture}"));
+                let value = culture.culture(self, ctx)?;
+                self.court.people.get_mut(&id).unwrap().profile.culture = Some(value);
             }
-            _ => return false,
+            SetCourtReligion(_, religion) => {
+                let value = religion.religion(self, ctx)?;
+                self.court.people.get_mut(&id).unwrap().profile.religion = Some(value);
+            }
+            _ => return Err(ScriptError::Unavailable),
         }
         for t in self.holders(id) {
             for role in Role::ALL {
@@ -84,7 +85,7 @@ impl World {
                 }
             }
         }
-        true
+        Ok(())
     }
     pub(super) fn mark_person(&mut self, id: PersonId) {
         for t in self.holders(id) {

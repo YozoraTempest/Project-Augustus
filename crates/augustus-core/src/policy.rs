@@ -4,7 +4,7 @@
 //! 以及国家政策状态与槽位来源诊断的数据模型；World 运行方法见 `world::policies`。
 
 use crate::script::{EffectStmt, TriBool, TriggerExpr};
-use crate::{GameDate, ModifierKey, ModifierValue, MonarchPowerKind};
+use crate::{DirtyDomains as D, GameDate, ModifierKey, ModifierValue, MonarchPowerKind};
 use serde::de::{self, MapAccess, Visitor};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
@@ -339,182 +339,81 @@ impl PolicyParams {
     }
 }
 
-/// 已接入消费的政策修正语义域。
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum PolicyConsumer {
-    GlobalTax,
-    MonthlyAutonomy,
-    ProductionEfficiency,
-    TradeEfficiency,
-    GoodsProduced,
-    ArtilleryPower,
-    InfantryPower,
-    Discipline,
-    AdvisorPool,
-    AdvisorCost,
-    YearlyCorruption,
-    MovementSpeed,
-    LandAttrition,
-    ReinforceSpeed,
-    ShockDamage,
-    FireDamage,
-    ShipDurability,
-    CaptureShipChance,
-    CavalryCost,
-    InfantryCost,
-    GlobalRegimentCost,
-    NavalMaintenanceModifier,
-    GlobalShipCost,
-    GlobalShipRecruitSpeed,
-    RecoverNavyMoraleSpeed,
-    SunkShipMoraleHitRecieved,
-    VassalForcelimitBonus,
-    HostileAttrition,
-    ReligiousUnity,
-    SpyOffence,
-    GlobalSpyDefence,
-    Missionaries,
-    ChurchLoyaltyModifier,
-    NoblesLoyaltyModifier,
-    HeirChance,
-    ChurchPowerModifier,
-    LocalProsperityGrowth,
-    LocalMonthlyDevastation,
-    DevelopmentCostInPrimaryCulture,
-}
+// 注册项同时决定链接、单位校验和变更通知。未登记的键不提供消费能力。
+macro_rules! policy_consumers {
+    ($($key:ident => $consumer:ident, $unit:ident, $path:literal, $domains:expr;)+) => {
+        /// 已接入消费的政策修正语义域。
+        #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+        #[serde(rename_all = "snake_case")]
+        pub enum PolicyConsumer { $($consumer,)+ }
 
-impl PolicyConsumer {
-    pub const ALL: [Self; 39] = [
-        Self::GlobalTax,
-        Self::MonthlyAutonomy,
-        Self::ProductionEfficiency,
-        Self::TradeEfficiency,
-        Self::GoodsProduced,
-        Self::ArtilleryPower,
-        Self::InfantryPower,
-        Self::Discipline,
-        Self::AdvisorPool,
-        Self::AdvisorCost,
-        Self::YearlyCorruption,
-        Self::MovementSpeed,
-        Self::LandAttrition,
-        Self::ReinforceSpeed,
-        Self::ShockDamage,
-        Self::FireDamage,
-        Self::ShipDurability,
-        Self::CaptureShipChance,
-        Self::CavalryCost,
-        Self::InfantryCost,
-        Self::GlobalRegimentCost,
-        Self::NavalMaintenanceModifier,
-        Self::GlobalShipCost,
-        Self::GlobalShipRecruitSpeed,
-        Self::RecoverNavyMoraleSpeed,
-        Self::SunkShipMoraleHitRecieved,
-        Self::VassalForcelimitBonus,
-        Self::HostileAttrition,
-        Self::ReligiousUnity,
-        Self::SpyOffence,
-        Self::GlobalSpyDefence,
-        Self::Missionaries,
-        Self::ChurchLoyaltyModifier,
-        Self::NoblesLoyaltyModifier,
-        Self::HeirChance,
-        Self::ChurchPowerModifier,
-        Self::LocalProsperityGrowth,
-        Self::LocalMonthlyDevastation,
-        Self::DevelopmentCostInPrimaryCulture,
-    ];
+        impl PolicyConsumer {
+            pub const ALL: [Self; 41] = [$(Self::$consumer,)+];
 
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            Self::GlobalTax => "world.politics.tax",
-            Self::MonthlyAutonomy => "world.politics.autonomy",
-            Self::ProductionEfficiency => "world.economy.production",
-            Self::TradeEfficiency => "world.trade.efficiency",
-            Self::GoodsProduced => "world.economy.goods",
-            Self::ArtilleryPower => "world.combat.artillery",
-            Self::InfantryPower => "world.combat.infantry",
-            Self::AdvisorPool => "world.advisors.pool",
-            Self::AdvisorCost => "world.advisors.cost",
-            Self::YearlyCorruption => "world.corruption.yearly",
-            Self::MovementSpeed => "world.movement_speed",
-            Self::LandAttrition => "world.land_attrition",
-            Self::ReinforceSpeed => "world.reinforce_speed",
-            Self::ShockDamage => "world.shock_damage",
-            Self::FireDamage => "world.fire_damage",
-            Self::ShipDurability => "world.ship_durability",
-            Self::CaptureShipChance => "world.capture_ship_chance",
-            Self::CavalryCost => "world.cavalry_cost",
-            Self::InfantryCost => "world.infantry_cost",
-            Self::GlobalRegimentCost => "world.global_regiment_cost",
-            Self::NavalMaintenanceModifier => "world.naval_maintenance_modifier",
-            Self::GlobalShipCost => "world.global_ship_cost",
-            Self::GlobalShipRecruitSpeed => "world.global_ship_recruit_speed",
-            Self::RecoverNavyMoraleSpeed => "world.recover_navy_morale_speed",
-            Self::SunkShipMoraleHitRecieved => "world.sunk_ship_morale_hit_recieved",
-            Self::VassalForcelimitBonus => "world.vassal_forcelimit_bonus",
-            Self::HostileAttrition => "world.hostile_attrition",
-            Self::ReligiousUnity => "world.religious_unity",
-            Self::SpyOffence => "world.spy_offence",
-            Self::GlobalSpyDefence => "world.global_spy_defence",
-            Self::Missionaries => "world.missionaries",
-            Self::ChurchLoyaltyModifier => "world.church_loyalty_modifier",
-            Self::NoblesLoyaltyModifier => "world.nobles_loyalty_modifier",
-            Self::HeirChance => "world.heir_chance",
-            Self::ChurchPowerModifier => "world.church_power_modifier",
-            Self::LocalProsperityGrowth => "world.local_prosperity_growth",
-            Self::LocalMonthlyDevastation => "world.local_monthly_devastation",
-            Self::DevelopmentCostInPrimaryCulture => "world.development_cost_in_primary_culture",
-            Self::Discipline => "world.combat.discipline",
+            pub const fn as_str(self) -> &'static str {
+                match self { $(Self::$consumer => $path,)+ }
+            }
+
+            pub const fn for_modifier(key: ModifierKey) -> Option<Self> {
+                match key {
+                    $(ModifierKey::$key => Some(Self::$consumer),)+
+                    _ => None,
+                }
+            }
+
+            pub fn accepts(self, value: ModifierValue) -> bool {
+                match self { $(Self::$consumer => matches!(value, ModifierValue::$unit(_)),)+ }
+            }
+
+            pub fn domains(self) -> D {
+                match self { $(Self::$consumer => $domains,)+ }
+            }
         }
     }
+}
 
-    pub fn for_modifier(key: ModifierKey) -> Option<Self> {
-        Some(match key {
-            ModifierKey::GlobalTaxModifier => Self::GlobalTax,
-            ModifierKey::GlobalAutonomy => Self::MonthlyAutonomy,
-            ModifierKey::ProductionEfficiency => Self::ProductionEfficiency,
-            ModifierKey::TradeEfficiency => Self::TradeEfficiency,
-            ModifierKey::GoodsProducedModifier => Self::GoodsProduced,
-            ModifierKey::ArtilleryPower => Self::ArtilleryPower,
-            ModifierKey::InfantryPower => Self::InfantryPower,
-            ModifierKey::AdvisorPool => Self::AdvisorPool,
-            ModifierKey::AdvisorCost => Self::AdvisorCost,
-            ModifierKey::YearlyCorruption => Self::YearlyCorruption,
-            ModifierKey::MovementSpeed => Self::MovementSpeed,
-            ModifierKey::LandAttrition => Self::LandAttrition,
-            ModifierKey::ReinforceSpeed => Self::ReinforceSpeed,
-            ModifierKey::ShockDamage => Self::ShockDamage,
-            ModifierKey::FireDamage => Self::FireDamage,
-            ModifierKey::ShipDurability => Self::ShipDurability,
-            ModifierKey::CaptureShipChance => Self::CaptureShipChance,
-            ModifierKey::CavalryCost => Self::CavalryCost,
-            ModifierKey::InfantryCost => Self::InfantryCost,
-            ModifierKey::GlobalRegimentCost => Self::GlobalRegimentCost,
-            ModifierKey::NavalMaintenanceModifier => Self::NavalMaintenanceModifier,
-            ModifierKey::GlobalShipCost => Self::GlobalShipCost,
-            ModifierKey::GlobalShipRecruitSpeed => Self::GlobalShipRecruitSpeed,
-            ModifierKey::RecoverNavyMoraleSpeed => Self::RecoverNavyMoraleSpeed,
-            ModifierKey::SunkShipMoraleHitRecieved => Self::SunkShipMoraleHitRecieved,
-            ModifierKey::VassalForcelimitBonus => Self::VassalForcelimitBonus,
-            ModifierKey::HostileAttrition => Self::HostileAttrition,
-            ModifierKey::ReligiousUnity => Self::ReligiousUnity,
-            ModifierKey::SpyOffence => Self::SpyOffence,
-            ModifierKey::GlobalSpyDefence => Self::GlobalSpyDefence,
-            ModifierKey::Missionaries => Self::Missionaries,
-            ModifierKey::ChurchLoyaltyModifier => Self::ChurchLoyaltyModifier,
-            ModifierKey::NoblesLoyaltyModifier => Self::NoblesLoyaltyModifier,
-            ModifierKey::HeirChance => Self::HeirChance,
-            ModifierKey::ChurchPowerModifier => Self::ChurchPowerModifier,
-            ModifierKey::LocalProsperityGrowth => Self::LocalProsperityGrowth,
-            ModifierKey::LocalMonthlyDevastation => Self::LocalMonthlyDevastation,
-            ModifierKey::DevelopmentCostInPrimaryCulture => Self::DevelopmentCostInPrimaryCulture,
-            ModifierKey::Discipline => Self::Discipline,
-            _ => return None,
-        })
-    }
+policy_consumers! {
+    GlobalTaxModifier => GlobalTax, Permille, "world.politics.tax", D::TREASURY | D::PROVINCE_ECO;
+    GlobalAutonomy => MonthlyAutonomy, Flat, "world.politics.autonomy", D::TREASURY | D::PROVINCE_ECO;
+    ProductionEfficiency => ProductionEfficiency, Permille, "world.economy.production", D::TREASURY | D::PROVINCE_ECO | D::TRADE;
+    TradeEfficiency => TradeEfficiency, Permille, "world.trade.efficiency", D::TREASURY | D::PROVINCE_ECO | D::TRADE;
+    GoodsProducedModifier => GoodsProduced, Permille, "world.economy.goods", D::TREASURY | D::PROVINCE_ECO | D::TRADE;
+    ArtilleryPower => ArtilleryPower, Permille, "world.combat.artillery", D::MILITARY;
+    InfantryPower => InfantryPower, Permille, "world.combat.infantry", D::MILITARY;
+    AdvisorPool => AdvisorPool, Flat, "world.advisors.pool", D::TREASURY | D::MODIFIERS;
+    AdvisorCost => AdvisorCost, Permille, "world.advisors.cost", D::TREASURY | D::MODIFIERS;
+    YearlyCorruption => YearlyCorruption, Flat, "world.corruption.yearly", D::CELESTIAL | D::SCRIPT;
+    MovementSpeed => MovementSpeed, Permille, "world.movement_speed", D::MILITARY;
+    LandAttrition => LandAttrition, Permille, "world.land_attrition", D::MILITARY;
+    ReinforceSpeed => ReinforceSpeed, Permille, "world.reinforce_speed", D::MILITARY;
+    ShockDamage => ShockDamage, Permille, "world.shock_damage", D::MILITARY;
+    FireDamage => FireDamage, Permille, "world.fire_damage", D::MILITARY;
+    ShipDurability => ShipDurability, Permille, "world.ship_durability", D::MILITARY;
+    CaptureShipChance => CaptureShipChance, Permille, "world.capture_ship_chance", D::MILITARY;
+    CavalryCost => CavalryCost, Permille, "world.cavalry_cost", D::MILITARY | D::TREASURY;
+    InfantryCost => InfantryCost, Permille, "world.infantry_cost", D::MILITARY | D::TREASURY;
+    GlobalRegimentCost => GlobalRegimentCost, Permille, "world.global_regiment_cost", D::MILITARY | D::TREASURY;
+    NavalMaintenanceModifier => NavalMaintenanceModifier, Permille, "world.naval_maintenance_modifier", D::MILITARY | D::TREASURY;
+    GlobalShipCost => GlobalShipCost, Permille, "world.global_ship_cost", D::MILITARY | D::TREASURY;
+    GlobalShipRecruitSpeed => GlobalShipRecruitSpeed, Permille, "world.global_ship_recruit_speed", D::MILITARY | D::TREASURY;
+    RecoverNavyMoraleSpeed => RecoverNavyMoraleSpeed, Permille, "world.recover_navy_morale_speed", D::MILITARY;
+    SunkShipMoraleHitRecieved => SunkShipMoraleHitRecieved, Permille, "world.sunk_ship_morale_hit_recieved", D::MILITARY;
+    VassalForcelimitBonus => VassalForcelimitBonus, Permille, "world.vassal_forcelimit_bonus", D::MILITARY | D::TREASURY;
+    HostileAttrition => HostileAttrition, Flat, "world.hostile_attrition", D::MILITARY;
+    ReligiousUnity => ReligiousUnity, Permille, "world.religious_unity", D::FAITH;
+    SpyOffence => SpyOffence, Permille, "world.spy_offence", D::DIPLOMACY;
+    GlobalSpyDefence => GlobalSpyDefence, Permille, "world.global_spy_defence", D::DIPLOMACY;
+    Missionaries => Missionaries, Flat, "world.missionaries", D::FAITH;
+    ChurchLoyaltyModifier => ChurchLoyaltyModifier, Permille, "world.church_loyalty_modifier", D::ESTATES;
+    NoblesLoyaltyModifier => NoblesLoyaltyModifier, Permille, "world.nobles_loyalty_modifier", D::ESTATES;
+    HeirChance => HeirChance, Permille, "world.heir_chance", D::COURT;
+    ChurchPowerModifier => ChurchPowerModifier, Permille, "world.church_power_modifier", D::FAITH;
+    LocalProsperityGrowth => LocalProsperityGrowth, Flat, "world.local_prosperity_growth", D::PROVINCE_ECO;
+    LocalMonthlyDevastation => LocalMonthlyDevastation, Flat, "world.local_monthly_devastation", D::PROVINCE_ECO;
+    DevelopmentCostInPrimaryCulture => DevelopmentCostInPrimaryCulture, Permille, "world.development_cost_in_primary_culture", D::PROVINCE_ECO;
+    Discipline => Discipline, Permille, "world.combat.discipline", D::MILITARY;
+    SameCultureAdvisorCost => SameCultureAdvisorCost, Permille, "world.advisors.same_culture_cost", D::TREASURY | D::MODIFIERS;
+    SameReligionAdvisorCost => SameReligionAdvisorCost, Permille, "world.advisors.same_religion_cost", D::TREASURY | D::MODIFIERS;
 }
 
 /// 声明修正项的状态；保留原始脚本键。
@@ -545,6 +444,10 @@ impl PolicyModifier {
 
     pub fn is_consumed(&self) -> bool {
         self.state == PolicyModifierState::Consumed
+            && self
+                .consumer()
+                .zip(self.value)
+                .is_some_and(|(consumer, value)| consumer.accepts(value))
     }
 }
 
@@ -704,18 +607,10 @@ impl PolicyDef {
 
     /// 可作为运行期触发器目标的有效声明：支持性无阻断且两个钩子为空。
     pub fn is_executable(&self) -> bool {
-        self.support.is_supported()
-            && !self.support.gaps.iter().any(|gap| {
-                gap.code != crate::PolicySupportGapCode::UnresolvedReference
-                    && gap.code.is_blocking()
-            })
+        self.is_supported()
             && self.effect.is_empty()
             && self.removed_effect.is_empty()
-            && self.modifiers.iter().all(|modifier| {
-                modifier.is_consumed()
-                    && modifier.value.is_some()
-                    && modifier.target.is_some_and(policy_modifier_is_supported)
-            })
+            && self.modifiers.iter().all(PolicyModifier::is_consumed)
     }
 
     pub fn is_first_batch(&self) -> bool {
@@ -1054,30 +949,15 @@ pub fn policy_slot_key_info(
     })
 }
 
-/// 坏槽位来源值所属的已装配来源；未绑定国家的原始声明不进入运行态阻断。
+/// 槽位异常绑定到声明，运行时按国家的生效理念与解锁进度判断。
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case", tag = "kind")]
 pub enum PolicySlotSourceRef {
-    NationalTraditions {
-        tag: String,
-        pack: String,
-    },
-    NationalIdea {
-        tag: String,
-        pack: String,
-        idea: String,
-    },
-    NationalAmbition {
-        tag: String,
-        pack: String,
-    },
-    Idea {
-        group: String,
-        idea: String,
-    },
-    IdeaGroupBonus {
-        group: String,
-    },
+    NationalTraditions { pack: String },
+    NationalIdea { pack: String, idea: String },
+    NationalAmbition { pack: String },
+    Idea { group: String, idea: String },
+    IdeaGroupBonus { group: String },
 }
 
 /// 某来源上非法槽位值（非整数、比例或损坏脚本）的保留诊断与依赖记录。

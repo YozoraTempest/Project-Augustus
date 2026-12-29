@@ -39,6 +39,24 @@ fn scalar_arg(f: &Field) -> Option<&str> {
     f.value.as_deref().filter(|value| !value.is_empty())
 }
 
+fn court_attribute(f: &Field) -> Option<augustus_core::script::CourtAttributeSource> {
+    use augustus_core::script::CourtAttributeSource;
+    let raw = scalar_arg(f)?;
+    if let Some(target) = country_scope(raw) {
+        return Some(CourtAttributeSource::Country(target));
+    }
+    (!raw.contains(':') && scope(raw).is_none())
+        .then(|| CourtAttributeSource::Literal(raw.to_owned()))
+}
+
+fn optional_attribute(
+    f: &Field,
+    key: &str,
+) -> Option<Option<augustus_core::script::CourtAttributeSource>> {
+    f.get(key)
+        .map_or(Some(None), |field| court_attribute(field).map(Some))
+}
+
 fn progress_delta(f: &Field) -> Option<i64> {
     if !f.fields.is_empty() {
         return None;
@@ -379,10 +397,23 @@ impl Compiler<'_> {
             "change_adm" => E::ChangeSkill(augustus_core::MonarchPowerKind::Adm, f.number(1)?),
             "change_dip" => E::ChangeSkill(augustus_core::MonarchPowerKind::Dip, f.number(1)?),
             "change_mil" => E::ChangeSkill(augustus_core::MonarchPowerKind::Mil, f.number(1)?),
-            "set_ruler_culture" => E::SetCourtCulture(augustus_core::court::Role::Ruler, v?.into()),
-            "set_heir_culture" => E::SetCourtCulture(augustus_core::court::Role::Heir, v?.into()),
+            "set_ruler_culture" => {
+                E::SetCourtCulture(augustus_core::court::Role::Ruler, court_attribute(f)?)
+            }
+            "set_heir_culture" => {
+                E::SetCourtCulture(augustus_core::court::Role::Heir, court_attribute(f)?)
+            }
             "set_consort_culture" => {
-                E::SetCourtCulture(augustus_core::court::Role::Consort, v?.into())
+                E::SetCourtCulture(augustus_core::court::Role::Consort, court_attribute(f)?)
+            }
+            "set_ruler_religion" => {
+                E::SetCourtReligion(augustus_core::court::Role::Ruler, court_attribute(f)?)
+            }
+            "set_heir_religion" => {
+                E::SetCourtReligion(augustus_core::court::Role::Heir, court_attribute(f)?)
+            }
+            "set_consort_religion" => {
+                E::SetCourtReligion(augustus_core::court::Role::Consort, court_attribute(f)?)
             }
             "add_casus_belli" | "declare_war_with_cb" => {
                 use augustus_core::CasusBelli::*;
@@ -419,6 +450,8 @@ impl Compiler<'_> {
             },
             "add_unrest" => E::AddUnrest(f.number(1000)?),
             "define_advisor" => E::DefineAdvisor {
+                culture: optional_attribute(f, "culture")?,
+                religion: optional_attribute(f, "religion")?,
                 kind: f.text("type")?.into(),
                 skill: f.get("skill").map_or(Some(1), |s| s.number(1))?,
                 name: f.text("name").map(str::to_owned),
@@ -667,6 +700,8 @@ impl Compiler<'_> {
                         Role::Ruler
                     },
                     Box::new(Definition {
+                        culture: optional_attribute(f, "culture")?,
+                        religion: optional_attribute(f, "religion")?,
                         name: f.text("name").map(str::to_owned),
                         dynasty: f.text("dynasty").map(str::to_owned),
                         age: f.get("age").and_then(|n| n.number(1)),

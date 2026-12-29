@@ -7030,6 +7030,7 @@ first_monopoly_act = {
         full_idea_group = economic_ideas
     }
     production_efficiency = 0.1
+    same_culture_advisor_cost = -0.175
     trade_efficiency = 0.1
     effect = {}
     removed_effect = {}
@@ -7139,6 +7140,7 @@ unmapped_policy_act = {
     potential = { always = yes }
     allow = { always = yes }
     same_culture_advisor_cost = -0.1
+    mil_advisor_cost = -0.1
     effect = {}
     removed_effect = {}
     ai_will_do = { factor = 1 }
@@ -7435,7 +7437,9 @@ fn policies_query_projects_capacity_quotes_and_isolates_seats() {
     assert_eq!(own_entry.started_on, Some(start));
     assert_eq!(own_entry.earliest_revoke_on, start.checked_add_months(12));
     assert!(own_entry.gaps.is_empty());
-    assert!(!own_entry.modifiers.is_empty());
+    assert!(own_entry.modifiers.iter().any(|m| m.consumer()
+        == Some(augustus_core::PolicyConsumer::SameCultureAdvisorCost)
+        && m.value == Some(augustus_core::ModifierValue::Permille(-175))));
     assert_eq!(own_entry.enable.block, Some(PolicyBlock::AlreadyActive));
     assert_eq!(
         own_entry.enable.error_code.as_deref(),

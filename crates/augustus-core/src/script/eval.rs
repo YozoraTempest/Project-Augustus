@@ -1400,10 +1400,9 @@ impl<'a> Evaluator<'a> {
                 }),
             ConsortCulture(value) => {
                 w.officeholder(tag?, crate::court::Role::Consort)?
-                    .office
-                    .flags
-                    .iter()
-                    .find_map(|key| key.strip_prefix("augustus_culture_"))?
+                    .profile()
+                    .culture
+                    .as_deref()?
                     == value
             }
             IsOverseas => {

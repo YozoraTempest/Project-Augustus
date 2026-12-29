@@ -646,6 +646,13 @@ pub struct RulerDefinition {
     pub male: Option<bool>,
 }
 
+/// 脚本可直接指定人物属性，也可显式引用一个国家的主文化或国教。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum CourtAttributeSource {
+    Literal(String),
+    Country(ScopeRef),
+}
+
 /// Same units as Metric. Duration None denotes a permanent modifier.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -748,7 +755,8 @@ pub enum EffectStmt {
     DeclareWarWithCb(ScopeRef, crate::CasusBelli),
     AddHistoricalFriend(ScopeRef),
     ChangeSkill(crate::MonarchPowerKind, i32),
-    SetCourtCulture(crate::court::Role, String),
+    SetCourtCulture(crate::court::Role, CourtAttributeSource),
+    SetCourtReligion(crate::court::Role, CourtAttributeSource),
     AddAcceptedCultureOrDipPower(String, bool),
     AddDevastation(crate::Money),
     ChangePrice {
@@ -763,6 +771,8 @@ pub enum EffectStmt {
         skill: u32,
         name: Option<String>,
         location: Option<u32>,
+        culture: Option<CourtAttributeSource>,
+        religion: Option<CourtAttributeSource>,
         discounted: bool,
     },
     RemoveAdvisor(String),
@@ -1275,6 +1285,14 @@ impl EffectStmt {
                     crate::court::Role::Ruler => "set_ruler_culture",
                     crate::court::Role::Heir => "set_heir_culture",
                     crate::court::Role::Consort => "set_consort_culture",
+                },
+            ),
+            SetCourtReligion(role, _) => push(
+                out,
+                match role {
+                    crate::court::Role::Ruler => "set_ruler_religion",
+                    crate::court::Role::Heir => "set_heir_religion",
+                    crate::court::Role::Consort => "set_consort_religion",
                 },
             ),
             AddAcceptedCultureOrDipPower(..) => push(out, "add_accepted_culture_or_dip_power"),

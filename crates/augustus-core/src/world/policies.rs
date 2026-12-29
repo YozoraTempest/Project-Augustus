@@ -12,7 +12,7 @@ use crate::script::TriBool;
 use crate::{
     ActivePolicy, DirtyDomains as D, EventKind, EventSink, GameDate, ModifierAccumulator,
     ModifierEntry, ModifierKey, ModifierScope, ModifierSource, ModifierValue, MonarchPowerKind,
-    Money, PolicyBlock, PolicyDef, PolicyModifierState, PolicyState,
+    Money, PolicyBlock, PolicyDef, PolicyState,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -318,37 +318,6 @@ fn money_to_i64_exact(amount: Money) -> Option<i64> {
     i64::try_from(mantissa / factor).ok()
 }
 
-fn is_supported_policy(def: &PolicyDef) -> bool {
-    def.is_executable()
-}
-
-/// 政策修正影响的实际变化域。
-fn policy_modifier_domains(key: ModifierKey) -> D {
-    match key {
-        ModifierKey::AdvisorCost | ModifierKey::AdvisorPool => D::TREASURY | D::MODIFIERS,
-        ModifierKey::YearlyCorruption => D::CELESTIAL | D::SCRIPT,
-        ModifierKey::GlobalTaxModifier | ModifierKey::GlobalAutonomy => {
-            D::TREASURY | D::PROVINCE_ECO
-        }
-        ModifierKey::ProductionEfficiency
-        | ModifierKey::TradeEfficiency
-        | ModifierKey::GoodsProducedModifier => D::TREASURY | D::PROVINCE_ECO | D::TRADE,
-        ModifierKey::ArtilleryPower | ModifierKey::InfantryPower | ModifierKey::Discipline => {
-            D::MILITARY
-        }
-        ModifierKey::ChurchLoyaltyModifier | ModifierKey::NoblesLoyaltyModifier => D::ESTATES,
-        ModifierKey::SpyOffence | ModifierKey::GlobalSpyDefence => D::DIPLOMACY,
-        ModifierKey::HeirChance => D::COURT,
-        ModifierKey::Missionaries
-        | ModifierKey::ChurchPowerModifier
-        | ModifierKey::ReligiousUnity => D::FAITH,
-        ModifierKey::LocalProsperityGrowth
-        | ModifierKey::LocalMonthlyDevastation
-        | ModifierKey::DevelopmentCostInPrimaryCulture => D::PROVINCE_ECO,
-        _ => D::MILITARY | D::TREASURY,
-    }
-}
-
 impl World {
     fn policy_param_state(&self, field: PolicyParamField) -> Option<PolicyParamState> {
         self.script_catalog
@@ -439,7 +408,7 @@ impl World {
         if !self.is_playable_country(tag) {
             return Some(PolicyBlock::InvalidScope);
         }
-        if !is_supported_policy(def) {
+        if !def.is_executable() {
             return Some(PolicyBlock::Unsupported);
         }
         match def.evaluate_potential(facts) {
@@ -457,41 +426,28 @@ impl World {
 
     fn policy_slot_issue_active(&self, tag: &str, source: &PolicySlotSourceRef) -> bool {
         match source {
-            PolicySlotSourceRef::NationalTraditions { tag: t, pack } => {
-                t == tag
-                    && self
-                        .idea_rules
-                        .national
-                        .get(tag)
-                        .is_some_and(|national| national.id == *pack)
+            PolicySlotSourceRef::NationalTraditions { pack } => self
+                .effective_national_ideas(tag)
+                .is_some_and(|national| national.id == *pack),
+            PolicySlotSourceRef::NationalIdea { pack, idea } => {
+                let Some(national) = self
+                    .effective_national_ideas(tag)
+                    .filter(|national| national.id == *pack)
+                else {
+                    return false;
+                };
+                self.national_idea_progress(tag)
+                    .is_some_and(|(unlocked, _)| {
+                        national
+                            .ideas
+                            .iter()
+                            .take(unlocked)
+                            .any(|entry| entry.id == *idea)
+                    })
             }
-            PolicySlotSourceRef::NationalIdea { tag: t, pack, idea } => {
-                if t != tag {
-                    return false;
-                }
-                let Some(national) = self.idea_rules.national.get(tag) else {
-                    return false;
-                };
-                if national.id != *pack {
-                    return false;
-                }
-                let Some((unlocked, _)) = self.national_idea_progress(tag) else {
-                    return false;
-                };
-                national
-                    .ideas
-                    .iter()
-                    .position(|entry| entry.id == *idea)
-                    .is_some_and(|index| index < unlocked)
-            }
-            PolicySlotSourceRef::NationalAmbition { tag: t, pack } => {
-                if t != tag {
-                    return false;
-                }
-                let Some(national) = self.idea_rules.national.get(tag) else {
-                    return false;
-                };
-                national.id == *pack
+            PolicySlotSourceRef::NationalAmbition { pack } => {
+                self.effective_national_ideas(tag)
+                    .is_some_and(|national| national.id == *pack)
                     && self
                         .national_idea_progress(tag)
                         .is_some_and(|(_, ambition)| ambition)
@@ -598,7 +554,7 @@ impl World {
         let mut counts = [0u32; 3];
         for id in state.active().keys() {
             if let Some(def) = rules.definitions.get(id) {
-                if !is_supported_policy(def) {
+                if !def.is_executable() {
                     return Err(PolicyBlock::Unsupported);
                 }
                 let index = kind_index(def.power);
@@ -714,7 +670,7 @@ impl World {
                 None if rules.disabled.contains_key(id) => return Err(PolicyBlock::Unsupported),
                 None => return Err(PolicyBlock::Unknown),
             };
-            if !is_supported_policy(def) {
+            if !def.is_executable() {
                 return Err(PolicyBlock::Unsupported);
             }
             if let Some(block) = self.policy_def_gate_block(tag, def, &facts) {
@@ -1303,7 +1259,7 @@ impl World {
             );
         };
         let kind = def.power;
-        let domains = self.policy_change_domains(def);
+        let domains = Self::policy_change_domains([def]);
         let revision = state
             .revision()
             .checked_add(1)
@@ -1388,7 +1344,7 @@ impl World {
                 None if rules.disabled.contains_key(id) => return Some(PolicyBlock::Unsupported),
                 None => return Some(PolicyBlock::Unknown),
             };
-            if !is_supported_policy(def) {
+            if !def.is_executable() {
                 return Some(PolicyBlock::Unsupported);
             }
             if let Some(date) = date {
@@ -1414,13 +1370,13 @@ impl World {
         })
     }
 
-    fn policy_change_domains(&self, def: &PolicyDef) -> D {
+    pub(super) fn policy_change_domains<'a>(
+        definitions: impl IntoIterator<Item = &'a PolicyDef>,
+    ) -> D {
         let mut domains = D::POLICIES | D::SCRIPT | D::MODIFIERS | D::MONARCH_PWR;
-        for modifier in &def.modifiers {
-            if modifier.state == PolicyModifierState::Consumed
-                && let Some(target) = modifier.target
-            {
-                domains.insert(policy_modifier_domains(target));
+        for modifier in definitions.into_iter().flat_map(|def| &def.modifiers) {
+            if let Some(consumer) = modifier.consumer() {
+                domains.insert(consumer.domains());
             }
         }
         domains
@@ -1550,18 +1506,9 @@ impl World {
         let charge_total: u64 = spends.iter().map(|&value| u64::from(value)).sum();
         if state_changed || charge_total > 0 {
             let domains = if state_changed {
-                let mut domains = D::POLICIES | D::SCRIPT | D::MODIFIERS | D::MONARCH_PWR;
-                for stop in &stops {
-                    if let Some(def) = self
-                        .script_catalog
-                        .policy_rules
-                        .definitions
-                        .get(&stop.policy_id)
-                    {
-                        domains = domains | self.policy_change_domains(def);
-                    }
-                }
-                domains
+                Self::policy_change_domains(stops.iter().filter_map(|stop| {
+                    self.script_catalog.policy_rules.definition(&stop.policy_id)
+                }))
             } else {
                 D::MONARCH_PWR
             };
@@ -1686,7 +1633,7 @@ impl World {
             return quote;
         };
         quote.power = Some(def.power);
-        if !is_supported_policy(def) {
+        if !def.is_executable() {
             quote.block = Some(PolicyBlock::Unsupported);
             return quote;
         }
@@ -1851,7 +1798,7 @@ impl World {
             return;
         };
         let state = country.policies();
-        if state.active().is_empty() || !self.is_playable_country(tag) {
+        if state.active().is_empty() || !crate::policy_modifier_is_supported(key) {
             return;
         }
         if self
@@ -1862,15 +1809,10 @@ impl World {
         }
         let rules = &self.script_catalog.policy_rules;
         for policy_id in state.active().keys() {
-            let Some(def) = rules.definitions.get(policy_id) else {
-                continue;
-            };
-            if !is_supported_policy(def) {
-                continue;
-            }
+            // policy_state_structure_block 已验证整组定义和所有修正。
+            let def = &rules.definitions[policy_id];
             for modifier in &def.modifiers {
-                if modifier.state == PolicyModifierState::Consumed
-                    && modifier.target == Some(key)
+                if modifier.target == Some(key)
                     && let Some(value) = modifier.value
                 {
                     out.push(ModifierEntry {

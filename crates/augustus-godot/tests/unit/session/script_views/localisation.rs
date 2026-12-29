@@ -91,3 +91,65 @@ fn country_tokens_follow_rename_and_restore_without_rewriting_plain_keys() {
         }
     }
 }
+
+#[test]
+fn advisor_policy_and_country_modifier_describe_the_billed_culture() {
+    use super::{OpeningWorld, Scripts};
+    use crate::{session::ages, tooltip};
+    use augustus_core::{ModifierKey, ModifierValue};
+    use augustus_eu4::interface::{LocalisationCatalog, parse_localisation_bytes};
+    let opening = OpeningWorld::load(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../tests/fixtures/mini_eu4"
+    ))
+    .unwrap();
+    let mut labels = LocalisationCatalog::english();
+    parse_localisation_bytes(
+        std::path::Path::new("court_l_english.yml"),
+        br#"l_english:
+ MODIFIER_SAME_CULTURE_ADVISOR_COST:0 "Ruler-culture fee"
+ MODIFIER_SAME_RELIGION_ADVISOR_COST:0 "Ruler-religion fee"
+ TRADE_EFFICIENCY:0 "Guild yield"
+"#,
+        &mut labels,
+    )
+    .unwrap();
+    let key = ModifierKey::SameCultureAdvisorCost;
+    let name = "Cost of Advisors with the Ruler's Culture";
+    for localisation in [Some(&labels), None] {
+        let scripts = Scripts {
+            opening: &opening,
+            localisation,
+            actor: "ENG",
+            date: opening.start_date(),
+            room: None,
+        };
+        assert_eq!(
+            scripts.text(tooltip::modifier_key(key).unwrap()),
+            Some(if localisation.is_some() {
+                "Ruler-culture fee"
+            } else {
+                name
+            })
+        );
+        assert_eq!(
+            scripts.text(tooltip::modifier_key(ModifierKey::SameReligionAdvisorCost).unwrap()),
+            Some(if localisation.is_some() {
+                "Ruler-religion fee"
+            } else {
+                "Cost of Advisors with the Ruler's Religion"
+            })
+        );
+        if localisation.is_some() {
+            assert_eq!(
+                scripts.text(tooltip::modifier_key(ModifierKey::TradeEfficiency).unwrap()),
+                Some("Guild yield")
+            );
+        }
+    }
+    assert_eq!(ages::modifier_label(&opening, key), name);
+    assert_eq!(
+        tooltip::modifier_line(&opening, key, ModifierValue::Permille(-175)),
+        format!("{name}: §G-17.5%§!")
+    );
+}
