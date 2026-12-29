@@ -61,7 +61,10 @@ impl World {
 
     pub(super) fn siege_domains(&self, changed: bool) -> crate::DirtyDomains {
         use crate::DirtyDomains as D;
-        if changed && self.economy_rules.siege_goods_permille.is_some() {
+        if changed
+            && (self.economy_rules.siege_goods_permille.is_some()
+                || self.economy_rules.siege_trade_power_permille.is_some())
+        {
             D::MILITARY | D::MODIFIERS | D::PROVINCE_ECO | D::TRADE | D::TREASURY
         } else {
             D::MILITARY
@@ -85,7 +88,7 @@ impl World {
             })
         };
         if let Some(rate) = rules.siege_goods_permille
-            && (province.siege.is_some() || province.occupation.is_some())
+            && province.under_siege()
         {
             add(ModifierSource::UnderSiege, rate);
         }

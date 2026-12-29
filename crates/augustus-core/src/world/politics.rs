@@ -16,7 +16,7 @@ use crate::politics::{CoreGrade, CoreOrder, CoreQuote, CoreTarget, CoreTransitio
 use crate::script::LandStatus;
 
 pub(super) fn war_exhaustion_domains() -> D {
-    D::MODIFIERS | D::SCRIPT | D::REBELS | D::PROVINCE_ECO
+    D::MODIFIERS | D::SCRIPT | D::REBELS | D::PROVINCE_ECO | D::TREASURY | D::TRADE
 }
 
 impl Country {

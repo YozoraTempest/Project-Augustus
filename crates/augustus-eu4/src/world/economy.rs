@@ -97,7 +97,14 @@ fn load_layered_modifiers(content: &ContentRoot, rules: &mut EconomyRules) -> Re
                 };
                 match block.as_ref() {
                     "occupied" => rules.occupied_modifiers = rates,
-                    "under_siege" => rules.siege_goods_permille = rate,
+                    "under_siege" => {
+                        rules.siege_goods_permille = rate;
+                        rules.siege_trade_power_permille =
+                            match rates.get(&ModifierKey::ProvinceTradePowerModifier) {
+                                Some(ModifierValue::Permille(power)) => Some(*power),
+                                _ => None,
+                            };
+                    }
                     "devastation" => {
                         rules.devastation_goods_permille = rate;
                         rules.devastation_permille = proportional_rates(&rates);
