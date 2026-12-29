@@ -11,7 +11,26 @@ fn disabled_human_and_reserved_seats_leave_pending_choices_and_rng_untouched() {
     let check = |w: &crate::World| {
         assert_eq!(w.script_state().pending_events.len(), 1);
         let p = &w.script_state().pending_events[0];
-        assert_eq!(Evaluator::new(w, date(), None).legal_options(p), vec![1, 2]);
+        // Without the disaster the second choice needs a missing follow-up event.
+        assert_eq!(Evaluator::new(w, date(), None).legal_options(p), vec![1]);
+        let mut attempt = w.clone();
+        assert!(
+            attempt
+                .execute(
+                    crate::Command::ResolveEventOption {
+                        country: "FRA".into(),
+                        instance_id: p.instance_id,
+                        option_index: 2
+                    },
+                    date()
+                )
+                .is_err()
+        );
+        assert_eq!(
+            attempt.script_state().pending_events[0].instance_id,
+            p.instance_id
+        );
+        assert_eq!(attempt.script_state().rng.count(), before);
         assert_eq!(w.script_state().rng.count(), before);
     };
     check(&w);
@@ -29,6 +48,12 @@ fn disabled_human_and_reserved_seats_leave_pending_choices_and_rng_untouched() {
             started_on: date(),
         },
     );
+    let p = &w.script_state().pending_events[0];
+    assert_eq!(
+        Evaluator::new(&w, date(), None).legal_options(p),
+        vec![1, 2]
+    );
+    assert_eq!(w.script_state().rng.count(), before);
     w.settle_scripts(date(), &[], Some(&[]), None);
     assert!(
         w.script_state()

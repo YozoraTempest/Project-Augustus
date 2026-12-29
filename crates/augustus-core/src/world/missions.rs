@@ -121,7 +121,7 @@ impl<'a> Evaluator<'a> {
         winner
     }
 
-    fn mission_status(&self, tag: &str, root: &ScopeContext, m: &MissionDef) -> MissionStatus {
+    fn mission_conditions(&self, tag: &str, root: &ScopeContext, m: &MissionDef) -> MissionStatus {
         let state = self.world.missions();
         use MissionStatus::*;
         if state.contains(tag, &m.id) {
@@ -138,23 +138,24 @@ impl<'a> Evaluator<'a> {
             }
         }
     }
-    pub(crate) fn mission_available(&self, tag: &str, id: &str) -> bool {
+    pub(crate) fn mission_eligible(&self, tag: &str, id: &str) -> bool {
         let Some(m) = self.world.mission_catalog().missions.get(id) else {
             return false;
         };
         self.assembled(tag, 0)
             .get(&(m.slot, m.position))
             .is_some_and(|(_, node)| node.id == id)
-            && self.mission_status(tag, &ScopeContext::country(tag), m) == MissionStatus::Available
+            && self.mission_conditions(tag, &ScopeContext::country(tag), m)
+                == MissionStatus::Available
     }
 
-    /// Returns available AI mission IDs in slot order from this read-only world.
-    pub(super) fn available_ai_missions(&self, tag: &str) -> Vec<String> {
+    /// Only filter conditions here. AI executes each reward once against the live world.
+    pub(super) fn ai_mission_candidates(&self, tag: &str) -> Vec<String> {
         let root = ScopeContext::country(tag);
         self.assembled(tag, 0)
             .into_values()
             .filter(|(series, m)| {
-                series.ai && self.mission_status(tag, &root, m) == MissionStatus::Available
+                series.ai && self.mission_conditions(tag, &root, m) == MissionStatus::Available
             })
             .map(|(_, m)| m.id.clone())
             .collect()
@@ -165,7 +166,10 @@ impl<'a> Evaluator<'a> {
         self.assembled(tag, 0)
             .into_values()
             .map(|(series, m)| {
-                let status = self.mission_status(tag, &root, m);
+                let mut status = self.mission_conditions(tag, &root, m);
+                if status == MissionStatus::Available && !self.mission_reward_available(tag, m) {
+                    status = MissionStatus::Locked(MissionLock::Blocked);
+                }
                 MissionNode {
                     mission_id: &m.id,
                     slot: m.slot,

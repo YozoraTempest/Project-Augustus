@@ -1787,12 +1787,12 @@ fn event_options_and_decision_masks_withhold_unavailable_government_writes() {
         simulation.advance_days(world, 1, None);
     };
     fire(&mut world, &mut simulation, "fire_withhold");
-    assert!(world.script_state().pending_events.is_empty());
+    let pending = &world.script_state().pending_events[0];
+    assert_eq!(pending.event_id, "ev.withhold");
     assert!(
-        world
-            .government_diagnostics()
-            .iter()
-            .any(|entry| entry.code == "mechanic.option_unsupported")
+        Evaluator::new(&world, simulation.clock().date(), None)
+            .legal_options(pending)
+            .is_empty()
     );
     fire(&mut world, &mut simulation, "fire_mixed");
     let pending = world
@@ -1814,7 +1814,7 @@ fn event_options_and_decision_masks_withhold_unavailable_government_writes() {
             simulation.clock().date(),
         )
         .unwrap_err();
-    assert_eq!(wrong.error_code(), "script.invalid_option");
+    assert_eq!(wrong.error_code(), "government.unsupported_companion");
     world
         .execute(
             Command::ResolveEventOption {
@@ -1834,7 +1834,7 @@ fn event_options_and_decision_masks_withhold_unavailable_government_writes() {
     );
     fire(&mut world, &mut simulation, "fire_after_bad");
     assert!(
-        !world
+        world
             .script_state()
             .pending_events
             .iter()
@@ -3412,7 +3412,7 @@ fn faith_event_preflight_rolls_back_mixed_and_after_failures() {
             date,
         )
         .unwrap_err();
-    assert_eq!(wrong.error_code(), "script.invalid_option");
+    assert_eq!(wrong.error_code(), "faith.unsupported_effect");
     assert_eq!(world.script_state().pending_events.len(), 1);
     world
         .execute(
@@ -3474,13 +3474,33 @@ fn faith_event_preflight_rolls_back_mixed_and_after_failures() {
     );
     assert!(world.script_state().pending_events.is_empty());
 
-    assert!(debug_event(&mut world, &mut simulation, "ev.after_blocked", "AAA").is_err());
-    assert!(!flag(&world, "after_blocked_immediate"));
+    let mut blocked = world.clone();
+    debug_event(&mut blocked, &mut simulation, "ev.after_blocked", "AAA").unwrap();
+    assert!(flag(&blocked, "after_blocked_immediate"));
+    let pending = &blocked.script_state().pending_events[0];
+    assert!(
+        Evaluator::new(&blocked, date, None)
+            .legal_options(pending)
+            .is_empty()
+    );
+    let id = pending.instance_id;
+    assert!(
+        blocked
+            .execute(
+                Command::ResolveEventOption {
+                    country: "AAA".into(),
+                    instance_id: id,
+                    option_index: 0
+                },
+                date
+            )
+            .is_err()
+    );
     assert_eq!(
-        world.country("AAA").unwrap().religion.as_deref(),
+        blocked.country("AAA").unwrap().religion.as_deref(),
         Some("sunni")
     );
-    assert!(world.script_state().pending_events.is_empty());
+    assert_eq!(blocked.script_state().pending_events[0].instance_id, id);
 
     assert!(matches!(
         debug_event(&mut world, &mut simulation, "ev.after_ok", "AAA"),
@@ -4218,18 +4238,7 @@ fn policy_trigger_world(rules: augustus_core::PolicyRules, active: &[(&str, &str
     policy_script_world(rules, active, opening(), 0, Vec::new(), Vec::new())
 }
 
-fn policy_script_world(
-    rules: augustus_core::PolicyRules,
-    active: &[(&str, &str)],
-    started_on: GameDate,
-    power: u32,
-    events: Vec<EventDef>,
-    decisions: Vec<DecisionDef>,
-) -> World {
-    use augustus_core::{
-        ActivePolicy, PolicyState, SAVE_SCHEMA_VERSION, SaveCodec, SaveEnvelope, SavedGame,
-        Simulation,
-    };
+fn script_campaign(catalog: ScriptCatalog) -> World {
     let mut land = Province::new(ProvinceKind::Land);
     land.owner = Some("CCC".into());
     land.controller = land.owner.clone();
@@ -4245,6 +4254,30 @@ fn policy_script_world(
     let mut ccc = Country::new("CCC");
     ccc.capital = Some(1);
     ccc.adm_tech = Some(0);
+    World::new(
+        [aaa, Country::new("BBB"), ccc],
+        [(1, land), (2, other)].into(),
+        [1, 2],
+        [],
+        common::military_rules(),
+        [],
+    )
+    .unwrap()
+    .with_script_catalog(catalog)
+}
+
+fn policy_script_world(
+    rules: augustus_core::PolicyRules,
+    active: &[(&str, &str)],
+    started_on: GameDate,
+    power: u32,
+    events: Vec<EventDef>,
+    decisions: Vec<DecisionDef>,
+) -> World {
+    use augustus_core::{
+        ActivePolicy, PolicyState, SAVE_SCHEMA_VERSION, SaveCodec, SaveEnvelope, SavedGame,
+        Simulation,
+    };
     let mut catalog = ScriptCatalog {
         policy_rules: rules,
         ..Default::default()
@@ -4255,16 +4288,7 @@ fn policy_script_world(
     for decision in decisions {
         catalog.decisions.insert(decision.id.clone(), decision);
     }
-    let base = World::new(
-        [aaa, Country::new("BBB"), ccc],
-        [(1, land), (2, other)].into(),
-        [1, 2],
-        [],
-        common::military_rules(),
-        [],
-    )
-    .unwrap()
-    .with_script_catalog(catalog);
+    let base = script_campaign(catalog);
     let simulation = Simulation::new(opening());
     let envelope = SaveEnvelope {
         rules_selection: Default::default(),
@@ -5217,7 +5241,12 @@ fn policy_event_preflight_rolls_back_whole_item_and_delayed_target_rechecks() {
 
     let mut day_sink = EventSink::for_commit();
     simulation.advance_days_with_events(&mut world, 1, Some("AAA"), Some(&mut day_sink));
-    assert!(world.script_state().scheduled_events.is_empty());
+    assert_eq!(world.script_state().scheduled_events.len(), 1);
+    assert_eq!(
+        world.script_state().scheduled_events[0].event_id,
+        "ev.policy_unknown_target"
+    );
+
     assert!(world.script_state().pending_events.is_empty());
     assert!(flag(&world, "delayed_false"));
     assert!(!flag(&world, "delayed_true"));
@@ -5606,7 +5635,7 @@ fn policy_pending_event_revalidates_options_after_restore_and_policy_change() {
             opening(),
         )
         .unwrap_err();
-    assert_eq!(blocked_option.error_code(), "script.invalid_option");
+    assert_eq!(blocked_option.error_code(), "policy.unsupported");
     assert_eq!(restored.script_state().pending_events.len(), 1);
 
     restored
@@ -6124,4 +6153,258 @@ fn policy_mission_and_custom_gui_preflight_revalidates_and_rolls_back() {
         )
         .unwrap_err();
     assert_eq!(gui_locked.error_code(), "script.unavailable");
+}
+
+fn transaction_world(hidden: bool) -> World {
+    use augustus_core::{MissionCatalog, MissionDef, MissionSeriesDef};
+    let mut catalog = ScriptCatalog::default();
+    let prefix = vec![
+        E::AddTreasury(-5),
+        E::SetCountryFlag("paid".into()),
+        E::Random {
+            chance_milli: 500,
+            body: vec![E::SetCountryFlag("bonus".into())],
+        },
+        E::ScheduleEvent {
+            kind: ScopeKind::Country,
+            id: "later".into(),
+            days: 1,
+            random: 0,
+        },
+    ];
+    let tail = E::If {
+        branches: vec![(
+            T::HasCountryFlag("ready".into()),
+            vec![E::SetCountryFlag("done".into())],
+        )],
+        otherwise: vec![E::Release(ScopeRef::Root)],
+    };
+    let mut reward = prefix.clone();
+    reward.push(tail.clone());
+    for d in [
+        decision("claim", reward.clone()),
+        decision("open", vec![E::SetCountryFlag("ready".into())]),
+    ] {
+        catalog.decisions.insert(d.id.clone(), d);
+    }
+    catalog.decisions.insert(
+        "queue".into(),
+        decision(
+            "queue",
+            vec![E::ScheduleEvent {
+                kind: ScopeKind::Country,
+                id: "offer".into(),
+                days: 1,
+                random: 0,
+            }],
+        ),
+    );
+    for decision in catalog.decisions.values_mut() {
+        decision.ai_will_do.base_milli = 0;
+    }
+    let mut event = scheduled_event(
+        "offer",
+        vec![event_option(T::Always(true), prefix)],
+        vec![tail],
+        hidden,
+    );
+    event.immediate = vec![E::AddTreasury(11)];
+    catalog.events.insert(event.id.clone(), event);
+    catalog.events.insert(
+        "later".into(),
+        scheduled_event("later", vec![], vec![], true),
+    );
+    let mut missions = MissionCatalog::default();
+    missions.series.push(MissionSeriesDef {
+        id: "chain".into(),
+        slot: 1,
+        generic: true,
+        ai: true,
+        has_country_shield: false,
+        potential: T::Always(true),
+        mission_ids: vec!["claim".into()],
+    });
+    missions.missions.insert(
+        "claim".into(),
+        MissionDef {
+            id: "claim".into(),
+            series_id: "chain".into(),
+            slot: 1,
+            position: 1,
+            art_key: String::new(),
+            required_missions: vec![],
+            provinces_to_highlight: None,
+            trigger: T::Always(true),
+            effect: reward,
+        },
+    );
+    script_campaign(catalog).with_mission_catalog(missions)
+}
+
+fn enact_claim(id: &str) -> Command {
+    Command::EnactDecision {
+        country: "AAA".into(),
+        decision_id: id.into(),
+    }
+}
+
+#[test]
+fn transaction_reward_and_decision_match_live_execution() {
+    use augustus_core::MissionStatus;
+    for action in [
+        enact_claim("claim"),
+        Command::CompleteMission {
+            country: "AAA".into(),
+            mission_id: "claim".into(),
+        },
+    ] {
+        let mut w = transaction_world(false);
+        let available = |w: &World| {
+            let ev = Evaluator::new(w, opening(), None);
+            (
+                ev.decision_status("AAA", &w.script_catalog().decisions["claim"]),
+                ev.mission_tree("AAA")[0].status == MissionStatus::Available,
+            )
+        };
+        let before = serde_json::to_value(w.script_state()).unwrap();
+        let revision = w.change_log().revision;
+        let mut sink = EventSink::for_commit();
+        assert_eq!(available(&w), ((true, false), false));
+        assert!(
+            w.execute_with_events(action.clone(), opening(), Some(&mut sink))
+                .is_err()
+        );
+        assert_eq!(w.change_log().revision, revision);
+        assert_eq!(sink.drain().count(), 0);
+        assert!(!w.missions().contains("AAA", "claim"));
+        assert_eq!(serde_json::to_value(w.script_state()).unwrap(), before);
+        w.execute(enact_claim("open"), opening()).unwrap();
+        let mut control = w.clone();
+        assert_eq!(available(&w), ((true, true), true));
+        w.execute(action.clone(), opening()).unwrap();
+        control.execute(action, opening()).unwrap();
+        assert_eq!(
+            serde_json::to_value(w.script_state()).unwrap(),
+            serde_json::to_value(control.script_state()).unwrap()
+        );
+        assert_eq!(w.script_state().scheduled_events.len(), 1);
+        assert!(w.script_state().country_flags["AAA"].contains("done"));
+    }
+}
+
+#[test]
+fn transaction_after_failure_preserves_pending_and_immediate() {
+    let mut w = transaction_world(false);
+    let mut sim = Simulation::new(opening());
+    debug_event(&mut w, &mut sim, "offer", "AAA").unwrap();
+    let p = w.script_state().pending_events[0].clone();
+    let choose = Command::ResolveEventOption {
+        country: "AAA".into(),
+        instance_id: p.instance_id,
+        option_index: 0,
+    };
+    let before = serde_json::to_value(w.script_state()).unwrap();
+    let balance = w.country("AAA").unwrap().finances.treasury();
+    assert!(
+        Evaluator::new(&w, opening(), None)
+            .legal_options(&p)
+            .is_empty()
+    );
+    assert!(w.execute(choose.clone(), opening()).is_err());
+    assert_eq!(balance, w.country("AAA").unwrap().finances.treasury());
+    assert_eq!(serde_json::to_value(w.script_state()).unwrap(), before);
+    sim.advance_days(&mut w, 40, Some("AAA"));
+    let saved = augustus_core::SavedGame::capture(&w, &sim, "AAA");
+    let saved: augustus_core::SavedGame =
+        serde_json::from_slice(&serde_json::to_vec(&saved).unwrap()).unwrap();
+    let restored = saved.restore(&transaction_world(false)).unwrap();
+    w = restored.world;
+    sim = restored.simulation;
+    sim.advance_days(&mut w, 81, Some("AAA"));
+    let date = sim.clock().date();
+    assert_eq!(
+        w.script_state().pending_events[0].instance_id,
+        p.instance_id
+    );
+    w.execute(enact_claim("open"), date).unwrap();
+    assert_eq!(Evaluator::new(&w, date, None).legal_options(&p), vec![0]);
+    w.execute(choose.clone(), date).unwrap();
+    assert!(w.execute(choose, date).is_err());
+    assert_eq!(w.script_state().scheduled_events.len(), 1);
+}
+
+#[test]
+fn transaction_hidden_queue_retries_once_per_day() {
+    let mut w = transaction_world(true);
+    let mut sim = Simulation::new(opening());
+    let before = serde_json::to_value(w.script_state()).unwrap();
+    assert!(debug_event(&mut w, &mut sim, "offer", "AAA").is_err());
+    assert_eq!(serde_json::to_value(w.script_state()).unwrap(), before);
+    w.execute(enact_claim("queue"), opening()).unwrap();
+    let initial = w.script_state().scheduled_events.clone();
+    let next = w.script_state().next_event_instance_id;
+    sim.advance_days(&mut w, 2, Some("AAA"));
+    assert_eq!(w.script_state().scheduled_events, initial);
+    assert_eq!(w.script_state().next_event_instance_id, next);
+    w.execute(enact_claim("open"), sim.clock().date()).unwrap();
+    sim.advance_days(&mut w, 1, Some("AAA"));
+    assert_eq!(w.script_state().next_event_instance_id, next + 1);
+    assert_eq!(w.script_state().scheduled_events.len(), 1);
+    assert_eq!(w.script_state().scheduled_events[0].event_id, "later");
+    sim.advance_days(&mut w, 2, Some("AAA"));
+    assert_eq!(w.script_state().next_event_instance_id, next + 2);
+    assert!(w.script_state().scheduled_events.is_empty());
+}
+
+#[test]
+fn transaction_ai_skips_failing_option_without_charging_it() {
+    let mut w = transaction_world(false);
+    let mut catalog = w.script_catalog().clone();
+    let d = catalog.events.get_mut("offer").unwrap();
+    d.options.push(event_option(
+        T::Always(true),
+        vec![E::SetCountryFlag("ready".into())],
+    ));
+    d.options[1].ai_chance.base_milli = 0;
+    catalog.decisions.clear();
+    w = w.with_script_catalog(catalog);
+    let mut sim = Simulation::new(opening());
+    debug_event(&mut w, &mut sim, "offer", "AAA").unwrap();
+    let p = &w.script_state().pending_events[0];
+    assert_eq!(
+        Evaluator::new(&w, opening(), Some(&["CCC"])).legal_options(p),
+        vec![1]
+    );
+    sim.advance_days(&mut w, 1, Some("CCC"));
+    assert!(w.script_state().pending_events.is_empty());
+    assert!(w.script_state().scheduled_events.is_empty());
+    let flags = &w.script_state().country_flags["AAA"];
+    assert!(flags.contains("done"));
+    assert!(!flags.contains("paid"));
+}
+
+#[test]
+fn monthly_ai_commits_only_executable_mission_rewards_once() {
+    for ready in [false, true] {
+        let mut w = transaction_world(false);
+        if ready {
+            w.execute(enact_claim("open"), opening()).unwrap();
+        }
+        let mut catalog = w.script_catalog().clone();
+        catalog.decisions.clear();
+        w = w.with_script_catalog(catalog);
+        let mut sim = Simulation::new(opening());
+        let next = w.script_state().next_scheduled_seq;
+        sim.advance_days(&mut w, 62, Some("CCC"));
+        assert_eq!(w.missions().contains("AAA", "claim"), ready);
+        assert_eq!(w.script_state().next_scheduled_seq, next + u64::from(ready));
+        assert_eq!(
+            w.script_state()
+                .country_flags
+                .get("AAA")
+                .is_some_and(|flags| flags.contains("paid")),
+            ready
+        );
+        assert!(!w.missions().contains("CCC", "claim"));
+    }
 }
