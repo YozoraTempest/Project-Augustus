@@ -360,6 +360,23 @@ fn m7c_church_roundtrip() {
     let restored = saved.restore(&fixture(true)).unwrap().world;
     assert_eq!(restored.capture_church_power_and_reformation(), expected);
     assert_eq!(restored.faith_resources("AAA"), w.faith_resources("AAA"));
+
+    use crate::lockstep::{Checkpoint, FrameError, Host};
+    let host = Host::local(&mut w, 1, Some("AAA")).unwrap();
+    let checkpoint = host
+        .checkpoint(&w, &crate::Simulation::new(date()))
+        .unwrap();
+    let mut old = serde_json::to_value(&checkpoint).unwrap();
+    for protocol in [27, 28] {
+        old["protocol"] = protocol.into();
+        let previous: Checkpoint = serde_json::from_value(old.clone()).unwrap();
+        assert!(matches!(
+            previous.restore(&fixture(true), 1),
+            Err(FrameError::Checkpoint)
+        ));
+    }
+    let (resumed, _, _) = checkpoint.restore(&fixture(true), 1).unwrap();
+    assert_eq!(resumed.capture_church_power_and_reformation(), expected);
 }
 
 #[test]
