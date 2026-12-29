@@ -66,6 +66,8 @@ pub struct EconomyRules {
     pub trade_good_prices: BTreeMap<String, Money>,
     pub base_vassal_tribute_permille: i64,
     pub liberty_desire_per_development: BTreeMap<crate::SubjectKind, Money>,
+    /// 固定年税，仅对拥有陆地的非叛军国家生效。
+    pub all_nations_tax: Option<Money>,
     pub base_modifiers: BTreeMap<ModifierKey, crate::ModifierValue>,
     pub opening_modifiers:
         BTreeMap<String, Vec<(ModifierKey, ModifierSource, crate::ModifierValue)>>,
@@ -118,6 +120,7 @@ impl Default for EconomyRules {
             trade_good_prices: BTreeMap::new(),
             base_vassal_tribute_permille: 100,
             liberty_desire_per_development: BTreeMap::new(),
+            all_nations_tax: None,
             base_modifiers: BTreeMap::from([(
                 ModifierKey::PrestigeDecay,
                 crate::ModifierValue::Permille(50),

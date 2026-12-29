@@ -245,6 +245,16 @@ impl World {
                 });
             }
         }
+        if key == ModifierKey::GlobalTaxIncome
+            && let Some(tax) = self.economy_rules.all_nations_tax
+            && self.is_playable_country(tag)
+        {
+            modifiers.push(ModifierEntry {
+                scope: ModifierScope::Country,
+                source: ModifierSource::BaseRule,
+                value: ModifierValue::Flat(tax),
+            });
+        }
         if let Some(&value) = self.economy_rules.base_modifiers.get(&key) {
             modifiers.push(ModifierEntry {
                 scope: ModifierScope::Global,
