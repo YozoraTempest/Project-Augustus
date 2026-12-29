@@ -217,6 +217,19 @@ impl World {
         key: ModifierKey,
         modifiers: &mut ModifierAccumulator,
     ) {
+        if key == ModifierKey::ColonyCostModifier
+            && let Some(per_point) = self.economy_rules.colony_cost_per_inflation
+            && let Some(country) = self.country(tag)
+        {
+            let rate = country.finances.truncated_inflation_permille(per_point);
+            if rate != 0 {
+                modifiers.push(ModifierEntry {
+                    scope: ModifierScope::Country,
+                    source: ModifierSource::Inflation,
+                    value: ModifierValue::Permille(rate),
+                });
+            }
+        }
         if key == ModifierKey::AdvisorCost
             && let Some(country) = self.country(tag)
         {

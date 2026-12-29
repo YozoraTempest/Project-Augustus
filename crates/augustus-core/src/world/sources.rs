@@ -161,6 +161,9 @@ impl World {
         if rules.all_nations_tax.is_some() {
             include(GlobalTaxIncome, |s| s.economy = true);
         }
+        if rules.colony_cost_per_inflation.is_some() {
+            include(ColonyCostModifier, |s| s.economy = true);
+        }
         for key in [AdvisorCost]
             .into_iter()
             .chain(rules.base_modifiers.keys().copied())

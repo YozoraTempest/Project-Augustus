@@ -38,6 +38,7 @@ fn policy(block: &Block, route: StaticBinding) -> Option<Policy> {
         ("base_values", Modifier(_) | Base(Missionaries)) => Some(Policy::LayerKey),
         ("base_values", Base(NumOfParliamentIssues)) => Some(Policy::LayerBlockFirst),
         ("all_nations", Settlement(GlobalTaxIncome))
+        | ("inflation", Modifier(ColonyCostModifier))
         | ("occupied", Modifier(LocalTaxModifier))
         | ("war_exhaustion", Modifier(GlobalUnrest)) => Some(Policy::LayerBlockLast),
         ("subject_nation", Modifier(_) | Settlement(_)) => Some(Policy::PathBlockAll),
@@ -169,6 +170,60 @@ fn observe(w: &World, block: &str, route: StaticBinding, field: &Field, out: &mu
             } else {
                 out["status"] = json!("专用值待核");
             }
+            return;
+        }
+        ("inflation", Modifier(ColonyCostModifier)) => {
+            out["unit"] = json!("permille/point");
+            out["consumer"] = json!(
+                "finances.inflation → collect_country_rule_modifiers → colony_maintenance → country_monthly_budget"
+            );
+            out["observed"] = json!(rules.colony_cost_per_inflation);
+            let Some(rate) = rules
+                .colony_cost_per_inflation
+                .filter(|n| Some(ModifierValue::Permille(*n)) == value)
+            else {
+                out["status"] = json!("系数待核");
+                return;
+            };
+            let Some((tag, c)) = w
+                .country_entries()
+                .filter(|(tag, c)| c.finances.inflation > Money::ZERO && w.is_playable_country(tag))
+                .max_by_key(|(tag, _)| {
+                    w.colonies()
+                        .active_colonies
+                        .values()
+                        .any(|colony| &colony.owner == *tag)
+                })
+            else {
+                out["status"] = json!("系数已装配，当前无通胀");
+                return;
+            };
+            let points = c.finances.inflation;
+            let expected = points
+                .checked_mul(Money::from(rate))
+                .and_then(|n| i64::try_from(n.trunc()).ok());
+            let detail = w
+                .country_modifier_breakdown(tag, ColonyCostModifier)
+                .unwrap();
+            let entries: Vec<_> = detail
+                .entries
+                .iter()
+                .filter(|e| e.source == ModifierSource::Inflation)
+                .collect();
+            let monthly = w.colony_maintenance(tag);
+            out["sample"] = json!({"country":tag,"points":points,"expected":expected,"inflation_entries":entries.len(),"monthly":monthly});
+            out["status"] = json!(if expected.is_some_and(|n| match entries.as_slice() {
+                [] => n == 0,
+                [e] =>
+                    n != 0
+                        && e.scope == ModifierScope::Country
+                        && e.value == ModifierValue::Permille(n),
+                _ => false,
+            }) {
+                "已装配"
+            } else {
+                "索引或明细待核"
+            });
             return;
         }
         ("war_exhaustion", Modifier(GlobalUnrest)) => {
