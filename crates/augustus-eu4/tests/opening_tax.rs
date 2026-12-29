@@ -263,11 +263,16 @@ fn occupied_tax_follows_capture_and_recovery_through_monthly_settlement() {
     let game = opening(&[
         (
             "common/static_modifiers/z.txt",
-            "occupied = { local_tax_modifier = -0.375 trade_goods_size_modifier = -1 local_monthly_devastation = 0.25 } under_siege = { local_monthly_devastation = 0.125 } all_nations = { land_forcelimit = 6 global_tax_income = 5.125 }",
+            "war_exhaustion = { global_unrest = 1.25 local_tax_modifier = -1 }
+             occupied = { local_tax_modifier = -0.375 global_unrest = 9 trade_goods_size_modifier = -1 local_monthly_devastation = 0.25 } under_siege = { local_monthly_devastation = 0.125 } all_nations = { land_forcelimit = 6 global_tax_income = 5.125 }",
         ),
         (
             "decisions/border.txt",
-            "country_decisions = { levy = { effect = { add_years_of_income = 1 } } }",
+            "country_decisions = {
+                levy = { effect = { add_years_of_income = 1 } }
+                strain = { effect = { add_war_exhaustion = 2 } }
+                fatigue = { effect = { add_war_exhaustion = 5 } }
+            }",
         ),
     ]);
     let date = game.start_date();
@@ -289,6 +294,62 @@ fn occupied_tax_follows_capture_and_recovery_through_monthly_settlement() {
     sim.advance_days(&mut w, duration - 1, None);
     let tax = |w: &World| w.province_annual_tax(3).unwrap();
     assert!(w.province(3).unwrap().occupation.is_some());
+    let eve = sim.clock().date();
+    let unrest = w.province_unrest(3, eve).unwrap();
+    for (country, decision_id) in [("FRA", "strain"), ("ENG", "fatigue")] {
+        w.execute(
+            Command::EnactDecision {
+                country: country.into(),
+                decision_id: decision_id.into(),
+            },
+            eve,
+        )
+        .unwrap();
+        assert_eq!(
+            w.province_unrest(3, eve).unwrap(),
+            unrest + Money::new(25, 1)
+        );
+    }
+    assert_eq!(w.country("ENG").unwrap().war_exhaustion_milli, 5000);
+    let check_sources = |w: &World, date, occupied: bool| {
+        use augustus_core::{ModifierScope, ModifierSource, ModifierValue};
+        let unrest = w.province_unrest_breakdown(3, date).unwrap();
+        let local = w
+            .province_modifier_breakdown(3, ModifierKey::LocalTaxModifier)
+            .unwrap();
+        let contributions = |entries: &[augustus_core::ModifierEntry]| {
+            entries
+                .iter()
+                .filter(|e| {
+                    matches!(
+                        e.source,
+                        ModifierSource::WarExhaustion | ModifierSource::Occupied
+                    )
+                })
+                .map(|e| (e.source.clone(), e.scope, e.value))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            contributions(&unrest.entries),
+            [(
+                ModifierSource::WarExhaustion,
+                ModifierScope::Country,
+                ModifierValue::Flat(Money::new(25, 1))
+            )]
+        );
+        assert_eq!(
+            contributions(&local.entries),
+            occupied
+                .then_some((
+                    ModifierSource::Occupied,
+                    ModifierScope::Province,
+                    ModifierValue::Permille(-375)
+                ))
+                .into_iter()
+                .collect::<Vec<_>>()
+        );
+    };
+    check_sources(&w, eve, false);
     assert_eq!(tax(&w), Money::from(8));
     let prior = w
         .forecast_country_monthly_budget("ENG", sim.clock().date())
@@ -306,6 +367,7 @@ fn occupied_tax_follows_capture_and_recovery_through_monthly_settlement() {
     assert!(w.change_log().map_control_provinces.contains(&3));
     assert_eq!(w.province(3).unwrap().controller.as_deref(), Some("ENG"));
     assert_eq!(tax(&w), Money::from(5));
+    check_sources(&w, due, true);
     assert_eq!(
         w.country_monthly_budget("ENG").unwrap().tax,
         Money::new(34125, 3) / Money::from(12)
@@ -364,6 +426,7 @@ fn occupied_tax_follows_capture_and_recovery_through_monthly_settlement() {
     assert_eq!(bill.tax, forecast.tax);
     assert_eq!(finances.treasury() - before, bill.balance());
     assert_eq!(finances, &loaded.country("ENG").unwrap().finances);
+    check_sources(&loaded, clock.clock().date(), true);
     assert_eq!(w.province_devastation(3), Some(Money::new(375, 3)));
     let now = sim.clock().date();
     w.move_army("ENG", eng, 5, now).unwrap();
@@ -372,6 +435,7 @@ fn occupied_tax_follows_capture_and_recovery_through_monthly_settlement() {
     sim.advance_days(&mut w, 90, None);
     assert_eq!(w.province(3).unwrap().controller.as_deref(), Some("FRA"));
     assert_eq!(tax(&w), Money::from(8));
+    check_sources(&w, sim.clock().date(), false);
     for (_, tax) in w.monthly_taxes(["FRA", "ENG"]) {
         assert_eq!(tax, Money::new(29125, 3) / Money::from(12));
     }
