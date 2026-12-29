@@ -97,17 +97,6 @@ impl World {
             .decisions
             .get(id)
             .ok_or_else(|| ScriptError::UnknownDecision.to_string())?;
-        if let Some(gap) = catalog
-            .audit_effects(&decision.effect)
-            .gaps
-            .into_iter()
-            .find(|gap| gap.code.is_blocking())
-        {
-            return Err(match gap.key {
-                Some(key) => format!("{:?} '{key}' at {}", gap.code, gap.path),
-                None => format!("{:?} at {}", gap.code, gap.path),
-            });
-        }
         self.country_effects(tag, &decision.effect, date, None, None, |_| {})
             .map_err(|error| error.to_string())?;
         self.record_enacted_decision(tag, id);

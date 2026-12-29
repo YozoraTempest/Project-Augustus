@@ -141,10 +141,7 @@ impl World {
         date: GameDate,
         humans: Option<&[&str]>,
     ) -> Result<(), Block> {
-        use crate::script::{TriBool, TriggerSupport};
-        if def.potential.support_status() != TriggerSupport::Clean {
-            return Err(Block::UnknownCondition);
-        }
+        use crate::script::TriBool;
         match Evaluator::new(self, date, humans)
             .eval_tri(&ScopeContext::country(tag), &def.potential)
         {

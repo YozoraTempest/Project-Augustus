@@ -50,7 +50,9 @@ impl World {
         }
         let mut unsupported = Vec::new();
         for effect in rules.effect.iter().chain(&rules.removed_effect) {
-            effect.unsupported_writes(&mut unsupported);
+            if !effect.has_scoped_body() {
+                effect.unsupported_writes(&mut unsupported);
+            }
         }
         if !unsupported.is_empty() {
             return Err(SubjectUpgradeError::Requirements);

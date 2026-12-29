@@ -1040,7 +1040,7 @@ fn power_readiness(
     eligible: Option<bool>,
 ) -> PowerReadiness {
     let catalog = world.script_catalog();
-    let report = catalog.power_support(mechanic_id, &power.id);
+    let report = catalog.runtime_power_support(mechanic_id, &power.id);
     let calibration = power_calibration_block(power);
     let gaps = support_gap_views(&report);
     let mut missing = support_gap_missing(&report);
@@ -1219,7 +1219,7 @@ fn build_interaction_view(
     humans: Option<&[&str]>,
 ) -> GovernmentMechanicInteractionView {
     let catalog = world.script_catalog();
-    let report = catalog.interaction_support(mechanic_id, &interaction.id);
+    let report = catalog.runtime_interaction_support(mechanic_id, &interaction.id);
     let gaps = support_gap_views(&report);
     let mut missing = support_gap_missing(&report);
     let quote_result =
@@ -1340,7 +1340,7 @@ fn build_mechanic_view(
     observer: bool,
 ) -> GovernmentMechanicView {
     let catalog = world.script_catalog();
-    let report = catalog.mechanic_support(mechanic_id);
+    let report = catalog.runtime_mechanic_support(mechanic_id);
     let eligible = world.has_government_mechanic_at(tag, mechanic_id, date, humans);
     let block = report.first_block.map(block_from_gap).or(match eligible {
         Some(false) => Some(MechanicBlock::Inactive),
@@ -1459,7 +1459,9 @@ pub(crate) fn build_government_mechanics_summary(
                 });
                 continue;
             };
-            let report = world.script_catalog().mechanic_support(&mechanic_id);
+            let report = world
+                .script_catalog()
+                .runtime_mechanic_support(&mechanic_id);
             let eligible = world.has_government_mechanic_at(tag, &mechanic_id, date, humans);
             let block = report.first_block.map(block_from_gap).or(match eligible {
                 Some(false) => Some(MechanicBlock::Inactive),

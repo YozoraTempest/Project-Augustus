@@ -271,21 +271,16 @@ impl Compiler<'_> {
                     && x.key != "update_mission_previews"
                     && !(x.key == "add_stability_or_adm_power" && x.number::<i32>(1).is_some())
                 {
-                    let effects = c
+                    // Preserve the expanded branches for diagnostics and runtime selection.
+                    return c
                         .expand(x, def, |c, b| c.effects(b, &[]))
-                        .unwrap_or_else(|| vec![E::Unsupported]);
-                    // A failed override must retain the domain error even if
-                    // expansion produced no other typed faith writes.
-                    if aspect_operation(&x.key).is_some() {
-                        let mut gaps = Vec::new();
-                        for effect in &effects {
-                            effect.unsupported_writes(&mut gaps);
-                        }
-                        if !gaps.is_empty() {
-                            return vec![E::InvalidFaithEffect(x.key.clone())];
-                        }
-                    }
-                    return effects;
+                        .unwrap_or_else(|| {
+                            if aspect_operation(&x.key).is_some() {
+                                vec![E::InvalidFaithEffect(x.key.clone())]
+                            } else {
+                                vec![E::Unsupported]
+                            }
+                        });
                 }
                 // 紧邻的保存和取用合成一条指令，临时名字和人物不会越过本次效果链。
                 if c.diplomatic_court_effects() {
@@ -789,16 +784,22 @@ impl Compiler<'_> {
             "clr_global_flag" => E::ClrGlobalFlag(v?.into()),
             "set_province_flag" => E::SetProvinceFlag(v?.into()),
             "clr_province_flag" => E::ClrProvinceFlag(v?.into()),
-            "add_church_power" | "add_piety" | "add_karma" | "add_harmony" | "add_fervor" => {
-                let kind = faith_kind(k)?;
-                match effect_micro(f) {
-                    Some(delta_micro) => E::AddFaithResource { kind, delta_micro },
-                    None => {
-                        self.invalid(f);
-                        E::InvalidFaithEffect(k.to_owned())
-                    }
+            "add_church_power"
+            | "add_piety"
+            | "add_karma"
+            | "add_harmony"
+            | "add_fervor"
+            | "add_patriarch_authority" => match effect_micro(f) {
+                Some(delta) if k == "add_patriarch_authority" => E::AddPatriarchAuthority(delta),
+                Some(delta_micro) => E::AddFaithResource {
+                    kind: faith_kind(k)?,
+                    delta_micro,
+                },
+                None => {
+                    self.invalid(f);
+                    E::InvalidFaithEffect(k.to_owned())
                 }
-            }
+            },
             "change_religion" => match religion_effect(f) {
                 Some(effect) => effect,
                 None => {

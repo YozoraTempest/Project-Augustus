@@ -599,6 +599,19 @@ impl GovernmentRules {
         })
     }
 
+    /// Only unconditional writes are declaration blockers. The runner checks
+    /// scoped bodies when entering them, including removal and replacement hooks.
+    pub(crate) fn direct_effects_supported(&self, effects: &[EffectStmt]) -> bool {
+        effects.iter().all(|effect| {
+            effect.has_scoped_body() || self.effects_supported(std::slice::from_ref(effect))
+        })
+    }
+
+    pub(crate) fn removal_supported(&self, reform: &ReformDef) -> bool {
+        self.direct_effects_supported(&reform.removed_effect)
+            && self.direct_effects_supported(&reform.post_removed_effect)
+    }
+
     /// 动态分析一个改革的入退钩子；声明校验后与编译期记录等价。
     pub fn analyze_reform_hooks(&self, reform: &ReformDef) -> ReformHookSupport {
         let mut unsupported = Vec::new();

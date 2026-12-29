@@ -31,23 +31,6 @@ impl World {
         self
     }
 }
-pub(super) fn formation_action(body: &[EffectStmt]) -> bool {
-    let mut keys = Vec::new();
-    for e in body {
-        e.collect_effect_keys(&mut keys);
-    }
-    keys.iter().any(|k| {
-        matches!(
-            *k,
-            "change_tag"
-                | "inherit"
-                | "swap_free_idea_group"
-                | "swap_non_generic_missions"
-                | "set_government_rank"
-        )
-    })
-}
-
 impl ScopeContext {
     pub(super) fn follow_country(&mut self, old: &str, new: &str) {
         for t in [&mut self.current, &mut self.from, &mut self.root]

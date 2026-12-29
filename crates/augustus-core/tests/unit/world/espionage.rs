@@ -541,7 +541,7 @@ fn paid_claims_bind_the_beneficiary_and_fail_atomically_on_balance_or_seat_chang
 }
 
 #[test]
-fn claim_quote_checks_inactive_branches_and_rolls_back_a_late_failure() {
+fn claim_quote_ignores_inactive_branches_and_rolls_back_a_late_failure() {
     use crate::script::{DiplomaticActionScript, EffectStmt, TriggerExpr};
     let mut w = frontier();
     let key = NetworkKey::new("AAA", "BBB");
@@ -595,7 +595,13 @@ fn claim_quote_checks_inactive_branches_and_rolls_back_a_late_failure() {
         TriggerExpr::Always(false),
         EffectStmt::InvalidGovernmentEffect("bad".into()),
     );
-    assert_eq!(quote(&w), Err(SpyError::Script));
+    assert_eq!(quote(&w).unwrap(), order);
+    let mut accepted = w.clone();
+    accepted
+        .execute_covert("AAA", &order, day(1), None)
+        .unwrap();
+    assert!(accepted.diplomacy().has_claim("AAA", 2));
+    assert_eq!(accepted.spy_network(&key).balance_milli, 80_000);
     install(&mut w, TriggerExpr::Always(true), cost);
     assert_eq!(quote(&w), Err(SpyError::Script));
     assert_eq!(
