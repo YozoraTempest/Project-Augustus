@@ -613,3 +613,315 @@ fn reselecting_mod_religion_activates_only_its_policy_slot_issues() {
     );
     assert_eq!(world.policy_capacity("FRA").unwrap(), other);
 }
+
+#[test]
+fn shared_charter_macros_and_legacy_faith_follow_the_same_opening() {
+    use augustus_core::{
+        AspectChange, Command, FaithBlock, FaithHistoryOp,
+        FaithResourceKind::ChurchPower,
+        SaveCodec, SaveEnvelope, SavedGame, Simulation, World,
+        lockstep::{Checkpoint, FrameError, Host},
+        script::{Evaluator, ScopeContext, TriBool},
+    };
+    use serde_json::json;
+    let tmp = tempfile::tempdir().unwrap();
+    let put = |path: &str, value: &str| {
+        let file = tmp.path().join(path);
+        fs::create_dir_all(file.parent().unwrap()).unwrap();
+        fs::write(file, value).unwrap();
+    };
+    put(
+        "rules/common/defines/river.lua",
+        "NDefines.NReligion = { MAX_CHURCH_POWER = 200, MAX_UNLOCKED_ASPECTS = 3,
+        ASPECT_REMOVE_COST = 0, CHURCH_POWER_RATE_SCALE = 0.1, }",
+    );
+    put(
+        "rules/history/countries/ENG - Ember.txt",
+        "capital = 5 technology_group = belt religion = protestant set_country_flag = unlocked_church_aspect_ferry",
+    );
+    put(
+        "rules/common/religions/river.txt",
+        "christian = { protestant = { icon = 1 uses_church_power = yes aspects_name = river aspects = { ferry pier flood } } }",
+    );
+    put(
+        "rules/common/ideas/river.txt",
+        r#"
+        charter = { free = yes trigger = { has_unlocked_church_aspect = { church_aspect = ferry } } }
+        denied = { free = yes trigger = { NOT = { has_unlocked_church_aspect = { church_aspect = ferry } } } }
+        legacy = { free = yes }
+    "#,
+    );
+    put(
+        "rules/common/event_modifiers/toll.txt",
+        "toll = { discipline = 0.01 }",
+    );
+    put(
+        "rules/decisions/sign.txt",
+        "country_decisions = {
+            sign = { effect = { unlock_church_aspect = { church_aspect = ferry } } }
+            appoint = { effect = { add_church_aspect = ferry } }
+        }",
+    );
+    put(
+        "rules/common/church_aspects/river.txt",
+        &format!(
+            r#"
+        flood = {{ cost = 5 modifier = {{ discipline = 0.01 }}
+            effect = {{ enact = {{ guard = "always = yes" reward = "{}" }} }} }}
+        ferry = {{ cost = 10 modifier = {{ discipline = 0.01 }}
+            potential = {{ has_unlocked_church_aspect = {{ church_aspect = ferry }} }}
+            effect = {{ enact = {{ guard = "has_church_aspect = ferry"
+                reward = "add_country_modifier = {{ name = toll duration = 20 }} set_country_flag = collected" }} }} }}
+        pier = {{ cost = 20 modifier = {{ discipline = 0.02 }}
+            potential = {{ has_unlocked_church_aspect = {{ church_aspect = pier }} }} }}
+    "#,
+            "set_country_flag = extra ".repeat(4097)
+        ),
+    );
+    for (layer, path, flag) in [
+        ("east", "a", "unlocked_church_aspect"),
+        ("west", "z", "western"),
+    ] {
+        put(
+            &format!("{layer}/common/scripted_triggers/{path}.txt"),
+            &format!(
+                "has_unlocked_church_aspect = {{ has_country_flag = {flag}_$church_aspect$ }}"
+            ),
+        );
+        put(
+            &format!("{layer}/common/scripted_effects/sign.txt"),
+            &format!(
+                r#"
+            unlock_church_aspect = {{ set_country_flag = {flag}_$church_aspect$ }}
+            enact = {{ if = {{ limit = {{ $guard$ }} $reward$ }} }}
+        "#
+            ),
+        );
+    }
+    fs::create_dir(tmp.path().join("empty")).unwrap();
+    let open = |order: &[&str]| {
+        let base = ContentStack::single_base(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../tests/fixtures/mini_eu4"
+        ));
+        let mut layers = base.layers().to_vec();
+        layers.push(ContentLayer {
+            id: "Common Sense".into(),
+            kind: LayerKind::Dlc,
+            source: MountSource::Directory(tmp.path().join("empty")),
+            replace_paths: vec![],
+        });
+        for &name in order {
+            layers.push(ContentLayer {
+                id: name.into(),
+                kind: LayerKind::Mod,
+                source: MountSource::Directory(tmp.path().join(name)),
+                replace_paths: if name == "empty" {
+                    vec![
+                        "common/scripted_effects".into(),
+                        "common/scripted_triggers".into(),
+                    ]
+                } else {
+                    vec![]
+                },
+            });
+        }
+        OpeningWorld::load_requested(
+            &ContentStack::from_layers(layers),
+            Some("1444.11.11"),
+            None,
+            None,
+        )
+        .unwrap()
+        .0
+    };
+    let mut saved = None;
+    for (layers, expected, truth) in [
+        (&["rules", "west", "east"][..], "charter", TriBool::True),
+        (&["rules", "east", "west"][..], "denied", TriBool::False),
+        (
+            &["rules", "east", "west", "empty"][..],
+            "legacy",
+            TriBool::Unknown,
+        ),
+    ] {
+        let opening = open(layers);
+        let date = opening.start_date();
+        let content = opening.state();
+        assert_eq!(opening.national_idea_group("ENG"), Some(expected));
+        assert_eq!(
+            opening
+                .country_card_at("ENG", "1444.11.11")
+                .unwrap()
+                .unwrap()
+                .idea_group,
+            Some(expected)
+        );
+        let mut w = content.clone();
+        w.install_opening_faith_history(
+            "ENG",
+            &[
+                FaithHistoryOp::SetReligion("protestant".into()),
+                FaithHistoryOp::Adjust {
+                    kind: ChurchPower,
+                    delta_micro: 100_000_000,
+                },
+            ],
+        )
+        .unwrap();
+        let balance = |w: &World| w.faith_resource("ENG", ChurchPower).unwrap();
+        let quote = |w: &World, id: &str| {
+            w.quote_church_aspect(
+                "ENG",
+                &AspectChange::Add(id.into()),
+                balance(w).revision,
+                date,
+            )
+        };
+        let sign = Command::EnactDecision {
+            country: "ENG".into(),
+            decision_id: "sign".into(),
+        };
+        let gate = &content.script_catalog().faith_rules.church.aspects["ferry"].potential;
+        assert_eq!(
+            Evaluator::new(&w, date, None).eval_tri(&ScopeContext::country("ENG"), gate),
+            truth
+        );
+        assert_eq!(quote(&w, "ferry").is_ok(), truth == TriBool::True);
+        if truth == TriBool::Unknown {
+            assert!(w.execute(sign, date).is_err());
+            w.swap_free_idea_group("ENG");
+            assert_eq!(w.effective_national_ideas("ENG").unwrap().id, "legacy");
+            continue;
+        }
+        if truth == TriBool::False {
+            w.execute(sign, date).unwrap();
+            assert!(w.script_state().country_flags["ENG"].contains("western_ferry"));
+            w.swap_free_idea_group("ENG");
+            assert_eq!(w.effective_national_ideas("ENG").unwrap().id, "charter");
+        }
+        assert_eq!(quote(&w, "flood"), Err(FaithBlock::UnsupportedEffect));
+        assert_eq!(quote(&w, "ferry"), Ok(10_000_000));
+        // Assignment grants only the permanent aspect. Purchase runs the quoted reward.
+        let mut assigned = w.clone();
+        assigned
+            .execute(
+                Command::EnactDecision {
+                    country: "ENG".into(),
+                    decision_id: "appoint".into(),
+                },
+                date,
+            )
+            .unwrap();
+        assert!(
+            assigned
+                .church_account("ENG")
+                .unwrap()
+                .selected
+                .contains("ferry")
+        );
+        assert_eq!(balance(&assigned).value_micro, 100_000_000);
+        assert!(!assigned.script_state().country_flags["ENG"].contains("collected"));
+        assert!(
+            !assigned
+                .script_state()
+                .country_modifiers
+                .contains_key("ENG")
+        );
+        w.change_church_aspect(
+            "ENG",
+            AspectChange::Add("ferry".into()),
+            balance(&w).revision,
+            date,
+        )
+        .unwrap();
+        let flags = &w.script_state().country_flags["ENG"];
+        assert!(flags.contains("collected") && !flags.contains("extra"));
+        if truth == TriBool::True {
+            assert_eq!(quote(&w, "pier"), Err(FaithBlock::ConditionFailed));
+            saved = Some((opening, w));
+        }
+    }
+
+    let (opening, mut world) = saved.unwrap();
+    let start = opening.start_date();
+    let mut sim = Simulation::new(start);
+    sim.advance_days(&mut world, 7, None);
+    let capture = |world: &World| SaveEnvelope {
+        schema_version: augustus_core::SAVE_SCHEMA_VERSION,
+        module_id: "eu4".into(),
+        content_root: "mini".into(),
+        rules_selection: world.rules_selection().clone(),
+        opening_date: start,
+        debug_tainted: false,
+        game: SavedGame::capture(world, &sim, "ENG"),
+    };
+    // v25 ignored trigger macros for implicit national ideas and kept a separate unlock set.
+    let mut explicit = world.clone();
+    explicit.swap_free_idea_group("ENG");
+    assert_eq!(
+        explicit
+            .country_identity("ENG")
+            .unwrap()
+            .definition_id
+            .as_deref(),
+        Some("charter")
+    );
+    for (original, expected) in [(&world, "legacy"), (&explicit, "charter")] {
+        let mut old = json!(capture(original));
+        old["schema_version"] = json!(25);
+        old["game"]["church"]["accounts"]["ENG"]["unlocked"] = json!(["ferry", "pier"]);
+        let bytes = serde_json::to_vec(&old).unwrap();
+        assert!(SaveCodec::decode_current_json(&bytes).is_err());
+        let decoded = SaveCodec::decode_json(&bytes).unwrap();
+        assert!(SaveCodec::encode_json(&decoded).is_err());
+        let verify = |w: &World| {
+            assert_eq!(w.effective_national_ideas("ENG").unwrap().id, expected);
+            assert!(w.script_state().country_flags["ENG"].contains("unlocked_church_aspect_pier"));
+            assert_eq!(
+                w.script_state().country_flag_dates.get("ENG"),
+                world.script_state().country_flag_dates.get("ENG")
+            );
+            assert_eq!(w.faith_resources("ENG"), world.faith_resources("ENG"));
+            let account = w.church_account("ENG").unwrap();
+            assert!(account.unlocked.is_empty() && account.selected.contains("ferry"));
+            let mods = &w.script_state().country_modifiers["ENG"];
+            assert_eq!(mods.len(), 1);
+            assert_eq!(mods[0].expires_on, start.checked_add_days(20));
+            let balance = w.faith_resource("ENG", ChurchPower).unwrap();
+            assert_eq!(balance.value_micro, 90_000_000);
+            assert_eq!(
+                w.quote_church_aspect(
+                    "ENG",
+                    &AspectChange::Add("pier".into()),
+                    balance.revision,
+                    start.checked_add_days(7).unwrap()
+                ),
+                Ok(20_000_000)
+            );
+        };
+        let migrated = decoded.game.restore(opening.state()).unwrap().world;
+        verify(&migrated);
+        let current = SaveCodec::encode_json(&capture(&migrated)).unwrap();
+        let decoded = SaveCodec::decode_current_json(&current).unwrap();
+        assert_eq!(decoded.schema_version, 26);
+        let mut restored = decoded.game.restore(opening.state()).unwrap().world;
+        verify(&restored);
+        let host = Host::local(&mut restored, 1, Some("ENG")).unwrap();
+        let checkpoint = host.checkpoint(&restored, &sim).unwrap();
+        let mut old = json!(checkpoint);
+        old["protocol"] = json!(28);
+        let old: Checkpoint = serde_json::from_value(old).unwrap();
+        assert!(matches!(
+            old.restore(opening.state(), 1),
+            Err(FrameError::Checkpoint)
+        ));
+        let (mut resumed, _, _) = checkpoint.restore(opening.state(), 1).unwrap();
+        verify(&resumed);
+        resumed.swap_free_idea_group("ENG");
+        assert_eq!(
+            resumed.effective_national_ideas("ENG").unwrap().id,
+            "charter"
+        );
+    }
+}
