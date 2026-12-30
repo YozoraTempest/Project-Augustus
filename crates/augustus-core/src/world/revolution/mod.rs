@@ -175,6 +175,10 @@ impl World {
         self.revolution.four_year = tables;
         self
     }
+    pub fn peace_zeal_rate(&self) -> crate::revolution_types::MilliPoints {
+        self.revolution.peace_zeal
+    }
+
     pub fn with_revolution_modifiers(
         mut self,
         target: Vec<(crate::ModifierKey, crate::ModifierValue)>,

@@ -1,0 +1,262 @@
+// SPDX-License-Identifier: GPL-3.0-only
+//! 每条记录只核对当前来源。作用域、提供者与终点独立于旧版登记。
+use super::{
+    Block, Field, ModifierScope, ModifierSource, ModifierValue, Money, Value, World, json,
+    parse_value,
+};
+use augustus_core::GameDate;
+#[path = "quotes.rs"]
+mod quotes;
+#[path = "samples.rs"]
+mod samples;
+#[path = "scalars.rs"]
+mod scalars;
+#[path = "tables.rs"]
+mod tables;
+
+#[derive(Clone, Copy, Debug)]
+enum Order {
+    PathKey,
+    LayerKey,
+    LayerKeyFirst,
+    LayerBlockFirst,
+    LayerBlockLast,
+    LayerBlockAll,
+    PathBlockFirstValid,
+    PathBlockLast,
+    LayerBlockLastMapped,
+    PathBlockLastMapped,
+}
+
+struct Reader {
+    order: Order,
+    provider: &'static str,
+    scope: &'static str,
+    unit: &'static str,
+    actual: Value,
+    matches: Option<bool>,
+    endpoint: Option<&'static str>,
+    blocked: Option<&'static str>,
+}
+
+impl Reader {
+    fn endpoint(mut self, endpoint: &'static str) -> Self {
+        self.endpoint = Some(endpoint);
+        self
+    }
+    fn gate(mut self, blocked: bool, reason: &'static str) -> Self {
+        if blocked {
+            self.blocked = Some(reason);
+        }
+        self
+    }
+}
+
+// 一次按块名分组。相同路径已由 VFS 遮盖，不对不可见文件推测。
+pub(super) fn annotate(
+    blocks: &[Block],
+    rows: &mut [Value],
+    world: Option<&World>,
+    date: Option<GameDate>,
+) {
+    let mut groups = std::collections::BTreeMap::new();
+    for (i, b) in blocks.iter().enumerate() {
+        groups.entry(&b.name).or_insert_with(Vec::new).push(i);
+    }
+    for (i, (b, row)) in blocks.iter().zip(rows).enumerate() {
+        let ids = &groups[&b.name];
+        let last = *ids.iter().max_by_key(|&&j| (blocks[j].layer, j)).unwrap();
+        row["last_layer_block"] = json!(i == last);
+        for (f, out) in b.fields.iter().zip(row["fields"].as_array_mut().unwrap()) {
+            let mut t = json!({"selection":"未知","assembly":"未知","provider":null,"scope":null,"consumer":null,
+                "eligibility":"未检查","observation":"未检查","blocker":null,"reason":"未定位此来源的读取器"});
+            if let Some(w) = world {
+                let unsupported = super::binding(b, f) == Some(super::StaticBinding::Unsupported);
+                if !unsupported
+                    && let Some(r) = scalars::read(w, &b.name, f).or_else(|| tables::read(w, b, f))
+                {
+                    let winner = selected(blocks, ids, i, f, r.order);
+                    if apply(&mut t, r, winner, f.assignment) {
+                        samples::observe(w, b, f, date, &mut t);
+                    }
+                } else {
+                    legacy(b, f, out, &mut t);
+                    if t["selection"] == "未知" && t["blocker"].is_null() {
+                        let catalog = w.script_catalog();
+                        t["reason"] = json!(if !f.assignment || f.raw.is_none() {
+                            "非标量赋值，未核对嵌套语义"
+                        } else if out["power_id"].is_string() {
+                            "生成资源有定义，未匹配本段装配条目"
+                        } else if catalog
+                            .modifiers
+                            .get(&b.name)
+                            .is_some_and(|d| d.invalid_keys.contains(&f.raw_key))
+                        {
+                            "脚本目录拒收，专用读取待查"
+                        } else if out["ordinary"].is_null() {
+                            "普通解析无值，未定位专用单位或读取器"
+                        } else if !catalog.modifiers.contains_key(&b.name) {
+                            "普通值可解析，未在脚本目录或已核对的专用表找到本段"
+                        } else {
+                            "未能把此键归到当前段的提供者"
+                        });
+                    }
+                    if b.name == "subject_nation" && t["assembly"] == "一致" {
+                        samples::subject(w, b, f, &mut t);
+                    }
+                    if out["power_id"].is_string() && out["effective"] == true {
+                        samples::power(w, b, out, date, &mut t);
+                    }
+                }
+                if i == last {
+                    if b.event_collision || w.script_catalog().ambiguous_modifiers.contains(&b.name)
+                    {
+                        t["timed_blocker"] = json!("跨目录同名，不能确认动态实例来自此声明");
+                    } else {
+                        samples::timed(w, b, f, date, &mut t);
+                    }
+                }
+            } else {
+                t["reason"] = json!("开局失败，未核对规则");
+            }
+            out["trace"] = t;
+        }
+    }
+}
+
+fn apply(t: &mut Value, r: Reader, winner: bool, assignment: bool) -> bool {
+    t["provider"] = json!(r.provider);
+    t["scope"] = json!(r.scope);
+    t["order"] = json!(format!("{:?}", r.order));
+    t["unit"] = json!(r.unit);
+    if !winner {
+        t["selection"] = json!("被覆盖");
+        t["assembly"] = json!("未选用");
+        t["reason"] = json!("此声明未胜出");
+        return false;
+    }
+    t["selection"] = json!("保留");
+    t["blocker"] = json!(r.blocked);
+    t["actual"] = r.actual;
+    match r.matches.filter(|_| assignment) {
+        None => {
+            t["assembly"] = json!("值非法");
+            t["reason"] = json!("没有可比较的赋值");
+            false
+        }
+        Some(false) => {
+            t["assembly"] = json!(if r.blocked.is_some()
+                && (t["actual"].is_null() || t["actual"].as_array().is_some_and(Vec::is_empty))
+            {
+                "未装配"
+            } else {
+                "不一致"
+            });
+            t["reason"] = json!(if t["assembly"] == "未装配" {
+                "当前配置未安装此规则"
+            } else {
+                "声明与规则表未能对应"
+            });
+            false
+        }
+        Some(true) => {
+            t["assembly"] = json!("一致");
+            t["consumer"] = json!(r.endpoint);
+            t["reason"] = json!(if r.blocked.is_some() {
+                "支持条件受限"
+            } else if r.endpoint.is_some() {
+                "已定位读取，未验证最终结算"
+            } else {
+                "仅核对提供者，终点待查"
+            });
+            r.blocked.is_none()
+        }
+    }
+}
+
+fn selected(blocks: &[Block], ids: &[usize], i: usize, f: &Field, order: Order) -> bool {
+    use Order::*;
+    let mapped = |x: &Field| {
+        x.raw
+            .as_deref()
+            .and_then(|raw| parse_value(&x.raw_key, raw))
+            .map(|x| x.0)
+    };
+    let canonical = matches!(order, LayerBlockLastMapped | PathBlockLastMapped)
+        .then(|| mapped(f))
+        .flatten();
+    let key = |x: &Field| match canonical {
+        Some(k) => x.assignment && mapped(x) == Some(k),
+        None => x.raw_key == f.raw_key,
+    };
+    let by_key = matches!(order, LayerKey | LayerKeyFirst | PathKey);
+    let by_path = matches!(
+        order,
+        PathKey | PathBlockFirstValid | PathBlockLast | PathBlockLastMapped
+    );
+    let last = ids
+        .iter()
+        .copied()
+        .filter(|&j| !by_key || blocks[j].fields.iter().any(key))
+        .max_by_key(|&j| (if by_path { 0 } else { blocks[j].layer }, j));
+    if last != Some(i) {
+        return false;
+    }
+    let mut fields = blocks[i].fields.iter().filter(|x| key(x));
+    match order {
+        LayerBlockAll => return true,
+        LayerBlockFirst | LayerKeyFirst => fields.next(),
+        PathBlockFirstValid => fields.find(|x| decimal(x).is_some()),
+        _ => fields.next_back(),
+    }
+    .is_some_and(|x| x.ordinal == f.ordinal)
+}
+
+fn decimal(f: &Field) -> Option<Money> {
+    f.raw.as_deref()?.parse().ok().filter(|_| f.assignment)
+}
+
+fn legacy(b: &Block, f: &Field, out: &Value, t: &mut Value) {
+    let status = out["status"].as_str().unwrap_or_default();
+    t["scope"] = out["scope"].clone();
+    t["order"] = out["override"].clone();
+    if status == "已覆盖" {
+        t["assembly"] = json!("未选用");
+        t["selection"] = json!("被覆盖");
+    }
+    if status == "明确未支持" || status == "跨目录同名冲突" {
+        t["blocker"] = json!(status);
+    }
+    if out["effective"] != true {
+        if status == "此来源未接入" {
+            t["reason"] = json!("普通登记未接入，专用读取待查");
+        } else if status != "定义可见" {
+            t["reason"] = json!(status);
+        }
+        return;
+    }
+    t["selection"] = json!("保留");
+    t["unit"] = out["unit"].clone();
+    t["actual"] = out["observed"].clone();
+    t["reason"] = json!(status);
+    if status.contains("待核") || status.contains("重复") || status == "费率超出范围" {
+        t["assembly"] = json!("待核");
+    } else if !out["observed"].is_null() {
+        t["provider"] = out["binding"].clone();
+        t["assembly"] = json!("一致");
+        t["reason"] = json!("已核对规则，终点待查");
+        if !matches!(super::binding(b,f),Some(super::StaticBinding::Modifier(_)) if matches!(b.name.as_str(),"base_values"|"peace"|"subject_nation"))
+        {
+            t["consumer"] = out["consumer"].clone();
+            t["reason"] = json!("已定位读取，未验证最终结算");
+        }
+        if !out["sample"].is_null() {
+            t["eligibility"] = json!("有样本");
+            t["observation"] = json!("已有明细，见 sample");
+        } else if status.contains("当前无") {
+            t["eligibility"] = json!("无样本");
+        }
+    } else {
+        t["reason"] = json!("仅旧版覆盖判定");
+    }
+}

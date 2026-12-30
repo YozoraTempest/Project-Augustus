@@ -16,6 +16,8 @@ pub struct Field {
 
 #[derive(Serialize)]
 pub struct Block {
+    #[serde(skip)]
+    pub event_collision: bool,
     pub layer: usize,
     pub layer_id: String,
     pub path: String,
@@ -26,6 +28,15 @@ pub struct Block {
 }
 
 pub fn scan(stack: &ContentStack) -> Result<Vec<Block>, Box<dyn Error + Send + Sync>> {
+    // 历史链接先查事件目录。即使最终目录里同名同值，也不能倒推来自静态文件。
+    let mut events = std::collections::BTreeSet::new();
+    for path in stack.list_files("common/event_modifiers", "txt", false)? {
+        let file = stack.read(path)?;
+        let tape = TextTape::from_slice(&file.bytes)?;
+        for (key, _, _) in ObjectReader::new(&tape, ScriptEncoding).fields() {
+            events.insert(key.read_str().into_owned());
+        }
+    }
     let mut blocks = Vec::new();
     for path in stack.list_files("common/static_modifiers", "txt", false)? {
         let file = stack.read(path)?;
@@ -66,6 +77,7 @@ pub fn scan(stack: &ContentStack) -> Result<Vec<Block>, Box<dyn Error + Send + S
                 })
                 .collect();
             blocks.push(Block {
+                event_collision: events.contains(block.read_str().as_ref()),
                 layer,
                 layer_id: file.layer_id.clone(),
                 path: file.virtual_path.to_string_lossy().replace('\\', "/"),

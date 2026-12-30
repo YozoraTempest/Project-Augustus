@@ -121,8 +121,20 @@ fn wins(
     }
 }
 
+#[path = "trace.rs"]
+mod trace;
+
+#[cfg(test)]
 pub fn report(blocks: &[Block], world: Option<&World>) -> Vec<Value> {
-    blocks
+    report_at(blocks, world, None)
+}
+
+pub fn report_at(
+    blocks: &[Block],
+    world: Option<&World>,
+    date: Option<augustus_core::GameDate>,
+) -> Vec<Value> {
+    let mut rows: Vec<Value> = blocks
         .iter()
         .enumerate()
         .map(|(i, block)| {
@@ -173,7 +185,9 @@ pub fn report(blocks: &[Block], world: Option<&World>) -> Vec<Value> {
             }
             row
         })
-        .collect()
+        .collect();
+    trace::annotate(blocks, &mut rows, world, date);
+    rows
 }
 
 // 生成键依赖最终政府目录，普通 ModifierKey 无法表达资源和 Monthly/Gain 的区别。

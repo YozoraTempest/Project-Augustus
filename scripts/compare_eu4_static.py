@@ -8,6 +8,15 @@ from collections import Counter, defaultdict
 from pathlib import Path
 
 
+TRACE = {
+    "selection": "读取选择", "assembly": "装配", "provider": "提供者", "scope": "作用域",
+    "unit": "单位", "eligibility": "资格", "consumer": "专用读取", "observation": "观测",
+    "blocker": "阻断", "reason": "判定边界", "timed": "动态实例",
+    "timed_blocker": "动态归因限制", "order": "覆盖策略", "actual": "规则值",
+    "eligible_count": "合格关系数", "sample": "样本",
+}
+
+
 def compare(report, history):
     # Do not join by ordinal alone. A replacement at the same path can change
     # any coefficient, even if all line numbers happen to stay the same.
@@ -25,19 +34,27 @@ def compare(report, history):
             and b["line"] == int(old["块行"]) and f["line"] == int(old["行"])
         ]
         if not rows:
-            yield number, *pair, old["主状态"], "缺失", "", "", ""
+            yield (number, *pair, old["主状态"], "缺失", "", "", "",
+                   old.get("工具有效", ""), "", *([""] * len(TRACE)))
             continue
         for b, f in rows:
             match = "位置一致" if (b, f) in exact else "同名其他声明"
-            yield number, *pair, old["主状态"], match, *observation(b, f)
+            yield number, *pair, old["主状态"], match, *observation(b, f, old.get("工具有效", ""))
     for pair, rows in current.items():
         for b, f in rows:
             yield "", *pair, "", "新增", *observation(b, f)
 
 
-def observation(block, field):
+def observation(block, field, previous=""):
     source = f"{block['layer_id']}/{block['path']}:{field['line']}#{field['ordinal']}"
-    return source, field["binding"], field["status"]
+    trace = field.get("trace", {})
+
+    def value(key):
+        item = trace.get(key, field.get("sample") if key == "sample" else None)
+        return json.dumps(item, ensure_ascii=False) if isinstance(item, (list, dict)) else item
+
+    return (source, field["binding"], field["status"], previous,
+            int(bool(field.get("effective"))), *(value(k) for k in TRACE))
 
 
 def main():
@@ -50,10 +67,11 @@ def main():
         rows = list(compare(report, csv.DictReader(file)))
     with args.output.open("x", encoding="utf-8-sig", newline="") as file:
         writer = csv.writer(file)
-        writer.writerow(["历史序号", "块", "原始键", "旧主状态", "匹配", "位置", "现行归属", "本次观察"])
+        writer.writerow(["历史序号", "块", "原始键", "旧主状态", "匹配", "位置", "现行归属", "本次观察",
+                         "旧工具有效", "本次旧口径有效", *TRACE.values()])
         writer.writerows(rows)
     print(Counter(row[4] for row in rows))
-    print(Counter(row[-1] for row in rows))
+    print(Counter(row[7] for row in rows))
 
 
 if __name__ == "__main__":

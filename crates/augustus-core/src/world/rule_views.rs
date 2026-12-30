@@ -1,0 +1,67 @@
+// SPDX-License-Identifier: GPL-3.0-only
+
+//! 供内容工具核对实际安装的规则，不复制世界或构造新的规则表。
+use super::{LandSupplyRules, World, revolution::guard::GuardRules, rivalry};
+use crate::{ConstructionRules, ModifierKey, ModifierValue};
+
+impl World {
+    /// 仅列当前规则已建索引的天朝来源，保留声明所属段和值。
+    pub fn indexed_celestial_modifiers(
+        &self,
+        key: ModifierKey,
+    ) -> impl Iterator<Item = (&str, ModifierValue)> {
+        self.script_index
+            .celestial_modifiers
+            .get(&key)
+            .into_iter()
+            .flatten()
+            .map(|&(index, value)| {
+                (
+                    self.script_catalog.celestial_rules.static_modifiers[index]
+                        .id
+                        .as_str(),
+                    value,
+                )
+            })
+    }
+
+    pub fn indexed_tradition_power(&self, id: &str, power: &str) -> bool {
+        self.script_index
+            .tradition_powers
+            .get(power)
+            .is_some_and(|ids| ids.contains(id))
+    }
+
+    pub fn governing_penalty_source(&self) -> Option<&str> {
+        self.capacity_penalty_definition()
+            .map(|def| def.id.as_str())
+    }
+
+    pub fn construction_rules(&self) -> &ConstructionRules {
+        &self.buildings.rules
+    }
+
+    pub fn naval_rules(&self) -> &crate::NavalRules {
+        &self.naval_rules
+    }
+
+    pub fn land_supply_rules(&self) -> &LandSupplyRules {
+        &self.land_supply_rules
+    }
+
+    pub fn guard_rules(&self) -> &GuardRules {
+        &self.military.guard_rules
+    }
+
+    pub fn rivalry_rules(&self) -> &rivalry::Rules {
+        &self.rivalry.rules
+    }
+
+    pub fn great_power_modifiers(&self) -> &[(ModifierKey, ModifierValue)] {
+        &self.great_powers.modifiers
+    }
+
+    pub fn revolution_target_modifiers(&self) -> &[(ModifierKey, ModifierValue)] {
+        &self.revolution.target_modifiers
+    }
+}

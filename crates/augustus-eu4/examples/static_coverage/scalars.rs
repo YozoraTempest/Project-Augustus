@@ -1,0 +1,583 @@
+// SPDX-License-Identifier: GPL-3.0-only
+use super::*;
+use Order::*;
+
+// 只做声明精度转换。费用、日期、战损等均由游戏函数计算。
+pub(super) fn read(w: &World, b: &str, f: &Field) -> Option<Reader> {
+    let k = f.raw_key.as_str();
+    let land = &w.script_catalog().land_rules;
+    let e = w.economy_rules();
+    let m = w.military_rules();
+    let a = w.administration_rules();
+    let c = w.construction_rules();
+    let r = w.religion_rules();
+    let t = w.trade_company_rules();
+    let s = w.land_supply_rules();
+    let g = w.guard_rules();
+    let amount = decimal(f);
+    let scalar = |order, provider, scope, unit, actual: Option<Money>| Reader {
+        order,
+        provider,
+        scope,
+        unit,
+        actual: json!(actual),
+        matches: amount.map(|x| Some(x) == actual),
+        endpoint: None,
+        blocked: None,
+    };
+    let province = "Province";
+    let country = "Country";
+    let rate = |v| Some(Money::new(v, 3));
+    let points = |v: i32| Some(Money::from(v));
+    let company = |reader: Reader| reader.gate(!t.enabled, "贸易公司未启用");
+    let drill = |reader: Reader| reader.gate(!g.cradle, "操练规则未启用");
+    let guard = |reader: Reader| reader.gate(!g.emperor, "革命卫队未启用");
+    Some(match (b, k) {
+        ("development", "local_sailors") => {
+            let naval = w.naval_rules();
+            let active = !naval.ships.is_empty();
+            scalar(
+                PathKey,
+                "naval_rules.sailors_per_development",
+                province,
+                "sailors/dev",
+                active.then(|| Money::from(naval.sailors_per_development)),
+            )
+            .gate(!active, "无舰船规则")
+            .endpoint("province_sailors")
+        }
+        ("at_peace_revolutionary", "yearly_revolutionary_zeal") => scalar(
+            LayerBlockFirst,
+            "revolution.peace_zeal",
+            country,
+            "points/year",
+            w.revolution_enabled()
+                .then(|| Money::new(w.peace_zeal_rate().0.into(), 3)),
+        )
+        .gate(!w.revolution_enabled(), "革命未启用")
+        .endpoint("settle_zeal"),
+        ("occupied", "local_monthly_devastation") => scalar(
+            LayerBlockFirst,
+            "land_rules.occupied_monthly",
+            province,
+            "points/month",
+            land.occupied_monthly,
+        )
+        .endpoint("prepare_land_month"),
+        ("under_siege", "local_monthly_devastation") => scalar(
+            LayerBlockFirst,
+            "land_rules.siege_monthly",
+            province,
+            "points/month",
+            land.siege_monthly,
+        )
+        .endpoint("prepare_land_month"),
+        ("inflation", "center_of_trade_upgrade_cost") => scalar(
+            LayerBlockLast,
+            "institution_rules.trade_center_inflation_cost",
+            country,
+            "ratio/point",
+            Some(w.institution_rules().trade_center_inflation_cost),
+        )
+        .endpoint("贸易中心升级报价"),
+        ("inflation", "trade_company_investment_cost") => company(
+            scalar(
+                LayerBlockLast,
+                "trade_company_rules.investment_cost_per_inflation",
+                country,
+                "ratio/point",
+                rate(t.investment_cost_per_inflation),
+            )
+            .endpoint("investment_price"),
+        ),
+        ("inflation", "missionary_maintenance_cost") => scalar(
+            LayerKey,
+            "religion_rules.maintenance_per_inflation",
+            country,
+            "ratio/point",
+            Some(r.maintenance_per_inflation),
+        )
+        .endpoint("传教维护费"),
+        ("inflation", "great_project_upgrade_cost") => scalar(
+            LayerBlockFirst,
+            "construction_rules.great_project_cost_per_inflation",
+            country,
+            "ratio/point",
+            Some(c.great_project_cost_per_inflation),
+        )
+        .endpoint("巨型工程升级报价"),
+        ("bankruptcy", "great_project_upgrade_cost") => scalar(
+            LayerBlockFirst,
+            "construction_rules.bankrupt_great_project_cost",
+            country,
+            "ratio",
+            Some(c.bankrupt_great_project_cost),
+        )
+        .endpoint("巨型工程升级报价"),
+        ("provincial_tax_income", "local_great_project_upgrade_time") => scalar(
+            LayerBlockFirst,
+            "construction_rules.great_project_time_per_tax",
+            province,
+            "ratio/tax",
+            Some(c.great_project_time_per_tax),
+        )
+        .endpoint("巨型工程工期"),
+        ("inflation", "advisor_cost") => scalar(
+            PathBlockLast,
+            "economy_rules.advisor_cost_per_inflation",
+            country,
+            "ratio/point",
+            rate(e.advisor_cost_per_inflation),
+        )
+        .endpoint("顾问费用"),
+        ("bankruptcy", "advisor_cost") => scalar(
+            PathBlockLast,
+            "economy_rules.bankruptcy_advisor_cost",
+            country,
+            "ratio",
+            rate(e.bankruptcy_advisor_cost),
+        )
+        .endpoint("顾问费用"),
+        ("bankruptcy", "land_morale") => scalar(
+            PathKey,
+            "economy_rules.bankruptcy_morale_penalty_permille",
+            country,
+            "ratio",
+            rate(e.bankruptcy_morale_penalty_permille),
+        )
+        .endpoint("陆军士气"),
+        ("mercantilism", "global_prov_trade_power_modifier") => scalar(
+            PathBlockLast,
+            "economy_rules.mercantilism_trade_power",
+            country,
+            "ratio/point",
+            Some(e.mercantilism_trade_power),
+        )
+        .endpoint("省贸易力"),
+        ("provincial_production_size", "trade_goods_size") => scalar(
+            PathKey,
+            "economy_rules.goods_produced_per_dev",
+            province,
+            "goods/dev",
+            Some(e.goods_produced_per_dev),
+        )
+        .endpoint("province_goods_output"),
+        ("development", "province_trade_power_value") => scalar(
+            PathBlockLast,
+            "economy_rules.trade_power_per_dev",
+            province,
+            "points/dev",
+            e.trade_power_per_dev,
+        )
+        .endpoint("省贸易力"),
+        ("coastal", "province_trade_power_modifier") => scalar(
+            PathBlockLast,
+            "economy_rules.coastal_trade_power_permille",
+            province,
+            "ratio",
+            rate(e.coastal_trade_power_permille),
+        )
+        .endpoint("省贸易力"),
+        ("coastal", "supply_limit_modifier") => scalar(
+            LayerKey,
+            "land_supply_rules.coastal_permille",
+            province,
+            "ratio",
+            rate(s.coastal_permille),
+        )
+        .endpoint("补给上限"),
+        ("non_coastal", "supply_limit_modifier") => scalar(
+            LayerKey,
+            "land_supply_rules.non_coastal_permille",
+            province,
+            "ratio",
+            rate(s.non_coastal_permille),
+        )
+        .endpoint("补给上限"),
+        ("development", "supply_limit_modifier") => scalar(
+            LayerKey,
+            "land_supply_rules.development_permille",
+            province,
+            "ratio/dev",
+            rate(s.development_permille),
+        )
+        .endpoint("补给上限"),
+        ("city", "allowed_num_of_buildings") => scalar(
+            PathKey,
+            "construction_rules.city_slots",
+            province,
+            "slots",
+            Some(c.city_slots),
+        )
+        .endpoint("province_building_slot_capacity"),
+        ("arctic", "allowed_num_of_buildings") => scalar(
+            PathKey,
+            "construction_rules.arctic_slots",
+            province,
+            "slots",
+            Some(c.arctic_slots),
+        )
+        .endpoint("province_building_slot_capacity"),
+        ("development", "allowed_num_of_buildings") => scalar(
+            PathKey,
+            "construction_rules.slots_per_development",
+            province,
+            "slots/dev",
+            Some(c.slots_per_development),
+        )
+        .endpoint("province_building_slot_capacity"),
+        ("development", "land_forcelimit") => scalar(
+            PathKey,
+            "military_rules.development_land_forcelimit",
+            province,
+            "units/dev",
+            Some(m.development_land_forcelimit),
+        )
+        .endpoint("country_land_force_limit"),
+        ("development", "naval_forcelimit") => scalar(
+            PathKey,
+            "military_rules.development_naval_forcelimit",
+            province,
+            "units/dev",
+            Some(m.development_naval_forcelimit),
+        )
+        .endpoint("country_naval_force_limit"),
+        ("all_nations", "land_forcelimit") => scalar(
+            PathKey,
+            "military_rules.base_land_forcelimit",
+            country,
+            "units",
+            Some(m.base_land_forcelimit),
+        )
+        .endpoint("country_land_force_limit"),
+        ("all_nations", "naval_forcelimit") => scalar(
+            PathKey,
+            "military_rules.base_naval_forcelimit",
+            country,
+            "units",
+            Some(m.base_naval_forcelimit),
+        )
+        .endpoint("country_naval_force_limit"),
+        ("provincial_tax_income", "regiment_recruit_speed") => scalar(
+            PathKey,
+            "military_rules.tax_recruitment_time",
+            province,
+            "ratio/tax",
+            Some(m.tax_recruitment_time),
+        )
+        .endpoint("recruitment_terms"),
+        ("land_forcelimit", "free_land_leader_pool") => scalar(
+            PathKey,
+            "officers.land_per_hundred",
+            country,
+            "count/100",
+            Some(m.officers.land_per_hundred),
+        )
+        .endpoint("陆军将领上限"),
+        ("naval_forcelimit", "free_navy_leader_pool") => scalar(
+            PathKey,
+            "officers.navy_per_hundred",
+            country,
+            "count/100",
+            Some(m.officers.navy_per_hundred),
+        )
+        .endpoint("海军将领上限"),
+        ("base_values", "merchants") => scalar(
+            LayerKeyFirst,
+            "economy_rules.base_merchants",
+            country,
+            "count",
+            Some(Money::from(e.base_merchants)),
+        )
+        .endpoint("商人上限"),
+        ("base_values", "vassal_income") => scalar(
+            LayerKey,
+            "economy_rules.base_vassal_tribute_permille",
+            country,
+            "ratio",
+            rate(e.base_vassal_tribute_permille),
+        )
+        .endpoint("附庸贡金"),
+        ("base_values", "global_manpower") => scalar(
+            PathKey,
+            "military_rules.manpower.base_capacity",
+            country,
+            "thousands",
+            i64::try_from(m.manpower.base_capacity).ok().and_then(rate),
+        )
+        .endpoint("人力上限"),
+        ("base_values", "num_accepted_cultures") => scalar(
+            LayerKeyFirst,
+            "culture_rules.base_max_accepted_cultures",
+            country,
+            "count",
+            Some(Money::from(w.culture_rules().base_max_accepted_cultures)),
+        )
+        .endpoint("max_accepted_cultures"),
+        ("base_values", "global_missionary_strength") => scalar(
+            LayerKey,
+            "religion_rules.base_strength_permille",
+            country,
+            "ratio",
+            rate(r.base_strength_permille.into()),
+        )
+        .endpoint("传教强度"),
+        ("base_values", "tolerance_own" | "tolerance_heretic" | "tolerance_heathen") => {
+            let index = match k {
+                "tolerance_own" => 0,
+                "tolerance_heretic" => 1,
+                _ => 2,
+            };
+            scalar(
+                LayerKey,
+                "religion_rules.base_tolerance",
+                country,
+                "points",
+                points(r.base_tolerance[index]),
+            )
+            .endpoint("宗教容忍")
+        }
+        ("development", "local_missionary_strength") => scalar(
+            LayerKey,
+            "religion_rules.strength_penalty_per_dev",
+            province,
+            "ratio/dev",
+            rate(-i64::from(r.strength_penalty_per_dev)),
+        )
+        .endpoint("传教强度"),
+        ("intolerance", "local_tax_modifier") => scalar(
+            LayerKey,
+            "religion_rules.intolerance_tax_permille",
+            province,
+            "ratio",
+            rate(r.intolerance_tax_permille),
+        )
+        .endpoint("省税"),
+        ("inverse_religious_unity", "stability_cost_modifier") => scalar(
+            LayerKey,
+            "religion_rules.disunity_stability_permille",
+            country,
+            "ratio",
+            rate(r.disunity_stability_permille.into()),
+        )
+        .endpoint("稳定度费用"),
+        ("base_values", "max_absolutism") => scalar(
+            LayerKeyFirst,
+            "age_rules.base_max_absolutism",
+            country,
+            "points",
+            points(w.age_rules().base_max_absolutism),
+        )
+        .endpoint("专制度上限"),
+        ("base_values", "monthly_splendor") => scalar(
+            LayerKeyFirst,
+            "age_rules.base_monthly_splendor",
+            country,
+            "points/month",
+            points(w.age_rules().base_monthly_splendor),
+        )
+        .endpoint("时代辉煌"),
+        ("num_objectives_fullfilled", "monthly_splendor") => scalar(
+            LayerKeyFirst,
+            "age_rules.objective_monthly_splendor",
+            country,
+            "points/month",
+            points(w.age_rules().objective_monthly_splendor),
+        )
+        .endpoint("时代辉煌"),
+        ("cardinals_spread_institution", "institution_growth") => scalar(
+            LayerBlockFirst,
+            "papacy_rules.cardinals_institution_growth",
+            province,
+            "points",
+            points(w.papacy_rules().cardinals_institution_growth),
+        )
+        .endpoint("思潮传播"),
+        (
+            "in_capital_state" | "territory_core" | "territory_non_core" | "colonial_core"
+            | "in_trade_company" | "in_state",
+            "local_governing_cost",
+        ) => {
+            let value = match b {
+                "in_capital_state" => a.capital_permille,
+                "territory_core" => a.territorial_core_permille,
+                "territory_non_core" => a.territorial_non_core_permille,
+                "colonial_core" => a.colonial_core_permille,
+                "in_state" => a.state_permille,
+                _ => a.company_permille,
+            };
+            scalar(
+                LayerBlockFirst,
+                "administration_rules",
+                province,
+                "ratio",
+                rate(value),
+            )
+            .endpoint("省治理成本")
+        }
+        (
+            "merchant_republic_mechanics_modifier",
+            "state_governing_cost" | "trade_company_governing_cost",
+        ) => scalar(
+            LayerBlockFirst,
+            "administration_rules",
+            country,
+            "ratio",
+            rate(if k == "state_governing_cost" {
+                a.merchant_state_permille
+            } else {
+                a.merchant_company_permille
+            }),
+        )
+        .endpoint("省治理成本"),
+        ("expand_administation_modifier", "governing_capacity") => scalar(
+            LayerBlockFirst,
+            "administration_rules.expand_capacity",
+            country,
+            "points",
+            Some(a.expand_capacity),
+        )
+        .endpoint("扩建行政机构"),
+        ("expand_administation_modifier", "expand_administration_cost") => scalar(
+            LayerBlockFirst,
+            "administration_rules.expand_cost_permille",
+            country,
+            "ratio",
+            rate(a.expand_cost_permille),
+        )
+        .endpoint("扩建行政机构"),
+        ("local_autonomy_multiplicative" | "local_autonomy_trade_company_multiplicative", _) => {
+            let company_curve = b == "local_autonomy_trade_company_multiplicative";
+            let curve = if company_curve {
+                &t.company
+            } else {
+                &t.ordinary
+            };
+            let value = match k {
+                "local_tax_modifier" => curve.tax,
+                "local_production_efficiency" => curve.production,
+                "local_manpower_modifier" => curve.manpower,
+                "local_sailors_modifier" => curve.sailors,
+                "province_trade_power_modifier" => curve.trade_power,
+                "land_forcelimit_modifier" => curve.land_limit,
+                "naval_forcelimit_modifier" => curve.naval_limit,
+                _ => return None,
+            };
+            scalar(
+                LayerBlockFirst,
+                "AutonomyCurve",
+                province,
+                "ratio",
+                rate(value),
+            )
+            .gate(company_curve && !t.enabled, "贸易公司未启用")
+            .endpoint("地方自治缩放")
+        }
+        ("left_trade_company", "trade_goods_size_modifier") => company(
+            scalar(
+                LayerBlockFirst,
+                "trade_company_rules.left_permille",
+                province,
+                "ratio",
+                rate(t.left_permille),
+            )
+            .endpoint("商品产出"),
+        ),
+        ("trade_company_bonus", "trade_goods_size_modifier") => company(
+            scalar(
+                LayerBlockFirst,
+                "trade_company_rules.bonus_permille",
+                province,
+                "ratio",
+                rate(t.bonus_permille),
+            )
+            .endpoint("商品产出"),
+        ),
+        ("trade_company_strong", "merchants") => company(
+            scalar(
+                LayerBlockFirst,
+                "trade_company_rules.strong_merchants",
+                country,
+                "count",
+                Some(t.strong_merchants),
+            )
+            .endpoint("商人上限"),
+        ),
+        ("drilling_armies", "yearly_army_professionalism") => drill(
+            scalar(
+                PathBlockFirstValid,
+                "guard_rules.annual_ppm",
+                "Army",
+                "ratio/year",
+                Some(Money::new(g.annual_ppm.into(), 6)),
+            )
+            .endpoint("settle_army_drill"),
+        ),
+        ("army_drill_modifier", "movement_speed") => drill(
+            scalar(
+                PathBlockFirstValid,
+                "guard_rules.movement",
+                "Army",
+                "ratio",
+                Some(g.movement),
+            )
+            .endpoint("army_march_speed"),
+        ),
+        ("revolutionary_guard_regiment", "drill_gain_modifier" | "drill_decay_modifier") => guard(
+            scalar(
+                PathBlockFirstValid,
+                "guard_rules",
+                "Regiment",
+                "ratio",
+                rate(
+                    if k == "drill_gain_modifier" {
+                        g.guard_gain
+                    } else {
+                        g.guard_decay
+                    }
+                    .into(),
+                ),
+            )
+            .endpoint("settle_army_drill"),
+        ),
+        ("high_army_professionalism", "drill_decay_modifier") => drill(
+            scalar(
+                PathBlockFirstValid,
+                "guard_rules.professional_decay",
+                country,
+                "ratio",
+                rate(g.professional_decay.into()),
+            )
+            .endpoint("settle_army_drill"),
+        ),
+        (_, "fire_damage" | "shock_damage" | "fire_damage_received" | "shock_damage_received") => {
+            let received = k.ends_with("_received");
+            let phase = usize::from(k.starts_with("shock"));
+            let values = match (b, received) {
+                ("high_army_professionalism", false) => g.professional_dealt,
+                ("regiment_drill_modifier", false) => g.full_dealt,
+                ("regiment_drill_modifier", true) => g.full_received,
+                ("revolutionary_guard_regiment", true) => g.guard_received,
+                _ => return None,
+            };
+            let reader = scalar(
+                PathBlockFirstValid,
+                "guard_rules",
+                if b == "high_army_professionalism" {
+                    country
+                } else {
+                    "Regiment"
+                },
+                "ratio",
+                rate(values[phase]),
+            )
+            .endpoint("战斗阶段伤害");
+            if b == "revolutionary_guard_regiment" {
+                guard(reader)
+            } else {
+                drill(reader)
+            }
+        }
+        _ => return None,
+    })
+}

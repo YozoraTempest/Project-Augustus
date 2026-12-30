@@ -129,6 +129,14 @@ fn tradition_powers_follow_the_active_reform_and_current_country() {
                 .unwrap();
         }
         let delta = if replace { 100_000 } else { 20_000 };
+        let records = audit::report_at(&scan::scan(&stack).unwrap(), Some(&w), Some(date));
+        let fields = &records
+            .iter()
+            .find(|row| row["name"] == "army_tradition" && row["fields"][0]["effective"] == true)
+            .unwrap()["fields"];
+        assert_eq!(fields[0]["trace"]["sample"]["country"], "FRA");
+        assert_eq!(fields[0]["trace"]["sample"]["projected_delta"], delta);
+        assert_eq!(fields[1]["trace"]["blocker"], "全局月增受抑制");
         let before = preview(&w, "FRA").unwrap();
         assert_eq!((before.monthly_micro, before.sources.len()), (delta, 2));
         let reserve = w
@@ -2187,6 +2195,7 @@ fn subject_nation_uses_layer_block_and_rebuilds_conditions_on_restore() {
             .filter(|f| f["effective"] == true)
             .collect::<Vec<_>>();
         assert_eq!(winners.len(), if reverse { 3 } else { 2 });
+        assert!(winners.iter().all(|f| f["trace"]["eligible_count"] == 1));
         assert!(
             winners
                 .iter()
@@ -3982,3 +3991,6 @@ fn real_land_conditions_change_quotes_and_march_times() {
         "FRA 185 tax {cost} -> {damaged} -> {paid} paid, supply {limit} -> {reduced}, army {army} days {days} -> {slower}"
     );
 }
+
+#[path = "static_coverage/readers.rs"]
+mod readers;
