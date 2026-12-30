@@ -176,13 +176,25 @@ impl World {
         )
     }
 
+    fn national_recruitment_time(&self, tag: &str) -> Money {
+        Money::new(
+            self.country_rate(tag, crate::ModifierKey::GlobalRegimentRecruitSpeed),
+            3,
+        )
+    }
+
+    pub fn national_recruitment_days(&self, tag: &str, kind: UnitKind) -> u32 {
+        self.military_rules
+            .modified_days(kind, self.national_recruitment_time(tag))
+    }
+
     fn recruitment_modifiers(&self, tag: &str, kind: UnitKind, province: u32) -> (Money, Money) {
         let mut cost = self.national_regiment_modifier(tag, kind);
         let delay = self.blockade_recruit_time(province);
         let Some(province) = self.province(province) else {
             return (cost, Money::ZERO);
         };
-        let mut time = Money::ZERO;
+        let mut time = self.national_recruitment_time(tag);
         for building in &province.buildings {
             let definition = &self.buildings[building];
             cost += definition.local_regiment_cost;

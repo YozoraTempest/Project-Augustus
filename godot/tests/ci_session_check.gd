@@ -89,10 +89,21 @@ func _check_infantry_quotes() -> String:
 	var stale: Dictionary = await game.dispatch_command("start_recruitment", args)
 	if stale.ok or stale.code != "recruitment.stale_quote" or str(stale.message).is_empty():
 		return "Old infantry price should fail as stale: " + str(stale)
+	var strain: Dictionary = await game.dispatch_command("enact_decision", {"decision_id": "strain"})
+	if not strain.ok or fresh.days != 24:
+		return "Unexpected initial recruitment duration or failed exhaustion decision"
+	args.expected = fresh.expected
+	stale = await game.dispatch_command("start_recruitment", args)
+	if stale.ok or stale.code != "recruitment.stale_quote":
+		return "Changed completion date did not invalidate the offer"
+	fresh = game.session.get_recruitment_info(1).offers[0]
+	catalog = game.session.get_macrobuilder_catalog()
+	if fresh.days != 27 or fresh.cost != "5.125" or catalog.land_units[0].days != fresh.days:
+		return "Exhaustion did not update recruitment time independently of price"
 	var rows: Dictionary = game.session.get_macrobuilder_rows("land", "infantry", "id", false, 0)
 	for row: Dictionary in rows.rows:
 		if row.id != 1: continue
-		if row.cost != fresh.cost or row.expected != fresh.expected:
+		if row.cost != fresh.cost or row.time != fresh.days or row.expected != fresh.expected:
 			return "Province and macrobuilder infantry quotes differ"
 		args.expected = row.expected
 		var hired: Dictionary = await game.dispatch_command("start_recruitment", args)

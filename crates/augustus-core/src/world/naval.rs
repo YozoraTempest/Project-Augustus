@@ -265,6 +265,25 @@ impl World {
         model.cost * Money::new((1000 + rate).max(0), 3)
     }
 
+    /// 未选港口时仅计国家修正，已选择时叠加封锁延误。工期不含排队等待。
+    pub fn ship_build_days(
+        &self,
+        tag: &str,
+        model: &ShipDefinition,
+        port: Option<u32>,
+    ) -> Option<u32> {
+        u32::try_from(
+            (Money::from(model.days)
+                * (Money::new(
+                    self.country_factor(tag, crate::ModifierKey::GlobalShipRecruitSpeed),
+                    3,
+                ) + port.map_or(Money::ZERO, |id| self.blockade_recruit_time(id)))
+                .max(Money::new(1, 3)))
+            .ceil(),
+        )
+        .ok()
+    }
+
     pub fn quote_ship(
         &self,
         tag: &str,
@@ -302,16 +321,9 @@ impl World {
             .ship_queue(port)
             .last()
             .map(|order| order.task.completes_on);
-        let days = u32::try_from(
-            (Money::from(model.days)
-                * (Money::new(
-                    self.country_factor(tag, crate::ModifierKey::GlobalShipRecruitSpeed),
-                    3,
-                ) + self.blockade_recruit_time(port))
-                .max(Money::new(1, 3)))
-            .ceil(),
-        )
-        .map_err(|_| E::Limit)?;
+        let days = self
+            .ship_build_days(tag, model, Some(port))
+            .ok_or(E::Limit)?;
         let task = TimedTask::append(date, tail, days).ok_or(E::Limit)?;
         Ok(ShipQuote {
             model: model.id.clone(),

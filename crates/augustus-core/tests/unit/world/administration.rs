@@ -622,3 +622,69 @@ fn release_restores_partial_core_paid_upgrade_expansions_and_both_traditions() {
             .is_err()
     );
 }
+
+#[test]
+fn exhaustion_requotes_core_all_but_keeps_paid_dates_and_refunds() {
+    use crate::{EconomyRules, ModifierKey::*, ModifierValue};
+    let opening = map(false, 500)
+        .with_politics_rules(PoliticsRules {
+            core_months_minimum: 6,
+            core_months_maximum: 240,
+            ..Default::default()
+        })
+        .with_economy_rules(EconomyRules {
+            war_exhaustion_permille: [(CoreCreationCost, 30)].into(),
+            base_modifiers: [
+                (AllPowerCost, ModifierValue::Permille(-100)),
+                (AdministrativeEfficiency, ModifierValue::Permille(100)),
+            ]
+            .into(),
+            ..Default::default()
+        });
+    let mut w = opening.clone();
+    change(&mut w, "bay", false, day(1));
+    let quote = |w: &World| w.quote_core_all("AAA", &[2, 4], day(1)).unwrap();
+    let old = quote(&w);
+    assert_eq!(old.total_adm, 81 + 41);
+    assert_eq!(
+        old.targets[0].completes_on,
+        day(1).checked_add_months(36).unwrap()
+    );
+    w.country_mut("AAA").unwrap().war_exhaustion_milli = 5000;
+    let confirm = |expected| Command::CoreAll {
+        country: "AAA".into(),
+        expected,
+    };
+    assert!(matches!(
+        w.execute(confirm(old), day(1)),
+        Err(crate::CommandError::Politics(
+            PoliticsError::StaleAdministrationQuote
+        ))
+    ));
+    assert_eq!(w.country("AAA").unwrap().monarch_power.adm, 500);
+    let fresh = quote(&w);
+    assert_eq!(fresh.total_adm, 94 + 47);
+    let end = day(1).checked_add_months(41).unwrap();
+    assert!(fresh.targets.iter().all(|t| t.completes_on == end));
+    w.execute(confirm(fresh), day(1)).unwrap();
+    assert_eq!(w.country("AAA").unwrap().monarch_power.adm, 359);
+    w.country_mut("AAA").unwrap().war_exhaustion_milli = 0;
+    assert_eq!(w.cancel_coring("AAA", 4, day(1)).unwrap(), 47);
+    assert_eq!(w.quote_coring("AAA", 4, day(1)).unwrap().paid_adm, 41);
+    let mut resumed = SavedGame::capture(&w, &Simulation::new(day(1)), "AAA")
+        .restore(&opening)
+        .unwrap()
+        .world;
+    for w in [&mut w, &mut resumed] {
+        let before = day(1).checked_add_months(40).unwrap();
+        w.complete_corings(before, None);
+        let paid = w.province(2).unwrap().coring.as_ref().unwrap();
+        assert_eq!(paid.paid_adm, 94);
+        assert_eq!(
+            paid.task.progress(before).remaining_days,
+            before.days_until(end) as u32
+        );
+        w.complete_corings(end, None);
+        assert_eq!(w.core_grade("AAA", 2), Some(Full));
+    }
+}

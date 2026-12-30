@@ -26,6 +26,7 @@ pub(crate) fn parse_modifier_key(key: &str) -> Option<ModifierKey> {
         "global_regiment_cost" => GlobalRegimentCost,
         "naval_maintenance_modifier" => NavalMaintenanceModifier,
         "global_ship_cost" => GlobalShipCost,
+        "global_regiment_recruit_speed" => GlobalRegimentRecruitSpeed,
         "global_ship_recruit_speed" => GlobalShipRecruitSpeed,
         "recover_navy_morale_speed" => RecoverNavyMoraleSpeed,
         "sunk_ship_morale_hit_recieved" => SunkShipMoraleHitRecieved,
