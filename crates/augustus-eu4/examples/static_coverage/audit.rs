@@ -54,6 +54,7 @@ fn policy(block: &Block, route: StaticBinding) -> Option<Policy> {
             ),
         )
         | ("occupied" | "devastation", Modifier(LocalManpowerModifier | LocalSailorsModifier))
+        | ("occupied" | "under_siege" | "devastation", Modifier(LocalInstitutionSpread))
         | ("occupied", Modifier(LocalTaxModifier))
         | ("occupied" | "under_siege", Modifier(ProvinceTradePowerModifier))
         | (
@@ -668,16 +669,26 @@ fn observe(w: &World, block: &str, route: StaticBinding, field: &Field, out: &mu
             return;
         }
         (
-            "occupied" | "devastation",
-            Modifier(key @ (LocalManpowerModifier | LocalSailorsModifier)),
+            "occupied" | "under_siege" | "devastation",
+            Modifier(key @ (LocalManpowerModifier | LocalSailorsModifier | LocalInstitutionSpread)),
         ) => {
-            out["consumer"] = json!(if key == LocalManpowerModifier {
+            out["consumer"] = json!(if key == LocalInstitutionSpread {
+                "add_local_modifiers → spread_delta → institution_monthly_growth / settle_institutions"
+            } else if key == LocalManpowerModifier {
                 "add_local_modifiers → province_manpower → manpower_capacity → recover_monthly_manpower"
             } else {
                 "add_local_modifiers → province_sailors → sailors → recover_sailors"
             });
             let occupied = block == "occupied";
-            let (observed, source) = if occupied {
+            let siege = block == "under_siege";
+            let (observed, source) = if siege {
+                (
+                    rules
+                        .siege_institution_spread_permille
+                        .map(ModifierValue::Permille),
+                    ModifierSource::UnderSiege,
+                )
+            } else if occupied {
                 (
                     rules.occupied_modifiers.get(&key).copied(),
                     ModifierSource::Occupied,
@@ -692,7 +703,11 @@ fn observe(w: &World, block: &str, route: StaticBinding, field: &Field, out: &mu
                     ModifierSource::Devastation,
                 )
             };
-            out["unit"] = json!(if occupied { "permille" } else { "permille/100" });
+            out["unit"] = json!(if occupied || siege {
+                "permille"
+            } else {
+                "permille/100"
+            });
             out["observed"] = json!(observed);
             if observed != value {
                 out["status"] = json!("系数待核");
@@ -703,13 +718,27 @@ fn observe(w: &World, block: &str, route: StaticBinding, field: &Field, out: &mu
                 let Some(owner) = p.owner.as_deref() else {
                     continue;
                 };
-                if !w.is_city(id) || (key == LocalSailorsModifier && w.port_sea(id).is_none()) {
+                if key == LocalInstitutionSpread {
+                    if owner == augustus_core::REBEL_TAG
+                        || !w.is_active_land(id)
+                        || (occupied && !w.is_city(id))
+                    {
+                        continue;
+                    }
+                } else if !w.is_city(id)
+                    || (key == LocalSailorsModifier && w.port_sea(id).is_none())
+                {
                     continue;
                 }
                 let Some(ModifierValue::Permille(rate)) = value else {
                     continue;
                 };
-                let expected = if occupied {
+                let expected = if siege {
+                    if !p.under_siege() {
+                        continue;
+                    }
+                    rate
+                } else if occupied {
                     if !p.controller.as_deref().is_some_and(|t| {
                         t != owner && t != augustus_core::REBEL_TAG && w.at_war(owner, t)
                     }) {
@@ -736,9 +765,13 @@ fn observe(w: &World, block: &str, route: StaticBinding, field: &Field, out: &mu
                             && e.value == ModifierValue::Permille(expected)
                     })
                     .count();
-                out["sample"] = json!({"province":id,"owner":owner,"matching_entries":matches,"expected":expected,"manpower":w.province_manpower(id),"port":w.province_sailors(id),"capacity":w.country_manpower(owner).map(|m|m.capacity),"sailors":w.sailors(owner)});
+                out["sample"] = if key == LocalInstitutionSpread {
+                    json!({"province":id,"owner":owner,"matching_entries":matches,"expected":expected,"local_permille":detail.permille_total})
+                } else {
+                    json!({"province":id,"owner":owner,"matching_entries":matches,"expected":expected,"manpower":w.province_manpower(id),"port":w.province_sailors(id),"capacity":w.country_manpower(owner).map(|m|m.capacity),"sailors":w.sailors(owner)})
+                };
                 out["status"] = json!(if entries.len() == matches
-                    && matches == usize::from(occupied || expected != 0)
+                    && matches == usize::from(occupied || siege || expected != 0)
                 {
                     "已装配"
                 } else {

@@ -61,14 +61,22 @@ impl World {
 
     pub(super) fn siege_domains(&self, changed: bool) -> crate::DirtyDomains {
         use crate::DirtyDomains as D;
+        let mut domains = D::MILITARY;
+        if changed
+            && self
+                .economy_rules
+                .siege_institution_spread_permille
+                .is_some()
+        {
+            domains.insert(D::MODIFIERS | D::INSTITUTIONS);
+        }
         if changed
             && (self.economy_rules.siege_goods_permille.is_some()
                 || self.economy_rules.siege_trade_power_permille.is_some())
         {
-            D::MILITARY | D::MODIFIERS | D::PROVINCE_ECO | D::TRADE | D::TREASURY
-        } else {
-            D::MILITARY
+            domains.insert(D::MODIFIERS | D::PROVINCE_ECO | D::TRADE | D::TREASURY);
         }
+        domains
     }
 
     pub(super) fn collect_land_goods(
@@ -457,6 +465,13 @@ impl World {
             let mut domains = D::BLOCKADES | D::PROVINCE_ECO;
             if value != old && !self.economy_rules.devastation_permille.is_empty() {
                 domains.insert(D::MODIFIERS | D::MANPOWER | D::MILITARY);
+                if self
+                    .economy_rules
+                    .devastation_permille
+                    .contains_key(&crate::ModifierKey::LocalInstitutionSpread)
+                {
+                    domains.insert(D::INSTITUTIONS);
+                }
             }
             if value != old && self.economy_rules.devastation_goods_permille.is_some() {
                 domains.insert(D::MODIFIERS | D::TRADE | D::TREASURY);

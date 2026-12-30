@@ -102,19 +102,19 @@ fn load_layered_modifiers(
                         augustus_core::ModifierScope::Province,
                     ) == Some(StaticBinding::Modifier(key))
                 })?;
-                let rate = match rates.get(&ModifierKey::GoodsProducedModifier) {
+                let permille = |key| match rates.get(&key) {
                     Some(ModifierValue::Permille(rate)) => Some(*rate),
                     _ => None,
                 };
+                let rate = permille(ModifierKey::GoodsProducedModifier);
                 match block.as_ref() {
                     "occupied" => rules.occupied_modifiers = rates,
                     "under_siege" => {
                         rules.siege_goods_permille = rate;
                         rules.siege_trade_power_permille =
-                            match rates.get(&ModifierKey::ProvinceTradePowerModifier) {
-                                Some(ModifierValue::Permille(power)) => Some(*power),
-                                _ => None,
-                            };
+                            permille(ModifierKey::ProvinceTradePowerModifier);
+                        rules.siege_institution_spread_permille =
+                            permille(ModifierKey::LocalInstitutionSpread);
                     }
                     "devastation" => {
                         rules.devastation_goods_permille = rate;

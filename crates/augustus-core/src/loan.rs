@@ -75,6 +75,7 @@ pub struct EconomyRules {
     pub liberty_desire_per_development: BTreeMap<crate::SubjectKind, Money>,
     /// 固定年税，仅对拥有陆地的非叛军国家生效。
     pub all_nations_tax: Option<Money>,
+    pub siege_institution_spread_permille: Option<i64>,
     pub siege_trade_power_permille: Option<i64>,
     pub siege_goods_permille: Option<i64>,
     pub war_exhaustion_permille: BTreeMap<ModifierKey, i64>,
@@ -142,6 +143,7 @@ impl Default for EconomyRules {
             base_vassal_tribute_permille: 100,
             liberty_desire_per_development: BTreeMap::new(),
             all_nations_tax: None,
+            siege_institution_spread_permille: None,
             siege_trade_power_permille: None,
             siege_goods_permille: None,
             war_exhaustion_permille: BTreeMap::new(),
