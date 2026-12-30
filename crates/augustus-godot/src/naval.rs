@@ -36,7 +36,9 @@ pub(crate) fn shipyard(
                     .to_string()
                     .as_str(),
             );
-            row.set("days", i64::from(model.days));
+            if let Some(days) = state.ship_build_days(player, model, Some(port)) {
+                row.set("days", i64::from(days));
+            }
             row.set("sailors", i64::from(model.sailors));
             row.set("speed", model.speed.normalize().to_string().as_str());
         }
