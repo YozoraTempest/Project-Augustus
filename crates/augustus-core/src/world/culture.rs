@@ -12,16 +12,6 @@ pub enum CultureStatus {
     OtherGroup,
 }
 
-impl CultureStatus {
-    pub fn tax_permille(self) -> i64 {
-        match self {
-            Self::Primary | Self::Accepted => 0,
-            Self::SameGroup => -150,
-            Self::OtherGroup => -330,
-        }
-    }
-}
-
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CultureConversion {
     pub country: String,
@@ -111,9 +101,11 @@ impl super::World {
         })
     }
 
-    pub(super) fn culture_tax(&self, id: u32) -> i64 {
-        self.culture_status(id)
-            .map_or(0, CultureStatus::tax_permille)
+    pub fn culture_tax(&self, id: u32) -> i64 {
+        let key = crate::ModifierKey::LocalTaxModifier;
+        let mut modifiers = crate::ModifierAccumulator::new(key);
+        self.collect_culture_modifier(id, key, &mut modifiers);
+        modifiers.finish().permille_total
     }
 
     pub fn quote_culture_conversion(
@@ -221,7 +213,7 @@ impl super::World {
 
     fn mark_culture_conversion(&mut self, id: u32, tag: &str) {
         self.change_log.province(
-            D::PROVINCE_ECO | D::MONARCH_PWR | D::MODIFIERS,
+            D::PROVINCE_ECO | D::MONARCH_PWR | D::MODIFIERS | D::MANPOWER | D::REBELS | D::TREASURY,
             id,
             Some(tag),
         );
@@ -244,7 +236,9 @@ impl super::World {
                 let CultureConversion {
                     country, target, ..
                 } = project.clone();
-                self.provinces.get_mut(&id).unwrap().culture = Some(target);
+                self.change_sailor_capacity(&country, |w| {
+                    w.provinces.get_mut(&id).unwrap().culture = Some(target);
+                });
                 self.clear_culture_conversion(id, &country);
             }
         }
@@ -262,7 +256,7 @@ impl super::World {
         self.owned_land_provinces(tag)
             .filter_map(|id| {
                 let penalty = self.culture_tax(id);
-                if penalty == 0 {
+                if penalty >= 0 {
                     return None;
                 }
                 let tax = self.provinces[&id].development.tax?;
@@ -284,24 +278,40 @@ impl super::World {
         key: crate::ModifierKey,
         out: &mut crate::ModifierAccumulator,
     ) {
-        let name = match self.culture_status(id) {
-            Some(CultureStatus::OtherGroup) => "non_accepted_culture",
-            Some(CultureStatus::SameGroup) => "same_culture_group",
-            _ => return,
+        let mut apply = |name: &str| {
+            if !self.script_catalog.ambiguous_modifiers.contains(name)
+                && let Some(&value) = self
+                    .script_catalog
+                    .modifiers
+                    .get(name)
+                    .and_then(|m| m.values.get(&key))
+                && value != crate::ModifierValue::Permille(0)
+                && value != crate::ModifierValue::Flat(Money::ZERO)
+            {
+                out.push(crate::ModifierEntry {
+                    scope: crate::ModifierScope::Province,
+                    source: crate::ModifierSource::CulturalDifference,
+                    value,
+                });
+            }
         };
-        if let Some(&value) = self
-            .script_catalog
-            .modifiers
-            .get(name)
-            .and_then(|m| m.values.get(&key))
-        {
-            out.push(crate::ModifierEntry {
-                scope: crate::ModifierScope::Province,
-                source: crate::ModifierSource::CulturalDifference,
-                value,
-            });
+        match self.culture_status(id) {
+            Some(CultureStatus::SameGroup) => apply("same_culture_group"),
+            Some(CultureStatus::OtherGroup) => {
+                apply("non_accepted_culture");
+                if self.provinces[&id]
+                    .owner
+                    .as_deref()
+                    .and_then(|tag| self.government(tag))
+                    .is_some_and(|government| government.kind == "republic")
+                {
+                    apply("non_accepted_culture_republic");
+                }
+            }
+            _ => {}
         }
     }
+
     pub fn max_accepted_cultures(&self, tag: &str) -> usize {
         (Money::from(self.culture_rules.base_max_accepted_cultures)
             + self
@@ -383,13 +393,21 @@ impl super::World {
         c.monarch_power
             .spend(MonarchPowerKind::Dip, cost)
             .map_err(|_| E::Funds)?;
-        if promote {
-            c.accepted_cultures.insert(culture.into());
-        } else {
-            c.accepted_cultures.remove(culture);
-        }
-        let dirty =
-            D::MONARCH_PWR | D::MODIFIERS | D::PROVINCE_ECO | D::SCRIPT | D::REBELS | D::MANPOWER;
+        self.change_sailor_capacity(tag, |w| {
+            let accepted = &mut w.countries.get_mut(tag).unwrap().accepted_cultures;
+            if promote {
+                accepted.insert(culture.into());
+            } else {
+                accepted.remove(culture);
+            }
+        });
+        let dirty = D::MONARCH_PWR
+            | D::MODIFIERS
+            | D::PROVINCE_ECO
+            | D::SCRIPT
+            | D::REBELS
+            | D::MANPOWER
+            | D::TREASURY;
         self.change_log.country(dirty, tag);
         for id in self
             .owned_land_provinces(tag)

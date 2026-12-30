@@ -70,6 +70,10 @@ fn opening(parameters: &str, school: &str) -> OpeningWorld {
             "vassal = { liberty_desire_development_ratio = 1 }",
         ),
         ("common/defines/grant.lua", parameters),
+        (
+            "common/static_modifiers/border.txt",
+            "over_extension = { global_unrest = 5 }",
+        ),
         ("common/decrees/grants.txt", &actions),
         (
             "common/technologies/adm.txt",

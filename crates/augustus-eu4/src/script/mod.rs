@@ -220,8 +220,10 @@ pub(crate) fn compile_with_macros(
         diagnostics,
         |c, f| {
             let name = f.key.as_str();
-            if !matches!(name, "non_accepted_culture" | "same_culture_group")
-                && !referenced_static.contains(name)
+            if !matches!(
+                name,
+                "non_accepted_culture" | "same_culture_group" | "non_accepted_culture_republic"
+            ) && !referenced_static.contains(name)
             {
                 return;
             }
