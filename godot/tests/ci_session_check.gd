@@ -82,6 +82,9 @@ func _check_infantry_quotes() -> String:
 	var catalog: Dictionary = game.session.get_macrobuilder_catalog()
 	if fresh.cost != "5.125" or catalog.land_units[0].cost != fresh.cost:
 		return "Infantry prices did not refresh together"
+	var cavalry: Dictionary = game.session.get_recruitment_info(1).offers[1]
+	if cavalry.cost != "10.510" or catalog.land_units[1].cost != "10.51":
+		return "Cavalry prices did not refresh together"
 	var args := {"province_id": 1, "kind": "infantry", "expected": old.expected}
 	var stale: Dictionary = await game.dispatch_command("start_recruitment", args)
 	if stale.ok or stale.code != "recruitment.stale_quote" or str(stale.message).is_empty():

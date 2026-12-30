@@ -292,6 +292,7 @@ impl Runner<'_> {
         Evaluator {
             world: self.world,
             history: None,
+            subject_modifier: false,
             income: Some(&self.income),
             cache: self.cache.as_ref(),
             discovery: None,

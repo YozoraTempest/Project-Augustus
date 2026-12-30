@@ -252,6 +252,19 @@ impl World {
             .max_by_key(|s| (s.dip_tech, &s.id))
     }
 
+    /// 与船厂展示共用，余额和水手不足时仍能查看现价。
+    pub fn ship_build_cost(&self, tag: &str, model: &ShipDefinition) -> Money {
+        use crate::ModifierKey::*;
+        let key = match model.kind {
+            ShipKind::Heavy => HeavyShipCost,
+            ShipKind::Light => LightShipCost,
+            ShipKind::Galley => GalleyCost,
+            ShipKind::Transport => TransportCost,
+        };
+        let rate = self.country_rate(tag, GlobalShipCost) + self.country_rate(tag, key);
+        model.cost * Money::new((1000 + rate).max(0), 3)
+    }
+
     pub fn quote_ship(
         &self,
         tag: &str,
@@ -273,11 +286,7 @@ impl World {
         }
         let model = self.ship_model(tag, kind).ok_or(E::Technology)?;
         let available = country.finances.treasury();
-        let cost = model.cost
-            * Money::new(
-                self.country_factor(tag, crate::ModifierKey::GlobalShipCost),
-                3,
-            );
+        let cost = self.ship_build_cost(tag, model);
         if available < cost {
             return Err(E::Funds { cost, available });
         }

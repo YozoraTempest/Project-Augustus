@@ -50,7 +50,7 @@ impl Catalog {
                                 if key == "subject_nation"
                                     && !matches!(
                                         static_modifiers::country(&key, &name)?,
-                                        StaticBinding::Settlement(_) | StaticBinding::Modifier(_)
+                                        StaticBinding::Modifier(_)
                                     )
                                 {
                                     return None;

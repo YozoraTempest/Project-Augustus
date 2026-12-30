@@ -57,7 +57,11 @@ fn filtered_modifier_values(
 }
 
 // 国家年税、通胀、厌战与地方修正按段替换，经济基础按键扩展，均按可见层从低到高装配。
-fn load_layered_modifiers(content: &ContentRoot, rules: &mut EconomyRules) -> Result<(), Error> {
+fn load_layered_modifiers(
+    content: &ContentRoot,
+    rules: &mut EconomyRules,
+) -> Result<ModifierValues, Error> {
+    let mut subject = ModifierValues::new();
     for file in content.ordered_text_files("common/static_modifiers") {
         let file = file?;
         let tape = script::parse(&file)?;
@@ -66,6 +70,7 @@ fn load_layered_modifiers(content: &ContentRoot, rules: &mut EconomyRules) -> Re
             if !matches!(
                 block.as_ref(),
                 "all_nations"
+                    | "subject_nation"
                     | "base_values"
                     | "war_exhaustion"
                     | "inflation"
@@ -80,6 +85,12 @@ fn load_layered_modifiers(content: &ContentRoot, rules: &mut EconomyRules) -> Re
             let object = value
                 .read_object()
                 .map_err(|e| Error::invalid(&file.path, e.to_string()))?;
+            if block == "subject_nation" {
+                subject = filtered_modifier_values(&file, &object, |name, key| {
+                    static_modifiers::country(&block, name) == Some(StaticBinding::Settlement(key))
+                })?;
+                continue;
+            }
             if matches!(
                 block.as_ref(),
                 "occupied" | "under_siege" | "devastation" | "prosperity"
@@ -97,7 +108,14 @@ fn load_layered_modifiers(content: &ContentRoot, rules: &mut EconomyRules) -> Re
                 };
                 match block.as_ref() {
                     "occupied" => rules.occupied_modifiers = rates,
-                    "under_siege" => rules.siege_goods_permille = rate,
+                    "under_siege" => {
+                        rules.siege_goods_permille = rate;
+                        rules.siege_trade_power_permille =
+                            match rates.get(&ModifierKey::ProvinceTradePowerModifier) {
+                                Some(ModifierValue::Permille(power)) => Some(*power),
+                                _ => None,
+                            };
+                    }
                     "devastation" => {
                         rules.devastation_goods_permille = rate;
                         rules.devastation_permille = proportional_rates(&rates);
@@ -119,7 +137,12 @@ fn load_layered_modifiers(content: &ContentRoot, rules: &mut EconomyRules) -> Re
                         Some(ModifierValue::Permille(rate)) => Some(*rate),
                         _ => None,
                     };
-                    rules.infantry_cost_per_inflation = per_point(ModifierKey::InfantryCost);
+                    rules.unit_cost_per_inflation = rates
+                        .keys()
+                        .copied()
+                        .filter(|key| *key != ModifierKey::ColonyCostModifier)
+                        .filter_map(|key| Some((key, per_point(key)?)))
+                        .collect();
                     rules.colony_cost_per_inflation = per_point(ModifierKey::ColonyCostModifier);
                     continue;
                 }
@@ -175,10 +198,13 @@ fn load_layered_modifiers(content: &ContentRoot, rules: &mut EconomyRules) -> Re
             }
         }
     }
-    Ok(())
+    Ok(subject)
 }
 
-pub(super) fn load(content: &ContentRoot, defines: &crate::Defines) -> Result<EconomyRules, Error> {
+pub(super) fn load(
+    content: &ContentRoot,
+    defines: &crate::Defines,
+) -> Result<(EconomyRules, ModifierValues), Error> {
     let economy = |key| {
         defines
             .money("NEconomy", key)
@@ -212,7 +238,7 @@ pub(super) fn load(content: &ContentRoot, defines: &crate::Defines) -> Result<Ec
         trade_good_prices: prices::load(content)?,
         ..EconomyRules::default()
     };
-    load_layered_modifiers(content, &mut rules)?;
+    let subject = load_layered_modifiers(content, &mut rules)?;
     if let Some(rate) = defines.money("NEconomy", "BASE_INTERESTS")? {
         rules.base_interest_permille = rate
             .checked_mul(Money::TEN)
@@ -253,7 +279,7 @@ pub(super) fn load(content: &ContentRoot, defines: &crate::Defines) -> Result<Ec
     let files = match content.text_files("common/static_modifiers") {
         Ok(files) => files,
         Err(Error::Read { source, .. }) if source.kind() == ErrorKind::NotFound => {
-            return Ok(rules);
+            return Ok((rules, subject));
         }
         Err(error) => return Err(error),
     };
@@ -385,7 +411,7 @@ pub(super) fn load(content: &ContentRoot, defines: &crate::Defines) -> Result<Ec
             }
         }
     }
-    Ok(rules)
+    Ok((rules, subject))
 }
 
 pub(super) fn parse_money(value: &str, path: &Path, key: &str) -> Result<Money, Error> {

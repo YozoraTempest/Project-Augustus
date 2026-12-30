@@ -13,6 +13,7 @@ pub(super) struct Sources {
     pub idea: bool,
     pub politics: bool,
     pub economy: bool,
+    pub siege_power: bool,
     pub occupied: bool,
     pub devastation: bool,
     pub land_goods: bool,
@@ -169,11 +170,14 @@ impl World {
         for &key in rules.devastation_permille.keys() {
             include(key, |s| s.devastation = true);
         }
+        if rules.siege_trade_power_permille.is_some() {
+            include(ProvinceTradePowerModifier, |s| s.siege_power = true);
+        }
         for &key in rules.occupied_modifiers.keys() {
             include(key, |s| s.occupied = true);
         }
-        if rules.infantry_cost_per_inflation.is_some() {
-            include(InfantryCost, |s| s.economy = true);
+        for &key in rules.unit_cost_per_inflation.keys() {
+            include(key, |s| s.economy = true);
         }
         if rules.all_nations_tax.is_some() {
             include(GlobalTaxIncome, |s| s.economy = true);

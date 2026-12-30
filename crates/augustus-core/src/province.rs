@@ -135,6 +135,11 @@ impl SiegeRoll {
 }
 
 impl Province {
+    /// 有堡围城或无堡占领进度，攻陷后的控制权另行判定。
+    pub fn under_siege(&self) -> bool {
+        self.siege.is_some() || self.occupation.is_some()
+    }
+
     pub fn core_grade(&self, tag: &str) -> Option<CoreGrade> {
         self.core_grades.get(tag).copied()
     }

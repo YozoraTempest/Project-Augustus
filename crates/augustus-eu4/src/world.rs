@@ -1087,14 +1087,14 @@ impl OpeningWorld {
                 province.local_autonomy_milli = 0;
             }
         }
-        let mut economy_rules = economy::load(&content, defines)?;
+        let (mut economy_rules, subject_values) = economy::load(&content, defines)?;
         let mut diplomacy_rules = diplomacy::rules(defines, stack, &mut script_diagnostics)?;
         diplomacy_rules.liberty = liberty::load(defines)?;
         diplomacy_rules.opinions = opinions::load(stack)?;
         diplomacy_rules.war_goals = war_goals::load(stack, &mut script_diagnostics)?;
         diplomacy_rules.rivals = rivals::load(defines)?;
         let subjects = subject_types::load(stack, &macros, &catalog, &mut script_diagnostics)?;
-        economy_rules.subject_nation_tax_by_type = subjects.subject_nation_tax;
+        economy_rules.subject_nation_by_type = subjects.subject_nation;
         diplomacy_rules.subject_types = subjects.rules;
         diplomacy_rules.subject_upgrades =
             subject_upgrades::load(stack, &macros, &mut script_diagnostics)?;
@@ -1407,6 +1407,7 @@ impl OpeningWorld {
             &macros,
             &mut opening.script_diagnostics,
         )?;
+        rules.subject_nation_modifiers.extend(subject_values);
         opening.state = crate::script::estates::attach(
             opening.state.with_colony_rules(rules),
             stack,
