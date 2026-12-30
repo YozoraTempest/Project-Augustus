@@ -984,7 +984,8 @@ impl World {
 
     fn merchant_bonus_with(&self, tag: &str, id: &str, global_rate: impl FnOnce() -> i64) -> i128 {
         let rules = &self.economy_rules;
-        let mut amount = rules.merchant_power
+        let mut amount = (rules.merchant_power
+            + self.country_flat(tag, ModifierKey::PlacedMerchantPower))
             * Money::new(
                 self.country_factor(tag, ModifierKey::PlacedMerchantPowerModifier),
                 3,
@@ -1009,20 +1010,16 @@ impl World {
 
     fn trade_merchants<'a>(&'a self, mut includes: impl FnMut(&str) -> bool) -> MerchantPowers<'a> {
         let mut merchants = MerchantPowers::new();
-        if self.economy_rules.merchant_power > Money::ZERO
-            || self.economy_rules.caravan_factor > Money::ZERO
-        {
-            for (tag, country) in self.countries.iter() {
-                let mut base = None;
-                for id in country.merchants.keys().filter(|id| includes(id)) {
-                    let bonus = self.merchant_bonus_with(tag, id, || {
-                        *base.get_or_insert_with(|| {
-                            self.country_rate(tag, ModifierKey::GlobalTradePower)
-                        })
-                    });
-                    if bonus > 0 {
-                        merchants.entry(id).or_default().insert(tag, bonus);
-                    }
+        for (tag, country) in self.countries.iter() {
+            let mut base = None;
+            for id in country.merchants.keys().filter(|id| includes(id)) {
+                let bonus = self.merchant_bonus_with(tag, id, || {
+                    *base.get_or_insert_with(|| {
+                        self.country_rate(tag, ModifierKey::GlobalTradePower)
+                    })
+                });
+                if bonus > 0 {
+                    merchants.entry(id).or_default().insert(tag, bonus);
                 }
             }
         }

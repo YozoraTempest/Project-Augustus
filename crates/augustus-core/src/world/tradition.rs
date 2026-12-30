@@ -143,7 +143,7 @@ impl World {
         self.traditions.insert(tag.to_owned(), state);
         let mut dirty = D::MILITARY;
         if old.army.balance_micro != state.army.balance_micro {
-            dirty = dirty | D::MANPOWER | D::MODIFIERS;
+            dirty = dirty | D::MANPOWER | D::MODIFIERS | D::ESTATES | D::GOVERNMENT_MECHANICS;
             let morale = |s: &TraditionState| {
                 self.tradition_rate(
                     "army_tradition",
@@ -156,13 +156,21 @@ impl World {
             }
         }
         if old.navy.balance_micro != state.navy.balance_micro {
-            dirty = dirty | D::MODIFIERS | D::TRADE;
+            dirty = dirty
+                | D::MODIFIERS
+                | D::TRADE
+                | D::BLOCKADES
+                | D::ESTATES
+                | D::GOVERNMENT_MECHANICS;
         }
         self.change_log.country(dirty, tag);
     }
 
     fn tradition_rate(&self, id: &str, key: ModifierKey, balance_micro: i64) -> i64 {
-        if balance_micro == 0 || self.script_catalog.ambiguous_modifiers.contains(id) {
+        if balance_micro == 0
+            || !self.script_catalog.tradition_modifiers.contains(id)
+            || self.script_catalog.ambiguous_modifiers.contains(id)
+        {
             return 0;
         }
         let Some(ModifierValue::Permille(maximum)) = self
@@ -184,25 +192,45 @@ impl World {
         modifiers: &mut ModifierAccumulator,
     ) {
         use ModifierKey::*;
-        let rate = match key {
-            LandMoraleModifier | ManpowerRecoverySpeed | RecoverArmyMoraleSpeed | SiegeAbility => {
+        let (id, balance_micro) = match key {
+            NoblesLoyaltyModifier
+            | MarathaLoyaltyModifier
+            | RajputLoyaltyModifier
+            | JanissariesLoyaltyModifier
+            | QizilbashLoyaltyModifier
+            | GhulamsLoyaltyModifier
+            | LandMoraleModifier
+            | ManpowerRecoverySpeed
+            | RecoverArmyMoraleSpeed
+            | SiegeAbility => {
                 let Some(state) = self.traditions(tag) else {
                     return;
                 };
-                self.tradition_rate("army_tradition", key, state.army.balance_micro)
+                ("army_tradition", state.army.balance_micro)
             }
-            NavalMoraleModifier | TradeSteering | PrivateerEfficiency | SailorsRecoverySpeed => {
+            BurghersLoyaltyModifier
+            | VaisyasLoyaltyModifier
+            | RecoverNavyMoraleSpeed
+            | BlockadeEfficiency
+            | NavalMoraleModifier
+            | TradeSteering
+            | PrivateerEfficiency
+            | SailorsRecoverySpeed => {
                 let Some(state) = self.traditions(tag) else {
                     return;
                 };
-                self.tradition_rate("navy_tradition", key, state.navy.balance_micro)
+                ("navy_tradition", state.navy.balance_micro)
             }
             _ => return,
         };
+        let rate = self.tradition_rate(id, key, balance_micro);
         if rate != 0 {
             modifiers.push(ModifierEntry {
                 scope: ModifierScope::Country,
-                source: ModifierSource::BaseRule,
+                source: ModifierSource::Tradition {
+                    id: id.into(),
+                    balance_micro,
+                },
                 value: ModifierValue::Permille(rate),
             });
         }

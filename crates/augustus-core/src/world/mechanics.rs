@@ -930,6 +930,73 @@ impl World {
         Ok(total)
     }
 
+    fn country_power_basis(
+        &self,
+        tag: &str,
+        id: &str,
+        date: GameDate,
+    ) -> Option<(Money, ModifierSource)> {
+        use ModifierSource as S;
+        let c = self.country(tag)?;
+        let level = c.stability;
+        let basis = match id {
+            "war_exhaustion" => (
+                Money::new(c.war_exhaustion_milli.into(), 3),
+                S::WarExhaustion,
+            ),
+            "stability" => (Money::from(level), S::Stability { level }),
+            "absolutism"
+                if c.absolutism_milli > 0
+                    && self.is_absolutism_active()
+                    && !self.uses_revolutionary_zeal(tag) =>
+            {
+                (
+                    Money::new(c.absolutism_milli.into(), 5),
+                    S::Absolutism {
+                        permille: c.absolutism_milli / 100,
+                    },
+                )
+            }
+            "in_golden_era"
+                if self
+                    .ages
+                    .countries
+                    .get(tag)?
+                    .golden_age_until
+                    .is_some_and(|until| date < until) =>
+            {
+                (Money::ONE, S::GoldenEra)
+            }
+            "positive_stability" if level > 0 => (Money::from(level), S::Stability { level }),
+            "negative_stability" if level < 0 => (Money::from(level), S::Stability { level }),
+            "prestige" => (Money::new(c.prestige_milli.into(), 5), S::Prestige),
+            "legitimacy"
+                if !self.uses_meritocracy(tag) && self.active_government_asset(tag).is_none() =>
+            {
+                (
+                    Money::new(i64::from(c.legitimacy_milli) - 50_000, 5),
+                    S::Legitimacy,
+                )
+            }
+            "inflation" => (c.finances.inflation, S::Inflation),
+            "corruption" => (
+                self.corruption(tag)? / Money::from(100),
+                S::Celestial { id: id.into() },
+            ),
+            "bankruptcy"
+                if c.finances
+                    .bankrupt_until()
+                    .is_some_and(|until| date < until) =>
+            {
+                (Money::ONE, S::Bankruptcy)
+            }
+            "war" if self.wars_of(tag).next().is_some() => (Money::ONE, S::WarStatus),
+            "peace" if self.wars_of(tag).next().is_none() => (Money::ONE, S::PeaceStatus),
+            _ => return None,
+        };
+        (!basis.0.is_zero()).then_some(basis)
+    }
+
     fn power_modifier_totals(
         &self,
         tag: &str,
@@ -986,6 +1053,31 @@ impl World {
                 };
                 for value in &def.power_values {
                     add_value(value, source.clone(), &mut monthly, &mut gain, &mut sources)?;
+                }
+            }
+        }
+        if let Some(ids) = self.script_index.country_powers.get(power_id) {
+            for id in ids {
+                let Some((ratio, source)) = self.country_power_basis(tag, id, date) else {
+                    continue;
+                };
+                for value in catalog.modifiers[id]
+                    .power_values
+                    .iter()
+                    .filter(|v| v.power_id == power_id)
+                {
+                    let mut scaled = value.clone();
+                    scaled.amount = Money::from(value.amount)
+                        .checked_mul(ratio)
+                        .and_then(|n| n.round().try_into().ok())
+                        .ok_or(MechanicError::Overflow)?;
+                    add_value(
+                        &scaled,
+                        source.clone(),
+                        &mut monthly,
+                        &mut gain,
+                        &mut sources,
+                    )?;
                 }
             }
         }

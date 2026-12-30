@@ -21,6 +21,23 @@ pub const POWER_MICRO_PER_POINT: i64 = 1_000_000;
 /// 修正窗口缺省终点（100 点）的毫点值。
 pub const DEFAULT_MODIFIER_END_MILLI: i64 = 100 * POWER_MILLI_PER_POINT;
 
+/// 由国家实时状态缩放的静态段。传统、过扩和超容使用各自的结算精度。
+pub const COUNTRY_POWER_SOURCES: &[&str] = &[
+    "stability",
+    "absolutism",
+    "in_golden_era",
+    "war_exhaustion",
+    "positive_stability",
+    "negative_stability",
+    "inflation",
+    "corruption",
+    "prestige",
+    "bankruptcy",
+    "war",
+    "peace",
+    "legitimacy",
+];
+
 fn always_true() -> TriggerExpr {
     TriggerExpr::Always(true)
 }
@@ -1084,7 +1101,10 @@ fn analyze_power(a: &mut SupportAnalyzer<'_>, index: usize, power: &MechanicPowe
                 "over_governing_capacity_modifier",
                 "army_tradition",
                 "navy_tradition",
-            ] {
+            ]
+            .into_iter()
+            .chain(COUNTRY_POWER_SOURCES.iter().copied())
+            {
                 if !a
                     .modifiers
                     .and_then(|defs| defs.get(id))

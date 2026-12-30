@@ -29,7 +29,8 @@ pub(super) fn prestige_domains() -> D {
 }
 
 pub(super) fn war_exhaustion_domains() -> D {
-    D::MODIFIERS
+    D::GOVERNMENT_MECHANICS
+        | D::MODIFIERS
         | D::SCRIPT
         | D::REBELS
         | D::PROVINCE_ECO

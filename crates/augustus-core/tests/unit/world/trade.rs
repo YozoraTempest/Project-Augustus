@@ -733,10 +733,16 @@ fn subject_upgrade_separates_domestic_and_placed_merchant_power_in_forecasts() {
             ModifierValue::Permille(50),
         )]
         .into(),
-        modifier_overlord: [(
-            ModifierKey::PlacedMerchantPowerModifier,
-            ModifierValue::Permille(100),
-        )]
+        modifier_overlord: [
+            (
+                ModifierKey::PlacedMerchantPowerModifier,
+                ModifierValue::Permille(100),
+            ),
+            (
+                ModifierKey::PlacedMerchantPower,
+                ModifierValue::Flat(Money::from(3)),
+            ),
+        ]
         .into(),
         ..Default::default()
     };
@@ -774,7 +780,7 @@ fn subject_upgrade_separates_domestic_and_placed_merchant_power_in_forecasts() {
     let projected = world.trade_projection();
     assert_eq!(projected.nodes["home"].powers["AAA"], Money::new(105, 2));
     assert_eq!(projected.nodes["branch_b"].powers["AAA"], Money::ONE);
-    assert_eq!(projected.nodes["home"].powers["BBB"], Money::new(52, 1));
+    assert_eq!(projected.nodes["home"].powers["BBB"], Money::new(85, 1));
     assert_eq!(projected.income["BBB"], predicted);
     assert_eq!(
         world

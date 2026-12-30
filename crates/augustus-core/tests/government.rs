@@ -8597,3 +8597,118 @@ fn monthly_government_mechanics_and_faith_settlement_share_the_government_stage(
     );
     assert!(world.government_diagnostics().is_empty());
 }
+
+#[test]
+fn country_power_sources_use_signed_levels_fractional_exhaustion_and_separate_gain() {
+    use PowerModifierValueKind::{Gain, Monthly};
+    let start = day(1450, 1, 31);
+    for global in [true, false] {
+        let mut power = mechanic_power("credit", 100);
+        power.increases_with_global = Some(global);
+        power.default = Some(10_000);
+        let mut world = mechanics_world_with_court(
+            start,
+            3,
+            vec![mechanic("guild", vec![power])],
+            vec![
+                (1, owned_province("AAA", (2, 2, 2), 0)),
+                (2, owned_province("BBB", (2, 2, 2), 0)),
+            ],
+            |catalog, _| {
+                for (id, amount) in [
+                    ("war_exhaustion", -50_000),
+                    ("peace", 100_000),
+                    ("war", 900_000),
+                    ("positive_stability", 600_000),
+                    ("negative_stability", -150_000),
+                    ("stability", 100_000),
+                    ("prestige", 250_000),
+                    ("legitimacy", 50_000),
+                    ("inflation", -10_000),
+                    ("bankruptcy", -500_000),
+                ] {
+                    catalog.country_power_modifiers.insert(id.into());
+                    let mut power_values = vec![PowerModifierValue {
+                        power_id: "credit".into(),
+                        kind: Monthly,
+                        amount,
+                    }];
+                    if id == "war_exhaustion" {
+                        power_values.push(PowerModifierValue {
+                            power_id: "credit".into(),
+                            kind: Gain,
+                            amount: 100_000,
+                        });
+                    }
+                    catalog.modifiers.insert(
+                        id.into(),
+                        augustus_core::script::ModifierDef {
+                            id: id.into(),
+                            values: Default::default(),
+                            unsupported_keys: vec![],
+                            invalid_keys: vec![],
+                            power_values,
+                        },
+                    );
+                }
+            },
+            |c, _| {
+                c.war_exhaustion_milli = 2_505;
+                c.stability = -2;
+                c.prestige_milli = -20_000;
+                c.finances.inflation = Money::new(125, 2);
+            },
+        );
+        let query = |w: &World| {
+            w.power_monthly_breakdown("AAA", "guild", "credit", start, None)
+                .unwrap()
+        };
+        let p = query(&world);
+        assert_eq!(query(&world), p);
+        assert_eq!(p.sources.len(), 8);
+        assert_eq!(p.gain_micro, 250_500);
+        assert_eq!(p.monthly_micro, if global { 37_250 } else { 0 });
+        assert_eq!(
+            p.suppressed_monthly_sources_micro,
+            if global { 0 } else { 37_250 }
+        );
+        assert!(
+            world
+                .power_monthly_breakdown("BBB", "guild", "credit", start, None)
+                .is_err()
+        );
+        let change = world
+            .change_government_power(
+                "AAA",
+                "guild",
+                "credit",
+                PowerChange::AddMilli(10_000),
+                start,
+                None,
+                None,
+            )
+            .unwrap();
+        assert_eq!(change.new_value_milli, 22_505);
+        assert_eq!(query(&world).balance.remainder_micro, 0);
+        world.take_loan("AAA", start).unwrap();
+        world.declare_bankruptcy("AAA", start).unwrap();
+        let until = world
+            .country("AAA")
+            .unwrap()
+            .finances
+            .bankrupt_until()
+            .unwrap();
+        let bankruptcy = |date| {
+            world
+                .power_monthly_breakdown("AAA", "guild", "credit", date, None)
+                .unwrap()
+                .sources
+                .into_iter()
+                .filter(|s| s.source == ModifierSource::Bankruptcy)
+                .map(|s| s.amount_micro)
+                .sum::<i64>()
+        };
+        assert_eq!(bankruptcy(start), -500_000);
+        assert_eq!(bankruptcy(until), 0);
+    }
+}

@@ -248,3 +248,71 @@ fn replacement_bankruptcy_reprices_only_new_months_and_ai_uses_current_income() 
         );
     }
 }
+
+#[test]
+fn tradition_prestige_and_corruption_share_estate_targets_with_the_outliner() {
+    use augustus_core::{EstateDef, EstateRules, script::TriggerExpr};
+    let game = opening(&[
+        ("common/static_modifiers/loyalty.txt", "
+            corruption = { nobles_loyalty_modifier = 0.1 burghers_loyalty_modifier = 0.1 }
+            prestige = { nobles_loyalty_modifier = 0.05 burghers_loyalty_modifier = 0.05 }
+            army_tradition = { nobles_loyalty_modifier = 0.05 }
+            navy_tradition = { burghers_loyalty_modifier = 0.05 }"),
+        ("decisions/loyalty.txt", "country_decisions = {
+            rally = { potential = { tag = FRA } allow = { always = yes }
+                effect = { add_corruption = 50 add_prestige = -50 add_army_tradition = 50 add_navy_tradition = 80 } }
+        }"),
+    ]);
+    let rules = EstateRules {
+        definitions: ["estate_nobles", "estate_burghers"]
+            .map(|id| EstateDef {
+                id: id.into(),
+                trigger: TriggerExpr::Always(true),
+                ..Default::default()
+            })
+            .into(),
+        default_loyalty_milli: 50_000,
+        loyalty_decay_min_milli: 1_200,
+        loyalty_decay_max_milli: 1_200,
+        ..Default::default()
+    };
+    let mut w = game.state().clone().with_estates(rules, Default::default());
+    let date = game.start_date();
+    let rows = |w: &World, day| w.estate_outliner_rows("FRA", day);
+    assert_eq!(rows(&w, date).len(), 2);
+    for row in rows(&w, date) {
+        assert_eq!(row.loyalty_equilibrium_milli, 50_000);
+    }
+    w.execute(
+        Command::EnactDecision {
+            country: "FRA".into(),
+            decision_id: "rally".into(),
+        },
+        date,
+    )
+    .unwrap();
+    for row in rows(&w, date) {
+        let target = if row.estate_id == "estate_nobles" {
+            55_000
+        } else {
+            56_500
+        };
+        assert_eq!(
+            w.estate_loyalty_equilibrium_milli("FRA", &row.estate_id, date),
+            Some(target)
+        );
+        assert_eq!(
+            (row.loyalty_equilibrium_milli, row.loyalty_milli),
+            (target, 50_000)
+        );
+    }
+    let mut sim = Simulation::new(date);
+    sim.advance_days(&mut w, 20, Some("FRA"));
+    for row in rows(&w, sim.clock().date()) {
+        assert_eq!(row.loyalty_milli, 50_100);
+        assert_eq!(
+            w.estate_loyalty_equilibrium_milli("FRA", &row.estate_id, sim.clock().date()),
+            Some(row.loyalty_equilibrium_milli)
+        );
+    }
+}
