@@ -262,41 +262,6 @@ impl World {
             .map(|(&key, &value)| (key, value))
     }
 
-    /// 将每个直属属国为宗主国 `tag` 提供的 `key` 修正计入 `modifiers`。
-    pub(in crate::world) fn collect_subject_overlord_modifiers(
-        &self,
-        tag: &str,
-        key: ModifierKey,
-        modifiers: &mut ModifierAccumulator,
-    ) {
-        let mut add = |type_id: &str| {
-            if let Some(rules) = self.diplomacy_rules.subject_types.get(type_id) {
-                for &(entry, value) in &rules.modifier_overlord {
-                    if entry == key {
-                        modifiers.push(ModifierEntry {
-                            scope: ModifierScope::Country,
-                            source: ModifierSource::SubjectStatus { kind: rules.kind },
-                            value,
-                        });
-                    }
-                }
-            }
-        };
-        for tie in self
-            .diplomacy
-            .subjects
-            .values()
-            .filter(|tie| tie.overlord == tag)
-        {
-            add(tie.script_type_id());
-        }
-        for owner in self.diplomacy.tributary_overlords.values() {
-            if owner == tag {
-                add("tributary_state");
-            }
-        }
-    }
-
     /// Adds active country modifiers and identifies the upgrade and subject that provide each one.
     pub(in crate::world) fn collect_subject_upgrade_modifiers(
         &self,

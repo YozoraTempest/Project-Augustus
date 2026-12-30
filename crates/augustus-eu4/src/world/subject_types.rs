@@ -6,7 +6,7 @@ use std::{
 };
 
 use augustus_core::{
-    ModifierKey, ModifierValue, SubjectKind, SubjectTargetPermissions, SubjectTypeRules,
+    SubjectBenefits, SubjectKind, SubjectTargetPermissions, SubjectTypeRules,
     script::{ScriptCatalog, TriggerExpr},
 };
 
@@ -18,11 +18,12 @@ use crate::{
 };
 
 type Declarations = BTreeMap<String, Vec<(PathBuf, Field)>>;
-type OverlordModifiers = BTreeMap<String, Vec<(ModifierKey, ModifierValue)>>;
+type NamedModifiers = BTreeMap<String, super::economy::ModifierValues>;
 
 #[derive(Default)]
 pub(super) struct SubjectTypes {
     pub rules: BTreeMap<String, SubjectTypeRules>,
+    pub benefits: BTreeMap<String, SubjectBenefits>,
     pub subject_nation: BTreeMap<String, Vec<TriggerExpr>>,
     pub presentations: BTreeMap<String, super::SubjectPresentation>,
 }
@@ -56,22 +57,32 @@ pub(super) fn load(
     let names: BTreeSet<_> = declarations
         .values()
         .flatten()
-        .filter(|(_, field)| field.key == "modifier_overlord" && field.get("trigger").is_none())
+        .filter(|(_, field)| matches!(field.key.as_str(), "modifier_subject" | "modifier_overlord"))
         .filter_map(|(_, field)| field.text("modifier"))
         .collect();
-    let mut modifiers = OverlordModifiers::new();
+    let mut modifiers = NamedModifiers::new();
     if !names.is_empty() {
-        script::declarations(
-            stack,
-            "common/static_modifiers",
-            macros,
-            diagnostics,
-            |c, field| {
-                if names.contains(field.key.as_str()) {
-                    modifiers.insert(field.key.clone(), c.modifiers(field));
+        for file in ordered_files(stack, "common/static_modifiers", "txt", false) {
+            let file = file?;
+            let tape = script::parse(&file)?;
+            for (key, operator, value) in tape.eu4_reader().fields() {
+                let name = key.read_str();
+                if !names.contains(name.as_ref()) {
+                    continue;
                 }
-            },
-        );
+                script::equal(&file, operator, &name)?;
+                let object = value
+                    .read_object()
+                    .map_err(|e| Error::invalid(&file.path, e.to_string()))?;
+                let values = super::economy::read_modifier_values(
+                    &file,
+                    &object,
+                    super::static_modifiers::parse_value,
+                    |_, _| true,
+                )?;
+                modifiers.insert(name.into_owned(), values);
+            }
+        }
         for name in names {
             if !modifiers.contains_key(name)
                 && !catalog.ambiguous_modifiers.contains(name)
@@ -103,7 +114,7 @@ pub(super) fn load(
 fn resolve(
     id: &str,
     declarations: &Declarations,
-    modifiers: &OverlordModifiers,
+    modifiers: &NamedModifiers,
     types: &mut SubjectTypes,
     resolving: &mut BTreeSet<String>,
     macros: &Macros,
@@ -115,6 +126,7 @@ fn resolve(
     resolving.insert(id.to_owned());
     let mut rules = SubjectTypeRules::default();
     let mut subject_nation = Vec::new();
+    let mut benefits = SubjectBenefits::default();
     let mut presentation = super::SubjectPresentation {
         diplomacy_view_class: 1,
         ..Default::default()
@@ -174,63 +186,85 @@ fn resolve(
                 let potential = rules.is_potential_overlord;
                 rules = types.rules[parent].clone();
                 subject_nation = types.subject_nation[parent].clone();
+                benefits = types.benefits[parent].clone();
                 presentation = types.presentations[parent].clone();
                 rules.count = count;
                 rules.is_potential_overlord = potential;
                 rules.copy_from = Some(parent.to_owned());
             }
-            "modifier_subject" => {
+            "modifier_subject" | "modifier_overlord" => {
                 use jomini::text::Operator::Equal;
+                let owner = field.key == "modifier_overlord";
                 if field.op != Equal {
                     continue;
                 }
                 if field.value.as_deref() == Some("clear") {
-                    subject_nation.clear();
-                } else if !field.non_object
-                    && field.text("modifier") == Some("subject_nation")
-                    && field
-                        .fields
-                        .iter()
-                        .all(|f| f.op == Equal && matches!(f.key.as_str(), "trigger" | "modifier"))
-                    && field.fields.iter().filter(|f| f.key == "modifier").count() == 1
-                    && field.fields.len() == 1 + usize::from(field.get("trigger").is_some())
-                {
-                    let trigger = field
-                        .get("trigger")
-                        .and_then(|f| condition(f, diagnostics))
-                        .unwrap_or(TriggerExpr::Always(true));
-                    subject_nation.push(trigger);
-                }
-            }
-            "modifier_overlord" => {
-                if field.value.as_deref() == Some("clear") {
-                    rules.modifier_overlord.clear();
-                    rules.large_colonial_modifier = false;
+                    if owner {
+                        benefits.overlord.clear();
+                        rules.modifier_overlord.clear();
+                        rules.large_colonial_modifier = false;
+                    } else {
+                        benefits.subject.clear();
+                        subject_nation.clear();
+                    }
                     continue;
                 }
-                let name = field
-                    .text("modifier")
-                    .filter(|name| !name.is_empty())
-                    .ok_or_else(|| {
-                        Error::invalid(path, format!("invalid modifier_overlord for {id}"))
-                    })?;
-                if let Some(trigger) = field.get("trigger") {
-                    rules.large_colonial_modifier |= name == "large_colonial_nation"
-                        && trigger.fields.len() == 1
-                        && trigger.text("num_of_cities").is_some();
-                } else if field.fields.len() == 1
-                    && !field.non_object
-                    && field.op == jomini::text::Operator::Equal
-                    && field.fields[0].op == jomini::text::Operator::Equal
-                    && let Some(entries) = modifiers.get(name)
-                {
-                    rules.modifier_overlord.extend_from_slice(entries);
-                } else {
+                let name = field.text("modifier").unwrap_or_default();
+                let valid = !field.non_object
+                    && !name.is_empty()
+                    && field.fields.iter().filter(|f| f.key == "modifier").count() == 1
+                    && field.fields.iter().filter(|f| f.key == "trigger").count() <= 1
+                    && field.fields.iter().all(|f| {
+                        f.op == Equal
+                            && match f.key.as_str() {
+                                "trigger" => !f.non_object,
+                                "modifier"
+                                | "expiration_message_subject"
+                                | "expiration_message_overlord" => f.value.is_some(),
+                                _ => false,
+                            }
+                    });
+                if !valid {
                     diagnostics.push(ScriptDiagnostic::InvalidValue {
                         path: path.clone(),
                         key: field.key.clone(),
                         value: name.into(),
                     });
+                    continue;
+                }
+                let trigger = field.get("trigger").and_then(|f| condition(f, diagnostics));
+                if !owner && name == "subject_nation" {
+                    subject_nation.push(trigger.unwrap_or(TriggerExpr::Always(true)));
+                    continue;
+                }
+                let Some(values) = modifiers.get(name) else {
+                    diagnostics.push(ScriptDiagnostic::InvalidValue {
+                        path: path.clone(),
+                        key: field.key.clone(),
+                        value: name.into(),
+                    });
+                    continue;
+                };
+                let side = if owner {
+                    &mut benefits.overlord
+                } else {
+                    &mut benefits.subject
+                };
+                let bonus =
+                    side.entry(name.into())
+                        .or_insert_with(|| augustus_core::SubjectBenefit {
+                            values: values.clone(),
+                            ..Default::default()
+                        });
+                if let Some(expr) = trigger {
+                    bonus.conditions.push(expr);
+                } else if owner {
+                    bonus.unconditional += 1;
+                    rules
+                        .modifier_overlord
+                        .extend(values.iter().map(|(&k, &v)| (k, v)));
+                } else {
+                    bonus.unconditional = 1;
                 }
             }
             "count" => rules.count = Some(value()?.to_owned()),
@@ -348,6 +382,7 @@ fn resolve(
             .unwrap_or(SubjectKind::Vassal)
     };
     types.presentations.insert(id.to_owned(), presentation);
+    types.benefits.insert(id.to_owned(), benefits);
     types.subject_nation.insert(id.to_owned(), subject_nation);
     types.rules.insert(id.to_owned(), rules);
     resolving.remove(id);

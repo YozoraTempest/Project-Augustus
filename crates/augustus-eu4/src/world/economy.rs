@@ -44,7 +44,7 @@ fn filtered_modifier_values(
     read_modifier_values(file, object, script::parse_modifier_value, accept)
 }
 
-fn read_modifier_values(
+pub(super) fn read_modifier_values(
     file: &ContentFile,
     object: &ObjectReader<'_, '_, Utf8OrWindows1252>,
     parse: impl Fn(&str, &str) -> Option<(ModifierKey, ModifierValue)>,
