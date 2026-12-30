@@ -392,6 +392,42 @@ fn installation_campaign() {
     );
     assert!(very.country_land_force_limit("FRA") > normal.country_land_force_limit("FRA"));
     assert!(highest.country_naval_force_limit("ENG") > normal.country_naval_force_limit("ENG"));
+    let province = normal.owned_land_provinces("ENG").next().unwrap();
+    let building = normal
+        .building_definitions()
+        .values()
+        .find(|b| b.cost > Money::ZERO && b.months > 0)
+        .unwrap();
+    let terms = |w: &World| {
+        w.construction_terms(province, building, o.start_date())
+            .unwrap()
+    };
+    let standard = terms(&normal);
+    let discounted = terms(&highest);
+    assert!(discounted.0 < standard.0);
+    assert_eq!(discounted.1, standard.1);
+    assert!(highest.idea_cost("ENG") < normal.idea_cost("ENG"));
+    assert!(historical.quote_stability("ENG").unwrap() < normal.quote_stability("ENG").unwrap());
+    eprintln!(
+        "ENG construction {standard:?} -> {discounted:?}, idea {} -> {}, stability {} -> {}",
+        normal.idea_cost("ENG"),
+        highest.idea_cost("ENG"),
+        normal.quote_stability("ENG").unwrap(),
+        historical.quote_stability("ENG").unwrap()
+    );
+    let (regular, lucky) = normal
+        .script_catalog()
+        .mercenaries
+        .templates
+        .keys()
+        .find_map(|id| {
+            let quote = |w: &World| w.quote_mercenary("ENG", id, province, o.start_date()).ok();
+            Some((quote(&normal)?, quote(&historical)?))
+        })
+        .unwrap();
+    eprintln!("ENG mercenary {} -> {}", regular.cost, lucky.cost);
+    assert!(lucky.cost < regular.cost);
+    assert_eq!(lucky.monthly, regular.monthly);
     let recovery = |world: &World| {
         let mut w = world.clone();
         let province = w
