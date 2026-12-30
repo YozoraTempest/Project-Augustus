@@ -192,3 +192,111 @@ fn d4_local_prosperity_respects_the_state_feature() {
         Some(before + Money::new(25, 2))
     );
 }
+
+#[test]
+fn inflation_regiment_ai_and_paid_contracts_use_the_same_price() {
+    let date = coast::date();
+    for (kind, key) in [
+        (UnitKind::Cavalry, K::CavalryCost),
+        (UnitKind::Artillery, K::ArtilleryCost),
+    ] {
+        let mut w = coast::realm();
+        let mut army = CountryMilitary::from_shared(&w.military_rules().combat);
+        army.artillery = Some(army.infantry.clone());
+        w.country_mut("AAA").unwrap().military = Some(army);
+        let mut rules = w.economy_rules().clone();
+        rules.unit_cost_per_inflation.insert(key, 10);
+        let mut w = w.with_economy_rules(rules);
+        let cost = Money::new(11, 1);
+        w.country_mut("AAA").unwrap().finances.refund(cost);
+        let old = w.quote_recruitment("AAA", 1, kind, date).unwrap();
+        w.country_mut("AAA").unwrap().finances.inflation = Money::TEN;
+        assert_eq!(
+            w.start_quoted_regiment("AAA", &old, date),
+            Err(RecruitmentError::StaleQuote)
+        );
+        assert_eq!(w.country("AAA").unwrap().finances.treasury(), cost);
+        assert!(w.recruitment_queue(1).is_empty());
+        let mut budget = w.country_monthly_budget("AAA").unwrap();
+        budget.tax = Money::ONE;
+        for war in [false, true] {
+            let choose = |w: &World| w.ai_regiment("AAA", 1, kind, date, || &budget, war);
+            let mut short = w.clone();
+            short
+                .country_mut("AAA")
+                .unwrap()
+                .finances
+                .spend(Money::new(1, 3));
+            assert!(choose(&short).is_none());
+            let fresh = choose(&w).unwrap();
+            assert_eq!(fresh.cost, cost);
+            assert_eq!(fresh.completes_on, old.completes_on);
+        }
+        w.start_recruitment("AAA", 1, kind, date).unwrap();
+        assert_eq!(w.country("AAA").unwrap().finances.treasury(), Money::ZERO);
+        let id = w.recruitment(1).unwrap().id();
+        w.country_mut("AAA").unwrap().finances.inflation = Money::ZERO;
+        assert_eq!(w.cancel_recruitment("AAA", 1, id, date).unwrap().cost, cost);
+        assert_eq!(w.country("AAA").unwrap().finances.treasury(), cost);
+        let discounted = modified(w, [(key, ModifierValue::Permille(-1200))]);
+        assert_eq!(
+            discounted.national_recruitment_cost("AAA", kind),
+            Money::new(2, 1)
+        );
+    }
+}
+
+#[test]
+fn inflation_ship_ai_keeps_two_quotes_in_cash_and_orders_keep_their_terms() {
+    let date = GameDate::new(1450, 1, 1).unwrap();
+    for (kind, key) in [
+        (ShipKind::Light, K::LightShipCost),
+        (ShipKind::Heavy, K::HeavyShipCost),
+        (ShipKind::Transport, K::TransportCost),
+        (ShipKind::Galley, K::GalleyCost),
+    ] {
+        let base = coast::maritime(coast::realm());
+        let mut ships = (*base.naval_rules).clone();
+        let mut model = ships.ships.remove("light").unwrap();
+        model.kind = kind;
+        model.id = kind.id().into();
+        model.cost = Money::TEN;
+        ships.ships = [(model.id.clone(), model)].into();
+        let mut economy = base.economy_rules().clone();
+        economy.unit_cost_per_inflation.insert(key, 10);
+        let mut w = modified(
+            base.with_naval_rules(ships).with_economy_rules(economy),
+            [
+                (key, ModifierValue::Permille(-200)),
+                (K::GlobalShipCost, ModifierValue::Permille(-100)),
+            ],
+        );
+        w.country_mut("AAA")
+            .unwrap()
+            .finances
+            .refund(Money::from(16));
+        let quote = |w: &World| w.quote_ship("AAA", 1, kind, date).unwrap();
+        let old = quote(&w);
+        assert_eq!(old.cost, Money::from(7));
+        w.country_mut("AAA").unwrap().finances.inflation = Money::TEN;
+        let fresh = quote(&w);
+        assert_eq!(fresh.cost, Money::from(8));
+        assert_eq!(old.task, fresh.task);
+        let mut short = w.clone();
+        short
+            .country_mut("AAA")
+            .unwrap()
+            .finances
+            .spend(Money::new(1, 3));
+        short.direct_naval_ai(&[], date);
+        assert!(short.ship_queue(1).is_empty());
+        w.direct_naval_ai(&[], date);
+        assert_eq!(w.country("AAA").unwrap().finances.treasury(), fresh.cost);
+        assert_eq!(w.ship_queue(1)[0].task, fresh.task);
+        w.country_mut("AAA").unwrap().finances.inflation = Money::ZERO;
+        assert_eq!(quote(&w).cost, old.cost);
+        assert_eq!(w.ship_queue(1)[0].task, fresh.task);
+        let free = modified(w, [(key, ModifierValue::Permille(-1200))]);
+        assert_eq!(quote(&free).cost, Money::ZERO);
+    }
+}

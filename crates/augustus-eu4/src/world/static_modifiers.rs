@@ -43,9 +43,12 @@ pub fn resolve_binding(block: &str, field: &str, scope: ModifierScope) -> Option
         | ("subject_nation", GlobalTaxIncome | LandForcelimitFlat | NavalForcelimitFlat) => {
             Settlement(key)
         }
-        ("inflation", InfantryCost | ColonyCostModifier) | ("war_exhaustion", GlobalUnrest) => {
-            Modifier(key)
-        }
+        (
+            "inflation",
+            InfantryCost | CavalryCost | ArtilleryCost | HeavyShipCost | LightShipCost | GalleyCost
+            | TransportCost | ColonyCostModifier,
+        )
+        | ("war_exhaustion", GlobalUnrest) => Modifier(key),
         ("war_exhaustion", GoodsProducedModifier)
             if field == "global_trade_goods_size_modifier" =>
         {

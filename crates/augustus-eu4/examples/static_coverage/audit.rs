@@ -40,7 +40,7 @@ fn policy(block: &Block, route: StaticBinding) -> Option<Policy> {
     match (block.name.as_str(), route) {
         ("base_values", Modifier(_) | Base(Missionaries)) => Some(Policy::LayerKey),
         ("base_values", Base(NumOfParliamentIssues)) => Some(Policy::LayerBlockFirst),
-        ("inflation", Modifier(InfantryCost | ColonyCostModifier))
+        ("inflation", Modifier(_))
         | ("all_nations", Settlement(GlobalTaxIncome))
         | ("occupied", Modifier(LocalTaxModifier))
         | ("occupied" | "under_siege", Modifier(ProvinceTradePowerModifier))
@@ -265,19 +265,21 @@ fn observe(w: &World, block: &str, route: StaticBinding, field: &Field, out: &mu
             }
             return;
         }
-        ("inflation", Modifier(key @ (InfantryCost | ColonyCostModifier))) => {
+        ("inflation", Modifier(key)) => {
             let colony = key == ColonyCostModifier;
-            let (coefficient, consumer) = if colony {
-                (
-                    rules.colony_cost_per_inflation,
-                    "finances.inflation → ColonyCostModifier → colony_maintenance → country_monthly_budget",
-                )
+            let coefficient = if colony {
+                rules.colony_cost_per_inflation
             } else {
-                (
-                    rules.infantry_cost_per_inflation,
-                    "finances.inflation → InfantryCost → recruitment_modifiers → quote_regiment",
-                )
+                rules.unit_cost_per_inflation.get(&key).copied()
             };
+            let path = match key {
+                ColonyCostModifier => "colony_maintenance → country_monthly_budget",
+                InfantryCost | CavalryCost | ArtilleryCost => {
+                    "recruitment_modifiers → quote_regiment"
+                }
+                _ => "ship_build_cost → quote_ship → start_ship",
+            };
+            let consumer = format!("finances.inflation → {key:?} → {path}");
             out["unit"] = json!("permille/percentage_point");
             out["consumer"] = json!(consumer);
             out["observed"] = json!(coefficient);

@@ -28,7 +28,14 @@ pub(crate) fn shipyard(
         row.set("kind", kind.id());
         if let Some(model) = state.ship_model(player, kind) {
             row.set("name", world.display_name(&model.id).as_str());
-            row.set("cost", model.cost.normalize().to_string().as_str());
+            row.set(
+                "cost",
+                state
+                    .ship_build_cost(player, model)
+                    .normalize()
+                    .to_string()
+                    .as_str(),
+            );
             row.set("days", i64::from(model.days));
             row.set("sailors", i64::from(model.sailors));
             row.set("speed", model.speed.normalize().to_string().as_str());

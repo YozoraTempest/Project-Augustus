@@ -430,12 +430,9 @@ pub(crate) fn army_info(
     info
 }
 
-/// 未选省的步兵价格计入本国修正，其他兵种保留原有基础价口径。
+/// 未选省时只计入本国修正。
 pub(crate) fn overview_cost(state: &augustus_core::World, tag: &str, kind: UnitKind) -> Money {
-    match kind {
-        UnitKind::Infantry => state.national_recruitment_cost(tag, kind),
-        _ => state.military_rules().cost(kind),
-    }
+    state.national_recruitment_cost(tag, kind)
 }
 
 pub(crate) fn set_recruitment_expectation(

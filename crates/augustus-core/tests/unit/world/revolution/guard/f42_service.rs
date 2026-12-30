@@ -345,7 +345,9 @@ fn f42_ai_reserves_all_queued_upkeep_and_falls_back_to_regular() {
 fn inflation_changes_guard_affordability_and_preserves_paid_refunds() {
     let w = world();
     let mut rules = w.economy_rules().clone();
-    rules.infantry_cost_per_inflation = Some(10);
+    rules
+        .unit_cost_per_inflation
+        .insert(crate::ModifierKey::InfantryCost, 10);
     let mut w = w.with_economy_rules(rules);
     w.country_mut(TAG).unwrap().finances.spend(Money::from(473));
     let mut budget = w.country_monthly_budget(TAG).unwrap();

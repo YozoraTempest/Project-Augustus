@@ -168,7 +168,7 @@ impl World {
         let unit = match kind {
             UnitKind::Infantry => self.country_rate(tag, crate::ModifierKey::InfantryCost),
             UnitKind::Cavalry => self.country_rate(tag, crate::ModifierKey::CavalryCost),
-            UnitKind::Artillery => 0,
+            UnitKind::Artillery => self.country_rate(tag, crate::ModifierKey::ArtilleryCost),
         };
         Money::new(
             unit + self.country_rate(tag, crate::ModifierKey::GlobalRegimentCost),

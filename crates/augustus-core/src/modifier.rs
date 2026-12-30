@@ -241,6 +241,11 @@ pub enum ModifierKey {
     SoyurghalsAmountCheckInfluence,
     LocalReligiousUnityContribution,
     ColonyCostModifier,
+    ArtilleryCost,
+    HeavyShipCost,
+    LightShipCost,
+    GalleyCost,
+    TransportCost,
 }
 impl ModifierKey {
     /// 判断修正是否是脚本许可项。每个来源以 0 或 1 计入，合计大于零即生效。
@@ -270,6 +275,11 @@ impl ModifierKey {
             LandAttrition
                 | InfantryCost
                 | CavalryCost
+                | ArtilleryCost
+                | HeavyShipCost
+                | LightShipCost
+                | GalleyCost
+                | TransportCost
                 | GlobalRegimentCost
                 | NavalMaintenanceModifier
                 | GlobalShipCost
