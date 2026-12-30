@@ -234,3 +234,58 @@ fn port_capacity_keeps_fractional_sailors_until_local_rates_apply() {
     };
     assert_eq!(large.port_sailor_capacity(developed, 0, 100), u32::MAX);
 }
+
+#[test]
+fn bankruptcy_stops_both_pools_until_expiry_without_repeating_the_shock() {
+    use crate::{GameDate, ModifierKey as K, ModifierValue as V, Money};
+    let mut w = distance_fixture();
+    let mut economy = w.economy_rules().clone();
+    economy
+        .base_modifiers
+        .insert(K::GlobalSailors, V::Flat(Money::from(1200)));
+    economy.bankruptcy_modifiers = BTreeMap::from([
+        (K::ManpowerRecoverySpeed, V::Permille(-1000)),
+        (K::SailorsRecoverySpeed, V::Permille(-1000)),
+        (K::InterestRate, V::Permille(50)),
+    ]);
+    w = w.with_economy_rules(economy);
+    let date = GameDate::new(1444, 11, 11).unwrap();
+    let rate = |w: &World| {
+        w.country_modifier_breakdown("AAA", K::InterestRate)
+            .unwrap()
+            .permille_total
+    };
+    let stocks = |w: &World| {
+        (
+            w.country_manpower("AAA").unwrap().available,
+            w.sailors("AAA").0,
+        )
+    };
+    let regular = rate(&w);
+    w.take_loan("AAA", date).unwrap();
+    w.declare_bankruptcy("AAA", date).unwrap();
+    let until = date.checked_add_months(60).unwrap();
+    let country = w.countries.get_mut("AAA").unwrap();
+    country.manpower.as_mut().unwrap().available = 0;
+    country.monarch_power.adm = 12;
+    country.stability = -2;
+    let before = stocks(&w);
+    w.expire_bankruptcies(GameDate::new(1449, 11, 10).unwrap());
+    w.recover_monthly_manpower();
+    w.recover_sailors();
+    assert_eq!(stocks(&w), before);
+    assert_eq!(rate(&w), regular + 50);
+    assert_eq!(w.countries["AAA"].monarch_power.adm, 12);
+    assert_eq!(w.countries["AAA"].stability, -2);
+    w.expire_bankruptcies(until);
+    assert_eq!(rate(&w), regular);
+    w.recover_monthly_manpower();
+    w.recover_sailors();
+    let after = stocks(&w);
+    assert!(after.0 > before.0 && after.1 > before.1);
+    w.take_loan("AAA", until).unwrap();
+    assert_eq!(
+        i64::from(w.countries["AAA"].finances.loans()[0].annual_interest_permille),
+        regular
+    );
+}

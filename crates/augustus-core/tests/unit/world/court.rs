@@ -389,3 +389,103 @@ fn shared_ruler_and_court_are_restored_from_current_save() {
         assert!(decode(&bad).is_err(), "{key}");
     }
 }
+
+#[test]
+fn fractional_claim_follows_the_heir_across_save_and_checkpoint() {
+    use crate::{
+        ModifierKey, ModifierValue, Money, SAVE_SCHEMA_VERSION, SaveCodec, SaveEnvelope, SavedGame,
+        Simulation,
+    };
+    let date = day(1444);
+    let mut rules = catalog();
+    rules.enabled_dlcs.insert("Leviathan".into());
+    let mut w = world().with_script_catalog(rules);
+    let mut economy = w.economy_rules().clone();
+    economy.prestige_modifiers.insert(
+        ModifierKey::MonthlyHeirClaimIncrease,
+        ModifierValue::Flat(Money::new(6, 1)),
+    );
+    w = w.with_economy_rules(economy);
+    w.countries.get_mut("DAN").unwrap().prestige_milli = 100_000;
+    let appoint = |w: &mut World| {
+        w.appoint(
+            "DAN",
+            Role::Heir,
+            profile(1440, 2),
+            Appointment {
+                claim: Some(32),
+                ..Default::default()
+            },
+        )
+    };
+    let id = appoint(&mut w);
+    let read = |w: &World| {
+        let o = &w.officeholder("DAN", Role::Heir).unwrap().office;
+        (o.claim.unwrap(), o.claim_remainder_micro)
+    };
+    let origin = w.clone();
+    let sim = Simulation::new(date);
+    let encode = |w: &World| {
+        SaveCodec::encode_json(&SaveEnvelope {
+            rules_selection: Default::default(),
+            schema_version: SAVE_SCHEMA_VERSION,
+            module_id: "test".into(),
+            content_root: "test".into(),
+            debug_tainted: false,
+            opening_date: date,
+            game: SavedGame::capture(w, &sim, "DAN"),
+        })
+        .unwrap()
+    };
+    let decode = |bytes: &[u8]| {
+        SaveCodec::decode_current_json(bytes)
+            .unwrap()
+            .game
+            .restore(&origin)
+            .unwrap()
+            .world
+    };
+    let bytes = encode(&w);
+    assert!(
+        !std::str::from_utf8(&bytes)
+            .unwrap()
+            .contains("claim_remainder_micro")
+    );
+    assert_eq!(read(&decode(&bytes)), (32, 0));
+    w.monthly_court(&[], date, None);
+    assert_eq!(read(&w), (32, 600_000));
+    let mut loaded = decode(&encode(&w));
+    let host = crate::lockstep::Host::local(&mut w, 1, Some("DAN")).unwrap();
+    let check = host.checkpoint(&w, &sim).unwrap();
+    let (mut replica, _, _) = check.restore(&origin, 1).unwrap();
+    for branch in [&mut w, &mut loaded, &mut replica] {
+        assert_eq!(read(branch), (32, 600_000));
+        branch.monthly_court(&[], date.checked_add_months(1).unwrap(), None);
+        assert_eq!(read(branch), (33, 200_000));
+        branch.set_heir_claim("DAN", 99);
+        for m in 2..=3 {
+            branch.monthly_court(&[], date.checked_add_months(m).unwrap(), None);
+        }
+        assert_eq!(read(branch), (100, 0));
+        branch.countries.get_mut("DAN").unwrap().prestige_milli = -100_000;
+        branch.monthly_court(&[], date.checked_add_months(4).unwrap(), None);
+        assert_eq!(read(branch), (100, -600_000));
+        branch.monthly_court(&[], date.checked_add_months(5).unwrap(), None);
+        assert_eq!(read(branch), (99, -200_000));
+    }
+    for (claim, rem) in [
+        (Some(100), 1),
+        (Some(0), -1),
+        (Some(50), 1_000_000),
+        (None, 1),
+    ] {
+        let mut data = w.capture_court();
+        let office = &mut data.people.get_mut(&id).unwrap().office;
+        office.claim = claim;
+        office.claim_remainder_micro = rem;
+        assert!(!w.restore_court(data));
+    }
+    w.bind_person("DAN", Role::Heir, None);
+    assert_ne!(appoint(&mut w), id);
+    assert_eq!(read(&w), (32, 0));
+}
