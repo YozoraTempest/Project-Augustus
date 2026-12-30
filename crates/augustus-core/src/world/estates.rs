@@ -372,6 +372,31 @@ impl World {
         if !influence {
             value += 100
                 * match id {
+                    "estate_brahmins" => {
+                        let faith = self.countries[tag].religion.as_deref().unwrap_or_default();
+                        let key = if faith == "hinduism" {
+                            K::BrahminsHinduLoyaltyModifier
+                        } else if self.script_faith_group(faith) == Some("muslim") {
+                            K::BrahminsMuslimLoyaltyModifier
+                        } else {
+                            K::BrahminsOtherLoyaltyModifier
+                        };
+                        self.country_rate(tag, key)
+                    }
+                    "estate_maratha" => self.country_rate(tag, K::MarathaLoyaltyModifier),
+                    "estate_burghers" => self.country_rate(tag, K::BurghersLoyaltyModifier),
+                    "estate_vaisyas" => self.country_rate(tag, K::VaisyasLoyaltyModifier),
+                    "estate_cossacks" => self.country_rate(tag, K::CossacksLoyaltyModifier),
+                    "estate_nomadic_tribes" => {
+                        self.country_rate(tag, K::NomadicTribesLoyaltyModifier)
+                    }
+                    "estate_dhimmi" => self.country_rate(tag, K::DhimmiLoyaltyModifier),
+                    "estate_jains" => self.country_rate(tag, K::JainsLoyaltyModifier),
+                    "estate_rajput" => self.country_rate(tag, K::RajputLoyaltyModifier),
+                    "estate_eunuchs" => self.country_rate(tag, K::EunuchsLoyaltyModifier),
+                    "estate_janissaries" => self.country_rate(tag, K::JanissariesLoyaltyModifier),
+                    "estate_qizilbash" => self.country_rate(tag, K::QizilbashLoyaltyModifier),
+                    "estate_ghulams" => self.country_rate(tag, K::GhulamsLoyaltyModifier),
                     "estate_church" => self.country_rate(tag, K::ChurchLoyaltyModifier),
                     "estate_nobles" => self.country_rate(tag, K::NoblesLoyaltyModifier),
                     _ => 0,
