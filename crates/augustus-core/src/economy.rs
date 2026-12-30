@@ -218,12 +218,12 @@ impl Default for CountryFinances {
 
 impl CountryFinances {
     /// 通胀以百分点存放。每点费率为千分率，按顾问费用的口径在乘后舍入一次。
-    pub(crate) fn inflation_permille(&self, per_point: i64) -> i64 {
+    pub fn inflation_permille(&self, per_point: i64) -> i64 {
         self.scaled_inflation(per_point, Money::round)
     }
 
     /// 将通胀百分点与每点费率相乘，向零截成整千分率。
-    pub(crate) fn truncated_inflation_permille(&self, per_point: i64) -> i64 {
+    pub fn truncated_inflation_permille(&self, per_point: i64) -> i64 {
         self.scaled_inflation(per_point, Money::trunc)
     }
 

@@ -72,6 +72,7 @@ pub mod revolution;
 pub(crate) mod rows;
 pub use culture::{CultureConversion, CultureError, CultureStatus};
 mod rebels;
+mod rule_views;
 mod saved_state;
 mod script;
 mod siege;

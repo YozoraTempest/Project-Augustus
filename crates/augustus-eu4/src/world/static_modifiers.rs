@@ -241,7 +241,7 @@ pub(crate) fn country(block: &str, field: &str) -> Option<StaticBinding> {
 }
 
 // 地权与特权仍使用 EstateModifierBundle 的按标识结算。
-pub(crate) fn loyalty_key(field: &str) -> Option<ModifierKey> {
+pub fn loyalty_key(field: &str) -> Option<ModifierKey> {
     use ModifierKey::*;
     Some(match field {
         "brahmins_hindu_loyalty_modifier" => BrahminsHinduLoyaltyModifier,

@@ -284,7 +284,8 @@ impl World {
         }
     }
 
-    fn subject_nation_kind(&self, tag: &str, key: ModifierKey) -> Option<SubjectKind> {
+    /// 当前关系与条件是否允许此键使用属国段。用于结算与只读来源核对。
+    pub fn subject_nation_kind(&self, tag: &str, key: ModifierKey) -> Option<SubjectKind> {
         use crate::script::{Evaluator, ScopeContext, ScopeTarget, TriBool, TriggerExpr};
         use ModifierKey::{GlobalTaxIncome, LandForcelimitFlat, NavalForcelimitFlat};
 

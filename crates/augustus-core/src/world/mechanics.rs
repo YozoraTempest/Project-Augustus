@@ -930,7 +930,7 @@ impl World {
         Ok(total)
     }
 
-    fn country_power_basis(
+    pub(super) fn country_power_basis(
         &self,
         tag: &str,
         id: &str,
