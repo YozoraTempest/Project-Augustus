@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
-use augustus_core::{ModifierKey, ModifierValue, Money, ParliamentGapCode};
+use augustus_core::{ModifierKey, Money, ParliamentGapCode};
 use augustus_eu4::{
     content::{ContentLayer, ContentStack, LayerKind, MountSource},
     world::OpeningWorld,
@@ -90,7 +90,7 @@ fn capacity_bases_do_not_reenter_country_modifiers() {
 }
 
 #[test]
-fn capacity_overrides_keep_legacy_path_order_separate_from_current_layers() {
+fn capacity_overrides_follow_current_layer_order() {
     use ModifierKey::{GlobalTaxIncome, Missionaries, NumOfParliamentIssues};
     let z = (
         "z.txt",
@@ -120,11 +120,7 @@ fn capacity_overrides_keep_legacy_path_order_separate_from_current_layers() {
                 .flat_total,
             tax.parse::<Money>().unwrap()
         );
-        for (key, legacy) in [(Missionaries, 3), (NumOfParliamentIssues, 7)] {
-            assert_eq!(
-                world.economy_rules().legacy_capacity_modifiers.get(&key),
-                Some(&ModifierValue::Flat(Money::from(legacy)))
-            );
+        for key in [Missionaries, NumOfParliamentIssues] {
             assert!(
                 world
                     .country_modifier_breakdown("FRA", key)
@@ -158,7 +154,6 @@ fn capacity_removal_zero_and_invalid_parameters_have_distinct_results() {
             world.script_catalog().parliament_rules.params.issue_base,
             None
         );
-        assert!(world.economy_rules().legacy_capacity_modifiers.is_empty());
     }
     for (raw, count) in [("0", Some(0)), ("-1.25", None), ("invalid", None)] {
         let text = format!("base_values = {{ missionaries = 0 num_of_parliament_issues = {raw} }}");
@@ -175,10 +170,6 @@ fn capacity_removal_zero_and_invalid_parameters_have_distinct_results() {
                 .any(|gap| gap.code == ParliamentGapCode::InvalidParameter
                     && gap.key == "num_of_parliament_issues"),
             count.is_none()
-        );
-        assert_eq!(
-            world.economy_rules().legacy_capacity_modifiers[&ModifierKey::NumOfParliamentIssues],
-            ModifierValue::Flat(Money::from(count.unwrap_or(8)))
         );
     }
     let Err(error) = opening(&[("z.txt", "base_values = { missionaries = invalid }", false)])

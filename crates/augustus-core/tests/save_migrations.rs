@@ -3,17 +3,12 @@
 mod common;
 #[path = "common/crisis.rs"]
 mod crisis;
-#[path = "../../../tests/support/v18.rs"]
-mod v18;
 use augustus_core::{
-    Country, FAITH_SCHEMA_VERSION, FULL_PROGRESS, GOVERNMENT_SCHEMA_VERSION, GameDate, GameSpeed,
-    InstitutionDef, InstitutionOrigin, InstitutionRules, InstitutionState,
-    MECHANICS_SCHEMA_VERSION, POLICY_SCHEMA_VERSION, Province, ProvinceKind, RestoredGame,
-    SAVE_SCHEMA_VERSION, SaveCodec, SaveCodecError, World, script::TriggerExpr,
+    Country, GameDate, InstitutionRules, Province, ProvinceKind, RestoredGame, SAVE_SCHEMA_VERSION,
+    SaveCodec, SaveCodecError, World, script::TriggerExpr,
 };
 use crisis::crisis;
 use serde_json::{Value, json};
-use std::time::Duration;
 
 fn opening() -> GameDate {
     GameDate::new(1444, 11, 11).unwrap()
@@ -35,117 +30,6 @@ fn realm(mut country: Country) -> World {
     World::new([country], [(1, province)].into(), [1], [], rules, []).unwrap()
 }
 
-// Only reuse the unchanged entity fields. Build the historical envelope and clock directly.
-fn historical(world: &World, version: u32) -> Value {
-    let mut country = json!(world.country("AAA").unwrap());
-    country["finances"]
-        .as_object_mut()
-        .unwrap()
-        .remove("state_maintenance_remainder");
-    if version < augustus_core::PARLIAMENT_SCHEMA_VERSION {
-        country.as_object_mut().unwrap().remove("parliament");
-    }
-    if version < GOVERNMENT_SCHEMA_VERSION {
-        let fields = country.as_object_mut().unwrap();
-        fields.remove("government");
-        fields.remove("reform_progress_milli");
-    }
-    if version < MECHANICS_SCHEMA_VERSION {
-        country
-            .as_object_mut()
-            .unwrap()
-            .remove("government_mechanics");
-    }
-    if version < FAITH_SCHEMA_VERSION {
-        country.as_object_mut().unwrap().remove("faith_resources");
-    }
-    if version < POLICY_SCHEMA_VERSION {
-        country.as_object_mut().unwrap().remove("policies");
-    }
-    if version < 6 {
-        let fields = country.as_object_mut().unwrap();
-        fields.remove("prestige_milli");
-        fields.remove("legitimacy_milli");
-        country["prestige"] = json!(-7);
-    }
-    json!({
-        "schema_version": version, "module_id": "test", "content_root": "test",
-        "opening_date": opening(),
-        "game": {
-            "player_country": "AAA",
-            "clock": {"opening_date": opening(), "date": opening(), "speed": 2, "progress_nanos": 0},
-            "countries": [country], "provinces": world.provinces(),
-            "military": {"armies": {}, "next_army_id": 1, "recruitments": {}}
-        }
-    })
-}
-
-fn strip_mechanics_fields(save: &mut Value) {
-    if let Some(countries) = save["game"]["countries"].as_array_mut() {
-        for country in countries.iter_mut().filter_map(Value::as_object_mut) {
-            country.remove("government_mechanics");
-        }
-    }
-}
-
-fn strip_faith_fields(save: &mut Value) {
-    if let Some(countries) = save["game"]["countries"].as_array_mut() {
-        for country in countries.iter_mut().filter_map(Value::as_object_mut) {
-            country.remove("faith_resources");
-        }
-    }
-}
-
-fn strip_land_and_court_fields(save: &mut Value) {
-    v18::remove_release_fields(save);
-    let game = save["game"].as_object_mut().unwrap();
-    game.remove("land_conditions");
-    game.remove("corruption");
-    game.remove("advisors");
-    if let Some(diplomacy) = game.get_mut("diplomacy").and_then(Value::as_object_mut) {
-        for field in [
-            "tributary_offers",
-            "last_tributary_offer",
-            "tributary_trust",
-        ] {
-            diplomacy.remove(field);
-        }
-    }
-    if let Some(countries) = game.get_mut("countries").and_then(Value::as_array_mut) {
-        for country in countries {
-            if let Some(bill) = country
-                .get_mut("finances")
-                .and_then(|f| f.get_mut("last_settlement"))
-                .and_then(serde_json::Value::as_object_mut)
-            {
-                bill.remove("advisor_salaries");
-            }
-        }
-    }
-    if let Some(state) = game.get_mut("celestial").and_then(Value::as_object_mut) {
-        state.remove("passed_reforms");
-        state.remove("reign");
-    }
-}
-
-fn strip_celestial_fields(save: &mut Value) {
-    strip_land_and_court_fields(save);
-    save["game"].as_object_mut().unwrap().remove("celestial");
-    if let Some(diplomacy) = save["game"]["diplomacy"].as_object_mut() {
-        diplomacy.remove("tributary_overlords");
-    }
-}
-
-fn strip_policy_fields(save: &mut Value) {
-    strip_celestial_fields(save);
-    if let Some(countries) = save["game"]["countries"].as_array_mut() {
-        for country in countries.iter_mut().filter_map(Value::as_object_mut) {
-            country.remove("policies");
-            country.remove("parliament");
-        }
-    }
-}
-
 fn restore(world: &World, save: Value) -> RestoredGame {
     let envelope = SaveCodec::decode_json(&serde_json::to_vec(&save).unwrap()).unwrap();
     assert_eq!(envelope.schema_version, SAVE_SCHEMA_VERSION);
@@ -153,133 +37,64 @@ fn restore(world: &World, save: Value) -> RestoredGame {
 }
 
 #[test]
-fn m7d_v1_to_v25() {
+fn only_current_schema_can_be_loaded_or_encoded() {
     let w = template();
-    let old = historical(&w, 1);
-    let upgraded = restore(&w, old.clone());
-    assert!(
-        upgraded
-            .world
-            .capture_marriages_and_succession()
-            .marriages
-            .is_empty()
-    );
-    assert_eq!(
-        upgraded.world.capture_church_power_and_reformation(),
-        Default::default()
-    );
-    let mut bad = old;
-    bad["game"]["church"] = json!({});
-    assert!(SaveCodec::decode_json(&serde_json::to_vec(&bad).unwrap()).is_err());
-}
-#[test]
-fn v3_maps_speed_and_preserves_half_a_timed_day_while_paused() {
-    let world = template();
-    // Level five has no real-time interval. Level four exercises fractional progress.
-    for (old, speed, millis) in [(8, GameSpeed::Five, 0), (4, GameSpeed::Four, 100)] {
-        let mut save = historical(&world, 3);
-        save["game"]["clock"]["speed"] = json!(old);
-        save["game"]["clock"]["progress_nanos"] = json!(500_000_000);
-        let restored = restore(&world, save);
-        let clock = restored.simulation.clock();
-        assert_eq!(clock.date(), opening());
-        assert_eq!(clock.speed(), speed);
-        assert_eq!(clock.progress(), Duration::from_millis(millis));
-        assert!(clock.is_paused());
-    }
-}
-
-#[test]
-fn v5_scales_prestige_and_caps_only_excess_morale() {
-    let world = template();
-    let mut save = historical(&world, 5);
-    save["game"]["military"] = json!({
-        "armies": {"1": {"id": 1, "country": "AAA", "province": 1, "movement": null,
-            "regiments": [
-                {"kind":"infantry", "strength":1000, "morale":3000},
-                {"kind":"infantry", "strength":1000, "morale":500}
-            ]}},
-        "next_army_id": 2, "recruitments": {}
-    });
-    let restored = restore(&world, save).world;
-    let country = restored.country("AAA").unwrap();
-    assert_eq!(country.prestige_milli, -7000);
-    assert_eq!(country.legitimacy_milli, 100_000);
-    let cap = restored.country_morale_milli("AAA");
-    assert!((501..3000).contains(&cap));
-    let units = &restored.armies()[&1].regiments;
-    assert_eq!(units[0].morale, cap);
-    assert_eq!(units[1].morale, 500);
-}
-
-#[test]
-fn v6_replays_empty_history_but_keeps_saved_origins_and_progress() {
-    let rules = InstitutionRules {
-        definitions: vec![InstitutionDef {
-            id: "writing".into(),
-            historical_start_year: 1400,
-            historical_start_province: Some(1),
-            trade_company_efficiency: None,
-            bonus: vec![],
-            history_trigger: TriggerExpr::And(vec![
-                TriggerExpr::CurrentAge("dawn".into()),
-                TriggerExpr::IsReligionEnabled("light".into()),
-            ]),
-            can_start: TriggerExpr::Always(false),
-            can_embrace: TriggerExpr::Always(true),
-            spread_rules: vec![],
-        }],
-        ..Default::default()
-    };
-    let mut religions = augustus_core::ReligionRules::default();
-    religions.faiths.insert("light".into(), Default::default());
-    let world = template()
-        .with_religion_rules(religions)
-        .with_age_rules(common::age_rules(), opening())
-        .with_institution_rules(rules, opening());
-    let mut save = historical(&world, 6);
-    save["game"]["institutions"] = json!({"origins": {}});
-    let replayed = restore(&world, save).world;
-    let state = replayed.institutions();
-    assert_eq!(
-        state.origins["writing"],
-        InstitutionOrigin {
-            province: 1,
-            date: GameDate::new(1400, 1, 1).unwrap()
+    let mut save = campaign_save(&w, &augustus_core::Simulation::new(opening()));
+    let mut envelope = SaveCodec::decode_json(&serde_json::to_vec(&save).unwrap()).unwrap();
+    for version in (0..SAVE_SCHEMA_VERSION).chain([SAVE_SCHEMA_VERSION + 1, u32::MAX]) {
+        save["schema_version"] = json!(version);
+        envelope.schema_version = version;
+        let bytes = serde_json::to_vec(&save).unwrap();
+        for result in [
+            SaveCodec::decode_json(&bytes),
+            SaveCodec::decode_current_json(&bytes),
+        ] {
+            assert!(matches!(
+                result,
+                Err(SaveCodecError::UnsupportedSchemaVersion { found, expected: SAVE_SCHEMA_VERSION }) if found == version
+            ));
         }
-    );
-    assert_eq!(state.progress(1, "writing"), FULL_PROGRESS);
-    assert!(state.embraced("AAA", "writing"));
-
-    let mut saved = InstitutionState::default();
-    saved.origins.insert(
-        "writing".into(),
-        InstitutionOrigin {
-            province: 1,
-            date: opening(),
-        },
-    );
-    saved
-        .province_progress
-        .insert(1, [("writing".into(), 12345)].into());
-    let mut save = historical(&world, 6);
-    save["game"]["institutions"] = json!(saved);
-    let preserved = restore(&world, save).world;
-    let state = preserved.institutions();
-    assert_eq!(state.origins, saved.origins);
-    assert_eq!(state.progress(1, "writing"), 12345);
-    assert!(!state.embraced("AAA", "writing"));
-}
-
-#[test]
-fn rejects_unsupported_schema_versions() {
-    let world = template();
-    for version in [0, SAVE_SCHEMA_VERSION + 1] {
-        let bytes = serde_json::to_vec(&historical(&world, version)).unwrap();
-        assert!(matches!(SaveCodec::decode_json(&bytes),
-            Err(SaveCodecError::UnsupportedSchemaVersion {found, expected: SAVE_SCHEMA_VERSION}) if found == version
+        assert!(matches!(
+            SaveCodec::encode_json(&envelope),
+            Err(SaveCodecError::UnsupportedSchemaVersion { found, .. }) if found == version
         ));
     }
+}
+
+#[test]
+fn invalid_or_duplicate_header_never_defaults_to_current() {
+    let w = template();
+    let mut save = campaign_save(&w, &augustus_core::Simulation::new(opening()));
+    let valid = save.to_string();
+    for version in [
+        json!(-1),
+        json!(1u64 << 32),
+        Value::Null,
+        json!(false),
+        json!(SAVE_SCHEMA_VERSION.to_string()),
+        json!([]),
+        json!(27.5),
+    ] {
+        save["schema_version"] = version;
+        assert!(matches!(
+            SaveCodec::decode_json(&serde_json::to_vec(&save).unwrap()),
+            Err(SaveCodecError::Decode(_))
+        ));
+    }
+    save.as_object_mut().unwrap().remove("schema_version");
+    save["game"]["schema_version"] = json!(SAVE_SCHEMA_VERSION);
+    assert!(matches!(
+        SaveCodec::decode_json(&serde_json::to_vec(&save).unwrap()),
+        Err(SaveCodecError::Decode(_))
+    ));
+    for version in [SAVE_SCHEMA_VERSION, SAVE_SCHEMA_VERSION - 1] {
+        let duplicate = format!(r#"{{"schema_version":{version},{}"#, &valid[1..]);
+        assert!(matches!(
+            SaveCodec::decode_json(duplicate.as_bytes()),
+            Err(SaveCodecError::Decode(_))
+        ));
+    }
+    assert!(SaveCodec::check_schema(format!("[{SAVE_SCHEMA_VERSION}]").as_bytes()).is_err());
 }
 
 #[test]
@@ -306,71 +121,10 @@ fn saved_age_requires_a_matching_content_definition() {
 }
 
 #[test]
-fn v7_uses_saved_date_and_holdings_to_restore_ages_and_faiths() {
-    use augustus_core::{Faith, ReligionRules};
-    let later = GameDate::new(1510, 1, 1).unwrap();
-    let mut religions = ReligionRules::default();
-    for (id, date) in [
-        ("old", None),
-        ("sun", Some(later)),
-        ("local", later.checked_add_days(1)),
-        ("future", later.checked_add_days(2)),
-    ] {
-        religions.faiths.insert(
-            id.into(),
-            Faith {
-                enable_date: date,
-                ..Default::default()
-            },
-        );
-    }
-    let mut rules = common::age_rules();
-    let mut next = rules.definitions[0].clone();
-    next.id = "noon".into();
-    next.can_start = TriggerExpr::IsReligionEnabled("sun".into());
-    rules.definitions.push(next);
-    let content = template()
-        .with_religion_rules(religions)
-        .with_age_rules(rules, opening());
-    assert_eq!(content.ages().current_age, "dawn");
-    let mut save = historical(&content, 7);
-    save["game"]["clock"]["date"] = json!(later);
-    save["game"]["countries"][0]
-        .as_object_mut()
-        .unwrap()
-        .remove("absolutism_milli");
-    save["game"]["provinces"]["1"]["religion"] = json!("local");
-    let mut explicit_nulls = save.clone();
-    for key in ["ages", "enabled_religions", "disasters"] {
-        explicit_nulls["game"][key] = Value::Null;
-    }
-    for legacy in [save, explicit_nulls] {
-        let game = restore(&content, legacy);
-        assert_eq!(game.simulation.clock().date(), later);
-        assert_eq!(game.world.ages().current_age, "noon");
-        assert_eq!(
-            game.world.enabled_religions(),
-            &["old".into(), "sun".into(), "local".into()].into()
-        );
-        let country = game.world.country("AAA").unwrap();
-        assert_eq!(country.capital, Some(1));
-        assert_eq!(country.absolutism_milli, 0);
-        assert!(game.world.disasters().active.is_empty());
-    }
-
-    let mut future_rules = common::age_rules();
-    future_rules.definitions[0].start_year = 1450;
-    let early = template().with_age_rules(future_rules, opening());
-    assert!(early.ages().current_age.is_empty());
-    let restored = restore(&early, historical(&early, 7));
-    assert!(restored.world.ages().current_age.is_empty());
-}
-
-#[test]
 fn saved_rewards_and_brewing_disaster_resume_identically() {
     use augustus_core::{
-        AgeAbilityDef, AgeObjectiveDef, Command, DisasterRules, SavedGame, Simulation,
-        lockstep::Host, script::TriggerExpr as T,
+        AgeAbilityDef, AgeObjectiveDef, Command, DisasterRules, Simulation, lockstep::Host,
+        script::TriggerExpr as T,
     };
     let mut rules = common::age_rules();
     rules.golden_era_years = 1;
@@ -421,10 +175,7 @@ fn saved_rewards_and_brewing_disaster_resume_identically() {
         world.execute(command, sim.clock().date()).unwrap();
     }
     assert_eq!(world.disasters().progress["AAA"]["storm"], 50_000);
-    let mut envelope =
-        SaveCodec::decode_json(&serde_json::to_vec(&historical(&content, 7)).unwrap()).unwrap();
-    envelope.game = SavedGame::capture(&world, &sim, "AAA");
-    let bytes = SaveCodec::encode_json(&envelope).unwrap();
+    let bytes = serde_json::to_vec(&campaign_save(&world, &sim)).unwrap();
     let mut resumed = SaveCodec::decode_json(&bytes)
         .unwrap()
         .game
@@ -593,36 +344,21 @@ fn coastal_save(content: &World) -> (World, augustus_core::Simulation, Value) {
 }
 
 #[test]
-fn v8_save_migrates_to_v9_and_initializes_conserved_estates() {
+fn estates_and_monthly_power_survive_restore() {
     use augustus_core::lockstep::Host;
     let content = coastal_content();
     let (mut world, mut sim, save) = coastal_save(&content);
-    let mut legacy = save.clone();
-    legacy["schema_version"] = json!(8);
-    strip_mechanics_fields(&mut legacy);
-    strip_faith_fields(&mut legacy);
-    strip_policy_fields(&mut legacy);
-    legacy["game"].as_object_mut().unwrap().remove("estates");
-    let mut null = legacy.clone();
-    null["game"]["estates"] = Value::Null;
-    for old in [legacy, null] {
-        let restored = restore(&content, old).world;
-        for tag in content
-            .country_tags()
-            .filter(|tag| content.is_playable_country(tag))
-        {
-            let state = &restored.estates().countries[tag];
-            assert!(state.slots.contains_key("guild"));
-            assert_eq!(
-                state.crown_land_milli
-                    + state
-                        .slots
-                        .values()
-                        .map(|s| s.land_share_milli)
-                        .sum::<u32>(),
-                100_000
-            );
-        }
+    for (tag, state) in &world.estates().countries {
+        assert_eq!(
+            state.crown_land_milli
+                + state
+                    .slots
+                    .values()
+                    .map(|s| s.land_share_milli)
+                    .sum::<u32>(),
+            100_000,
+            "{tag}"
+        );
     }
     let mut resumed = restore(&content, save);
     assert_eq!(
@@ -644,7 +380,7 @@ fn v8_save_migrates_to_v9_and_initializes_conserved_estates() {
 }
 
 #[test]
-fn rejects_corrupt_v9_estate_land_sum_and_invalid_fleet_mission() {
+fn rejects_corrupt_estate_land_sum_and_invalid_fleet_mission() {
     use augustus_core::SaveError;
     let content = coastal_content();
     let (_, _, save) = coastal_save(&content);
@@ -802,78 +538,38 @@ fn imperial_save(content: &World) -> (World, augustus_core::Simulation, Value) {
 }
 
 #[test]
-fn v9_save_migrates_to_v10_and_restores_hre_and_papacy_deterministically() {
+fn hre_papacy_and_random_streams_resume_deterministically() {
     use augustus_core::lockstep::Host;
     let content = imperial_content();
-    let (mut world, mut sim, mut save) = imperial_save(&content);
-    save["schema_version"] = json!(10);
-    strip_mechanics_fields(&mut save);
-    strip_faith_fields(&mut save);
-    strip_policy_fields(&mut save);
-    let mut legacy = save.clone();
-    legacy["schema_version"] = json!(9);
-    strip_mechanics_fields(&mut legacy);
-    strip_faith_fields(&mut legacy);
-    strip_policy_fields(&mut legacy);
-    let transitional = restore(&content, legacy.clone());
-    assert_eq!(transitional.world.hre(), world.hre());
-    assert_eq!(transitional.world.papacy().reform_desire_milli, 42_000);
-    legacy["game"]["clock"]["date"] = json!(GameDate::new(1520, 1, 1).unwrap());
-    legacy["game"]["enabled_religions"] = json!(["protestant"]);
-    for null in [false, true] {
-        for key in ["hre", "papacy", "monarch_rng"] {
-            if null {
-                legacy["game"][key] = Value::Null;
-            } else {
-                legacy["game"].as_object_mut().unwrap().remove(key);
-            }
-        }
-        let old = restore(&content, legacy.clone()).world;
-        assert_eq!(old.hre().emperor.as_deref(), Some("AAA"));
-        assert!(old.hre().electors.contains("AAA"));
-        assert_eq!(old.papacy().controller.as_deref(), Some("AAA"));
-        assert!(old.papacy().cardinal_provinces.contains(&1));
-        assert_eq!(old.papacy().reform_desire_milli, 100_000);
-        assert_eq!(
-            old.papacy().protestant_enabled_on,
-            GameDate::new(1517, 10, 31)
-        );
+    let (mut world, mut sim, save) = imperial_save(&content);
+    for key in ["hre", "papacy", "monarch_rng"] {
+        let mut invalid = save.clone();
+        invalid["game"][key] = Value::Null;
+        assert!(SaveCodec::decode_json(&serde_json::to_vec(&invalid).unwrap()).is_err());
+        invalid["game"].as_object_mut().unwrap().remove(key);
+        assert!(SaveCodec::decode_json(&serde_json::to_vec(&invalid).unwrap()).is_err());
     }
-    // Pre-v19 worlds have no historical military accounts.
-    world.restore_traditions(None, sim.clock().date()).unwrap();
-    // A legacy ruler has no recorded accession. Both continuations start the
-    // anniversary clock at load time while keeping the source profile intact.
-    let mut expected_court = json!(world.capture_court());
-    expected_court["legacy_since"] = json!(sim.clock().date());
-    assert_eq!(json!(transitional.world.capture_court()), expected_court);
-    assert!(world.restore_court(serde_json::from_value(expected_court).unwrap()));
-    let mut continuations = [("v9", transitional), ("v10", restore(&content, save))];
+    let mut resumed = restore(&content, save);
     let host = Host::local(&mut world, 1, Some("AAA")).unwrap();
     for days in [0, 365] {
         sim.advance_days(&mut world, days, Some("AAA"));
         let expected = host.fingerprint(&world, &sim).unwrap();
-        for (version, resumed) in &mut continuations {
-            resumed
-                .simulation
-                .advance_days(&mut resumed.world, days, Some("AAA"));
-            assert_eq!(
-                expected,
-                host.fingerprint(&resumed.world, &resumed.simulation)
-                    .unwrap(),
-                "{version} after {days} days"
-            );
-        }
+        resumed
+            .simulation
+            .advance_days(&mut resumed.world, days, Some("AAA"));
+        assert_eq!(
+            expected,
+            host.fingerprint(&resumed.world, &resumed.simulation)
+                .unwrap(),
+            "after {days} days"
+        );
     }
 }
 
 #[test]
-fn rejects_corrupt_v10_hre_mutual_reforms_and_overflowing_papal_influence() {
+fn rejects_corrupt_hre_mutual_reforms_and_overflowing_papal_influence() {
     let content = imperial_content();
-    let (_, _, mut save) = imperial_save(&content);
-    save["schema_version"] = json!(10);
-    strip_mechanics_fields(&mut save);
-    strip_faith_fields(&mut save);
-    strip_policy_fields(&mut save);
+    let (_, _, save) = imperial_save(&content);
     restore(&content, save.clone());
     let mut dissolved = save.clone();
     dissolved["game"]["hre"] = json!({"dissolved": true});
@@ -999,29 +695,9 @@ fn colonial_campaign() -> (World, augustus_core::Simulation) {
 }
 
 #[test]
-fn v10_save_migrates_to_v11_and_roundtrips_dynamic_colony_and_annexation() {
-    use augustus_core::{Simulation, lockstep::Host};
-    let early = template();
-    for version in 1..=5 {
-        let old = restore(&early, historical(&early, version));
-        assert_eq!(old.world.country("AAA").unwrap().prestige_milli, -7_000);
-    }
-
+fn current_save_roundtrips_dynamic_colony_and_annexation() {
+    use augustus_core::lockstep::Host;
     let content = colonial_realm(false);
-    let mut legacy = campaign_save(&content, &Simulation::new(opening()));
-    legacy["schema_version"] = json!(10);
-    strip_mechanics_fields(&mut legacy);
-    strip_faith_fields(&mut legacy);
-    strip_policy_fields(&mut legacy);
-    legacy["game"]
-        .as_object_mut()
-        .unwrap()
-        .remove("diplomacy_rules");
-    let old = restore(&content, legacy);
-    assert_eq!(old.world.diplomacy(), content.diplomacy());
-    assert_eq!(old.world.country("AAA").unwrap().monarch_power.dip, 100);
-    assert!(old.world.country("AAA").unwrap().dynamic_meta.is_none());
-
     let (mut world, mut sim) = colonial_campaign();
     let host = Host::local(&mut world, 1, Some("AAA")).unwrap();
     let mut resumed = restore(&content, campaign_save(&world, &sim));
@@ -1097,7 +773,7 @@ fn paused_annexation_retains_paid_progress_across_save_after_cost_drops() {
 }
 
 #[test]
-fn rejects_corrupt_v11_dynamic_tag_and_orphan_annexation() {
+fn rejects_corrupt_dynamic_tag_and_orphan_annexation() {
     let content = colonial_realm(false);
     let (world, sim) = colonial_campaign();
     let save = campaign_save(&world, &sim);
@@ -1182,7 +858,7 @@ fn stale_morale_world(stability: i8) -> World {
     realm(country).with_economy_rules(economy)
 }
 
-fn recruit_army_at_full_morale(world: &mut World, simulation: &mut augustus_core::Simulation) {
+fn queue_recruitment(world: &mut World, simulation: &mut augustus_core::Simulation) {
     use augustus_core::{
         Command, Money, UnitKind,
         debug::{DebugCommand, DebugContext, execute_debug},
@@ -1222,6 +898,32 @@ fn recruit_army_at_full_morale(world: &mut World, simulation: &mut augustus_core
             date,
         )
         .unwrap();
+}
+
+#[test]
+fn current_recruitment_requires_its_original_payment_and_model() {
+    let mut world = stale_morale_world(3);
+    let mut simulation = augustus_core::Simulation::new(opening());
+    queue_recruitment(&mut world, &mut simulation);
+    let save = campaign_save(&world, &simulation);
+    let restored = restore(&world, save.clone());
+    assert_eq!(restored.world.recruitments(), world.recruitments());
+    let mut single = save.clone();
+    single["game"]["military"]["recruitments"]["1"] =
+        save["game"]["military"]["recruitments"]["1"][0].clone();
+    assert!(SaveCodec::decode_json(&serde_json::to_vec(&single).unwrap()).is_err());
+    for key in ["paid_cost", "paid_manpower", "unit"] {
+        let mut bad = save.clone();
+        let order = &mut bad["game"]["military"]["recruitments"]["1"][0];
+        assert!(order.as_object_mut().unwrap().remove(key).is_some());
+        if let Ok(decoded) = SaveCodec::decode_json(&serde_json::to_vec(&bad).unwrap()) {
+            assert!(decoded.game.restore(&world).is_err(), "{key}");
+        }
+    }
+}
+
+fn recruit_army_at_full_morale(world: &mut World, simulation: &mut augustus_core::Simulation) {
+    queue_recruitment(world, simulation);
     simulation.advance_days(world, 1, None);
 }
 
@@ -1406,7 +1108,7 @@ fn invalid_regiment_morale_still_rejected_while_legacy_placeholder_fills_to_cap(
 mod government_persistence {
     use super::*;
     use augustus_core::{
-        Command, GovernmentDef, GovernmentHistory, GovernmentMechanicDef, GovernmentMechanicState,
+        GovernmentDef, GovernmentHistory, GovernmentMechanicDef, GovernmentMechanicState,
         GovernmentProgressRules, GovernmentPublic, GovernmentRankDef, GovernmentRules,
         MechanicInteraction, MechanicPower, ModifierKey as K, ModifierValue, Money, PowerBalance,
         PowerModifier, PowerModifierKind, PowerModifierValue, PowerModifierValueKind, ReformDef,
@@ -1783,35 +1485,6 @@ mod government_persistence {
         government_realm_with(2, 0, 0)
     }
 
-    fn open_tier_realm() -> World {
-        let mut aaa = Country::new("AAA");
-        aaa.capital = Some(1);
-        aaa.monarch_power.adm = 500;
-        aaa.government = Some(GovernmentPublic {
-            kind: "monarchy".into(),
-            base_rank: 2,
-            slots: vec![Some("alpha_reform".into()), None],
-            legacy: None,
-        });
-        let history = history(
-            &["crown", "council"],
-            &["crown_mechanic", "alpha_reform", "gamma_reform"],
-            &["gamma_reform"],
-        );
-        World::new(
-            [aaa],
-            [(1, owned_province("AAA"))].into(),
-            [1],
-            [],
-            common::military_rules(),
-            [],
-        )
-        .unwrap()
-        .with_government_rules(rules())
-        .with_government_history(BTreeMap::from([("AAA".to_owned(), history)]))
-        .with_government_progress_rules(GovernmentProgressRules::default())
-    }
-
     fn progressed() -> (World, World, Simulation, Value) {
         let opening_world = government_realm();
         let mut world = opening_world.clone();
@@ -1841,25 +1514,6 @@ mod government_persistence {
         serde_json::from_slice(&bytes).unwrap()
     }
 
-    fn previous_schema_without_government(mut save: Value) -> Value {
-        strip_celestial_fields(&mut save);
-        save["schema_version"] = json!(GOVERNMENT_SCHEMA_VERSION - 1);
-        if let Some(game) = save["game"].as_object_mut() {
-            game.remove("government_history");
-            if let Some(countries) = game.get_mut("countries").and_then(Value::as_array_mut) {
-                for country in countries.iter_mut().filter_map(Value::as_object_mut) {
-                    country.remove("government");
-                    country.remove("reform_progress_milli");
-                    country.remove("government_mechanics");
-                    country.remove("faith_resources");
-                    country.remove("policies");
-                    country.remove("parliament");
-                }
-            }
-        }
-        save
-    }
-
     fn decode_save(value: &Value) -> Result<SaveEnvelope, SaveCodecError> {
         SaveCodec::decode_json(&serde_json::to_vec(value).unwrap())
     }
@@ -1881,127 +1535,6 @@ mod government_persistence {
             .iter_mut()
             .find(|entry| entry["tag"] == tag)
             .unwrap() = country;
-    }
-
-    fn resave(world: &World, simulation: &Simulation, opening_world: &World) -> RestoredGame {
-        let save = captured_save(world, simulation, Some("AAA"));
-        decode_save(&save)
-            .unwrap()
-            .game
-            .restore(opening_world)
-            .unwrap()
-    }
-
-    #[test]
-    fn legacy_save_rebuilds_opening_government_and_reencodes_after_restore() {
-        let (opening_world, _, _, save) = progressed();
-        let legacy = previous_schema_without_government(save);
-        let bytes = serde_json::to_vec(&legacy).unwrap();
-        let envelope = SaveCodec::decode_json(&bytes).unwrap();
-        assert!(matches!(
-            SaveCodec::encode_json(&envelope),
-            Err(SaveCodecError::Encode(_))
-        ));
-        let mut restored = envelope.game.restore(&opening_world).unwrap();
-        assert_eq!(
-            restored.world.government("AAA"),
-            opening_world.government("AAA")
-        );
-        assert_eq!(
-            restored.world.government_history("AAA"),
-            opening_world.government_history("AAA")
-        );
-        assert_eq!(
-            restored.world.country("AAA").unwrap().reform_progress_milli,
-            0
-        );
-        assert_eq!(
-            restored.world.government_history("AAA").unwrap().remainder,
-            0
-        );
-        let history = restored.world.government_history("AAA").unwrap();
-        assert!(history.ever.contains("beta_reform"));
-        assert!(history.unlocked.contains("republic_reform"));
-        assert_eq!(restored.world.government_invariant_violations(), Vec::new());
-
-        restored
-            .world
-            .execute(
-                Command::BoostStability {
-                    country: "AAA".into(),
-                },
-                restored.simulation.clock().date(),
-            )
-            .unwrap();
-        assert_eq!(restored.world.country("AAA").unwrap().stability, 1);
-        let again = resave(&restored.world, &restored.simulation, &opening_world);
-        assert_eq!(again.world.country("AAA").unwrap().stability, 1);
-        assert_eq!(
-            again.world.government_history("AAA"),
-            restored.world.government_history("AAA")
-        );
-        assert_eq!(
-            again.world.government("AAA"),
-            restored.world.government("AAA")
-        );
-    }
-
-    #[test]
-    fn legacy_save_can_enact_real_reform_from_rebuilt_opening_state() {
-        let opening_world = open_tier_realm();
-        let mut world = opening_world.clone();
-        let mut simulation = Simulation::new(opening());
-        simulation.advance_days(&mut world, 5, None);
-        let save = captured_save(&world, &simulation, Some("AAA"));
-        let legacy = previous_schema_without_government(save);
-        let envelope = decode_save(&legacy).unwrap();
-        assert!(matches!(
-            SaveCodec::encode_json(&envelope),
-            Err(SaveCodecError::Encode(_))
-        ));
-        let mut restored = envelope.game.restore(&opening_world).unwrap();
-        assert_eq!(restored.world.government("AAA").unwrap().slots[1], None);
-        assert_eq!(
-            restored.world.country("AAA").unwrap().reform_progress_milli,
-            0
-        );
-        let date = restored.simulation.clock().date();
-        let quote = restored
-            .world
-            .quote_government_reform("AAA", "gamma_reform", date, None);
-        assert!(quote.available, "reform quote blocked: {:?}", quote.reason);
-        assert_eq!(quote.cost_milli, Some(0));
-        restored
-            .world
-            .execute(
-                Command::EnactGovernmentReform {
-                    country: "AAA".into(),
-                    reform_id: "gamma_reform".into(),
-                    expected_government: quote.expected_government.clone(),
-                    expected_current: quote.expected_current.clone(),
-                    expected_cost_milli: quote.expected_cost_milli,
-                },
-                date,
-            )
-            .unwrap();
-        assert_eq!(
-            restored.world.government("AAA").unwrap().slots[1].as_deref(),
-            Some("gamma_reform")
-        );
-        assert_eq!(
-            restored.world.country("AAA").unwrap().reform_progress_milli,
-            0
-        );
-        let again = resave(&restored.world, &restored.simulation, &opening_world);
-        assert_eq!(
-            again.world.government("AAA"),
-            restored.world.government("AAA")
-        );
-        assert_eq!(
-            again.world.government_history("AAA"),
-            restored.world.government_history("AAA")
-        );
-        assert_eq!(again.world.country("AAA").unwrap().reform_progress_milli, 0);
     }
 
     #[test]
@@ -2243,44 +1776,6 @@ mod government_persistence {
             );
         }
 
-        for (reason, mutate) in [
-            (
-                "conflicting government",
-                Box::new(|save: &mut Value| {
-                    let mut aaa = country_value(save, "AAA");
-                    aaa["government"] = json!({
-                        "kind": "monarchy", "base_rank": 2,
-                        "slots": ["alpha_reform", "gamma_reform"], "legacy": null
-                    });
-                    replace_country(save, "AAA", aaa);
-                }) as Box<dyn Fn(&mut Value)>,
-            ),
-            (
-                "conflicting progress",
-                Box::new(|save: &mut Value| {
-                    let mut aaa = country_value(save, "AAA");
-                    aaa["reform_progress_milli"] = json!(1500);
-                    replace_country(save, "AAA", aaa);
-                }),
-            ),
-            (
-                "conflicting history",
-                Box::new(|save: &mut Value| {
-                    save["game"]["government_history"]["AAA"] = json!({
-                        "ever": ["crown_mechanic"], "unlocked": [], "opened": ["crown"], "remainder": 0
-                    });
-                }),
-            ),
-        ] {
-            let mut old = save.clone();
-            old["schema_version"] = json!(GOVERNMENT_SCHEMA_VERSION - 1);
-            strip_mechanics_fields(&mut old);
-            strip_faith_fields(&mut old);
-            strip_policy_fields(&mut old);
-            mutate(&mut old);
-            assert!(decode_save(&old).is_err(), "{reason} must be rejected");
-        }
-
         let mut forged_legacy = save.clone();
         forged_legacy["game"]["legacy_government"] = json!(true);
         let mut aaa = country_value(&forged_legacy, "AAA");
@@ -2293,23 +1788,6 @@ mod government_persistence {
                 .restore(&opening_world),
             Err(SaveError::InvalidGovernment)
         ));
-
-        let (_, _, _, fresh_save) = progressed();
-        let mut old = previous_schema_without_government(fresh_save);
-        old["game"]["legacy_government"] = json!(false);
-        let rebuilt = decode_save(&old)
-            .unwrap()
-            .game
-            .restore(&opening_world)
-            .unwrap();
-        assert_eq!(
-            rebuilt.world.government("AAA"),
-            opening_world.government("AAA")
-        );
-        assert_eq!(
-            rebuilt.world.government_history("AAA"),
-            opening_world.government_history("AAA")
-        );
     }
 
     #[test]
@@ -2371,153 +1849,6 @@ mod government_persistence {
             decode_save(&orphan).unwrap().game.restore(&opening_world),
             Err(SaveError::InvalidGovernment)
         ));
-    }
-
-    #[test]
-    fn legacy_dynamic_colony_government_rebuilds_and_strictly_roundtrips() {
-        let opening_world = colonial_realm(false).with_government_rules(rules());
-        let legacy_world = colonial_realm(true).with_government_rules(rules());
-        let simulation = Simulation::new(opening());
-        let save = captured_save(&legacy_world, &simulation, Some("AAA"));
-        let legacy = previous_schema_without_government(save);
-        let restored = decode_save(&legacy)
-            .unwrap()
-            .game
-            .restore(&opening_world)
-            .unwrap();
-        let colony = restored.world.government("C00").unwrap().clone();
-        assert_eq!(colony.kind, "monarchy");
-        assert_eq!(
-            colony.slots.first(),
-            Some(&Some("colonial_reform".to_owned()))
-        );
-        assert_eq!(
-            restored.world.country("C00").unwrap().reform_progress_milli,
-            0
-        );
-        let history = restored.world.government_history("C00").unwrap();
-        assert!(history.ever.contains("colonial_reform"));
-        assert!(history.ever.contains("crown_mechanic"));
-        assert_eq!(history.remainder, 0);
-        assert!(restored.world.government("AAA").is_none());
-        assert_eq!(restored.world.government_invariant_violations(), Vec::new());
-
-        let strict = resave(&restored.world, &restored.simulation, &opening_world);
-        assert_eq!(strict.world.government("C00"), Some(&colony));
-        assert_eq!(
-            strict.world.government_history("C00"),
-            restored.world.government_history("C00")
-        );
-        assert!(strict.world.government("AAA").is_none());
-    }
-
-    #[test]
-    fn legacy_schema_chain_restores_and_reencodes_through_previous_versions() {
-        let template_world = template();
-        for version in 1..SAVE_SCHEMA_VERSION {
-            let (content, save, previous) = if version <= 7 {
-                (
-                    template_world.clone(),
-                    historical(&template_world, version),
-                    None,
-                )
-            } else {
-                let (opening, world, _, progressed_save) = progressed();
-                let (mut old, previous) = if version < GOVERNMENT_SCHEMA_VERSION {
-                    (previous_schema_without_government(progressed_save), None)
-                } else {
-                    let mut old = progressed_save;
-                    if version < 24 {
-                        v18::remove_v24_fields(&mut old);
-                    } else if version < 25 {
-                        old["game"].as_object_mut().unwrap().remove("lineage");
-                    }
-                    if version < 22 {
-                        for k in ["identity", "rivalry", "trade_centers"] {
-                            old["game"].as_object_mut().unwrap().remove(k);
-                        }
-                    }
-                    if version < 21 {
-                        for k in ["great_powers", "revolution", "revolutionary_guard"] {
-                            old["game"].as_object_mut().unwrap().remove(k);
-                        }
-                    }
-                    if version < augustus_core::ADMINISTRATION_SCHEMA_VERSION {
-                        v18::remove_release_fields(&mut old);
-                    } else if version < 20 {
-                        for k in [
-                            "company_investments",
-                            "trading_policies",
-                            "trade_propagation",
-                            "espionage",
-                            "defender_of_faith",
-                        ] {
-                            old["game"].as_object_mut().unwrap().remove(k);
-                        }
-                    }
-                    if version < augustus_core::CELESTIAL_SCHEMA_VERSION {
-                        strip_celestial_fields(&mut old);
-                    } else if version < augustus_core::LAND_CONDITIONS_SCHEMA_VERSION {
-                        strip_land_and_court_fields(&mut old);
-                    }
-                    if version < augustus_core::PARLIAMENT_SCHEMA_VERSION {
-                        for country in old["game"]["countries"].as_array_mut().unwrap() {
-                            country.as_object_mut().unwrap().remove("parliament");
-                        }
-                    }
-                    if version < MECHANICS_SCHEMA_VERSION {
-                        strip_mechanics_fields(&mut old);
-                    }
-                    if version < FAITH_SCHEMA_VERSION {
-                        strip_faith_fields(&mut old);
-                    }
-                    if version < POLICY_SCHEMA_VERSION {
-                        strip_policy_fields(&mut old);
-                    }
-                    (old, Some(world))
-                };
-                old["schema_version"] = json!(version);
-                (opening, old, previous)
-            };
-            let restored = restore(&content, save);
-            if let Some(previous) = previous {
-                assert_eq!(
-                    restored.world.government("AAA"),
-                    previous.government("AAA"),
-                    "version {version}"
-                );
-                assert_eq!(
-                    restored.world.government_history("AAA"),
-                    previous.government_history("AAA"),
-                    "version {version}"
-                );
-                assert_eq!(
-                    restored.world.country("AAA").unwrap().reform_progress_milli,
-                    previous.country("AAA").unwrap().reform_progress_milli,
-                    "version {version}"
-                );
-                assert!(
-                    restored
-                        .world
-                        .country("AAA")
-                        .unwrap()
-                        .government_mechanics()
-                        .is_empty(),
-                    "version {version}"
-                );
-            }
-            let resaved = resave(&restored.world, &restored.simulation, &content);
-            assert_eq!(
-                resaved.world.country("AAA").unwrap().stability,
-                restored.world.country("AAA").unwrap().stability,
-                "version {version}"
-            );
-            assert_eq!(
-                resaved.world.government_history("AAA"),
-                restored.world.government_history("AAA"),
-                "version {version}"
-            );
-        }
     }
 
     #[test]
@@ -2655,106 +1986,7 @@ mod government_persistence {
     }
 
     #[test]
-    fn v12_save_migrates_to_v13_and_preserves_real_government_state() {
-        let opening_world = mechanics_realm();
-        let mut world = opening_world.clone();
-        let mut simulation = Simulation::new(opening());
-        simulation.advance_days(&mut world, 40, None);
-        let progress = world.country("AAA").unwrap().reform_progress_milli;
-        let remainder = world.government_history("AAA").unwrap().remainder;
-        assert!(progress > 0 && remainder > 0);
-
-        let save = captured_save(&world, &simulation, Some("AAA"));
-        let mut v12 = save.clone();
-        v12["schema_version"] = json!(GOVERNMENT_SCHEMA_VERSION);
-        strip_mechanics_fields(&mut v12);
-        strip_faith_fields(&mut v12);
-        strip_policy_fields(&mut v12);
-        assert_eq!(v12["schema_version"], json!(MECHANICS_SCHEMA_VERSION - 1));
-
-        let envelope = decode_save(&v12).unwrap();
-        assert_eq!(envelope.schema_version, SAVE_SCHEMA_VERSION);
-        assert!(matches!(
-            SaveCodec::encode_json(&envelope),
-            Err(SaveCodecError::Encode(_))
-        ));
-        let restored = envelope.game.restore(&opening_world).unwrap();
-        assert_eq!(restored.world.government("AAA"), world.government("AAA"));
-        assert_eq!(
-            restored.world.government_history("AAA"),
-            world.government_history("AAA")
-        );
-        assert_eq!(
-            restored.world.country("AAA").unwrap().reform_progress_milli,
-            progress
-        );
-        for tag in ["AAA", "BBB", "NOG"] {
-            assert!(
-                restored
-                    .world
-                    .country(tag)
-                    .unwrap()
-                    .government_mechanics()
-                    .is_empty()
-            );
-        }
-
-        let resaved = captured_save(&restored.world, &restored.simulation, Some("AAA"));
-        assert_eq!(resaved["schema_version"], json!(SAVE_SCHEMA_VERSION));
-        let again = decode_save(&resaved)
-            .unwrap()
-            .game
-            .restore(&opening_world)
-            .unwrap();
-        assert_eq!(
-            again.world.government_history("AAA"),
-            restored.world.government_history("AAA")
-        );
-        assert!(
-            again
-                .world
-                .country("AAA")
-                .unwrap()
-                .government_mechanics()
-                .is_empty()
-        );
-
-        // 二次读取同一份 v12 不重复迁移或累积状态。
-        let second = decode_save(&v12)
-            .unwrap()
-            .game
-            .restore(&opening_world)
-            .unwrap();
-        assert_eq!(
-            second.world.government_history("AAA"),
-            restored.world.government_history("AAA")
-        );
-        assert!(
-            second
-                .world
-                .country("AAA")
-                .unwrap()
-                .government_mechanics()
-                .is_empty()
-        );
-
-        // 旧档提前出现任意 B 字段都按 Decode 冲突拒绝。
-        let mut conflict = v12.clone();
-        let mut aaa = country_value(&conflict, "AAA");
-        aaa["government_mechanics"] = json!({
-            "powers": {}, "cooldowns": {}, "interaction_serial": 0
-        });
-        replace_country(&mut conflict, "AAA", aaa);
-        assert!(decode_save(&conflict).is_err());
-        let mut null_conflict = v12.clone();
-        let mut aaa = country_value(&null_conflict, "AAA");
-        aaa["government_mechanics"] = Value::Null;
-        replace_country(&mut null_conflict, "AAA", aaa);
-        assert!(decode_save(&null_conflict).is_err());
-    }
-
-    #[test]
-    fn v13_mechanics_state_roundtrips_and_rejects_invalid_shapes() {
+    fn current_mechanics_state_roundtrips_and_rejects_invalid_shapes() {
         let opening_world = mechanics_realm();
         let simulation = Simulation::new(opening());
         let save = captured_save(&opening_world, &simulation, Some("AAA"));
@@ -3356,141 +2588,7 @@ mod government_persistence {
     }
 
     #[test]
-    fn v13_save_migrates_to_v14_preserving_government_mechanics_and_continuation() {
-        let opening_world = mechanics_realm();
-        let mut world = opening_world.clone();
-        let mut simulation = Simulation::new(opening());
-        simulation.advance_days(&mut world, 40, None);
-        assert!(world.country("AAA").unwrap().reform_progress_milli > 0);
-        assert!(world.government_history("AAA").unwrap().remainder > 0);
-        let cooldown = opening().checked_add_months(12).unwrap();
-        let mechanics = valid_mechanics_state(cooldown);
-        let mut v14 = captured_save(&world, &simulation, Some("AAA"));
-        let mut aaa = country_value(&v14, "AAA");
-        aaa["government_mechanics"] = serde_json::to_value(&mechanics).unwrap();
-        replace_country(&mut v14, "AAA", aaa);
-        assert_eq!(v14["schema_version"], json!(SAVE_SCHEMA_VERSION));
-
-        let mut v13 = v14.clone();
-        v13["schema_version"] = json!(FAITH_SCHEMA_VERSION - 1);
-        assert_eq!(v13["schema_version"], json!(MECHANICS_SCHEMA_VERSION));
-        strip_faith_fields(&mut v13);
-        strip_policy_fields(&mut v13);
-
-        let envelope = decode_save(&v13).unwrap();
-        assert_eq!(envelope.schema_version, SAVE_SCHEMA_VERSION);
-        assert!(matches!(
-            SaveCodec::encode_json(&envelope),
-            Err(SaveCodecError::Encode(_))
-        ));
-        let restored = envelope.game.restore(&opening_world).unwrap();
-        assert_eq!(restored.world.government("AAA"), world.government("AAA"));
-        assert_eq!(
-            restored.world.government_history("AAA"),
-            world.government_history("AAA")
-        );
-        assert_eq!(
-            restored.world.country("AAA").unwrap().reform_progress_milli,
-            world.country("AAA").unwrap().reform_progress_milli
-        );
-        assert_eq!(
-            restored
-                .world
-                .country("AAA")
-                .unwrap()
-                .government_mechanics(),
-            &mechanics
-        );
-        for tag in ["AAA", "BBB", "NOG"] {
-            assert!(
-                restored
-                    .world
-                    .country(tag)
-                    .unwrap()
-                    .faith_resources()
-                    .is_empty(),
-                "{tag}"
-            );
-            assert_eq!(
-                restored.world.faith_resources(tag),
-                Some(&augustus_core::FaithResourceState::default())
-            );
-        }
-
-        // 直接由当前版本恢复得到同一状态与指纹。
-        let mut current = decode_save(&v14)
-            .unwrap()
-            .game
-            .restore(&opening_world)
-            .unwrap();
-        let mut host_world = restored.world.clone();
-        let host = Host::local(&mut host_world, 1, Some("AAA")).unwrap();
-        current
-            .world
-            .restore_traditions(None, current.simulation.clock().date())
-            .unwrap();
-        let fp_v13 = host
-            .fingerprint(&restored.world, &restored.simulation)
-            .unwrap();
-        let fp_current = host
-            .fingerprint(&current.world, &current.simulation)
-            .unwrap();
-        assert_eq!(fp_v13, fp_current);
-        assert_eq!(
-            augustus_core::lockstep::content_fingerprint(&restored.world).unwrap(),
-            augustus_core::lockstep::content_fingerprint(&current.world).unwrap()
-        );
-
-        // 重复读取同一 v13 不累积状态；重存为 v14 后再次恢复稳定。
-        let second = decode_save(&v13)
-            .unwrap()
-            .game
-            .restore(&opening_world)
-            .unwrap();
-        assert_eq!(
-            host.fingerprint(&second.world, &second.simulation).unwrap(),
-            fp_v13
-        );
-        let resaved = captured_save(&restored.world, &restored.simulation, Some("AAA"));
-        assert_eq!(resaved["schema_version"], json!(SAVE_SCHEMA_VERSION));
-        assert_eq!(
-            country_value(&resaved, "AAA")["faith_resources"],
-            json!({"revision": 0, "balance": null, "active_foci": []})
-        );
-        let again = decode_save(&resaved)
-            .unwrap()
-            .game
-            .restore(&opening_world)
-            .unwrap();
-        assert_eq!(
-            host.fingerprint(&again.world, &again.simulation).unwrap(),
-            fp_v13
-        );
-
-        // 跨月续跑：v13 迁移世界与直接 v14 世界推进相同天数后指纹一致。
-        let mut continued_v13 = restored;
-        let mut continued_current = current;
-        let mut sim_v13 = continued_v13.simulation;
-        let mut sim_current = continued_current.simulation;
-        sim_v13.advance_days(&mut continued_v13.world, 31, None);
-        sim_current.advance_days(&mut continued_current.world, 31, None);
-        assert!(
-            continued_v13
-                .world
-                .country("AAA")
-                .unwrap()
-                .reform_progress_milli
-                > 0
-        );
-        assert_eq!(
-            host.fingerprint(&continued_v13.world, &sim_v13).unwrap(),
-            host.fingerprint(&continued_current.world, &sim_current)
-                .unwrap()
-        );
-    }
-
-    #[test]
-    fn v14_save_requires_complete_faith_state_and_rejects_invalid_values() {
+    fn current_save_requires_complete_faith_state_and_rejects_invalid_values() {
         let world = template();
         let simulation = Simulation::new(opening());
         let game = SavedGame::capture(&world, &simulation, "AAA");
@@ -3536,21 +2634,6 @@ mod government_persistence {
         };
         assert!(matches!(error, SaveError::InvalidFaith));
         assert_eq!(error.error_code(), "save.invalid_faith");
-
-        let mut legacy = valid.clone();
-        legacy["schema_version"] = json!(FAITH_SCHEMA_VERSION - 1);
-        strip_policy_fields(&mut legacy);
-        strip_faith_fields(&mut legacy);
-        decode_save(&legacy).unwrap().game.restore(&world).unwrap();
-
-        // 唯一差异是该国提前带有信仰资源，不能由后续版本的字段触发拒绝。
-        let mut aaa = country_value(&legacy, "AAA");
-        aaa["faith_resources"] = country_value(&valid, "AAA")["faith_resources"].clone();
-        replace_country(&mut legacy, "AAA", aaa);
-        assert!(matches!(
-            decode_save(&legacy),
-            Err(SaveCodecError::Decode(_))
-        ));
     }
 }
 
@@ -3559,7 +2642,6 @@ mod policy_schema {
     use augustus_core::{
         ActivePolicy, MonarchPowerKind, PolicyClass, PolicyDef, PolicyParams, PolicyRules,
         PolicyState, PolicySupport, SaveEnvelope, SaveError, SavedGame, Simulation,
-        lockstep::Host,
         script::{ScriptCatalog, TriggerExpr},
     };
 
@@ -3646,170 +2728,14 @@ mod policy_schema {
     }
 
     #[test]
-    fn v14_save_migrates_to_v15_with_empty_policy_shells_and_preserves_prior_state() {
-        let world = policy_world(3, vec![allowed_def("adm_a")]);
-        let simulation = Simulation::new(opening());
-        let current = save_of(&world, &simulation);
-        assert_eq!(current["schema_version"], json!(SAVE_SCHEMA_VERSION));
-        assert_eq!(
-            current["game"]["countries"][0]["policies"],
-            json!({"revision": 0, "active": {}})
-        );
-
-        let mut v14 = current.clone();
-        v14["schema_version"] = json!(POLICY_SCHEMA_VERSION - 1);
-        v14["game"]["countries"][0]["stability"] = json!(2);
-        v14["game"]["countries"][0]["prestige_milli"] = json!(12_345);
-        strip_policy_fields(&mut v14);
-        assert!(v14["game"]["countries"][0].get("policies").is_none());
-
-        let envelope = decode_save(&v14).unwrap();
-        assert_eq!(envelope.schema_version, SAVE_SCHEMA_VERSION);
-        assert!(matches!(
-            SaveCodec::encode_json(&envelope),
-            Err(SaveCodecError::Encode(_))
-        ));
-        let restored = envelope.game.restore(&world).unwrap();
-        assert!(restored.world.country("AAA").unwrap().policies().is_empty());
-        assert_eq!(
-            restored.world.country("AAA").unwrap().policies().revision(),
-            0
-        );
-        assert_eq!(restored.world.country("AAA").unwrap().stability, 2);
-        assert_eq!(
-            restored.world.country("AAA").unwrap().prestige_milli,
-            12_345
-        );
-        assert_eq!(restored.world.change_log().revision, 0);
-        assert!(restored.world.change_log().domains.is_empty());
-
-        // A/B/C 既有字段由 v14 原样保留；仅补齐政策空壳。
-        let resaved = save_of(&restored.world, &restored.simulation);
-        assert_eq!(resaved["schema_version"], json!(SAVE_SCHEMA_VERSION));
-        assert_eq!(
-            resaved["game"]["countries"][0]["policies"],
-            json!({"revision": 0, "active": {}})
-        );
-        let mut v14_country = v14["game"]["countries"][0].clone();
-        let mut resaved_country = resaved["game"]["countries"][0].clone();
-        v14_country.as_object_mut().unwrap().remove("policies");
-        resaved_country.as_object_mut().unwrap().remove("policies");
-        resaved_country
-            .as_object_mut()
-            .unwrap()
-            .remove("parliament");
-        let finances = resaved_country["finances"].as_object_mut().unwrap();
-        assert_eq!(
-            finances.remove("state_maintenance_remainder"),
-            Some(json!(augustus_core::Money::ZERO))
-        );
-        if let Some(bill) = finances["last_settlement"].as_object_mut() {
-            assert_eq!(
-                bill.remove("state_maintenance"),
-                Some(json!(augustus_core::Money::ZERO))
-            );
-        }
-        assert_eq!(v14_country, resaved_country);
-        assert_eq!(
-            restored
-                .world
-                .country("AAA")
-                .unwrap()
-                .government_mechanics(),
-            &augustus_core::GovernmentMechanicState::default()
-        );
-        assert_eq!(
-            restored.world.country("AAA").unwrap().faith_resources(),
-            &augustus_core::FaithResourceState::default()
-        );
-
-        // 重存后可再次恢复且状态稳定。
-        let again = decode_save(&resaved).unwrap().game.restore(&world).unwrap();
-        assert_eq!(
-            again.world.country("AAA").unwrap().policies(),
-            restored.world.country("AAA").unwrap().policies()
-        );
-    }
-
-    #[test]
-    fn legacy_schemas_through_v14_all_gain_empty_policy_shells() {
-        let world = policy_world(3, vec![allowed_def("adm_a")]);
-        let simulation = Simulation::new(opening());
-        let current = save_of(&world, &simulation);
-        for version in 1..POLICY_SCHEMA_VERSION {
-            let save = if version <= 7 {
-                historical(&world, version)
-            } else {
-                let mut save = current.clone();
-                save["schema_version"] = json!(version);
-                if version < POLICY_SCHEMA_VERSION {
-                    strip_policy_fields(&mut save);
-                }
-                if version < FAITH_SCHEMA_VERSION {
-                    strip_faith_fields(&mut save);
-                }
-                if version < MECHANICS_SCHEMA_VERSION {
-                    strip_mechanics_fields(&mut save);
-                }
-                if version < GOVERNMENT_SCHEMA_VERSION {
-                    save["game"]
-                        .as_object_mut()
-                        .unwrap()
-                        .remove("government_history");
-                    for country in save["game"]["countries"]
-                        .as_array_mut()
-                        .unwrap()
-                        .iter_mut()
-                        .filter_map(Value::as_object_mut)
-                    {
-                        country.remove("government");
-                        country.remove("reform_progress_milli");
-                    }
-                }
-                if version < 9 {
-                    save["game"].as_object_mut().unwrap().remove("estates");
-                }
-                save
-            };
-            let envelope = decode_save(&save).unwrap();
-            assert_eq!(
-                envelope.schema_version, SAVE_SCHEMA_VERSION,
-                "version {version}"
-            );
-            let restored = envelope.game.restore(&world).unwrap();
-            assert!(
-                restored.world.country("AAA").unwrap().policies().is_empty(),
-                "version {version}"
-            );
-            assert_eq!(
-                restored.world.country("AAA").unwrap().policies().revision(),
-                0,
-                "version {version}"
-            );
-            let resaved = save_of(&restored.world, &restored.simulation);
-            assert_eq!(
-                resaved["schema_version"],
-                json!(SAVE_SCHEMA_VERSION),
-                "version {version}"
-            );
-        }
-    }
-
-    #[test]
     fn policy_save_keeps_active_rows_and_rejects_conflicting_parliament_data() {
         let world = policy_world(3, vec![allowed_def("adm_a")]);
-        let mut old = save_of(&world, &Simulation::new(opening()));
-        old["schema_version"] = json!(POLICY_SCHEMA_VERSION);
-        strip_celestial_fields(&mut old);
-        let row = &mut old["game"]["countries"][0];
-        row.as_object_mut().unwrap().remove("parliament");
+        let mut saved = save_of(&world, &Simulation::new(opening()));
+        let row = &mut saved["game"]["countries"][0];
         let active = state(7, &[("adm_a", opening())]);
         row["policies"] = json!(active);
-        let decoded = decode_save(&old).unwrap();
-        assert!(matches!(
-            SaveCodec::encode_json(&decoded),
-            Err(SaveCodecError::Encode(_))
-        ));
+        let decoded = decode_save(&saved).unwrap();
+        SaveCodec::encode_json(&decoded).unwrap();
         let restored = decoded.game.restore(&world).unwrap();
         let country = restored.world.country("AAA").unwrap();
         assert_eq!(country.policies(), &active);
@@ -3826,52 +2752,14 @@ mod policy_schema {
                 .policies(),
             &active
         );
-        for bad in [
-            Value::Null,
-            json!({}),
-            json!(augustus_core::ParliamentState::default()),
-        ] {
-            let mut conflict = old.clone();
+        for bad in [Value::Null, json!({})] {
+            let mut conflict = saved.clone();
             conflict["game"]["countries"][0]["parliament"] = bad;
             assert!(decode_save(&conflict).is_err());
         }
-        let text = serde_json::to_string(&old).unwrap();
+        let text = serde_json::to_string(&saved).unwrap();
         let entry = format!(r#""adm_a":{}"#, json!(active.active()["adm_a"]));
         let duplicate = text.replacen(&entry, &format!("{entry},{entry}"), 1);
-        assert!(SaveCodec::decode_json(duplicate.as_bytes()).is_err());
-    }
-
-    #[test]
-    fn legacy_source_rejects_any_policies_field_before_migration() {
-        let world = policy_world(3, vec![allowed_def("adm_a")]);
-        let simulation = Simulation::new(opening());
-        let mut v14 = save_of(&world, &simulation);
-        v14["schema_version"] = json!(POLICY_SCHEMA_VERSION - 1);
-        strip_policy_fields(&mut v14);
-        assert!(decode_save(&v14).is_ok());
-        for forged in [
-            Value::Null,
-            json!({}),
-            json!({"revision": 0, "active": {}}),
-            json!({"revision": 1, "active": {"adm_a": {"started_on": "1444.11.11"}}}),
-        ] {
-            let mut conflict = v14.clone();
-            conflict["game"]["countries"][0]["policies"] = forged;
-            assert!(
-                decode_save(&conflict).is_err(),
-                "legacy policies field must be rejected"
-            );
-        }
-        // 原始字节中重复 policies 字段也不能被 Value 解析吞掉后放过。
-        let rendered = serde_json::to_string(&v14).unwrap();
-        let anchor = r#""countries":[{"#;
-        let start = rendered.find(anchor).unwrap() + anchor.len();
-        let duplicate = format!(
-            "{}{}{}",
-            &rendered[..start],
-            r#""policies":null,"policies":{"revision":0,"active":{}},"#,
-            &rendered[start..]
-        );
         assert!(SaveCodec::decode_json(duplicate.as_bytes()).is_err());
     }
 
@@ -3963,51 +2851,6 @@ mod policy_schema {
         };
         assert_eq!(error.error_code(), "save.invalid_policies");
     }
-
-    #[test]
-    fn legacy_policies_restore_blocks_encode_until_capture_and_does_not_charge_on_continue() {
-        let world = policy_world(3, vec![allowed_def("adm_a")]);
-        let simulation = Simulation::new(opening());
-        let mut v14 = save_of(&world, &simulation);
-        v14["schema_version"] = json!(POLICY_SCHEMA_VERSION - 1);
-        strip_policy_fields(&mut v14);
-        let decoded = decode_save(&v14).unwrap();
-        assert!(matches!(
-            SaveCodec::encode_json(&decoded),
-            Err(SaveCodecError::Encode(_))
-        ));
-        let restored = decoded.game.restore(&world).unwrap();
-        assert!(restored.world.country("AAA").unwrap().policies().is_empty());
-        let resaved_json = save_of(&restored.world, &restored.simulation);
-        let resaved = decode_save(&resaved_json).unwrap();
-        let bytes = SaveCodec::encode_json(&resaved).unwrap();
-        assert!(SaveCodec::decode_json(&bytes).is_ok());
-
-        // 跨月续跑与直接当前 v15 空壳恢复一致：不追扣、不补发、不重放历史。
-        let current = save_of(&world, &Simulation::new(opening()));
-        let current_restored = decode_save(&current).unwrap().game.restore(&world).unwrap();
-        let mut legacy_world = restored.world;
-        let mut legacy_sim = restored.simulation;
-        let mut current_world = current_restored.world;
-        let mut current_sim = current_restored.simulation;
-        legacy_sim.advance_days(&mut legacy_world, 31, None);
-        current_sim.advance_days(&mut current_world, 31, None);
-        let mut host_world = current_world.clone();
-        let host = Host::local(&mut host_world, 1, Some("AAA")).unwrap();
-        assert_eq!(
-            host.fingerprint(&legacy_world, &legacy_sim).unwrap(),
-            host.fingerprint(&current_world, &current_sim).unwrap()
-        );
-        assert_eq!(
-            legacy_world.country("AAA").unwrap().policies(),
-            current_world.country("AAA").unwrap().policies()
-        );
-        assert!(legacy_world.country("AAA").unwrap().policies().is_empty());
-        assert_eq!(
-            legacy_world.country("AAA").unwrap().monarch_power,
-            current_world.country("AAA").unwrap().monarch_power
-        );
-    }
 }
 
 #[test]
@@ -4024,38 +2867,7 @@ fn release_boundary_rejects_presence_in_mirrors_even_when_null_or_empty() {
         game: SavedGame::capture(&w, &Simulation::new(opening()), "AAA")
     });
     let decode = |v: &Value| SaveCodec::decode_json(&serde_json::to_vec(v).unwrap());
-    let mut old = current.clone();
-    v18::remove_release_fields(&mut old);
-    old["schema_version"] = json!(18);
-    assert!(decode(&old).unwrap().game.restore(&w).is_ok());
-    for key in [
-        "rules_selection",
-        "administration",
-        "trade_companies",
-        "traditions",
-        "company_investments",
-        "trading_policies",
-        "trade_propagation",
-        "espionage",
-    ] {
-        for path in [
-            "",
-            "/game",
-            "/game/countries/0",
-            "/game/provinces/1",
-            "/game/land_conditions",
-        ] {
-            for empty in [Value::Null, json!({})] {
-                let mut bad = old.clone();
-                bad.pointer_mut(path).unwrap()[key] = empty;
-                assert!(decode(&bad).is_err(), "{path}/{key}");
-            }
-        }
-    }
-    let mut v19 = current.clone();
-    v18::remove_v24_fields(&mut v19);
-    v19["schema_version"] = json!(19);
-    let new_fields = [
+    let game_fields = [
         "company_investments",
         "trading_policies",
         "trade_propagation",
@@ -4068,14 +2880,8 @@ fn release_boundary_rejects_presence_in_mirrors_even_when_null_or_empty() {
         "revolution",
         "revolutionary_guard",
     ];
-    for k in new_fields {
-        v19["game"].as_object_mut().unwrap().remove(k);
-    }
-    let restored = decode(&v19).unwrap().game.restore(&w).unwrap().world;
-    assert!(restored.capture_company_investments().is_empty());
-    assert!(restored.capture_trading_policies().is_empty());
-    assert!(restored.capture_espionage().networks.is_empty());
-    for key in new_fields.into_iter().chain([
+    assert!(decode(&current).is_ok());
+    for key in game_fields.into_iter().chain([
         "counterespionage",
         "spy_tasks",
         "temporary_vision",
@@ -4089,19 +2895,17 @@ fn release_boundary_rejects_presence_in_mirrors_even_when_null_or_empty() {
             "/game/land_conditions",
             "/game/diplomacy",
         ] {
+            if path == "/game" && game_fields.contains(&key) {
+                continue;
+            }
             for value in [Value::Null, json!({}), json!([])] {
-                let mut bad = v19.clone();
+                let mut bad = current.clone();
                 bad.pointer_mut(path).unwrap()[key] = value;
                 assert!(decode(&bad).is_err(), "{path}/{key}");
             }
         }
     }
-    for key in [
-        "company_investments",
-        "trading_policies",
-        "trade_propagation",
-        "espionage",
-    ] {
+    for key in game_fields {
         let mut bad = current.clone();
         bad["game"].as_object_mut().unwrap().remove(key);
         assert!(decode(&bad).is_err());
@@ -4120,65 +2924,13 @@ fn release_boundary_rejects_presence_in_mirrors_even_when_null_or_empty() {
 }
 
 #[test]
-fn f15_save_and_f42_migration_reject_old_private_state_including_cargo() {
-    let w = template();
-    let mut old = json!(augustus_core::SaveEnvelope {
-        schema_version: 20,
-        rules_selection: Default::default(),
-        module_id: "eu4".into(),
-        content_root: "mini".into(),
-        opening_date: opening(),
-        debug_tainted: false,
-        game: augustus_core::SavedGame::capture(
-            &w,
-            &augustus_core::Simulation::new(opening()),
-            "AAA"
-        )
-    });
-    v18::remove_v24_fields(&mut old);
-    for key in [
-        "identity",
-        "rivalry",
-        "trade_centers",
-        "great_powers",
-        "revolution",
-        "revolutionary_guard",
-    ] {
-        old["game"].as_object_mut().unwrap().remove(key);
-    }
-    let decode = |v: &Value| SaveCodec::decode_json(&serde_json::to_vec(v).unwrap());
-    let decoded = decode(&old).unwrap();
-    assert_eq!(decoded.schema_version, SAVE_SCHEMA_VERSION);
-    let restored = decoded.game.restore(&w).unwrap().world;
-    assert_eq!(restored.capture_guard(), w.capture_guard());
-    for value in [Value::Null, json!({}), json!([])] {
-        for key in [
-            "great_powers",
-            "revolution",
-            "revolutionary_guard",
-            "army_professionalism",
-        ] {
-            let mut bad = old.clone();
-            bad["game"][key] = value.clone();
-            assert!(decode(&bad).is_err(), "{key}");
-        }
-        for key in ["class", "drill_milli", "drill_remainder", "drilling"] {
-            let mut bad = old.clone();
-            bad["game"]["naval"]["cargo"] = json!({"1":{"2":{"regiments":[{(key):value}]}}});
-            let error = decode(&bad).unwrap_err().to_string();
-            assert!(error.contains(key), "{error}");
-        }
-    }
-}
-
-#[test]
-fn m7_v21_inherits_generations_and_selection_but_rejects_future_fields() {
+fn current_save_preserves_generations_selection_and_taint() {
     let mut w = template();
     let mut selection = augustus_core::RulesSelection::default();
-    selection.dlcs.push("legacy/only.zip".into());
+    selection.dlcs.push("content/only.zip".into());
     w.set_rules_selection(selection.clone());
-    let mut old = json!(augustus_core::SaveEnvelope {
-        schema_version: 21,
+    let mut saved = json!(augustus_core::SaveEnvelope {
+        schema_version: SAVE_SCHEMA_VERSION,
         rules_selection: selection.clone(),
         module_id: "eu4".into(),
         content_root: "mini".into(),
@@ -4190,47 +2942,45 @@ fn m7_v21_inherits_generations_and_selection_but_rejects_future_fields() {
             "AAA"
         )
     });
-    v18::remove_v24_fields(&mut old);
     let decode = |v: &Value| SaveCodec::decode_json(&serde_json::to_vec(v).unwrap());
-    for key in ["identity", "rivalry", "trade_centers"] {
-        old["game"].as_object_mut().unwrap().remove(key);
-    }
-    old["game"]["great_powers"]["generations"] = json!({"AAA":4});
-    let upgraded = decode(&old).unwrap();
-    assert_eq!(upgraded.schema_version, SAVE_SCHEMA_VERSION);
-    assert_eq!(upgraded.rules_selection, selection);
-    assert!(upgraded.debug_tainted);
-    let restored = upgraded.game.clone().restore(&w).unwrap().world;
+    saved["game"]["identity"] = json!({"AAA":4});
+    assert!(matches!(
+        decode(&saved).unwrap().game.restore(&w),
+        Err(augustus_core::SaveError::InvalidDomain(path)) if path == "game.identity"
+    ));
+    saved["game"]["great_powers"]["generations"] = json!({"AAA":4});
+    let decoded = decode(&saved).unwrap();
+    assert_eq!(decoded.schema_version, SAVE_SCHEMA_VERSION);
+    assert_eq!(decoded.rules_selection, selection);
+    assert!(decoded.debug_tainted);
+    let restored = decoded.game.clone().restore(&w).unwrap().world;
     assert_eq!(restored.country_instance("AAA").generation, 4);
     assert_eq!(restored.main_trade_port("AAA"), Some(1));
     assert!(restored.capture_rivalry().is_empty());
     for key in [
-        "identity",
-        "rivalry",
         "embargoes",
         "power_projection",
-        "trade_centers",
         "independent_trade_port",
         "independent_trade_ports",
     ] {
         for value in [Value::Null, json!([]), json!({})] {
-            let mut bad = old.clone();
+            let mut bad = saved.clone();
             bad["game"][key] = value;
             assert!(decode(&bad).is_err(), "{key}");
         }
     }
     for key in ["identity", "rivalry", "trade_centers"] {
-        let mut bad = json!(upgraded);
+        let mut bad = json!(decoded);
         bad["game"].as_object_mut().unwrap().remove(key);
         assert!(decode(&bad).is_err(), "{key}");
     }
 }
 
 #[test]
-fn m7_v22_regular_forces_reject_future_military_fields() {
+fn current_save_roundtrips_regular_forces() {
     let w = template();
-    let mut old = json!(augustus_core::SaveEnvelope {
-        schema_version: 22,
+    let saved = json!(augustus_core::SaveEnvelope {
+        schema_version: SAVE_SCHEMA_VERSION,
         rules_selection: Default::default(),
         module_id: "eu4".into(),
         content_root: "mini".into(),
@@ -4242,82 +2992,13 @@ fn m7_v22_regular_forces_reject_future_military_fields() {
             "AAA"
         )
     });
-    v18::remove_v24_fields(&mut old);
     let decode = |v: &Value| SaveCodec::decode_json(&serde_json::to_vec(v).unwrap());
-    let current = decode(&old).unwrap();
+    let current = decode(&saved).unwrap();
     assert_eq!(current.schema_version, SAVE_SCHEMA_VERSION);
     let restored = current.game.restore(&w).unwrap().world;
     assert!(restored.capture_mercenaries().is_empty() && restored.capture_blockades().is_empty());
     assert_eq!(restored.generals(), w.generals());
     assert_eq!(restored.fleets(), w.fleets());
-    assert_eq!(restored.armies(), w.armies());
-    for (section, key) in [
-        ("military", "mercenaries"),
-        ("naval", "pending_ship_losses"),
-        ("naval", "blockade_participation"),
-        ("naval", "captured"),
-        ("military", "commissioned"),
-        ("military", "personality"),
-        ("military", "is_admiral"),
-        ("naval", "admiral"),
-    ] {
-        for version in [1, 21, 22] {
-            let mut bad = old.clone();
-            bad["schema_version"] = json!(version);
-            bad["game"][section][key] = Value::Null;
-            assert!(decode(&bad).is_err(), "{version}/{key}");
-        }
-    }
-    for (domain, id, key) in [
-        ("military", "generals", "personality"),
-        ("naval", "fleets", "admiral"),
-    ] {
-        let mut bad = old.clone();
-        bad["game"][domain][id] = json!({"1":{(key):null}});
-        assert!(decode(&bad).unwrap_err().to_string().contains(key));
-    }
-}
 
-#[test]
-fn m7d_v24_rejects_identity_and_receipt_fields_before_migration() {
-    let w = template();
-    let mut old = json!(augustus_core::SaveEnvelope {
-        schema_version: 24,
-        rules_selection: Default::default(),
-        module_id: "eu4".into(),
-        content_root: "mini".into(),
-        opening_date: opening(),
-        debug_tainted: false,
-        game: augustus_core::SavedGame::capture(
-            &w,
-            &augustus_core::Simulation::new(opening()),
-            "AAA"
-        )
-    });
-    old["game"].as_object_mut().unwrap().remove("lineage");
-    let restored = restore(&w, old.clone());
-    assert!(!restored.world.was_tag("AAA", "BBB"));
-    for (path, key) in [
-        ("/game", "lineage"),
-        ("/game/script", "price_changes"),
-        ("/game/countries/0", "is_former_colonial_nation"),
-        ("/game/countries/0", "override_name"),
-        ("/game/countries/0", "override_color"),
-    ] {
-        let mut bad = old.clone();
-        bad.pointer_mut(path).unwrap()[key] = Value::Null;
-        assert!(
-            SaveCodec::decode_json(&serde_json::to_vec(&bad).unwrap()).is_err(),
-            "{key}"
-        );
-    }
-    for mut bad in [old.clone(), old].into_iter().enumerate() {
-        if bad.0 == 0 {
-            bad.1["game"]["countries"][0]["idea_groups"] =
-                json!([{"group":"a","purchased":1,"paid":[1]}]);
-        } else {
-            bad.1["game"]["advisors"] = json!({"AAA":[{"scripted":[]}]});
-        }
-        assert!(SaveCodec::decode_json(&serde_json::to_vec(&bad.1).unwrap()).is_err());
-    }
+    assert_eq!(restored.armies(), w.armies());
 }

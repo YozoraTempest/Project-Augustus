@@ -4503,6 +4503,23 @@ fn session_load_reuses_opening_content_after_dynamic_colonial_nation() {
     let saved_after = client.call("session_save", json!({"path": after_save}));
     assert_eq!(saved_after["ok"], true, "{saved_after}");
 
+    let incompatible = directory.path().join("incompatible.json");
+    for version in [13, augustus_core::SAVE_SCHEMA_VERSION + 1] {
+        let bytes = serde_json::to_vec(&json!({"schema_version":version})).unwrap();
+        fs::write(&incompatible, &bytes).unwrap();
+        let rejected = client.call("session_load", json!({"path": incompatible}));
+        assert_eq!(
+            rejected["code"], "save.unsupported_schema_version",
+            "{rejected}"
+        );
+        assert_eq!(
+            client.call("observe_summary", json!({}))["data"],
+            after["data"]
+        );
+        assert!(augustus_cli::read_headless_save(&incompatible, true).is_err());
+        assert_eq!(fs::read(&incompatible).unwrap(), bytes);
+    }
+
     // The live world now contains the dynamic country; loading either save in
     // the same session must still use the immutable opening content.
     let loaded_base = client.call("session_load", json!({"path": base_save}));

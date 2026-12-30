@@ -37,7 +37,7 @@
 
 ### 大厅和调试
 
-[正式大厅](../godot/scenes/country_select/lobby_multiplayer.gd)可查看房间规则、选择已安装的 DLC、确认 Mod 与脚本状态。旧局须先单机迁移，开房需匹配内容的干净 v27 存档。专用服的等价选项见[开房说明](模拟与联机框架.md#普通议会的存档与联机)。
+[正式大厅](../godot/scenes/country_select/lobby_multiplayer.gd)可查看房间规则、选择已安装的 DLC、确认 Mod 与脚本状态。列表与读档均拒绝非 v27 存档，开房需匹配内容的干净 v27 存档。专用服的等价选项见[开房说明](模拟与联机框架.md#普通议会的存档与联机)。
 
 [13 个 MCP 工具](ARCHITECTURE.md#36-调试与自动化)可用于查询、下令、读写存档和操作已连接的本机窗口。查看控件时先用 `ui_inspect` 确认当前页面，再用 `ui_action` 触发正常交互。无头会话没有可点击的 Godot 窗口。
 

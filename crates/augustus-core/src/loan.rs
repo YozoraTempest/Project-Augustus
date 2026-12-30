@@ -82,9 +82,6 @@ pub struct EconomyRules {
     /// 由生效属国类型重建，不随存档中的外交规则冻结。
     pub subject_nation_by_type: BTreeMap<String, Vec<crate::script::TriggerExpr>>,
     pub base_modifiers: BTreeMap<ModifierKey, crate::ModifierValue>,
-    /// v26 及更早版本通用基础表中额外计入的容量，仅供旧档校验。
-    #[serde(skip)]
-    pub legacy_capacity_modifiers: BTreeMap<ModifierKey, crate::ModifierValue>,
     pub opening_modifiers:
         BTreeMap<String, Vec<(ModifierKey, ModifierSource, crate::ModifierValue)>>,
     pub prestige_modifiers: BTreeMap<ModifierKey, crate::ModifierValue>,
@@ -149,7 +146,6 @@ impl Default for EconomyRules {
             prosperity_goods_permille: None,
             occupied_modifiers: BTreeMap::new(),
             subject_nation_by_type: BTreeMap::new(),
-            legacy_capacity_modifiers: BTreeMap::new(),
             base_modifiers: BTreeMap::from([(
                 ModifierKey::PrestigeDecay,
                 crate::ModifierValue::Permille(50),

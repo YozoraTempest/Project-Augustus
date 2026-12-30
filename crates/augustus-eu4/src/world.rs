@@ -929,14 +929,11 @@ impl OpeningWorld {
             &catalog.government_rules,
             &mut script_diagnostics,
         );
-        let (national_ideas, mut idea_rules, policy_slot_issues, idea_selector) =
-            geography.sources.inputs.ideas.compile(
-                &countries.states,
-                &country_history,
-                &geography.province_view.cultures,
-                &macros,
-                &mut script_diagnostics,
-            );
+        let (national_ideas, mut idea_rules, policy_slot_issues, idea_selector) = geography
+            .sources
+            .inputs
+            .ideas
+            .compile(&macros, &mut script_diagnostics);
         for issue in &policy_slot_issues {
             script_diagnostics.push(crate::ScriptDiagnostic::InvalidValue {
                 path: std::path::PathBuf::from("common/ideas"),
@@ -1138,11 +1135,12 @@ impl OpeningWorld {
             }
         }
         let wars = wars::apply(&content, at, defines, &landed, &provinces, &mut truces)?;
-        // 旧档没有分国配置，统一兵种仍取法国历史，只填 MilitaryRules。各国开局不读它。
+        // 共享战斗规则沿用法国的基础兵种，参与内容指纹。开局军队按各国科技组和兵种组装配。
         let historical = units.unwrap_or_else(|| countries::all_historical_units(&content))?;
-        let (legacy_group, legacy_units) = france_legacy(&country_history.groups, &historical)?;
+        let (shared_group, shared_units) =
+            shared_unit_defaults(&country_history.groups, &historical)?;
         let (military_rules, goods_naval_forcelimit) =
-            military::load(&content, defines, &legacy_group, legacy_units)?;
+            military::load(&content, defines, &shared_group, shared_units)?;
         let opening_military = combat::OpeningMilitary::load(&content, defines)?;
         let mut tech_tables = geography.sources.inputs.tech.clone();
         diplomacy_rules.rivals.tech_group_cost_permille =
@@ -2150,15 +2148,15 @@ fn strict_majority<T: Copy + Ord>(land: &[u32], owner: impl Fn(u32) -> Option<T>
     None
 }
 
-/// 只给旧档保留的统一兵种。新开局的国家各自使用自己的科技组和兵种组。
-fn france_legacy<'a>(
+/// 无国家兵种资料时，战斗结算使用共享兵种。
+fn shared_unit_defaults<'a>(
     groups: &'a BTreeMap<String, history::CountryGroups>,
     historical: &'a BTreeMap<String, Vec<String>>,
 ) -> Result<(String, &'a [String]), Error> {
     let origin = groups.get("FRA").ok_or_else(|| {
         Error::invalid(
             Path::new("history/countries"),
-            "legacy military snapshot requires FRA history",
+            "shared combat rules requires FRA history",
         )
     })?;
     let group = origin
@@ -2168,7 +2166,7 @@ fn france_legacy<'a>(
         .ok_or_else(|| {
             Error::invalid(
                 Path::new("history/countries"),
-                "legacy military snapshot requires FRA unit group",
+                "shared combat rules requires FRA unit group",
             )
         })?;
     Ok((

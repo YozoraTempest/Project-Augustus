@@ -23,7 +23,7 @@ cargo run --locked -p augustus-eu4 --example static_coverage -- "$EU4_GAME_DIR" 
 
 - `selection` 和 `date` 限定内容与时点。文件可解析但开局被拒绝时，导出仍记录声明和 `opening_error`，命令返回失败。挂载失败或语法破损会直接中止。
 - `blocks` 只列 VFS 可见文件中的顶层对象，保留空段。按层、虚拟路径、块行与块序号、字段行与字段序号定位。行和序号从 1 开始。嵌套值的 `raw` 为 null，不当作标量。无声明与显式 0 分开。
-- `binding` 直接取自生产 `resolve_binding`。占领、围城、荒废、繁荣、非接纳文化五块查询 Province，其他块查询 Country。上述五块和厌战块保留未接入字段的作用域，其余未登记时作用域留空，领域可能另有入口。`ordinary` 来自普通解析器，flat 是平值，permille 是换算后的千分数，null 表示普通读取未得到值。专用 `unit` 单列。旧档容量校验表不参与当前贡献。
+- `binding` 直接取自生产 `resolve_binding`。占领、围城、荒废、繁荣、非接纳文化五块查询 Province，其他块查询 Country。上述五块和厌战块保留未接入字段的作用域，其余未登记时作用域留空，领域可能另有入口。`ordinary` 来自普通解析器，flat 是平值，permille 是换算后的千分数，null 表示普通读取未得到值。专用 `unit` 单列。
 - 生成资源键用最终政体目录消解。查看 `mechanic_id`、`power_id` 和 `binding` 区分具体机制、资源及 Monthly/Gain。前者的 `amount_micro` 是每月微点，后者是相对增益的百万分数。`effective` 表示声明在覆盖后保留，`power_supported` 和 `first_block` 表示资源支持判断。实际入账还取决于本国当日改革、可用条件、冻结、全局月增开关和边界。省级文化段或尚未装配的段不会自动产生国家收入。
 - `subject_nation` 的固定年税、陆军和海军上限按层取末段。`matching_entries_0_1_many` 逐类型记录开局国家中匹配来源与数值的明细为零条、一条及多条的国家数。宗主和属国可能同时具有同值的 `SubjectStatus`，多条时需核对具体来源。`sample` 显示一个匹配国家的月税预算或最终上限，月账需推进到月初另查。
 - `override` 只解释已跟踪的读取器。LayerKey 按层逐键扩展，LayerBlockFirst 和 LayerBlockLast 按层取末段中的首项或末个有效项，PathBlockLast 按路径取末段末个有效项，PathBlockAll 保留路径末段内全部有效项。末段缺键也会清除前段。字段以生产规范键及归属区分别名。`effective` 仅标识上述规则的胜出者。未核清的领域不猜测优先级。

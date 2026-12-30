@@ -4,8 +4,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use crate::{
     Country, DiplomacyState, DiplomatTask, GameDate, MAX_AUTONOMY_MILLI, MAX_STABILITY,
-    MIN_STABILITY, Money, OpinionModifierKind, Province, ProvinceKind, SaveError, UnitKind,
-    WorldError,
+    MIN_STABILITY, Money, OpinionModifierKind, Province, ProvinceKind, SaveError, WorldError,
 };
 
 use super::{World, government::REFORM_PROGRESS_REMAINDER_DENOMINATOR};
@@ -436,16 +435,7 @@ impl World {
         Ok(())
     }
 
-    fn restore_estates(
-        &mut self,
-        state: crate::EstateState,
-        legacy: bool,
-    ) -> Result<(), SaveError> {
-        if legacy && state.countries.is_empty() {
-            self.estates = state.into();
-            self.init_estates();
-            return Ok(());
-        }
+    fn restore_estates(&mut self, state: crate::EstateState) -> Result<(), SaveError> {
         let rules = &self.estate_rules;
         for (tag, country) in &state.countries {
             let mut land = u64::from(country.crown_land_milli);
@@ -569,37 +559,11 @@ impl World {
         Ok(())
     }
 
-    fn restore_hre(
-        &mut self,
-        content: &World,
-        saved: Option<crate::HreState>,
-        date: GameDate,
-    ) -> Result<(), SaveError> {
+    fn restore_hre(&mut self, content: &World, saved: crate::HreState) -> Result<(), SaveError> {
         self.hre_rules = content.hre_rules.clone();
         // The index includes enacted reforms, which can differ from the opening.
         self.modifier_keys.imperial.take();
-        self.hre = if let Some(state) = saved {
-            state
-        } else {
-            let mut state = content.hre.clone();
-            if let Some((_, emperor)) = self.hre_rules.emperor_history.range(..=date).next_back() {
-                if emperor == "---" {
-                    state = crate::HreState {
-                        dissolved: true,
-                        ..Default::default()
-                    };
-                    for province in self.provinces.values_mut() {
-                        province.hre = false;
-                    }
-                } else if self.country(emperor).is_some() {
-                    state.emperor = Some(emperor.clone());
-                }
-            }
-            let landed = |tag: &String| self.owned_land_provinces(tag).next().is_some();
-            state.electors.retain(landed);
-            state.free_cities.retain(landed);
-            state
-        };
+        self.hre = saved;
         let h = &self.hre;
         if !(0..=100_000).contains(&h.authority_milli)
             || (h.dissolved
@@ -659,12 +623,8 @@ impl World {
     fn restore_papacy(
         mut self,
         content: &World,
-        saved: Option<crate::PapacyState>,
-        date: GameDate,
+        state: crate::PapacyState,
     ) -> Result<Self, SaveError> {
-        let Some(state) = saved else {
-            return Ok(self.with_opening_papacy(content.papacy_rules().clone(), date));
-        };
         self.papacy_rules = content.papacy_rules.clone();
         self.modifier_keys.papal.take();
         if state
@@ -759,7 +719,7 @@ impl World {
 
     pub(crate) fn restore_state(
         &self,
-        mut countries: Vec<Country>,
+        countries: Vec<Country>,
         mut provinces: BTreeMap<u32, Province>,
         date: GameDate,
         restore: crate::save::WorldRestore,
@@ -767,7 +727,6 @@ impl World {
         let crate::save::WorldRestore {
             court,
             church,
-            legacy_court,
             administration,
             companies,
             company_investments,
@@ -775,8 +734,6 @@ impl World {
             trade_propagation,
             identity,
             lineage,
-            legacy_capacities,
-            legacy_ideas,
             trade_centers,
             rivalry,
             great_powers,
@@ -786,28 +743,12 @@ impl World {
             wars,
             rebels,
             exploration,
-            legacy_trade,
             traditions,
             government,
-            mechanics,
-            faith,
-            policies,
-            parliament,
             script,
             diplomacy,
             institutions,
         } = restore;
-        if legacy_ideas {
-            for c in &mut countries {
-                for slot in &mut c.idea_groups {
-                    if let Some(group) = self.idea_rules.groups.get(&slot.group)
-                        && slot.purchased <= group.ideas.len()
-                    {
-                        slot.paid.resize(slot.purchased, self.idea_rules.cost);
-                    }
-                }
-            }
-        }
         let pools: BTreeMap<_, _> = countries
             .iter()
             .map(|country| (country.tag(), country.monarch_power.cap))
@@ -960,7 +901,6 @@ impl World {
                     || province.kind != ProvinceKind::Land
                     || province.owner.as_deref() != Some(&project.country)
                     || !pools.contains_key(project.country.as_str())
-                    || (administration.is_none() && province.cores.contains(&project.country))
                     || project.task.started_on > date
                     || project.task.completes_on <= project.task.started_on
                     || project.paid_adm > pools[project.country.as_str()])
@@ -989,35 +929,9 @@ impl World {
             {
                 return Err(WorldError::InvalidCultureConversion(*id).into());
             }
-            // 地形是地图内容。旧档没有该字段，也不能让存档里的副本覆盖当前内容。
-            if script.hre.is_none() {
-                province.hre = self.provinces[id].hre;
-            }
             province.terrain_supply = self.provinces[id].terrain_supply;
             province.terrain_defence = self.provinces[id].terrain_defence;
             province.terrain_building_slots = self.provinces[id].terrain_building_slots;
-        }
-        for country in &mut countries {
-            let Some(opening) = self.country_military(country.tag()) else {
-                continue;
-            };
-            let Some(saved) = country.military.as_mut() else {
-                continue;
-            };
-            // 旧档没有炮兵选择。只补同国、同兵种组和同科技档位下已解锁的配置。
-            if saved.artillery.is_none()
-                && saved.artillery_unit.is_empty()
-                && saved.level == opening.level
-                && saved.technology_group == opening.technology_group
-                && saved.unit_group == opening.unit_group
-                && let Some(artillery) = &opening.artillery
-            {
-                saved.select_unit(
-                    UnitKind::Artillery,
-                    &opening.artillery_unit,
-                    artillery.clone(),
-                );
-            }
         }
         // Construction clamps to the opening cap. Restore saved men against the
         // actual cap after attaching ideas, religion and institution modifiers.
@@ -1046,10 +960,7 @@ impl World {
         let mut ties = diplomacy.state;
         let succession = std::mem::take(&mut ties.succession);
         restored.restore_diplomacy(ties, date)?;
-        if legacy_court {
-            restored.diplomacy_rules.succession = self.diplomacy_rules.succession.clone();
-            restored.migrate_court(date);
-        } else if !restored.saved_court_consistent(&court, date) || !restored.restore_court(court) {
+        if !restored.saved_court_consistent(&court, date) || !restored.restore_court(court) {
             return Err(SaveError::InvalidDomain("game.court".into()));
         }
         for &id in restored.conversions.iter() {
@@ -1124,32 +1035,15 @@ impl World {
         restored.estate_rules = self.estate_rules.clone();
         // Construction can prime the modifier index before content rules are attached.
         restored.modifier_keys.estate = self.modifier_keys.estate.clone();
-        if script.legacy_ages {
-            restored.initialize_religions(date);
-            restored.enabled_religions.extend(script.enabled_religions);
-            if restored.ages.current_age.is_empty()
-                && let Some(index) = restored.starting_age_index(date)
-            {
-                restored
-                    .ages
-                    .current_age
-                    .clone_from(&restored.age_rules.definitions[index].id);
-            }
-        } else {
-            restored.enabled_religions = script.enabled_religions;
-        }
+        restored.enabled_religions = script.enabled_religions;
         restored.modifier_date = Some(date);
         restored.restore_advisors(self, script.advisors, date)?;
         restored.restore_corruption(script.corruption)?;
-        restored.restore_hre(self, script.hre, date)?;
-        restored = restored.restore_papacy(self, script.papacy, date)?;
-        // 新档先恢复任期，让政府校验可见当前皇帝。旧档须等政府重建后再确认候选。
-        let legacy_celestial = script.celestial.is_none();
+        restored.restore_hre(self, script.hre)?;
+        restored = restored.restore_papacy(self, script.papacy)?;
         restored.restore_celestial(script.celestial, date)?;
-        restored.restore_land_conditions(self, script.land_conditions)?;
-        if let Some(saved) = administration {
-            restored.restore_administration(saved)?;
-        }
+        restored.restore_land_conditions(script.land_conditions)?;
+        restored.restore_administration(administration)?;
         let invalid_company = |e| {
             SaveError::InvalidDomain(format!(
                 "game.trade_companies / game.company_investments: {e}"
@@ -1168,13 +1062,10 @@ impl World {
             .restore_traditions(traditions, date)
             .map_err(SaveError::InvalidDomain)?;
         // Government state must exist before estates, absolutism and derived checks read it.
-        restored.restore_government_state(self, government, date)?;
-        if legacy_celestial {
-            restored.migrate_celestial(script.opening_date, date);
-        }
-        restored.restore_government_mechanics(mechanics, date)?;
-        restored.restore_faith_resources(faith, date)?;
-        restored.restore_estates(script.estates, script.legacy_estates)?;
+        restored.validate_government_state(government)?;
+        restored.restore_government_mechanics(date)?;
+        restored.restore_faith_resources(date)?;
+        restored.restore_estates(script.estates)?;
         restored.rebels = rebels.into();
         restored.restore_wars(wars, date)?;
         restored
@@ -1210,7 +1101,7 @@ impl World {
             restored.restore_revolution(history);
         }
         restored.validate_era_state(date)?;
-        restored.restore_policies(policies, date)?;
+        restored.restore_policies(date)?;
         for (id, men) in garrisons {
             let cap = restored.province_garrison_cap(id);
             restored.provinces.get_mut(&id).unwrap().garrison = Some(men.min(cap));
@@ -1230,20 +1121,12 @@ impl World {
         restored
             .restore_trade_propagation(trade_propagation, date)
             .map_err(SaveError::InvalidDomain)?;
-        if legacy_court {
-            restored.update_reformation(date, false);
-        } else {
-            restored
-                .restore_church_power_and_reformation(church, date)
-                .map_err(|_| SaveError::InvalidDomain("game.church".into()))?;
-        }
-        if legacy_trade {
-            restored.reconcile_trading_policies(date);
-        } else {
-            restored
-                .restore_trading_policies(trading_policies, date)
-                .map_err(|e| SaveError::InvalidDomain(format!("game.trading_policies: {e}")))?;
-        }
+        restored
+            .restore_church_power_and_reformation(church, date)
+            .map_err(|_| SaveError::InvalidDomain("game.church".into()))?;
+        restored
+            .restore_trading_policies(trading_policies, date)
+            .map_err(|e| SaveError::InvalidDomain(format!("game.trading_policies: {e}")))?;
         for (&id, province) in restored.provinces.iter() {
             if let Some(project) = &province.construction {
                 // 项目已扣过费用，只恢复状态，不能重新执行建造命令。
@@ -1261,25 +1144,15 @@ impl World {
             }
         }
         // 传教士和议题还可能受信仰守护者、教会及贸易政策影响。
-        if legacy_capacities {
-            restored.migrate_saved_capacities(date, parliament.legacy)?;
-        }
-        restored.validate_saved_capacities(date, parliament.legacy)?;
+        restored.validate_saved_capacities(date)?;
         // Rebuilding projections does not constitute a simulation tick.
         restored.change_log = Default::default();
         Ok(restored)
     }
 
-    fn validate_saved_capacities(
-        &self,
-        date: GameDate,
-        legacy_parliament: bool,
-    ) -> Result<(), SaveError> {
+    fn validate_saved_capacities(&self, date: GameDate) -> Result<(), SaveError> {
         for (tag, country) in self.country_entries() {
             let state = country.parliament();
-            if legacy_parliament && state != &crate::ParliamentState::default() {
-                return Err(SaveError::InvalidParliament);
-            }
             self.validate_parliament_state_at(tag, state, date)
                 .map_err(|_| SaveError::InvalidParliament)?;
             if country.automatic_missionary_targets.len() > country.automatic_missionaries as usize
@@ -1308,78 +1181,7 @@ impl World {
         Ok(())
     }
 
-    fn migrate_saved_capacities(
-        &mut self,
-        date: GameDate,
-        legacy_parliament: bool,
-    ) -> Result<(), SaveError> {
-        use crate::{ModifierKey::Missionaries, ModifierValue, ParliamentPhase::Offered};
-        // 先在旧规则视图校验完整列表，包括随后会被裁掉的尾部。恢复旧通用表
-        // 的有效值，不能由专用基础反推（缺省值和跨段覆盖语义不同）。
-        let mut old = self.clone();
-        old.economy_rules
-            .base_modifiers
-            .extend(self.economy_rules.legacy_capacity_modifiers.clone());
-        // 旧版国教同时读取专用字段与国教修正。仅在旧视图还原这笔额外贡献，
-        // 使议题脚本中的传教士数量条件也按旧上限判定。
-        for faith in old.religion_rules.faiths.values_mut() {
-            if let Some(ModifierValue::Flat(value)) = faith.modifiers.get_mut(&Missionaries) {
-                *value = value
-                    .checked_add(Money::from(faith.missionaries))
-                    .ok_or_else(|| SaveError::InvalidDomain("game.religion.missionaries".into()))?;
-            }
-        }
-        old.modifier_keys.sources.take();
-        old.validate_saved_capacities(date, legacy_parliament)?;
-
-        for (tag, country) in old.country_entries() {
-            // 自动名额只是续派配置。省份上已付费的项目即使超员也继续执行。
-            self.reconcile_automatic_missionaries(tag);
-            if let Offered { drawn_on, issues } = &country.parliament().phase
-                && let Some(remaining) = self
-                    .reconcile_offered_issues(tag, date, None, None, issues)
-                    .map_err(|_| SaveError::InvalidParliament)?
-            {
-                self.country_mut(tag).unwrap().parliament.phase = if remaining.is_empty() {
-                    crate::ParliamentPhase::Idle
-                } else {
-                    Offered {
-                        drawn_on: *drawn_on,
-                        issues: remaining,
-                    }
-                };
-            }
-        }
-        Ok(())
-    }
-
-    fn restore_government_state(
-        &mut self,
-        opening: &World,
-        government: crate::save::GovernmentRestore,
-        date: GameDate,
-    ) -> Result<(), SaveError> {
-        if government.legacy {
-            self.rebuild_legacy_government(opening, date);
-            return Ok(());
-        }
-        self.validate_government_state(government.history)
-    }
-
-    fn restore_government_mechanics(
-        &mut self,
-        mechanics: crate::save::MechanicsRestore,
-        date: GameDate,
-    ) -> Result<(), SaveError> {
-        if mechanics.legacy {
-            if self
-                .country_entries()
-                .any(|(_, country)| !country.government_mechanics.is_empty())
-            {
-                return Err(SaveError::InvalidMechanics);
-            }
-            return Ok(());
-        }
+    fn restore_government_mechanics(&mut self, date: GameDate) -> Result<(), SaveError> {
         let rules = self.government_rules();
         for (_, country) in self.country_entries() {
             crate::validate_mechanic_state(rules, &country.government_mechanics, date)
@@ -1388,20 +1190,7 @@ impl World {
         Ok(())
     }
 
-    fn restore_faith_resources(
-        &mut self,
-        faith: crate::save::FaithRestore,
-        date: GameDate,
-    ) -> Result<(), SaveError> {
-        if faith.legacy {
-            if self
-                .country_entries()
-                .any(|(_, country)| !country.faith_resources.is_empty())
-            {
-                return Err(SaveError::InvalidFaith);
-            }
-            return Ok(());
-        }
+    fn restore_faith_resources(&mut self, date: GameDate) -> Result<(), SaveError> {
         let entries: Vec<(String, crate::FaithResourceState)> = self
             .country_entries()
             .map(|(tag, country)| (tag.clone(), country.faith_resources().clone()))
@@ -1413,20 +1202,7 @@ impl World {
         Ok(())
     }
 
-    fn restore_policies(
-        &mut self,
-        policies: crate::save::PoliciesRestore,
-        date: GameDate,
-    ) -> Result<(), SaveError> {
-        if policies.legacy {
-            if self
-                .country_entries()
-                .any(|(_, country)| !country.policies.is_empty())
-            {
-                return Err(SaveError::InvalidPolicies);
-            }
-            return Ok(());
-        }
+    fn restore_policies(&mut self, date: GameDate) -> Result<(), SaveError> {
         let entries: Vec<(String, crate::PolicyState)> = self
             .country_entries()
             .map(|(tag, country)| (tag.clone(), country.policies().clone()))
@@ -1436,42 +1212,6 @@ impl World {
                 .map_err(|_| SaveError::InvalidPolicies)?;
         }
         Ok(())
-    }
-
-    fn rebuild_legacy_government(&mut self, opening: &World, date: GameDate) {
-        self.government_history.clear();
-        let tags: Vec<String> = self.countries.keys().cloned().collect();
-        for tag in &tags {
-            let Some(country) = self.countries.get_mut(tag) else {
-                continue;
-            };
-            country.government = opening.country(tag).and_then(|c| c.government.clone());
-            country.reform_progress_milli = 0;
-        }
-        for tag in &tags {
-            if let Some(government) = self
-                .countries
-                .get(tag)
-                .and_then(|country| country.government.clone())
-            {
-                let history = opening.government_history(tag).cloned().unwrap_or_else(|| {
-                    super::default_government_history(self.government_rules(), &government)
-                });
-                self.government_history.insert(tag.clone(), history);
-            }
-        }
-        for tag in &tags {
-            if opening.country(tag).is_some() {
-                continue;
-            }
-            let founded_on = self
-                .countries
-                .get(tag)
-                .and_then(|country| country.dynamic_meta.as_ref())
-                .map_or(date, |meta| meta.founded_on);
-            self.initialize_colonial_government(tag, founded_on);
-        }
-        self.restore_government_history_fallback();
     }
 
     fn validate_government_state(

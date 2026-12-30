@@ -86,28 +86,10 @@ impl World {
     }
 }
 
-pub(super) fn migrate(mut v: Value) -> Value {
-    v["schema_version"] = json!(ADMINISTRATION_SCHEMA_VERSION);
-    v["rules_selection"] = json!(RulesSelection::default());
-    v["game"]["trade_companies"] = json!(crate::TradeCompanyState::default());
-    v
-}
-
-pub(super) fn migrate_trade(mut v: Value) -> Value {
-    v["schema_version"] = json!(TRADING_POLICIES_SCHEMA_VERSION);
-    v["game"]["company_investments"] = json!([]);
-    v["game"]["trading_policies"] = json!({});
-    v["game"]["trade_propagation"] = json!({});
-    v["game"]["espionage"] = json!(crate::espionage::EspionageSnapshot::default());
-    v["game"]["defender_of_faith"] = json!({"terms":[]});
-    v
-}
-
-// Walk the original stream before serde defaults or a migration can erase a
+// Walk the original stream before serde defaults can erase a
 // duplicate or an explicit null. Map keys (tags, areas, script IDs) are data.
 #[derive(Clone, Copy)]
 struct Check<'a> {
-    version: u32,
     path: &'a str,
 }
 impl<'de> DeserializeSeed<'de> for Check<'_> {
@@ -155,7 +137,6 @@ impl<'de> Visitor<'de> for Check<'_> {
     fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<(), A::Error> {
         let mut keys = BTreeSet::new();
         let parent = self.path;
-        let current = self.version >= ADMINISTRATION_SCHEMA_VERSION;
         while let Some(key) = map.next_key::<String>()? {
             let field = key.as_str();
             if !keys.insert(key.clone()) {
@@ -168,127 +149,6 @@ impl<'de> Visitor<'de> for Check<'_> {
                 "data" => "data".to_owned(),
                 _ => format!("{parent}.{key}"),
             };
-            if self.version < 26
-                && parent.starts_with("game.lineage.countries.")
-                && field == "no_national_ideas"
-            {
-                return Err(de::Error::custom("unexpected legacy idea selection"));
-            }
-            if self.version < 25
-                && ((parent == "game"
-                    && matches!(
-                        field,
-                        "lineage"
-                            | "identity_lineage"
-                            | "province_names"
-                            | "is_former_colonial_nation"
-                    ))
-                    || (parent.starts_with("game.countries")
-                        && matches!(
-                            field,
-                            "paid"
-                                | "is_former_colonial_nation"
-                                | "override_name"
-                                | "override_color"
-                        ))
-                    || (parent == "game.script" && field == "price_changes")
-                    || (parent.starts_with("game.advisors") && field == "scripted"))
-            {
-                return Err(de::Error::custom(format!(
-                    "legacy save contains {parent}.{field}"
-                )));
-            }
-            if self.version < 24
-                && (parent == "game"
-                    || parent.starts_with("game.countries")
-                    || matches!(
-                        parent,
-                        "game.diplomacy" | "game.diplomacy_rules" | "game.papacy"
-                    ))
-                && matches!(
-                    field,
-                    "court"
-                        | "court_people"
-                        | "people"
-                        | "person_id"
-                        | "opening_court"
-                        | "personalities"
-                        | "heir_traits"
-                        | "consort_traits"
-                        | "court_persons"
-                        | "households"
-                        | "ruler_traits"
-                        | "traits"
-                        | "succession"
-                        | "marriages"
-                        | "throne_claims"
-                        | "pending_succession"
-                        | "succession_disputes"
-                        | "weak_heirs"
-                        | "succession_wars"
-                        | "church"
-                        | "church_state"
-                        | "church_power"
-                        | "ChurchPower"
-                        | "church_aspects"
-                        | "reformation_progress"
-                        | "reformation_targets"
-                        | "center_progress"
-                )
-            {
-                return Err(de::Error::custom(format!("legacy save contains {path}")));
-            }
-            if self.version < 23
-                && (parent == "game"
-                    || parent.starts_with("game.military")
-                    || parent.starts_with("game.naval"))
-                && matches!(
-                    field,
-                    "mercenaries"
-                        | "mercenary_contracts"
-                        | "mercenary_pools"
-                        | "admirals"
-                        | "leader_traits"
-                        | "commissioned"
-                        | "personality"
-                        | "is_admiral"
-                        | "admiral"
-                        | "earned_traits"
-                        | "commanders"
-                        | "pending_ship_losses"
-                        | "blockade_participation"
-                        | "blockades"
-                        | "captured"
-                )
-            {
-                return Err(de::Error::custom(format!("legacy save contains {path}")));
-            }
-            if self.version < REVOLUTIONARY_GUARD_SCHEMA_VERSION
-                && (parent.starts_with("game.naval")
-                    || parent.starts_with("game.military")
-                    || parent == "game.countries"
-                    || parent == "game")
-                && matches!(
-                    field,
-                    "class"
-                        | "regiment_class"
-                        | "drill"
-                        | "drilling"
-                        | "drill_milli"
-                        | "drill_remainder"
-                        | "army_professionalism"
-                        | "professionalism"
-                        | "revolutionary_guard"
-                )
-            {
-                return Err(de::Error::custom(format!("unexpected field {path}")));
-            }
-            if self.version < ESPIONAGE_SCHEMA_VERSION
-                && parent == "game.wars.truces"
-                && field == "trade"
-            {
-                return Err(de::Error::custom(format!("unexpected field {path}")));
-            }
             if matches!(
                 parent,
                 "" | "game"
@@ -329,36 +189,22 @@ impl<'de> Visitor<'de> for Check<'_> {
                     | "game.land_conditions.devastation"
             ) {
                 let valid = match field {
-                    "government_balances" => {
-                        self.version >= ESPIONAGE_SCHEMA_VERSION && parent == "game.countries"
-                    }
+                    "government_balances" => parent == "game.countries",
                     "devotion_milli" | "republican_tradition_milli" | "horde_unity_milli" => false,
-                    "rules_selection" => current && parent.is_empty(),
-                    "administration" | "trade_companies" | "traditions" => {
-                        current && parent == "game"
-                    }
-                    "state_maintenance_remainder" => current && parent == "game.countries.finances",
-                    "state_maintenance" => {
-                        current && parent == "game.countries.finances.last_settlement"
-                    }
-                    "global_flag_dates" => {
-                        parent == "game.script" && self.version >= REVOLUTION_SCHEMA_VERSION
-                    }
-                    "identity" | "rivalry" | "trade_centers" => {
-                        parent == "game" && self.version >= 22
-                    }
+                    "rules_selection" => parent.is_empty(),
+                    "administration" | "trade_companies" | "traditions" => parent == "game",
+                    "state_maintenance_remainder" => parent == "game.countries.finances",
+                    "state_maintenance" => parent == "game.countries.finances.last_settlement",
+                    "global_flag_dates" => parent == "game.script",
+                    "identity" | "rivalry" | "trade_centers" => parent == "game",
                     "embargoes"
                     | "power_projection"
                     | "independent_trade_port"
                     | "independent_trade_ports"
                     | "trade_sites"
                     | "trade_centers_and_ports" => false,
-                    "great_powers" => {
-                        parent == "game" && self.version >= GREAT_POWERS_SCHEMA_VERSION
-                    }
-                    "revolution" | "revolutionary_guard" => {
-                        parent == "game" && self.version >= REVOLUTION_SCHEMA_VERSION
-                    }
+                    "great_powers" => parent == "game",
+                    "revolution" | "revolutionary_guard" => parent == "game",
                     "core_grades"
                     | "core_grade"
                     | "core_level"
@@ -403,9 +249,7 @@ impl<'de> Visitor<'de> for Check<'_> {
                     | "trading_policies"
                     | "trade_propagation"
                     | "espionage"
-                    | "defender_of_faith" => {
-                        parent == "game" && self.version >= ESPIONAGE_SCHEMA_VERSION
-                    }
+                    | "defender_of_faith" => parent == "game",
                     "transition" => parent != "province.coring",
                     _ => true,
                 };
@@ -418,39 +262,33 @@ impl<'de> Visitor<'de> for Check<'_> {
             } else {
                 &path
             };
-            map.next_value_seed(Check {
-                path: child,
-                ..self
-            })?;
+            map.next_value_seed(Check { path: child })?;
         }
-        if current {
-            let required: &[&str] = match parent {
-                "game.diplomacy" if self.version >= 24 => &["succession"],
-                "game" if self.version >= REVOLUTION_SCHEMA_VERSION => &[
-                    "administration",
-                    "trade_companies",
-                    "traditions",
-                    "great_powers",
-                    "revolution",
-                    "revolutionary_guard",
-                ],
-                "game" => &["administration", "trade_companies", "traditions"],
-                "game.countries.finances" => &["state_maintenance_remainder"],
-                "game.countries.finances.last_settlement" => &["state_maintenance"],
-                "game.trade_companies.provinces" => &["reentry_on", "penalty_until"],
-                _ => &[],
-            };
-            for &k in required {
-                if !keys.contains(k) {
-                    return Err(de::Error::custom(format!("missing {parent}.{k}")));
-                }
+        let required: &[&str] = match parent {
+            "game.diplomacy" => &["succession"],
+            "game" => &[
+                "administration",
+                "trade_companies",
+                "traditions",
+                "great_powers",
+                "revolution",
+                "revolutionary_guard",
+            ],
+            "game.countries.finances" => &["state_maintenance_remainder"],
+            "game.countries.finances.last_settlement" => &["state_maintenance"],
+            "game.trade_companies.provinces" => &["reentry_on", "penalty_until"],
+            _ => &[],
+        };
+        for &k in required {
+            if !keys.contains(k) {
+                return Err(de::Error::custom(format!("missing {parent}.{k}")));
             }
         }
         Ok(())
     }
 }
-pub(super) fn validate(bytes: &[u8], version: u32) -> Result<(), SaveCodecError> {
-    Check { version, path: "" }
+pub(super) fn validate(bytes: &[u8]) -> Result<(), SaveCodecError> {
+    Check { path: "" }
         .deserialize(&mut serde_json::Deserializer::from_slice(bytes))
         .map_err(SaveCodecError::Decode)
 }

@@ -609,8 +609,8 @@ pub(super) fn restore(
             .read_to_end(&mut decoded)?;
         data = decoded;
     }
-    let mut header: RoomSelection = serde_json::from_slice(&data)?;
     let save = augustus_core::SaveCodec::decode_current_json(&data)?;
+    let mut header: RoomSelection = serde_json::from_slice(&data)?;
     if save.schema_version != augustus_core::SAVE_SCHEMA_VERSION
         || save.module_id != "eu4"
         || save.debug_tainted

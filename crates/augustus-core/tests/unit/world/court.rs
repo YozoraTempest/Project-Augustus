@@ -355,13 +355,13 @@ fn m7c_shared_mortality_and_regency() {
     );
 }
 #[test]
-fn m7c_v23_migration_and_future_fields() {
+fn shared_ruler_and_court_are_restored_from_current_save() {
     use crate::{SaveCodec, SaveEnvelope, SavedGame, Simulation};
     use serde_json::{Value, json};
     let w = world();
     let date = day(1444);
-    let mut legacy = json!(SaveEnvelope {
-        schema_version: 23,
+    let current = json!(SaveEnvelope {
+        schema_version: crate::SAVE_SCHEMA_VERSION,
         module_id: "eu4".into(),
         content_root: "mini".into(),
         opening_date: date,
@@ -369,31 +369,23 @@ fn m7c_v23_migration_and_future_fields() {
         debug_tainted: false,
         game: SavedGame::capture(&w, &Simulation::new(date), "DAN")
     });
-    for key in ["court", "church", "lineage"] {
-        legacy["game"].as_object_mut().unwrap().remove(key);
-    }
-    for key in ["diplomacy", "diplomacy_rules"] {
-        legacy["game"][key]
-            .as_object_mut()
-            .unwrap()
-            .remove("succession");
-    }
     let decode = |v: &Value| SaveCodec::decode_json(&serde_json::to_vec(v).unwrap());
-    let restored = decode(&legacy).unwrap().game.restore(&w).unwrap().world;
+    let restored = decode(&current).unwrap().game.restore(&w).unwrap().world;
     let id = restored.person_id("DAN", Role::Ruler).unwrap();
     assert_eq!(restored.person_id("SWE", Role::Ruler), Some(id));
     assert_eq!(restored.person_id("NOR", Role::Ruler), Some(id));
-    assert_eq!(restored.person(id).unwrap().office.since, None);
     assert_eq!(restored.person(id).unwrap().profile(), &profile(1420, 1));
     for (parent, key) in [
         ("/game", "court"),
         ("/game", "church"),
         ("/game/diplomacy", "succession"),
-        ("/game/countries/0", "person_id"),
-        ("/game/papacy", "center_progress"),
     ] {
-        let mut bad = legacy.clone();
-        bad.pointer_mut(parent).unwrap()[key] = json!({});
+        let mut bad = current.clone();
+        bad.pointer_mut(parent)
+            .unwrap()
+            .as_object_mut()
+            .unwrap()
+            .remove(key);
         assert!(decode(&bad).is_err(), "{key}");
     }
 }

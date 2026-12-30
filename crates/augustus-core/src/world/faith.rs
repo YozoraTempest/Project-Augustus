@@ -166,7 +166,7 @@ impl FaithResourceState {
         &self.active_foci
     }
 
-    /// 语义为空且修订号为零的规范空壳，迁移与旧档恢复只会产生这种形状。
+    /// 语义为空且修订号为零的规范空壳。
     pub fn is_empty(&self) -> bool {
         self.revision == 0 && !self.has_content() && self.piety_last_used.is_empty()
     }

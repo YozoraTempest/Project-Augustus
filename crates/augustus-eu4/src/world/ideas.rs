@@ -3,7 +3,7 @@
 //! 国家理念。带 `free = yes` 的组按开局日期分配，开局经济只使用传统。
 
 use crate::encoding::{Eu4Tape, Utf8OrWindows1252};
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::path::Path;
 
 use augustus_core::{
@@ -11,8 +11,7 @@ use augustus_core::{
     script::{CountryHistoryFacts, Evaluator, ScopeContext, TriBool, TriggerExpr},
 };
 use script::{Compiler, Field};
-use std::{path::PathBuf, sync::Arc};
-mod legacy;
+use std::path::PathBuf;
 
 use crate::{
     Error,
@@ -59,7 +58,6 @@ pub(super) enum ModifierAmount {
 pub(super) struct Selector {
     definitions: BTreeMap<String, NationalIdeaRules>,
     conditions: Vec<(TriggerExpr, String)>,
-    legacy: legacy::Opening,
 }
 
 impl Selector {
@@ -142,9 +140,6 @@ impl augustus_core::NationalIdeaSelector for Selector {
             id != "FRA_ideas_2"
         })
     }
-    fn legacy_opening(&self, tag: &str) -> Option<&str> {
-        self.legacy.select(tag)
-    }
 }
 
 #[derive(Debug)]
@@ -158,7 +153,6 @@ struct IdeaGroup {
 #[derive(Debug, Default)]
 pub(super) struct Catalog {
     groups: Vec<IdeaGroup>,
-    legacy: Arc<legacy::Declarations>,
     rules: IdeaRules,
     raw_slot_issues: BTreeMap<String, Vec<RawSlotIssue>>,
 }
@@ -199,7 +193,6 @@ pub(super) fn culture_groups(content: &ContentRoot) -> Result<BTreeMap<String, S
 
 pub(super) fn catalog(content: &ContentRoot, defines: &crate::Defines) -> Result<Catalog, Error> {
     let files = content.ordered_text_files("common/ideas");
-    let mut legacy = legacy::Declarations::default();
     let mut groups = Vec::new();
     let mut positions = BTreeMap::new();
     let mut rules = IdeaRules::default();
@@ -232,7 +225,6 @@ pub(super) fn catalog(content: &ContentRoot, defines: &crate::Defines) -> Result
                 raw_slot_issues.insert(id.clone(), issues);
             }
             if !is_free(&file, &object)? {
-                legacy.record(&file.virtual_path, &id, None);
                 let branch = match object
                     .fields()
                     .find(|(key, _, _)| key.read_str() == "category")
@@ -274,7 +266,6 @@ pub(super) fn catalog(content: &ContentRoot, defines: &crate::Defines) -> Result
                 .into_iter()
                 .filter(|f| f.key == "trigger")
                 .collect();
-            legacy.record(&file.virtual_path, &id, Some(&triggers));
             groups[index] = Some(IdeaGroup {
                 ideas: NationalIdeas {
                     id: id.clone(),
@@ -298,7 +289,6 @@ pub(super) fn catalog(content: &ContentRoot, defines: &crate::Defines) -> Result
     groups.sort_by_key(|group| group.triggers.is_empty());
     Ok(Catalog {
         groups,
-        legacy: Arc::new(legacy),
         rules,
         raw_slot_issues,
     })
@@ -307,18 +297,12 @@ pub(super) fn catalog(content: &ContentRoot, defines: &crate::Defines) -> Result
 impl Catalog {
     pub(super) fn compile(
         &self,
-        countries: &BTreeMap<String, Country>,
-        history: &CountryHistory,
-        cultures: &BTreeMap<String, String>,
         macros: &script::Macros,
         diagnostics: &mut Vec<crate::ScriptDiagnostic>,
     ) -> LoadedIdeas {
         let mut presentation = BTreeMap::new();
         let rules = self.rules.clone();
-        let mut selector = Selector {
-            legacy: legacy::Opening::new(self.legacy.clone(), countries, history, cultures),
-            ..Default::default()
-        };
+        let mut selector = Selector::default();
         for group in &self.groups {
             let pack = group.ideas.clone();
             let mut compiler = Compiler {

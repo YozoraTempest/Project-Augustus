@@ -455,7 +455,7 @@ fn core_all_and_upgrade_charge_once_and_preserve_overextension_and_stored_autono
 }
 
 #[test]
-fn v18_restore_uses_saved_states_and_keeps_paid_orders_and_foreign_cores() {
+fn restore_uses_saved_states_and_keeps_paid_orders_and_foreign_cores() {
     let opening = map(false, 500);
     let mut w = opening.clone().with_politics_rules(PoliticsRules {
         core_months: 2,
@@ -465,8 +465,8 @@ fn v18_restore_uses_saved_states_and_keeps_paid_orders_and_foreign_cores() {
     change(&mut w, "bay", false, day(1));
     w.start_coring("AAA", 4, day(1)).unwrap();
     let sim = Simulation::new(day(1));
-    let mut legacy = serde_json::json!(crate::SaveEnvelope {
-        schema_version: 18,
+    let current = serde_json::json!(crate::SaveEnvelope {
+        schema_version: crate::SAVE_SCHEMA_VERSION,
         rules_selection: Default::default(),
         module_id: "eu4".into(),
         content_root: "mini".into(),
@@ -474,14 +474,7 @@ fn v18_restore_uses_saved_states_and_keeps_paid_orders_and_foreign_cores() {
         debug_tainted: false,
         game: SavedGame::capture(&w, &sim, "AAA")
     });
-    mod v18 {
-        include!(concat!(
-            env!("CARGO_MANIFEST_DIR"),
-            "/../../tests/support/v18.rs"
-        ));
-    }
-    v18::remove_release_fields(&mut legacy);
-    let saved = crate::SaveCodec::decode_json(&serde_json::to_vec(&legacy).unwrap())
+    let saved = crate::SaveCodec::decode_json(&serde_json::to_vec(&current).unwrap())
         .unwrap()
         .game;
     let mut restored = saved.restore(&opening).unwrap();
@@ -500,7 +493,7 @@ fn v18_restore_uses_saved_states_and_keeps_paid_orders_and_foreign_cores() {
     assert_eq!(
         order.transition,
         Some(CoreTransition {
-            order: CoreOrder::LegacyPaid,
+            order: CoreOrder::First,
             to: Territorial
         })
     );

@@ -137,7 +137,9 @@ impl Content {
         };
         let mut scripts = !self.no_scripts;
         if let Some(path) = &self.save {
-            let saved = save_selection(&fs::read(path)?)?;
+            let bytes = fs::read(path)?;
+            SaveCodec::check_schema(&bytes)?;
+            let saved = save_selection(&bytes)?;
             if let Some(rules) = saved.room_rules {
                 rules.validate()?;
                 if self.rules_dlc.is_empty() && !self.rules_dlc_from_playset && !self.pure_files {
@@ -174,7 +176,6 @@ fn save_selection(bytes: &[u8]) -> Result<RoomSelection> {
     if selection.room_rules.is_none() {
         #[derive(serde::Deserialize)]
         struct Header {
-            #[serde(default)]
             rules_selection: RulesSelection,
         }
         let rules = serde_json::from_slice::<Header>(bytes)?.rules_selection;
@@ -252,7 +253,6 @@ impl Assets {
         // Never take a filesystem path or a list of playable countries from a peer.
         let save = if from_save {
             let path = self.args.save.as_ref().ok_or("no server save configured")?;
-            // SaveCodec::decode_json migrates old versions, which multiplayer disallows.
             let bytes = fs::read(path)?;
             // Deserialize integer-keyed province maps directly, without serde flatten.
             let e = augustus_core::SaveCodec::decode_current_json(&bytes)?;

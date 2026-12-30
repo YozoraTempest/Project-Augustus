@@ -276,9 +276,8 @@ fn real_m7d_formation_chains() {
         {
             let mut pending = SavedGame::capture(&w, &sim, new);
             if new == "KOJ" {
-                // A v25 player may have saved between forming the country and choosing.
                 let bytes = serde_json::to_vec(&augustus_core::SaveEnvelope {
-                    schema_version: 25,
+                    schema_version: augustus_core::SAVE_SCHEMA_VERSION,
                     module_id: "eu4".into(),
                     content_root: "real".into(),
                     opening_date: date,

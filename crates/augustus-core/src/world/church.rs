@@ -27,7 +27,7 @@ impl AspectChange {
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ChurchAccount {
     pub selected: BTreeSet<String>,
-    /// Legacy save input only. Unlocks are now persistent script flags.
+    /// v27 writes an empty set. Unlocks are persisted as country flags.
     pub unlocked: BTreeSet<String>,
 }
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -93,7 +93,7 @@ impl World {
         for (tag, a) in &state.accounts {
             self.faith_resource(tag, ChurchPower)?;
             if a.selected.len() > rules.slots
-                || a.unlocked.iter().any(|id| !rules.aspects.contains_key(id))
+                || !a.unlocked.is_empty()
                 || a.selected.iter().any(|id| !rules.aspects.contains_key(id))
             {
                 return Err(Block::InvalidState);
@@ -113,17 +113,6 @@ impl World {
         }
         let mut affected: BTreeSet<_> = self.church.accounts.keys().cloned().collect();
         affected.extend(state.accounts.keys().cloned());
-        // Historical saves stored unlocks separately without dates. Preserve
-        // existing flag dates and never replay a (possibly modded) reward.
-        for (tag, account) in &mut state.accounts {
-            for id in std::mem::take(&mut account.unlocked) {
-                self.script_state
-                    .country_flags
-                    .row(tag)
-                    .insert(legacy_aspect_flag(&id));
-                self.change_log.country(D::SCRIPT, tag);
-            }
-        }
         state
             .accounts
             .retain(|_, account| !account.selected.is_empty());

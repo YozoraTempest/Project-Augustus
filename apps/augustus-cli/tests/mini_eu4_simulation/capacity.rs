@@ -258,8 +258,7 @@ fn country_row(value: &mut Value) -> &mut Value {
 }
 
 #[test]
-fn v26_capacity_preserves_paid_conversions_and_offer_order_without_redrawing() {
-    // 用公开命令和旧上限构造同形的历史行，不依赖本机存档。
+fn current_capacity_preserves_paid_conversions_and_offer_order_without_redrawing() {
     let source = capacity_opening("missionaries = 2 num_of_parliament_issues = 4", 26, "");
     let d = source.start_date();
     let mut w = source.state().clone();
@@ -288,13 +287,20 @@ fn v26_capacity_preserves_paid_conversions_and_offer_order_without_redrawing() {
     old["schema_version"] = json!(26);
     let bytes = serde_json::to_vec(&old).unwrap();
     assert!(SaveCodec::decode_current_json(&bytes).is_err());
-    let legacy = SaveCodec::decode_json(&bytes).unwrap();
-    assert!(SaveCodec::encode_json(&legacy).is_err());
-    let o = capacity_opening("missionaries = 1 num_of_parliament_issues = 2", 26, "");
-    let mut r = legacy.game.restore(o.state()).unwrap();
-    check_missionaries(&r.world, &r.simulation, 1, 2);
-    assert_eq!(r.world.country(PLAYER).unwrap().automatic_missionaries, 1);
-    assert_eq!(offered(&r.world, date), issues[..2]);
+    assert!(matches!(
+        SaveCodec::decode_json(&bytes),
+        Err(augustus_core::SaveCodecError::UnsupportedSchemaVersion { found: 26, .. })
+    ));
+    let o = source;
+    let saved = json!(capacity_save(&w, &sim, d));
+    let mut r = SaveCodec::decode_json(&serde_json::to_vec(&saved).unwrap())
+        .unwrap()
+        .game
+        .restore(o.state())
+        .unwrap();
+    check_missionaries(&r.world, &r.simulation, 2, 2);
+    assert_eq!(r.world.country(PLAYER).unwrap().automatic_missionaries, 2);
+    assert_eq!(offered(&r.world, date), issues);
     assert_eq!(
         r.world.script_state().rng.state(),
         w.script_state().rng.state()
@@ -326,8 +332,8 @@ fn v26_capacity_preserves_paid_conversions_and_offer_order_without_redrawing() {
     mirror
         .apply_authoritative_baseline(o.state(), &seat)
         .unwrap();
-    check_missionaries(&mirror, &r.simulation, 1, 2);
-    assert_eq!(offered(&mirror, date), issues[..2]);
+    check_missionaries(&mirror, &r.simulation, 2, 2);
+    assert_eq!(offered(&mirror, date), issues);
 
     // 另一席即使看得到这些省份，也不能拿到我方的在途任务和候选。
     let mut sight = r.world.visibility_for(Some("ENG"));
@@ -358,7 +364,7 @@ fn v26_capacity_preserves_paid_conversions_and_offer_order_without_redrawing() {
         .game
         .restore(o.state())
         .unwrap();
-    assert_eq!(offered(&second.world, date), issues[..2]);
+    assert_eq!(offered(&second.world, date), issues);
     assert_eq!(
         second.world.script_state().rng.state(),
         w.script_state().rng.state()
@@ -376,18 +382,15 @@ fn v26_capacity_preserves_paid_conversions_and_offer_order_without_redrawing() {
     for game in [&mut r, &mut second] {
         game.simulation
             .advance_days(&mut game.world, 31, Some(PLAYER));
-        check_missionaries(&game.world, &game.simulation, 1, 2);
-        assert_eq!(
-            offered(&game.world, game.simulation.clock().date()),
-            issues[..2]
-        );
+        check_missionaries(&game.world, &game.simulation, 2, 2);
+        assert_eq!(offered(&game.world, game.simulation.clock().date()), issues);
     }
     assert_eq!(
         r.world.script_state().rng.state(),
         second.world.script_state().rng.state()
     );
 
-    // 先释放一名仍然满员，第二名返回后才可自动补派。
+    // 撤回后有空位，可自动补派。
     for province in [1, 2] {
         r.world
             .execute(
@@ -399,7 +402,7 @@ fn v26_capacity_preserves_paid_conversions_and_offer_order_without_redrawing() {
             )
             .unwrap();
         r.simulation.advance_days(&mut r.world, 1, Some(PLAYER));
-        check_missionaries(&r.world, &r.simulation, 1, 1);
+        check_missionaries(&r.world, &r.simulation, 2, 2);
     }
 
     let restore = |value: &Value| {
@@ -411,18 +414,18 @@ fn v26_capacity_preserves_paid_conversions_and_offer_order_without_redrawing() {
     for (key, bad) in [
         ("automatic_missionaries", json!(3)),
         ("automatic_missionary_targets", json!([2, 2])),
-        ("automatic_missionary_targets", json!([2, 3])),
+        ("automatic_missionary_targets", json!([2, 3, 4])),
     ] {
-        let mut invalid = old.clone();
+        let mut invalid = saved.clone();
         country_row(&mut invalid)[key] = bad;
         assert!(restore(&invalid).is_err());
     }
     for id in [&issues[0], "absent", "blocked"] {
-        let mut invalid = old.clone();
+        let mut invalid = saved.clone();
         country_row(&mut invalid)["parliament"]["phase"]["offered"]["issues"][3] = json!(id);
         assert!(restore(&invalid).is_err());
     }
-    let mut excess = old.clone();
+    let mut excess = saved.clone();
     country_row(&mut excess)["parliament"]["phase"]["offered"]["issues"]
         .as_array_mut()
         .unwrap()
@@ -433,26 +436,19 @@ fn v26_capacity_preserves_paid_conversions_and_offer_order_without_redrawing() {
                 .unwrap()
         ));
     assert!(restore(&excess).is_err());
-    // 缺键只给一个默认名额，不能把默认值当作旧通用表中的第二笔。
+    // 当前存档的已分配名额超过所加载规则的上限时，拒绝恢复。
     for base in [
         "num_of_parliament_issues = 2",
         "num_of_parliament_issues = 2 missionaries = 0",
     ] {
         let restricted = capacity_opening(base, 26, "");
         assert!(
-            SaveCodec::decode_json(&serde_json::to_vec(&old).unwrap())
+            SaveCodec::decode_json(&serde_json::to_vec(&saved).unwrap())
                 .unwrap()
                 .game
                 .restore(restricted.state())
                 .is_err()
         );
-    }
-    let mut current = json!(current);
-    for key in ["automatic_missionaries", "parliament"] {
-        let valid = country_row(&mut current)[key].clone();
-        country_row(&mut current)[key] = country_row(&mut old)[key].clone();
-        assert!(restore(&current).is_err());
-        country_row(&mut current)[key] = valid;
     }
 }
 
@@ -488,7 +484,7 @@ fn missionary_idea_survives_the_expiry_of_an_event_modifier() {
 }
 
 #[test]
-fn v26_cross_block_capacity_clears_unselected_offers_and_keeps_debates() {
+fn current_capacity_keeps_active_debates() {
     use augustus_core::ParliamentPhase;
     let source = capacity_opening("missionaries = 2 num_of_parliament_issues = 4", 4, "");
     let mut w = source.state().clone();
@@ -505,38 +501,15 @@ fn v26_cross_block_capacity_clears_unselected_offers_and_keeps_debates() {
     sim.advance_days(&mut w, 20, Some(PLAYER));
     let date = sim.clock().date();
     let issues = offered(&w, date);
-    // 末段缺议题数，现行回退 define 2，和平 -2；旧通用表还保留前段 4。
-    // 同时基础传教士显式为零，旧国教 +1 曾计入两次。
-    let o = capacity_rules(
-        "base_values = { num_of_parliament_issues = 4 }
-         base_values = { missionaries = 0 global_missionary_strength = 0.04 }
-         peace = { num_of_parliament_issues = -2 }",
-        4,
-        "missionaries = 1",
-    );
+    let o = source;
     let resume = |world: &World| {
-        let mut value = json!(capacity_save(world, &sim, d));
-        value["schema_version"] = json!(26);
-        SaveCodec::decode_json(&serde_json::to_vec(&value).unwrap())
+        let bytes = SaveCodec::encode_json(&capacity_save(world, &sim, d)).unwrap();
+        SaveCodec::decode_current_json(&bytes)
             .unwrap()
             .game
             .restore(o.state())
             .unwrap()
     };
-    let r = resume(&w);
-    assert!(offered(&r.world, date).is_empty());
-    assert_eq!(
-        r.world.script_state().rng.state(),
-        w.script_state().rng.state()
-    );
-    check_missionaries(&r.world, &r.simulation, 1, 2);
-    assert_eq!(r.world.country(PLAYER).unwrap().automatic_missionaries, 1);
-    let mut after = json!(capacity_save(&r.world, &r.simulation, d));
-    assert_eq!(
-        country_row(&mut after)["automatic_missionary_targets"],
-        json!([1])
-    );
-
     w.execute(
         Command::EnactDecision {
             country: PLAYER.into(),

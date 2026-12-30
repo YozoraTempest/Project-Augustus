@@ -261,15 +261,6 @@ fn capacity_bases_leave_independent_faith_and_peace_bonuses_intact() {
             (ModifierKey::NumOfParliamentIssues, 5),
         ] {
             assert!(!world.economy_rules().base_modifiers.contains_key(&key));
-            let legacy = if key == ModifierKey::Missionaries {
-                base
-            } else {
-                7
-            };
-            assert_eq!(
-                world.economy_rules().legacy_capacity_modifiers.get(&key),
-                Some(&ModifierValue::Flat(Money::from(legacy)))
-            );
             let detail = world.country_modifier_breakdown("RIV", key).unwrap();
             let mut sources = vec![];
             if key == ModifierKey::Missionaries {

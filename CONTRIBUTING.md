@@ -34,7 +34,7 @@
 | `crates/augustus-core/src/query/{government,faith,policies,parliament}.rs`、`crates/augustus-core/src/query.rs` 与 `crates/augustus-godot/src/session/query_cache.rs` | `GovernmentMechanics`/`FaithResources`/`Policies`/`Parliament`/`ParliamentSeatQuote` 只读查询与轻量摘要（仅当前玩家本国，观察焦点只读），以及 `QueryCache` 私有失效域与过期/旧修订/异席/切席/重置回复丢弃。 |
 | `crates/augustus-core/src/debug/protocol/{command_args,legal,state_reports}.rs` 与 `apps/augustus-cli/src/mcp.rs` | 调试/MCP 的 `query_state`、`legal_actions`、`use_government_interaction`、`set_fervor_focus` 与 `set_policy` 参数校验与描述；`modifiers` 对非本人视角重投影私有来源（含 `Policy`）。 |
 | `crates/augustus-core/src/world/sync.rs`、`crates/augustus-net/src/v4/{codec,coalesce,wire}.rs` | `CountryOwnPatch` bit 4/5/6/7 私有整行（政府机制、信仰资源、国家政策、议会）、紧凑 `Record`、事件 58–62、字典宗教/焦点/政策名与合批/隐私/握手版本校验。 |
-| `crates/augustus-core/src/world/combat.rs` 与 `apps/augustus-cli/src/debug.rs` | 存档旧士气上界（内容基础士气 ×10 余量、封顶 `UNSET_MORALE-1`，保留 `legacy_morale` 语义）与 CLI 同进程读档的不可变开局内容基准（每次重建真实内容约 1.7–1.8 秒）。 |
+| `crates/augustus-core/src/world/combat.rs` 与 `apps/augustus-cli/src/debug.rs` | 存档旧士气上界（内容基础士气 ×10 余量、封顶 `UNSET_MORALE-1`）与 CLI 同进程读档的不可变开局内容基准（每次重建真实内容约 1.7–1.8 秒）。 |
 
 核心规范文档：
 
@@ -94,9 +94,9 @@ python scripts/godot_ci_check.py --godot "<GODOT_4_7_2_EXECUTABLE>"
 ```
 
 说明：
-- **`cargo test --workspace --locked`** 覆盖解析、核心规则、读档迁移、网络协议与微世界。普通议会相关用例包括席位失格、逐席报价与回滚、表决、AI 接管及私有同步。需要本机 EU4 内容的用例默认忽略。
+- **`cargo test --workspace --locked`** 覆盖解析、核心规则、存档版本拒读与同版恢复、网络协议与微世界。普通议会相关用例包括席位失格、逐席报价与回滚、表决、AI 接管及私有同步。需要本机 EU4 内容的用例默认忽略。
 
-  当前使用存档 27、锁步协议 50、规则 49、TCP v4 和随机算法 1。修改存档时，覆盖从 v1 逐版恢复、拒绝提前出现的新字段和读档后重新保存。旧局不重放开局奖励。联机只接受内容一致、未经调试修改的当前格式存档。涉及宫廷、继承、信仰或建国时，还要检查跨国引用、席位可见性和重连后的报价。详见[存档与联机](docs/模拟与联机框架.md#4-存档与开房)。
+  当前使用存档 27、锁步协议 50、规则 49、TCP v4 和随机算法 1。修改存档时，覆盖 v1–v26、未来版和非法版本头的拒读，以及 v27 重新保存、跨月续局与已转存的历史状态。恢复不重放开局奖励。如需保留 v1–v26 的进度，请先用仍支持迁移到 v27 的旧构建，按原游戏版本、Mod 顺序、DLC 与脚本设置读档，另存为新的 v27 文件并保留原件。联机只接受内容一致、未经调试修改的当前格式存档。涉及宫廷、继承、信仰或建国时，还要检查跨国引用、席位可见性和重连后的报价。详见[存档与联机](docs/模拟与联机框架.md#4-存档与开房)。
 
 - **`scripts/godot_ci_check.py`**（严判退出码、180s 超时、错误/泄漏日志及唯一完成标记，预先写入 `extension_list.cfg` 规避冷启动退出崩溃 `godotengine/godot#111645`）顺序执行 5 项校验：
   1. `import`（headless 导入刷新）
@@ -126,7 +126,7 @@ python scripts/godot_ci_check.py --godot "<GODOT_4_7_2_EXECUTABLE>"
 
 完整规范、准入矩阵、命名规则与防无效测试反模式详见 [**测试规范（docs/测试规范.md）**](docs/测试规范.md)，提交前须遵守以下核心纪律：
 
-- **随改动配契约测试**：修复 Bug、修改核心模拟、解析或协议边界、存档迁移、联机隐私或引擎通用机制（VFS、通用 UI 与音频运行时）时，建议随改动配套符合准入矩阵的高价值对外契约测试。优先扩充既有场景，必要时按目录与命名规范新增用例。纯具体 EU4 面板布局调整、纯文档或工程配置改动、没有新增可测契约的小修可在 PR 中说明理由，不必新增测试。禁止为凑数编写低价值用例。
+- **随改动配契约测试**：修复 Bug、修改核心模拟、解析或协议边界、存档读写、联机隐私或引擎通用机制（VFS、通用 UI 与音频运行时）时，建议随改动配套符合准入矩阵的高价值对外契约测试。优先扩充既有场景，必要时按目录与命名规范新增用例。纯具体 EU4 面板布局调整、纯文档或工程配置改动、没有新增可测契约的小修可在 PR 中说明理由，不必新增测试。禁止为凑数编写低价值用例。
 - **逐条说明用途**：新增、恢复或改写的测试须在 PR 中逐条写明用途（验证哪条对外契约、防止什么真实回归）与故障注入红灯结果，由评审按《测试规范》第 9 章的 6 问把关。
 - **接口即测试面与零生产污染**：只测对外公开契约与可观测状态，禁止穿透私有实现、在生产代码加测试跳过分支、引入 GUT/GdUnit4/`mockall` 或编写逐 EU4 面板坐标/文案回归。
 - **纯文档改动**：即使 CI 自动跳过构建与测试，本地仍须执行 `python scripts/check_architecture.py` 与 `git diff --check`。`tests/` 下的 Markdown 文件仍触发完整 CI。

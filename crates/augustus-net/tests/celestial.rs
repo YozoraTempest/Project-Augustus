@@ -556,10 +556,9 @@ fn decree_payment_and_expiry_replace_private_balances_and_public_terms() {
 }
 
 #[test]
-fn previous_save_recovers_only_the_original_landed_emperor_without_replaying_tribute() {
+fn celestial_save_requires_current_accounts_and_consistent_reign() {
     use augustus_core::{
-        CelestialSeat, Money, PARLIAMENT_SCHEMA_VERSION, SAVE_SCHEMA_VERSION, SaveCodec,
-        SaveEnvelope, SavedGame, Simulation,
+        Money, SAVE_SCHEMA_VERSION, SaveCodec, SaveEnvelope, SavedGame, Simulation,
     };
     let game = opening();
     let host = game.state();
@@ -576,83 +575,25 @@ fn previous_save_recovers_only_the_original_landed_emperor_without_replaying_tri
     let mut original = serde_json::to_value(&envelope).unwrap();
     let decode = |v: &serde_json::Value| SaveCodec::decode_json(&serde_json::to_vec(v).unwrap());
     {
-        let mut old = original.clone();
         assert!(decode(&original).is_ok());
-        old["schema_version"] = augustus_core::CELESTIAL_SCHEMA_VERSION.into();
-        mod v18 {
-            include!(concat!(
-                env!("CARGO_MANIFEST_DIR"),
-                "/../../tests/support/v18.rs"
-            ));
-        }
-        v18::remove_release_fields(&mut old);
-        let state = old["game"]["celestial"].as_object_mut().unwrap();
-        state.remove("passed_reforms").unwrap();
-        state.remove("reign").unwrap();
-        let mut missing = original.clone();
-        missing["game"]["celestial"]
-            .as_object_mut()
-            .unwrap()
-            .remove("reign");
-        assert!(decode(&missing).is_err());
         for field in ["corruption", "land_conditions", "advisors"] {
-            old["game"].as_object_mut().unwrap().remove(field).unwrap();
             let mut incomplete = original.clone();
             incomplete["game"].as_object_mut().unwrap().remove(field);
             assert!(decode(&incomplete).is_err(), "{field}");
         }
-        old["game"]["diplomacy"]
-            .as_object_mut()
-            .unwrap()
-            .remove("last_tributary_offer")
-            .unwrap();
         let mut incomplete = original.clone();
         incomplete["game"]["diplomacy"]
             .as_object_mut()
             .unwrap()
             .remove("last_tributary_offer");
         assert!(decode(&incomplete).is_err(), "missing offer sequence");
-        for (field, empty) in [
-            ("last_tributary_offer", serde_json::json!(0)),
-            ("tributary_offers", serde_json::json!([])),
-            ("tributary_trust", serde_json::json!([])),
-        ] {
-            for extra in [serde_json::Value::Null, empty] {
-                let mut forged = old.clone();
-                forged["game"]["diplomacy"][field] = extra;
-                assert!(decode(&forged).is_err(), "{field}");
-            }
-        }
-        for field in ["corruption", "land_conditions", "advisors"] {
-            for unexpected in [serde_json::Value::Null, original["game"][field].clone()] {
-                let mut forged = old.clone();
-                forged["game"][field] = unexpected;
-                assert!(decode(&forged).is_err(), "{field}");
-            }
-        }
         let mut incomplete = original.clone();
         incomplete["game"]["celestial"]
             .as_object_mut()
             .unwrap()
             .remove("passed_reforms");
         assert!(decode(&incomplete).is_err());
-        for extra in [serde_json::Value::Null, serde_json::json!([])] {
-            let mut forged = old.clone();
-            forged["game"]["celestial"]["passed_reforms"] = extra;
-            assert!(decode(&forged).is_err());
-        }
-        for extra in [
-            serde_json::Value::Null,
-            serde_json::json!(0),
-            serde_json::json!(1),
-        ] {
-            let mut forged = old.clone();
-            forged["game"]["celestial"]["reign"] = extra;
-            assert!(decode(&forged).is_err());
-        }
-        let migrated = decode(&old).unwrap();
-        assert!(SaveCodec::encode_json(&migrated).is_err());
-        let recovered = migrated.game.restore(host).unwrap();
+        let recovered = decode(&original).unwrap().game.restore(host).unwrap();
         assert_eq!(recovered.world.celestial().reign, 0);
         assert_eq!(recovered.world.celestial(), host.celestial());
         assert_eq!(
@@ -660,82 +601,22 @@ fn previous_save_recovers_only_the_original_landed_emperor_without_replaying_tri
             Some("FRA")
         );
         assert_eq!(recovered.world.corruption("FRA"), Some(Money::ZERO));
-        let upgraded = SaveEnvelope {
+        let resaved = SaveEnvelope {
             rules_selection: Default::default(),
             game: SavedGame::capture(&recovered.world, &recovered.simulation, "FRA"),
             ..envelope
         };
-        assert!(SaveCodec::encode_json(&upgraded).is_ok());
+        assert!(SaveCodec::encode_json(&resaved).is_ok());
     }
     let mut conflict = original.clone();
     conflict["game"]["script"]["global_flags"] = serde_json::json!(["empire_of_china_dismantled"]);
-    let celestial = original["game"]
+    original["game"]
         .as_object_mut()
         .unwrap()
         .remove("celestial")
         .unwrap();
     assert!(decode(&original).is_err());
-    let mut old = original;
-    old["game"]
-        .as_object_mut()
-        .unwrap()
-        .remove("land_conditions");
-    old["game"].as_object_mut().unwrap().remove("corruption");
-    old["game"].as_object_mut().unwrap().remove("advisors");
-    old["game"]["diplomacy"]
-        .as_object_mut()
-        .unwrap()
-        .remove("last_tributary_offer");
-    old["schema_version"] = PARLIAMENT_SCHEMA_VERSION.into();
-    mod v18 {
-        include!(concat!(
-            env!("CARGO_MANIFEST_DIR"),
-            "/../../tests/support/v18.rs"
-        ));
-    }
-    v18::remove_release_fields(&mut old);
-    let ties = old["game"]["diplomacy"]
-        .as_object_mut()
-        .unwrap()
-        .remove("tributary_overlords")
-        .unwrap();
-    let recovered = decode(&old).unwrap();
-    assert!(SaveCodec::encode_json(&recovered).is_err());
-    let restored = recovered.game.restore(host).unwrap();
-    assert_eq!(restored.world.celestial_emperor(), host.celestial_emperor());
-    assert_eq!(restored.world.mandate(), host.mandate());
-    assert_eq!(restored.world.meritocracy("FRA"), Some(Money::from(50)));
-    assert_eq!(restored.world.diplomacy().tributary_overlord("ENG"), None);
-    assert!(restored.world.active_celestial_decree().is_none());
-    let mut dismantled = old.clone();
-    dismantled["game"]["script"] = conflict["game"]["script"].clone();
-    let after = decode(&dismantled).unwrap().game.restore(host).unwrap();
-    assert!(matches!(
-        after.world.celestial().seat,
-        CelestialSeat::Dismantled
-    ));
     assert!(decode(&conflict).unwrap().game.restore(host).is_err());
-    let mut mismatched = old.clone();
-    mismatched["game"]["clock"]["opening_date"] =
-        serde_json::json!(augustus_core::GameDate::new(1444, 11, 10).unwrap());
-    assert!(matches!(
-        decode(&mismatched)
-            .unwrap()
-            .game
-            .restore(host)
-            .unwrap()
-            .world
-            .celestial()
-            .seat,
-        CelestialSeat::Vacant
-    ));
-    for conflict in [celestial, serde_json::Value::Null] {
-        let mut forged = old.clone();
-        forged["game"]["celestial"] = conflict;
-        assert!(decode(&forged).is_err());
-    }
-    old["game"]["diplomacy"]["tributary_overlords"] = ties;
-    assert!(decode(&old).is_err());
 }
 
 #[test]
@@ -1054,11 +935,11 @@ fn advisor_payroll_and_tributary_changes_survive_delta_and_reconnection() {
 }
 
 #[test]
-fn legacy_settlement_retains_paid_amounts_without_advisor_or_tributary_history() {
+fn settlement_retains_paid_amounts_and_requires_advisor_salaries() {
     use augustus_core::{
-        Command, Money, SAVE_SCHEMA_VERSION, SaveCodec, SaveEnvelope, SavedGame, Simulation,
+        Money, SAVE_SCHEMA_VERSION, SaveCodec, SaveEnvelope, SavedGame, Simulation,
     };
-    use serde_json::{Value, json};
+    use serde_json::Value;
     let game = court_opening();
     let mut world = game.state().clone();
     let mut sim = Simulation::new(game.start_date());
@@ -1074,56 +955,17 @@ fn legacy_settlement_retains_paid_amounts_without_advisor_or_tributary_history()
     })
     .unwrap();
     let decode = |v: &Value| SaveCodec::decode_json(&serde_json::to_vec(v).unwrap());
-    let mut old = original.clone();
-    old["schema_version"] = json!(augustus_core::CELESTIAL_SCHEMA_VERSION);
-    mod v18 {
-        include!(concat!(
-            env!("CARGO_MANIFEST_DIR"),
-            "/../../tests/support/v18.rs"
-        ));
-    }
-    v18::remove_release_fields(&mut old);
-    for key in ["advisors", "corruption", "land_conditions"] {
-        old["game"].as_object_mut().unwrap().remove(key).unwrap();
-    }
-    let state = old["game"]["celestial"].as_object_mut().unwrap();
-    state.remove("passed_reforms").unwrap();
-    state.remove("reign").unwrap();
-    old["game"]["diplomacy"]
-        .as_object_mut()
+    let restored = decode(&original)
         .unwrap()
-        .remove("last_tributary_offer");
-    for c in old["game"]["countries"].as_array_mut().unwrap() {
-        if let Some(row) = c["finances"]["last_settlement"].as_object_mut() {
-            row.remove("advisor_salaries").unwrap();
-        }
-    }
-    let migrated = decode(&old).unwrap().game.restore(game.state()).unwrap();
-    let finances = &migrated.world.country("FRA").unwrap().finances;
+        .game
+        .restore(game.state())
+        .unwrap();
+    let finances = &restored.world.country("FRA").unwrap().finances;
     assert_eq!(
         finances.last_settlement().unwrap().advisor_salaries,
         Money::ZERO
     );
     assert_eq!(finances, &world.country("FRA").unwrap().finances);
-    for (actor, target) in [("ENG", "FRA"), ("FRA", "ENG")] {
-        let mut ended = world.clone();
-        ended
-            .execute(
-                Command::BreakTributary {
-                    actor: actor.into(),
-                    target: target.into(),
-                },
-                sim.clock().date(),
-            )
-            .unwrap();
-        let mut forged = old.clone();
-        let diplomacy = serde_json::to_value(ended.diplomacy()).unwrap();
-        forged["game"]["diplomacy"]["opinions"] = diplomacy["opinions"].clone();
-        assert!(
-            decode(&forged).is_err(),
-            "new tributary opinion from {actor}"
-        );
-    }
     let mut missing = original;
     let row = missing["game"]["countries"]
         .as_array_mut()
@@ -1133,17 +975,6 @@ fn legacy_settlement_retains_paid_amounts_without_advisor_or_tributary_history()
         .unwrap();
     row.remove("advisor_salaries");
     assert!(decode(&missing).is_err());
-    for extra in [Value::Null, serde_json::json!(0)] {
-        let mut forged = old.clone();
-        let row = forged["game"]["countries"]
-            .as_array_mut()
-            .unwrap()
-            .iter_mut()
-            .find_map(|c| c["finances"]["last_settlement"].as_object_mut())
-            .unwrap();
-        row.insert("advisor_salaries".into(), extra);
-        assert!(decode(&forged).is_err());
-    }
 }
 
 #[test]

@@ -182,8 +182,7 @@ impl World {
 
     pub(super) fn restore_land_conditions(
         &mut self,
-        opening: &World,
-        saved: Option<LandConditions>,
+        saved: LandConditions,
     ) -> Result<(), SaveError> {
         let last = match &self.celestial.seat {
             CelestialSeat::Held { mandate, .. } => mandate.last_month.as_ref(),
@@ -197,15 +196,6 @@ impl World {
                 )
             })
         });
-        let Some(saved) = saved else {
-            if has_land_sources {
-                return Err(SaveError::InvalidScript);
-            }
-            self.land_conditions = opening.land_conditions.clone();
-            self.reconcile_states();
-            self.classify_legacy_cores();
-            return Ok(());
-        };
         // 旧账可能来自易主前的领土。不能用现任领土覆盖，也不能让空表绕过探索检查。
         if (has_land_sources && saved.last_mandate_land.is_empty())
             || (last.is_none() && !saved.last_mandate_land.is_empty())

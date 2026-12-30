@@ -127,11 +127,8 @@ impl World {
 
     pub(super) fn restore_corruption(
         &mut self,
-        saved: Option<SavedCorruption>,
+        SavedCorruption(mut accounts): SavedCorruption,
     ) -> Result<(), SaveError> {
-        let Some(SavedCorruption(mut accounts)) = saved else {
-            return Ok(());
-        };
         if !accounts.keys().eq(self
             .countries
             .keys()

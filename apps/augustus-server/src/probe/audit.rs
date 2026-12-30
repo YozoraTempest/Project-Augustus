@@ -7430,130 +7430,41 @@ fn late_world_clone_for_event(world: &World) -> Result<World> {
     Ok(world.clone())
 }
 
-fn policy_migration_probe(late_world: &World, date: GameDate) -> Result<Value> {
+fn policy_save_probe(late_world: &World, date: GameDate) -> Result<Value> {
     use augustus_core::{SaveCodec, SaveEnvelope, Simulation};
-    let capture = |world: &World, date: GameDate| -> Result<SaveEnvelope> {
+    let capture = |world: &World| {
         let simulation = Simulation::new(date);
-        Ok(SaveEnvelope {
-            rules_selection: Default::default(),
+        SaveEnvelope {
+            rules_selection: world.rules_selection().clone(),
             schema_version: SAVE_SCHEMA_VERSION,
             module_id: "eu4".into(),
             content_root: String::new(),
             debug_tainted: false,
             opening_date: date,
             game: SavedGame::capture_observing(world, &simulation),
-        })
+        }
     };
-    let envelope = capture(late_world, date)?;
-    let mut legacy_value = serde_json::to_value(&envelope)?;
-    legacy_value["schema_version"] = json!(14);
-    mod v18 {
-        include!(concat!(
-            env!("CARGO_MANIFEST_DIR"),
-            "/../../tests/support/v18.rs"
-        ));
-    }
-    v18::remove_release_fields(&mut legacy_value);
-    // 此版本早于天朝与直属朝贡存档，不能携带新字段。
-    let game = legacy_value["game"]
-        .as_object_mut()
-        .ok_or("missing legacy game")?;
-    if let Some(script) = game.get_mut("script").and_then(Value::as_object_mut) {
-        script.remove("global_flag_dates");
-    }
-    game.remove("land_conditions");
-    game.remove("corruption");
-    game.remove("advisors");
-    game.remove("celestial");
-    if let Some(diplomacy) = game.get_mut("diplomacy").and_then(Value::as_object_mut) {
-        for key in [
-            "tributary_overlords",
-            "tributary_offers",
-            "last_tributary_offer",
-            "tributary_trust",
-        ] {
-            diplomacy.remove(key);
-        }
-    }
-    let mut stripped = 0usize;
-    for country in legacy_value["game"]["countries"]
-        .as_array_mut()
-        .ok_or("missing legacy countries")?
+    let envelope = capture(late_world);
+    let mut previous = serde_json::to_value(&envelope)?;
+    previous["schema_version"] = json!(SAVE_SCHEMA_VERSION - 1);
+    if !matches!(SaveCodec::decode_json(&serde_json::to_vec(&previous)?),
+        Err(augustus_core::SaveCodecError::UnsupportedSchemaVersion { found, expected: SAVE_SCHEMA_VERSION }) if found == SAVE_SCHEMA_VERSION - 1)
     {
-        if let Some(bill) = country
-            .get_mut("finances")
-            .and_then(|f| f.get_mut("last_settlement"))
-            .and_then(serde_json::Value::as_object_mut)
-        {
-            bill.remove("advisor_salaries");
-        }
-        if let Some(object) = country.as_object_mut()
-            && object.remove("parliament").is_some()
-            && object.remove("policies").is_some()
-        {
-            stripped += 1;
-        }
+        return Err("previous policy save schema accepted or misdiagnosed".into());
     }
-    if stripped == 0 {
-        return Err("policy migration could not strip v15 policies rows".into());
-    }
-    let legacy_bytes = serde_json::to_vec(&legacy_value)?;
-    let migrated = SaveCodec::decode_json(&legacy_bytes)
-        .map_err(|error| format!("v14 legacy policy decode failed: {error}"))?;
-    let legacy_encode_rejected = SaveCodec::encode_json(&migrated).is_err();
-    if !legacy_encode_rejected {
-        return Err("decoded legacy policy save was re-encoded before restore".into());
-    }
-    let restored = migrated
-        .game
-        .restore_with_observer(late_world)
-        .map_err(|error| format!("v14 legacy policy restore failed: {error}"))?;
-    let mut simulation = restored.simulation;
-    let mut world = restored.world;
-    simulation.advance_days(&mut world, 1, None);
-    if world
-        .country_entries()
-        .any(|(_, country)| !country.policies().is_empty())
-    {
-        return Err("v14 migrated policy world replayed history or kept policy rows".into());
-    }
-    let resaved = capture(&world, simulation.clock().date())?;
-    let resaved_bytes = SaveCodec::encode_json(&resaved)
-        .map_err(|error| format!("v15 policy re-save failed: {error}"))?;
-    let reloaded = SaveCodec::decode_json(&resaved_bytes)
-        .map_err(|error| format!("v15 policy re-load failed: {error}"))?;
-    let restored_again = reloaded
-        .game
-        .restore_with_observer(late_world)
-        .map_err(|error| format!("v15 policy re-restore failed: {error}"))?;
-    if restored_again
-        .world
-        .country_entries()
-        .any(|(_, country)| !country.policies().is_empty())
-    {
-        return Err("v15 policy re-load introduced policy rows".into());
-    }
-    // v14 旧档即使显式携带 policies 也必须在迁移前拒绝；当前 v15 缺 policies 行必须拒绝。
-    let mut v14_with_policy = legacy_value.clone();
-    v14_with_policy["game"]["countries"][0]["policies"] = json!({"revision": 0, "active": {}});
-    let v14_policy_rejected = SaveCodec::decode_json(&serde_json::to_vec(&v14_with_policy)?)
-        .err()
-        .map(|error| error.to_string());
-    let mut v15_missing = serde_json::to_value(&resaved)?;
-    let removed_from_v15 = v15_missing["game"]["countries"][0]
+    let mut missing = previous;
+    missing["schema_version"] = json!(SAVE_SCHEMA_VERSION);
+    let removed = missing["game"]["countries"][0]
         .as_object_mut()
         .and_then(|object| object.remove("policies"))
         .is_some();
-    let v15_missing_rejected = SaveCodec::decode_json(&serde_json::to_vec(&v15_missing)?)
+    let missing_rejected = SaveCodec::decode_json(&serde_json::to_vec(&missing)?)
         .err()
         .map(|error| error.to_string());
-    if v14_policy_rejected.is_none() {
-        return Err("v14 legacy policy field conflict was not rejected".into());
+    if !removed || missing_rejected.is_none() {
+        return Err("current save missing policies row was not rejected".into());
     }
-    if !removed_from_v15 || v15_missing_rejected.is_none() {
-        return Err("current v15 save missing policies row was not rejected".into());
-    }
-    // v15 活跃政策存档重存、恢复与续跑（真实内容 + 受控种子），续跑只走正常月结一次。
+    // 活跃政策存档重存、恢复与续跑（真实内容 + 受控种子），续跑只走正常月结一次。
     let groups = ["economic_ideas", "diplomatic_ideas"];
     let active_state = policy_state_typed(
         1,
@@ -7569,22 +7480,22 @@ fn policy_migration_probe(late_world: &World, date: GameDate) -> Result<Value> {
             policies: Some(&active_state),
         }],
     )?;
-    let active_envelope = capture(&seeded, date)?;
+    let active_envelope = capture(&seeded);
     let active_bytes = SaveCodec::encode_json(&active_envelope)
-        .map_err(|error| format!("v15 active policy encode failed: {error}"))?;
+        .map_err(|error| format!("active policy encode failed: {error}"))?;
     let active_decoded = SaveCodec::decode_json(&active_bytes)
-        .map_err(|error| format!("v15 active policy decode failed: {error}"))?;
+        .map_err(|error| format!("active policy decode failed: {error}"))?;
     let mut active_restored = active_decoded
         .game
         .restore_with_observer(late_world)
-        .map_err(|error| format!("v15 active policy restore failed: {error}"))?;
+        .map_err(|error| format!("active policy restore failed: {error}"))?;
     if active_restored
         .world
         .country("FRA")
         .map(|country| country.policies())
         != Some(&active_state)
     {
-        return Err("v15 active policy save/load state mismatch".into());
+        return Err("active policy save/load state mismatch".into());
     }
     active_restored
         .simulation
@@ -7596,29 +7507,14 @@ fn policy_migration_probe(late_world: &World, date: GameDate) -> Result<Value> {
         .policies()
         .clone();
     if active_after != active_state {
-        return Err(
-            format!("v15 active policy continuation mismatch: state={active_after:?}").into(),
-        );
+        return Err(format!("active policy continuation mismatch: state={active_after:?}").into());
     }
     Ok(json!({
         "pass": true,
-        "legacy_v14": {
-            "bytes": legacy_bytes.len(),
-            "stripped_countries": stripped,
-            "legacy_encode_rejected": legacy_encode_rejected,
-            "restored_country_count": world.country_entries().count(),
-            "all_policy_rows_empty_after_migration": true,
-            "advanced_one_day_without_policy_rows": true,
-            "policy_events_after_one_day": 0,
-            "v14_with_policies_rejected": v14_policy_rejected,
-        },
-        "v15_resave": {
-            "bytes": resaved_bytes.len(),
-            "decode_restore_ok": true,
-            "policy_rows_empty": true,
-        },
-        "v15_missing_policies_rejected": v15_missing_rejected,
-        "v15_active_roundtrip": {
+        "schema_version": SAVE_SCHEMA_VERSION,
+        "previous_schema_rejected": true,
+        "missing_policies_rejected": missing_rejected,
+        "active_roundtrip": {
             "bytes": active_bytes.len(),
             "state_equal": true,
             "policy_changed_events_after_continue": 0,
@@ -10514,9 +10410,9 @@ fn policy_probe(base_world: &World, game_dir: &std::path::Path) -> Result<Value>
         .map_err(|e| format!("policy script: {e}"))?;
     mark("script", stage);
     let stage = Instant::now();
-    let migration = policy_migration_probe(&late_world, late_date)
-        .map_err(|e| format!("policy migration: {e}"))?;
-    mark("migration", stage);
+    let save =
+        policy_save_probe(&late_world, late_date).map_err(|e| format!("policy save: {e}"))?;
+    mark("save", stage);
     let stage = Instant::now();
     let privacy =
         policy_privacy_probe(&late_world, late_date).map_err(|e| format!("policy privacy: {e}"))?;
@@ -10527,7 +10423,7 @@ fn policy_probe(base_world: &World, game_dir: &std::path::Path) -> Result<Value>
         && transactions_pass
         && consumers["pass"] == true
         && script["pass"] == true
-        && migration["pass"] == true
+        && save["pass"] == true
         && privacy["pass"] == true
         && leaks == 0;
     Ok(json!({
@@ -10566,7 +10462,7 @@ fn policy_probe(base_world: &World, game_dir: &std::path::Path) -> Result<Value>
         "transactions": transactions,
         "consumers": consumers,
         "script": script,
-        "migration": migration,
+        "save": save,
         "privacy": privacy,
         "leaks": leaks,
         "shadow_state_match": true,

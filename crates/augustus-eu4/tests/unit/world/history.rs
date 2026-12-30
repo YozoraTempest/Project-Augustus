@@ -743,10 +743,10 @@ fn real_eu4_opening_faith_history_seeds_declared_history_facts() {
 
 #[test]
 #[ignore = "requires local EU4 1.37.5 runtime"]
-fn real_eu4_v13_save_migrates_restores_and_continues_without_history_replay() {
+fn real_eu4_current_save_continues_without_history_replay() {
     use augustus_core::{
-        FaithResourceKind, SAVE_SCHEMA_VERSION, SaveCodec, SaveCodecError, SaveEnvelope, SavedGame,
-        Simulation, lockstep::Host,
+        FaithResourceKind, SAVE_SCHEMA_VERSION, SaveCodec, SaveEnvelope, SavedGame, Simulation,
+        lockstep::Host,
     };
     let root = std::env::var_os("EU4_GAME_DIR")
         .map(std::path::PathBuf::from)
@@ -778,162 +778,140 @@ fn real_eu4_v13_save_migrates_restores_and_continues_without_history_replay() {
         game: current,
     })
     .unwrap();
-    let mut v13: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
-    v13["schema_version"] = serde_json::json!(13);
-    mod v18 {
-        include!(concat!(
-            env!("CARGO_MANIFEST_DIR"),
-            "/../../tests/support/v18.rs"
-        ));
-    }
-    v18::remove_release_fields(&mut v13);
-    // 此版本早于天朝与直属朝贡存档，不能携带新字段。
-    let game = v13["game"].as_object_mut().unwrap();
-    game.remove("land_conditions");
-    game.remove("corruption");
-    game.remove("advisors");
-    game.remove("celestial");
-    if let Some(diplomacy) = game
-        .get_mut("diplomacy")
-        .and_then(serde_json::Value::as_object_mut)
-    {
-        for key in [
-            "tributary_overlords",
-            "tributary_offers",
-            "last_tributary_offer",
-            "tributary_trust",
-        ] {
-            diplomacy.remove(key);
-        }
-    }
-    for country in v13["game"]["countries"].as_array_mut().unwrap() {
-        if let Some(bill) = country
-            .get_mut("finances")
-            .and_then(|f| f.get_mut("last_settlement"))
-            .and_then(serde_json::Value::as_object_mut)
-        {
-            bill.remove("advisor_salaries");
-        }
-        country.as_object_mut().unwrap().remove("faith_resources");
-        country.as_object_mut().unwrap().remove("policies");
-        country.as_object_mut().unwrap().remove("parliament");
-    }
 
-    let migrated = SaveCodec::decode_json(&serde_json::to_vec(&v13).unwrap()).unwrap();
-    assert_eq!(migrated.schema_version, SAVE_SCHEMA_VERSION);
-    assert!(matches!(
-        SaveCodec::encode_json(&migrated),
-        Err(SaveCodecError::Encode(_))
-    ));
-    let restored = migrated.game.restore(world).unwrap();
-    // 旧档不重放历史：AKK 等国家保持空状态，按资格读取默认零值。
-    for (tag, _) in restored.world.country_entries() {
-        assert!(
-            restored
-                .world
-                .country(tag)
-                .unwrap()
-                .faith_resources()
-                .is_empty(),
-            "{tag}"
+    let restored = SaveCodec::decode_json(&bytes)
+        .unwrap()
+        .game
+        .restore(world)
+        .unwrap();
+    let mut direct = world.clone();
+    let mut resumed = restored.world;
+    let mut sim = simulation;
+    let mut resumed_sim = restored.simulation;
+    let host = Host::local(&mut direct.clone(), 1, Some("FRA")).unwrap();
+    for days in [0, 31] {
+        sim.advance_days(&mut direct, days, None);
+        resumed_sim.advance_days(&mut resumed, days, None);
+        assert_eq!(
+            host.fingerprint(&direct, &sim).unwrap(),
+            host.fingerprint(&resumed, &resumed_sim).unwrap()
         );
+        assert_eq!(
+            direct.faith_resources("AKK"),
+            resumed.faith_resources("AKK")
+        );
+        assert_eq!(
+            direct.capture_identity_lineage(),
+            resumed.capture_identity_lineage()
+        );
+        for tag in direct.country_tags() {
+            assert_eq!(
+                direct.effective_national_ideas(tag).map(|n| &n.id),
+                resumed.effective_national_ideas(tag).map(|n| &n.id),
+                "{tag}"
+            );
+        }
     }
-    assert_eq!(
-        restored
-            .world
-            .faith_resource("AKK", FaithResourceKind::Piety)
+}
+
+#[test]
+fn current_save_file_keeps_converted_ideas_and_empty_faith_across_month_end() {
+    use augustus_core::{
+        FaithResourceKind, SAVE_SCHEMA_VERSION, SaveCodec, SaveCodecError, SaveEnvelope, SavedGame,
+        Simulation,
+    };
+    use serde_json::json;
+    let (stack, _overlay) = opening_fixture(&[
+        (
+            "common/religions/bay.txt",
+            "bay = { shore = { icon = 1 uses_piety = yes } }",
+        ),
+        (
+            "history/countries/FRA - Fen.txt",
+            "capital = 2 technology_group = belt religion = shore add_piety = 0.25",
+        ),
+        (
+            "history/countries/ENG - Ember.txt",
+            "capital = 5 technology_group = belt religion = shore",
+        ),
+        (
+            "common/ideas/bay.txt",
+            "coast = { free = yes trigger = { religion_group = bay } }
+                                  island = { free = yes trigger = { tag = ENG } }",
+        ),
+    ]);
+    let opening =
+        crate::world::OpeningWorld::load_requested(&stack, Some("1444.11.11"), None, None)
             .unwrap()
-            .value_micro,
-        0
-    );
-    // A/B 公开状态与政府履历保持，相比当前版本恢复仅 countries 域不同。
-    let current_restored = SaveCodec::decode_json(&bytes)
-        .unwrap()
-        .game
-        .restore(world)
-        .unwrap();
-    for tag in ["FRA", "ENG", "TUR", "AKK"] {
-        assert_eq!(
-            restored.world.government(tag),
-            current_restored.world.government(tag),
-            "{tag}"
-        );
-        assert_eq!(
-            restored.world.government_history(tag),
-            current_restored.world.government_history(tag),
-            "{tag}"
-        );
-    }
-    assert_eq!(
-        restored.world.enabled_religions(),
-        current_restored.world.enabled_religions()
-    );
-    let mut host_world = restored.world.clone();
-    let host = Host::local(&mut host_world, 1, Some("FRA")).unwrap();
-    let fp_v13 = host
-        .fingerprint(&restored.world, &restored.simulation)
-        .unwrap();
-    let fp_current = host
-        .fingerprint(&current_restored.world, &current_restored.simulation)
-        .unwrap();
-    assert_eq!(
-        fp_v13.diff_domains(&fp_current),
-        [
-            "countries",
-            "court",
-            "diplomacy",
-            "military",
-            "naval",
-            "revolutionary_guard",
-            "traditions"
-        ],
-        "v13 predates faith balances, historical offices, succession, leader traits and force accounts"
-    );
-    assert_eq!(
-        augustus_core::lockstep::content_fingerprint(&restored.world).unwrap(),
-        augustus_core::lockstep::content_fingerprint(&current_restored.world).unwrap()
-    );
-
-    // 迁移后另存并继续跨月，结果应与直接从同一旧档续跑一致。
-    let resaved_bytes = SaveCodec::encode_json(&SaveEnvelope {
-        rules_selection: Default::default(),
+            .0;
+    let world = opening.state();
+    let opening_date = opening.start_date();
+    let capture = |w: &augustus_core::World, sim: &Simulation| SaveEnvelope {
         schema_version: SAVE_SCHEMA_VERSION,
+        rules_selection: world.rules_selection().clone(),
         module_id: "eu4".into(),
-        content_root: "eu4".into(),
-        debug_tainted: false,
+        content_root: "mini".into(),
         opening_date,
-        game: SavedGame::capture(&restored.world, &restored.simulation, "FRA"),
-    })
-    .unwrap();
-    let resaved = SaveCodec::decode_json(&resaved_bytes)
-        .unwrap()
-        .game
-        .restore(world)
-        .unwrap();
-    assert_eq!(
-        host.fingerprint(&resaved.world, &resaved.simulation)
-            .unwrap(),
-        fp_v13
-    );
-    let mut continued_legacy = restored;
-    let mut continued_current = resaved;
-    let mut legacy_sim = continued_legacy.simulation;
-    let mut current_sim = continued_current.simulation;
-    legacy_sim.advance_days(&mut continued_legacy.world, 31, None);
-    current_sim.advance_days(&mut continued_current.world, 31, None);
-    let legacy_after = host
-        .fingerprint(&continued_legacy.world, &legacy_sim)
-        .unwrap();
-    let current_after = host
-        .fingerprint(&continued_current.world, &current_sim)
-        .unwrap();
-    assert_eq!(legacy_after, current_after);
-    assert!(
-        continued_legacy
-            .world
-            .faith_resource("AKK", FaithResourceKind::Piety)
+        debug_tainted: false,
+        game: SavedGame::capture(w, sim, "FRA"),
+    };
+    let piety = |w: &augustus_core::World| {
+        w.faith_resource("FRA", FaithResourceKind::Piety)
             .unwrap()
             .value_micro
-            == 0
-    );
+    };
+    assert_ne!(piety(world), 0);
+    assert_eq!(opening.national_idea_group("ENG"), Some("coast"));
+    assert_eq!(opening.national_idea_group("FRA"), Some("coast"));
+    let mut saved = json!(capture(world, &Simulation::new(opening_date)));
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("campaign.json");
+    for version in [13, 25, 26, SAVE_SCHEMA_VERSION + 1] {
+        saved["schema_version"] = json!(version);
+        let bytes = serde_json::to_vec(&saved).unwrap();
+        fs::write(&path, &bytes).unwrap();
+        assert!(matches!(
+            SaveCodec::read_file(&path),
+            Err(SaveCodecError::UnsupportedSchemaVersion { found, expected: SAVE_SCHEMA_VERSION }) if found == version
+        ));
+        assert_eq!(fs::read(&path).unwrap(), bytes);
+    }
+    // Shape written by a previous build after converting a campaign to v27.
+    saved["schema_version"] = json!(SAVE_SCHEMA_VERSION);
+    let lineage = json!({"history":[], "province_names":{}, "countries":{
+        "ENG":{"definition_id":"island","is_former_colonial_nation":false},
+        "FRA":{"definition_id":null,"no_national_ideas":true,"is_former_colonial_nation":false}
+    }});
+    saved["game"]["lineage"] = lineage.clone();
+    for row in saved["game"]["countries"].as_array_mut().unwrap() {
+        row["faith_resources"] = json!({"revision":0,"balance":null,"active_foci":[]});
+    }
+    fs::write(&path, serde_json::to_vec(&saved).unwrap()).unwrap();
+    let load = || {
+        SaveCodec::read_file(&path)
+            .unwrap()
+            .game
+            .restore(world)
+            .unwrap()
+    };
+    let mut direct = load();
+    SaveCodec::write_atomic(&path, &capture(&direct.world, &direct.simulation)).unwrap();
+    let mut resumed = load();
+    for days in [0, 31] {
+        for r in [&mut direct, &mut resumed] {
+            r.simulation.advance_days(&mut r.world, days, None);
+            assert_eq!(json!(r.world.capture_identity_lineage()), lineage);
+            assert_eq!(r.world.capture_identity(), world.capture_identity());
+            assert_eq!(
+                r.world.effective_national_ideas("ENG").unwrap().id,
+                "island"
+            );
+            assert!(r.world.effective_national_ideas("FRA").is_none());
+            assert_eq!(piety(&r.world), 0);
+        }
+        assert_eq!(
+            json!(capture(&direct.world, &direct.simulation)),
+            json!(capture(&resumed.world, &resumed.simulation))
+        );
+    }
 }

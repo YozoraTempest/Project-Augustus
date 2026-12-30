@@ -397,8 +397,8 @@ impl World {
                 class: quote.class,
                 started_on: quote.started_on,
                 completes_on: quote.completes_on,
-                paid_cost: Some(quote.cost),
-                paid_manpower: Some(quote.manpower),
+                paid_cost: quote.cost,
+                paid_manpower: quote.manpower,
                 unit: Some((quote.unit, quote.pips)),
             });
         Ok(())
@@ -613,19 +613,12 @@ impl World {
                 return Err(SaveError::InvalidMilitary);
             }
         }
-        for (&province, queue) in &mut military.recruitments {
+        for (&province, queue) in &military.recruitments {
             if queue.is_empty() || queue.iter().any(|order| order.country != queue[0].country) {
                 return Err(SaveError::InvalidMilitary);
             }
             let mut previous_completion = None;
-            for (index, project) in queue.iter_mut().enumerate() {
-                // 旧档没有实付金额时按兵种基础费用补齐，不套用读取时的省份修正。
-                let cost = project
-                    .paid_cost
-                    .get_or_insert(self.military_rules.cost(project.kind));
-                project
-                    .paid_manpower
-                    .get_or_insert(self.military_rules.manpower_cost(project.kind));
+            for (index, project) in queue.iter().enumerate() {
                 // 队首必须正在进行；后续订单紧接前一笔的完成日，可以晚于当前日期。
                 let linked = if index == 0 {
                     project.started_on <= date && project.completes_on > date
@@ -638,14 +631,10 @@ impl World {
                     || self.country(&project.country).is_none()
                     || !linked
                     || project.completes_on <= project.started_on
-                    || *cost < crate::Money::ZERO
+                    || project.paid_cost < crate::Money::ZERO
+                    || project.unit.is_none()
                 {
                     return Err(SaveError::InvalidMilitary);
-                }
-                if project.unit.is_none() {
-                    let model =
-                        self.fresh_regiment(&project.country, project.kind, REGIMENT_STRENGTH, 0);
-                    project.unit = Some((model.unit, model.pips));
                 }
                 previous_completion = Some(project.completes_on);
             }
