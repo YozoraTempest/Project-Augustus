@@ -268,6 +268,22 @@ pub enum ModifierKey {
     GhulamsLoyaltyModifier,
     MonthlyHeirClaimIncrease,
     PlacedMerchantPower,
+    HasSamurai,
+    AllowedSamuraiFraction,
+    AmountOfSamurai,
+    HasTercio,
+    AllowedTercioFraction,
+    AmountOfTercio,
+    HasGeobukseon,
+    AllowedGeobukseonFraction,
+    AmountOfGeobukseon,
+    HasGalleass,
+    AllowedGalleassFraction,
+    AmountOfGalleass,
+    HasVocIndiamen,
+    AllowedVocIndiamenFraction,
+    AmountOfVocIndiamen,
+    CannotDeclareWar,
 }
 impl ModifierKey {
     /// 判断修正是否是脚本许可项。每个来源以 0 或 1 计入，合计大于零即生效。
@@ -275,7 +291,17 @@ impl ModifierKey {
         use ModifierKey::*;
         matches!(
             self,
-            MayExplore | CanChainClaim | CanClaimStates | NoClaimCostIncreasement | HasMarines
+            CannotDeclareWar
+                | MayExplore
+                | CanChainClaim
+                | CanClaimStates
+                | NoClaimCostIncreasement
+                | HasMarines
+                | HasSamurai
+                | HasTercio
+                | HasGeobukseon
+                | HasGalleass
+                | HasVocIndiamen
         )
     }
 
@@ -388,6 +414,9 @@ pub enum ModifierScope {
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ModifierSource {
+    GovernmentBasis {
+        id: String,
+    },
     CelestialReform {
         reform_id: String,
     },

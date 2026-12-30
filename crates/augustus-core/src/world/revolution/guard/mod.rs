@@ -18,13 +18,15 @@ pub enum RegimentClass {
     #[default]
     Regular,
     RevolutionaryGuard,
+    Samurai,
+    Tercio,
 }
 
 impl RegimentClass {
     /// 已由规则层分离的卫队专属来源，不能并入国家通用修正。
     fn guard_only<T: Default>(self, value: T) -> T {
         match self {
-            Self::Regular => T::default(),
+            Self::Regular | Self::Samurai | Self::Tercio => T::default(),
             Self::RevolutionaryGuard => value,
         }
     }
@@ -61,6 +63,8 @@ impl RegimentClass {
     pub fn id(self) -> &'static str {
         match self {
             Self::Regular => "regular",
+            Self::Samurai => "samurai",
+            Self::Tercio => "tercio",
             Self::RevolutionaryGuard => "revolutionary_guard",
         }
     }
@@ -68,8 +72,17 @@ impl RegimentClass {
 
 pub type RaisedHook = fn(&mut World, u32, &Recruitment, GameDate) -> bool;
 
+#[derive(Debug, Clone, Copy, Serialize)]
+pub struct ConstructionTerms {
+    pub cost: Money,
+    pub personnel: Money,
+    pub strength: Money,
+    pub morale: Money,
+}
+
 #[derive(Debug, Clone, Default, Serialize)]
 pub struct GuardRules {
+    pub special_construction: std::collections::BTreeMap<String, ConstructionTerms>,
     pub emperor: bool,
     pub cradle: bool,
     pub allowed: Vec<UnitKind>,
@@ -563,7 +576,9 @@ impl World {
 /// 交给版本迁移层的附加数据。军号跨陆地与货舱唯一，订单按预留军号匹配。
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
 pub struct GuardSave {
+    #[serde(deserialize_with = "crate::unique_map::deserialize")]
     pub orders: BTreeMap<u32, RegimentClass>,
+    #[serde(deserialize_with = "crate::unique_map::deserialize")]
     pub regiments: BTreeMap<u32, Vec<RegimentSave>>,
     pub drilling: BTreeMap<u32, ArmyDrill>,
     pub professionalism: BTreeMap<String, ProfessionalismSave>,
@@ -620,12 +635,12 @@ impl World {
             && (saved
                 .orders
                 .values()
-                .any(|class| *class != RegimentClass::Regular)
+                .any(|class| *class == RegimentClass::RevolutionaryGuard)
                 || saved
                     .regiments
                     .values()
                     .flatten()
-                    .any(|row| row.class != RegimentClass::Regular))
+                    .any(|row| row.class == RegimentClass::RevolutionaryGuard))
         {
             return Err(SaveError::InvalidDomain("game.revolutionary_guard".into()));
         }
@@ -680,6 +695,11 @@ impl World {
                 return Err(SaveError::InvalidMilitary);
             }
             for (regiment, row) in army.regiments.iter_mut().zip(rows) {
+                if matches!(row.class, RegimentClass::Samurai | RegimentClass::Tercio)
+                    && (!self.special_units_enabled() || regiment.kind != UnitKind::Infantry)
+                {
+                    return Err(SaveError::InvalidMilitary);
+                }
                 regiment.class = row.class;
                 regiment.restore_drill((row.drill_milli, row.remainder))?;
             }
@@ -689,6 +709,11 @@ impl World {
                 .orders
                 .remove(&order.id())
                 .ok_or(SaveError::InvalidMilitary)?;
+            if matches!(order.class, RegimentClass::Samurai | RegimentClass::Tercio)
+                && (!self.special_units_enabled() || order.kind != UnitKind::Infantry)
+            {
+                return Err(SaveError::InvalidMilitary);
+            }
         }
         if !saved.orders.is_empty() || !saved.regiments.is_empty() {
             return Err(SaveError::InvalidMilitary);

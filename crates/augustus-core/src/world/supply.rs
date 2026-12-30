@@ -348,7 +348,7 @@ pub(super) fn regiment_loss(
         strength * excess * 10 / (limit * 100)
     };
     let loss = u32::try_from(loss).unwrap_or(u32::MAX);
-    if regiment.class == super::revolution::guard::RegimentClass::Regular {
+    if regiment.class != super::revolution::guard::RegimentClass::RevolutionaryGuard {
         return loss;
     }
     u32::try_from(

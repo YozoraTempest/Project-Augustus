@@ -347,12 +347,15 @@ impl PeaceAiDecision {
                 unit: unit.clone(),
             },
             PeaceAiAction::StartRecruitment {
-                class: super::revolution::guard::RegimentClass::RevolutionaryGuard,
+                class:
+                    class @ (super::revolution::guard::RegimentClass::RevolutionaryGuard
+                    | super::revolution::guard::RegimentClass::Samurai
+                    | super::revolution::guard::RegimentClass::Tercio),
                 province,
                 unit_kind,
             } => {
                 let quote = world
-                    .quote_guard_recruitment(&country, *province, *unit_kind, self.date)
+                    .quote_regiment(&country, *province, *unit_kind, *class, self.date)
                     .map_err(CommandError::Recruitment)?;
                 world
                     .start_quoted_regiment(&country, &quote, self.date)

@@ -56,6 +56,7 @@ fn reform(id: &str) -> ReformDef {
         government_abilities: Vec::new(),
         states_general_mechanic: false,
         factions: Vec::new(),
+        declares_factions: false,
         factions_frame: None,
         disallowed_trade_goods: Vec::new(),
         duration: None,
@@ -81,6 +82,7 @@ fn conditional(allow: T) -> ReformConditional {
         unsupported_modifiers: Vec::new(),
         states_general_mechanic: false,
         factions: Vec::new(),
+        declares_factions: false,
         duration: None,
         trade_city_reform: None,
         unsupported_keys: Vec::new(),
@@ -8711,4 +8713,274 @@ fn country_power_sources_use_signed_levels_fractional_exhaustion_and_separate_ga
         assert_eq!(bankruptcy(start), -500_000);
         assert_eq!(bankruptcy(until), 0);
     }
+}
+
+#[test]
+fn government_factions_settle_opening_tradition_and_apply_only_the_leader() {
+    use augustus_core::tradition::{Branch, TraditionSource};
+    let date = day(1450, 1, 31);
+    let mut world = mechanics_world_custom(
+        date,
+        1,
+        vec![],
+        vec![
+            (1, owned_province("AAA", (3, 3, 3), 0)),
+            (2, owned_province("BBB", (2, 2, 2), 0)),
+        ],
+        |catalog, rules| {
+            let reform = rules.reforms.get_mut("base_mech").unwrap();
+            reform.factions = vec!["temples".into(), "bureaucrats".into(), "enuchs".into()];
+            for id in &reform.factions {
+                catalog.faction_effects.insert(
+                    id.clone(),
+                    if id == "temples" {
+                        vec![(K::GlobalTaxModifier, ModifierValue::Permille(125))]
+                    } else {
+                        vec![]
+                    },
+                );
+            }
+            catalog.political_rates.insert(
+                "army_tradition".into(),
+                [("temples_influence".into(), Money::from(2))].into(),
+            );
+        },
+    );
+    world
+        .change_tradition(
+            "AAA",
+            Branch::Army,
+            50_000_000,
+            TraditionSource::Script,
+            date,
+        )
+        .unwrap();
+    assert!(world.government_factions("AAA").is_none());
+    let rate = |w: &World| {
+        w.country_modifier_breakdown("AAA", K::GlobalTaxModifier)
+            .unwrap()
+            .permille_total
+    };
+    let before = rate(&world);
+    let mut sim = Simulation::new(date);
+    sim.advance_days(&mut world, 1, Some("AAA"));
+    let shares = world.government_factions("AAA").unwrap();
+    assert_eq!(shares.values().sum::<i64>(), 100_000_000);
+    assert_eq!(shares["temples"], 33_993_399);
+    assert_eq!(rate(&world) - before, 125);
+    let restored = SavedGame::capture(&world, &sim, "AAA")
+        .restore(&world)
+        .unwrap();
+    assert_eq!(restored.world.government_factions("AAA"), Some(shares));
+    let envelope = SaveEnvelope {
+        schema_version: SAVE_SCHEMA_VERSION,
+        module_id: "test".into(),
+        content_root: "test".into(),
+        opening_date: date,
+        rules_selection: Default::default(),
+        debug_tainted: false,
+        game: SavedGame::capture(&world, &sim, "AAA"),
+    };
+    let encoded = SaveCodec::encode_json(&envelope).unwrap();
+    let decoded = SaveCodec::decode_current_json(&encoded)
+        .unwrap()
+        .game
+        .restore(&world)
+        .unwrap();
+    assert_eq!(decoded.world.government_factions("AAA"), Some(shares));
+    let mut malformed: Value = serde_json::from_slice(&encoded).unwrap();
+    let accounts = malformed["game"]["faction_accounts"]
+        .as_array_mut()
+        .unwrap();
+    accounts.push(accounts[0].clone());
+    assert!(
+        SaveCodec::decode_current_json(&serde_json::to_vec(&malformed).unwrap())
+            .unwrap()
+            .game
+            .restore(&world)
+            .is_err()
+    );
+    malformed["game"]
+        .as_object_mut()
+        .unwrap()
+        .remove("faction_accounts");
+    let old = SaveCodec::decode_current_json(&serde_json::to_vec(&malformed).unwrap())
+        .unwrap()
+        .game
+        .restore(&world)
+        .unwrap();
+    assert!(old.world.government_factions("AAA").is_none());
+    assert_eq!(old.world.traditions("AAA"), world.traditions("AAA"));
+    let mut rules = world.government_rules().clone();
+    let mut clear = conditional(T::Always(true));
+    clear.declares_factions = true;
+    rules
+        .reforms
+        .get_mut("base_mech")
+        .unwrap()
+        .conditionals
+        .push(clear);
+    let inactive = world.with_government_rules(rules);
+    assert!(inactive.government_factions("AAA").is_none());
+    assert_eq!(rate(&inactive), before);
+}
+
+#[test]
+fn modernization_counts_only_employed_foreign_group_and_declared_ruler_sources() {
+    use augustus_core::{
+        AdvisorRules, AdvisorType, EconomyRules, HistoricalAdvisor, MonarchPowerKind,
+    };
+    let date = day(1450, 1, 31);
+    let mid = "russian_modernization_mechanic";
+    let pid = "russian_modernization";
+    for (group, bonus) in [("sea", 0), ("hill", 40_000)] {
+        let mut world = mechanics_world_with_court(
+            date,
+            3,
+            vec![mechanic(mid, vec![mechanic_power(pid, 100)])],
+            vec![
+                (1, owned_province("AAA", (2, 2, 2), 0)),
+                (2, owned_province("BBB", (2, 2, 2), 0)),
+            ],
+            |catalog, _| {
+                catalog
+                    .modernization_advisors
+                    .insert("scribe".into(), 20_000);
+                for (id, amount) in [
+                    ("ruler_adm", 1000),
+                    ("ruler_dip", 2000),
+                    ("ruler_mil", 3000),
+                ] {
+                    catalog.country_power_modifiers.insert(id.into());
+                    catalog.modifiers.insert(
+                        id.into(),
+                        augustus_core::script::ModifierDef {
+                            id: id.into(),
+                            values: Default::default(),
+                            unsupported_keys: vec![],
+                            invalid_keys: vec![],
+                            power_values: vec![PowerModifierValue {
+                                power_id: pid.into(),
+                                kind: PowerModifierValueKind::Monthly,
+                                amount,
+                            }],
+                        },
+                    );
+                }
+            },
+            |c, _| c.primary_culture = Some("island".into()),
+        )
+        .with_culture_groups(
+            [
+                ("island".into(), "sea".into()),
+                ("shore".into(), group.into()),
+            ]
+            .into(),
+        )
+        .with_economy_rules(EconomyRules {
+            base_modifiers: [(K::AdvisorPool, ModifierValue::Flat(Money::ONE))].into(),
+            ..Default::default()
+        })
+        .with_advisors(
+            AdvisorRules {
+                opening: date,
+                start_year: 1450,
+                base: Money::ZERO,
+                yearly: Money::ZERO,
+                discount: Money::ONE,
+                max_skill: 3,
+                types: [(
+                    "scribe".into(),
+                    AdvisorType {
+                        power: MonarchPowerKind::Adm,
+                        generate: false,
+                        modifiers: Default::default(),
+                    },
+                )]
+                .into(),
+            },
+            vec![HistoricalAdvisor {
+                kind: "scribe".into(),
+                name: "Vale".into(),
+                skill: 2,
+                location: 1,
+                culture: "shore".into(),
+                religion: "sun".into(),
+                age_at_start: Some(40),
+                from: date,
+                until: day(1450, 2, 15),
+                discounted: false,
+            }],
+        );
+        let flow = |w: &World, d| {
+            w.power_monthly_breakdown("AAA", mid, pid, d, None)
+                .unwrap()
+                .monthly_micro
+        };
+        assert_eq!(flow(&world, date), 20_000);
+        let QueryResponse::Advisors(mut rows) = world.execute_query(
+            &SeatSyncTarget::Country("AAA".into()),
+            &[],
+            LedgerPolicy::Standard,
+            date,
+            &QueryRequest::Advisors,
+        ) else {
+            panic!()
+        };
+        world
+            .execute(
+                Command::HireAdvisor {
+                    country: "AAA".into(),
+                    expected: rows.remove(0),
+                },
+                date,
+            )
+            .unwrap();
+        assert_eq!(flow(&world, date), 20_000 + bonus);
+        assert_eq!(flow(&world, day(1450, 2, 15)), 20_000);
+        let mut sim = Simulation::new(date);
+        sim.advance_days(&mut world, 1, Some("AAA"));
+        assert_eq!(
+            world
+                .power_balance("AAA", mid, pid, sim.clock().date(), None)
+                .unwrap()
+                .value_milli,
+            20 + bonus / 1000
+        );
+    }
+}
+
+#[test]
+fn council_authority_restricts_only_the_attacker_inside_the_window() {
+    let date = day(1450, 1, 1);
+    let mut power = mechanic_power("authority_power", 100);
+    power.modifiers.push(power_window(
+        PowerModifierKind::Scaled,
+        90000,
+        100000,
+        vec![(K::CannotDeclareWar, ModifierValue::Flat(Money::ONE))],
+    ));
+    let mut world = mechanics_world(vec![mechanic("council_of_ten", vec![power])], |_, _| {});
+    let set = |w: &mut World, value| {
+        w.change_government_power(
+            "AAA",
+            "council_of_ten",
+            "authority_power",
+            PowerChange::SetMilli(value),
+            date,
+            None,
+            None,
+        )
+        .unwrap();
+    };
+    set(&mut world, 90000);
+    assert!(world.check_player_declaration("AAA", "BBB").is_ok());
+    set(&mut world, 95000);
+    assert!(matches!(
+        world.check_player_declaration("AAA", "BBB"),
+        Err(augustus_core::WarActionError::GovernmentRestricted)
+    ));
+    assert!(world.check_player_declaration("BBB", "AAA").is_ok());
+    set(&mut world, 80000);
+    assert!(world.check_player_declaration("AAA", "BBB").is_ok());
 }

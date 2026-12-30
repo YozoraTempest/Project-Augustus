@@ -102,11 +102,61 @@ pub(super) fn seed_opening_forces(
         Some(Money::ONE),
     )?;
     install_guard_rules(world, defines, &guard)?;
+    install_special_construction(world, defines)?;
     if world.guard_rules_mut().emperor {
         install_guard_shares(world, content)?;
     }
     world.spawn_scenario_armies(rebel_threat, cavalry_support, artillery, artillery_tech);
     world.spawn_scenario_fleets(navy, transport, bigship, galley_coast);
+    Ok(())
+}
+
+fn install_special_construction(world: &mut World, defines: &crate::Defines) -> Result<(), Error> {
+    use augustus_core::revolution::guard::ConstructionTerms;
+    if !world.script_catalog().enabled_dlcs.contains("Domination") {
+        return Ok(());
+    }
+    for (key, personnel, extra) in [
+        ("SAMURAI", "MANPOWER", Some("LEGITIMACY_COST")),
+        ("TERCIO", "MANPOWER", Some("ARMY_TRADITION_COST")),
+        ("GEOBUKSEON", "SAILORS", None),
+        ("GALLEASS", "SAILORS", None),
+        ("VOC_INDIAMEN", "SAILORS", None),
+    ] {
+        let read = |suffix: &str| defines.money("NMilitary", &format!("{key}_{suffix}"));
+        if read("USES_CONSTRUCTION")? != Some(Money::ONE) {
+            continue;
+        }
+        if let Some(extra) = extra
+            && read(extra)? != Some(Money::ZERO)
+        {
+            continue;
+        }
+        let (Some(cost), Some(personnel), Some(strength), Some(morale)) = (
+            read("BASE_COST_MODIFIER")?,
+            read(&format!("{personnel}_COST_MODIFIER"))?,
+            read("STARTING_STRENGTH")?,
+            read("STARTING_MORALE")?,
+        ) else {
+            continue;
+        };
+        if cost < Money::ZERO
+            || personnel < Money::ZERO
+            || !(Money::new(1, 3)..=Money::ONE).contains(&strength)
+            || !(Money::ZERO..=Money::ONE).contains(&morale)
+        {
+            continue;
+        }
+        world.guard_rules_mut().special_construction.insert(
+            key.to_ascii_lowercase(),
+            ConstructionTerms {
+                cost,
+                personnel,
+                strength,
+                morale,
+            },
+        );
+    }
     Ok(())
 }
 

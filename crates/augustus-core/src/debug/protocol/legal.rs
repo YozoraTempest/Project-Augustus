@@ -325,6 +325,43 @@ impl SessionRead<'_> {
                     Ok(json!(q)),
                 ));
             }
+        } else if scope == "special_units" {
+            use crate::revolution::guard::RegimentClass;
+            let id = args.required::<u32>("province_id")?;
+            if world.province_owner(id).is_none_or(|c| c.tag() != country) {
+                return Err(args.invalid("province_id"));
+            }
+            for class in [RegimentClass::Samurai, RegimentClass::Tercio] {
+                if let Ok(q) =
+                    world.quote_regiment(country, id, crate::UnitKind::Infantry, class, date)
+                {
+                    actions.push(action(
+                        "start_recruitment",
+                        json!({"province_id":id,"kind":"infantry","class":class,"expected":q}),
+                        Ok(json!(q)),
+                    ));
+                }
+            }
+            for class in [
+                crate::SpecialShip::Geobukseon,
+                crate::SpecialShip::Galleass,
+                crate::SpecialShip::VocIndiamen,
+            ] {
+                if let Ok(q) = world.quote_special_ship(country, id, class, date) {
+                    actions.push(action("build_special_ship",json!({"province_id":id,"class":class}),Ok(json!({"model":q.model,"cost":q.cost,"sailors":q.sailors,"completes_on":q.task.completes_on}))));
+                }
+            }
+            for o in world
+                .ship_queue(id)
+                .iter()
+                .filter(|o| o.country == country && world.special_ship_class(o.id).is_some())
+            {
+                actions.push(action(
+                    "cancel_special_ship",
+                    json!({"province_id":id,"order_id":o.id}),
+                    Ok(json!({"model":o.model})),
+                ));
+            }
         } else if scope == "revolutionary_guard" {
             if let Some(id) = args.optional::<u32>("province_id")?
                 && world.province_owner(id).is_some_and(|c| c.tag() == country)

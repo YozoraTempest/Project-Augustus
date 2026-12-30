@@ -1017,7 +1017,7 @@ thread_local! {
     static MECHANIC_STACK: RefCell<Vec<(String, String)>> = const { RefCell::new(Vec::new()) };
 }
 
-fn conditional_applies(
+pub(super) fn conditional_applies(
     world: &World,
     tag: &str,
     reform_id: &str,
@@ -1096,7 +1096,7 @@ impl GovernmentRules {
     }
 }
 
-fn government_reform_layers<'a>(
+pub(super) fn government_reform_layers<'a>(
     rules: &'a GovernmentRules,
     government: &'a GovernmentPublic,
     definition: Option<&'a GovernmentDef>,

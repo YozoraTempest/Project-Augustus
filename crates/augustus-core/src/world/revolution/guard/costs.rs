@@ -23,7 +23,7 @@ pub struct RegimentCost {
 impl RegimentCost {
     fn factor(self, guard_factor: Money) -> Money {
         match self.class {
-            RegimentClass::Regular => Money::ONE,
+            RegimentClass::Regular | RegimentClass::Samurai | RegimentClass::Tercio => Money::ONE,
             RegimentClass::RevolutionaryGuard => guard_factor,
         }
     }

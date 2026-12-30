@@ -242,3 +242,170 @@ fn ordinary_fleets_see_known_seas_and_only_equipped_explorers_chart_unknown_seas
         }
     }
 }
+
+#[test]
+fn special_ship_uses_one_slot_through_cancel_restore_and_delivery() {
+    let date = GameDate::new(1444, 11, 11).unwrap();
+    let mut country = Country::new("AAA");
+    country.capital = Some(1);
+    country.dip_tech = Some(1);
+
+    let mut port = Province::new(ProvinceKind::Land);
+    port.owner = Some("AAA".into());
+    port.controller = port.owner.clone();
+    port.development = Development {
+        tax: Some(4),
+        production: Some(4),
+        manpower: Some(2),
+    };
+    let mut world = World::new(
+        [country],
+        [(1, port), (2, Province::new(ProvinceKind::Sea))].into(),
+        [1, 2],
+        [],
+        common::military_rules(),
+        [],
+    )
+    .unwrap()
+    .with_age_rules(common::age_rules(), date)
+    .with_naval_rules(NavalRules {
+        ports: [(1, 2)].into(),
+        sea_edges: [(2, Default::default())].into(),
+        ships: [(
+            "oars".into(),
+            ShipDefinition {
+                id: "oars".into(),
+                kind: ShipKind::Galley,
+                dip_tech: 1,
+                cost: Money::from(12),
+                days: 1,
+                sailors: 0,
+                speed: Money::ONE,
+                annual_maintenance: Money::ZERO,
+                hull: 10,
+                cannons: 1,
+                trade_power: Money::ZERO,
+            },
+        )]
+        .into(),
+        ..Default::default()
+    })
+    .with_economy_rules(EconomyRules {
+        min_loan_size: Money::from(100),
+        base_modifiers: [
+            (ModifierKey::HasGeobukseon, ModifierValue::Flat(Money::ONE)),
+            (
+                ModifierKey::AmountOfGeobukseon,
+                ModifierValue::Flat(Money::ONE),
+            ),
+        ]
+        .into(),
+        ..Default::default()
+    });
+    world.take_loan("AAA", date).unwrap();
+    world.guard_rules_mut().special_construction.insert(
+        "geobukseon".into(),
+        augustus_core::revolution::guard::ConstructionTerms {
+            cost: Money::ONE,
+            personnel: Money::ONE,
+            strength: Money::ONE,
+            morale: Money::ONE,
+        },
+    );
+    let class = SpecialShip::Geobukseon;
+    let order = || Command::BuildSpecialShip {
+        country: "AAA".into(),
+        province: 1,
+        class,
+    };
+    assert!(world.execute(order(), date).is_err());
+    let mut catalog = world.script_catalog().clone();
+    catalog.enabled_dlcs.insert("Domination".into());
+    world = world.with_script_catalog(catalog);
+    let cash = |w: &World| w.country("AAA").unwrap().finances.treasury();
+    use augustus_core::lockstep::{Checkpoint, Host, Proposal, Seat};
+    let before = cash(&world);
+    let content = world.clone();
+    let mut sim = Simulation::new(date);
+    let mut host = Host::new(
+        &mut world,
+        3,
+        [(
+            1,
+            Seat {
+                country: "AAA".into(),
+                peer: Some(7),
+            },
+        )]
+        .into(),
+        false,
+        8,
+    )
+    .unwrap();
+    let proposal = |sequence, command| Proposal {
+        generation: 3,
+        seat: 1,
+        sequence,
+        command,
+    };
+    assert!(host.submit(8, proposal(1, order())).is_err());
+    for n in 1..=2 {
+        host.submit(7, proposal(n, order())).unwrap();
+    }
+    let mut sink = EventSink::for_commit();
+    let (_, outcome) = host
+        .seal(&mut world, &mut sim, vec![], false, &mut sink)
+        .unwrap();
+    assert!(outcome.receipts[0].result.is_ok());
+    assert!(outcome.receipts[1].result.is_err());
+    assert_eq!(world.ship_queue(1).len(), 1);
+    let paid = cash(&world);
+    assert!(paid < before);
+    let encoded = serde_json::to_vec(&host.checkpoint(&world, &sim).unwrap()).unwrap();
+    let check: Checkpoint = serde_json::from_slice(&encoded).unwrap();
+    let (mut copy, mut copy_sim, mut replica) = check.restore(&content, 8).unwrap();
+    let id = world.ship_queue(1)[0].id;
+    assert_eq!(copy.special_ship_class(id), Some(class));
+    assert_eq!(copy.special_ship_quota("AAA", class).unwrap().free(), 0);
+    assert_eq!(cash(&copy), paid);
+    let mut bad: serde_json::Value = serde_json::from_slice(&encoded).unwrap();
+    bad["game"]["naval"]["special_ships"]["999"] = serde_json::json!("geobukseon");
+    assert!(
+        serde_json::from_value::<Checkpoint>(bad)
+            .unwrap()
+            .restore(&content, 8)
+            .is_err()
+    );
+    host.submit(
+        7,
+        proposal(
+            3,
+            Command::CancelSpecialShip {
+                country: "AAA".into(),
+                province: 1,
+                order_id: id,
+            },
+        ),
+    )
+    .unwrap();
+    let (frame, outcome) = host
+        .seal(&mut world, &mut sim, vec![], false, &mut sink)
+        .unwrap();
+    replica.insert(frame).unwrap();
+    let replay = replica
+        .apply_next(&mut copy, &mut copy_sim, &mut sink)
+        .unwrap()
+        .unwrap();
+    assert_eq!(replay, outcome);
+    assert_eq!(cash(&copy), before);
+    assert!(copy.ship_queue(1).is_empty());
+    assert_eq!(cash(&world), before);
+    assert_eq!(world.special_ship_class(id), None);
+    world.execute(order(), date).unwrap();
+    let ship = world.ship_queue(1)[0].id;
+    sim.advance_days(&mut world, 1, Some("AAA"));
+    assert_eq!(world.special_ship_class(ship), Some(class));
+    let q = world.special_ship_quota("AAA", class).unwrap();
+    assert_eq!((q.serving, q.queued, q.free()), (1, 0, 0));
+    assert!(world.execute(order(), sim.clock().date()).is_err());
+}

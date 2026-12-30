@@ -291,6 +291,16 @@ impl World {
         kind: ShipKind,
         date: GameDate,
     ) -> Result<ShipQuote, E> {
+        self.quote_ship_with_terms(tag, port, kind, date, None)
+    }
+    pub(super) fn quote_ship_with_terms(
+        &self,
+        tag: &str,
+        port: u32,
+        kind: ShipKind,
+        date: GameDate,
+        terms: Option<super::revolution::guard::ConstructionTerms>,
+    ) -> Result<ShipQuote, E> {
         let country = self.country(tag).ok_or(E::Country)?;
         self.port_sea(port).ok_or(E::Port)?;
         if !self.controls_port(tag, port) {
@@ -305,14 +315,22 @@ impl World {
         }
         let model = self.ship_model(tag, kind).ok_or(E::Technology)?;
         let available = country.finances.treasury();
-        let cost = self.ship_build_cost(tag, model);
+        let mut cost = self.ship_build_cost(tag, model);
+        let mut sailors = model.sailors;
+        if let Some(terms) = terms {
+            cost = cost.checked_mul(terms.cost).ok_or(E::Limit)?;
+            sailors = Money::from(sailors)
+                .checked_mul(terms.personnel)
+                .and_then(|v| v.ceil().try_into().ok())
+                .ok_or(E::Limit)?;
+        }
         if available < cost {
             return Err(E::Funds { cost, available });
         }
         let (available, _) = self.sailors(tag);
-        if available < model.sailors {
+        if available < sailors {
             return Err(E::Sailors {
-                cost: model.sailors,
+                cost: sailors,
                 available,
             });
         }
@@ -328,7 +346,7 @@ impl World {
         Ok(ShipQuote {
             model: model.id.clone(),
             cost,
-            sailors: model.sailors,
+            sailors,
             task,
         })
     }
@@ -341,6 +359,11 @@ impl World {
         date: GameDate,
     ) -> Result<(), E> {
         let quote = self.quote_ship(tag, port, kind, date)?;
+        self.commit_ship(tag, port, quote);
+        Ok(())
+    }
+
+    pub(super) fn commit_ship(&mut self, tag: &str, port: u32, quote: ShipQuote) {
         let site_order = self.next_site_order(port);
         let sailors_left = self.sailors(tag).0 - quote.sailors;
         self.countries
@@ -363,7 +386,6 @@ impl World {
             port,
             Some(tag),
         );
-        Ok(())
     }
 
     fn fleet(&self, tag: &str, id: u32) -> Result<&Fleet, E> {
@@ -854,7 +876,10 @@ impl World {
             let tag = &orders[0].country;
             if !self.controls_port(tag, port) {
                 let tag = tag.clone();
-                self.naval.orders.remove(&port);
+                for order in self.naval.orders.remove(&port).unwrap() {
+                    self.naval.special_ships.remove(&order.id);
+                    self.naval.ship_payments.remove(&order.id);
+                }
                 self.change_log
                     .province(D::MILITARY | D::BLOCKADES, port, Some(&tag));
                 continue;
@@ -875,6 +900,20 @@ impl World {
                     .collect()
             };
             for order in ready {
+                let mut condition = BTreeMap::new();
+                if let Some(class) = self.special_ship_class(order.id)
+                    && let Some(terms) = self.special_construction_terms(class.id())
+                {
+                    let points = |v: Money| u32::try_from((Money::from(1000) * v).trunc()).unwrap();
+                    let health = crate::ShipCondition {
+                        hull: points(terms.strength),
+                        morale: points(terms.morale),
+                    };
+                    if health != crate::ShipCondition::default() {
+                        condition.insert(order.id, health);
+                    }
+                }
+                self.naval.ship_payments.remove(&order.id);
                 self.naval.fleets.insert(
                     order.id,
                     Fleet {
@@ -885,7 +924,7 @@ impl World {
                         province: port,
                         ships: BTreeMap::from([(order.id, order.model)]),
                         movement: None,
-                        condition: BTreeMap::new(),
+                        condition,
                         retreating: false,
                     },
                 );
@@ -1099,6 +1138,23 @@ impl World {
         );
         for (country, province, kinds) in orders {
             for kind in kinds {
+                if self.special_units_enabled()
+                    && crate::SpecialShip::ALL.into_iter().any(|class| {
+                        class.kind() == kind
+                            && self
+                                .execute(
+                                    Command::BuildSpecialShip {
+                                        country: country.clone(),
+                                        province,
+                                        class,
+                                    },
+                                    date,
+                                )
+                                .is_ok()
+                    })
+                {
+                    break;
+                }
                 if self
                     .execute(
                         Command::BuildShip {
@@ -1211,6 +1267,54 @@ impl World {
                                     .ship_definition(&loss.model)
                                     .is_some_and(|model| side.ships.get(&ship) == Some(&model.kind))
                         })
+                })
+            {
+                return Err(crate::SaveError::InvalidNaval);
+            }
+        }
+        if !state.special_ships.is_empty() || !state.ship_payments.is_empty() {
+            let queued = state
+                .orders
+                .values()
+                .flatten()
+                .filter(|q| state.special_ships.contains_key(&q.id));
+            if queued.clone().count() != state.ship_payments.len()
+                || queued.clone().any(|q| {
+                    state.ship_payments.get(&q.id).is_none_or(|(cash, crew)| {
+                        *cash < Money::ZERO
+                            || state
+                                .special_ships
+                                .get(&q.id)
+                                .and_then(|class| self.special_construction_terms(class.id()))
+                                .and_then(|terms| {
+                                    Money::from(self.naval_rules.ships[&q.model].sailors)
+                                        .checked_mul(terms.personnel)
+                                })
+                                .and_then(|v| u32::try_from(v.ceil()).ok())
+                                != Some(*crew)
+                    })
+                })
+            {
+                return Err(crate::SaveError::InvalidNaval);
+            }
+            let models = state
+                .fleets
+                .values()
+                .flat_map(|fleet| fleet.ships.iter().map(|(&id, m)| (id, m)))
+                .chain(state.orders.values().flatten().map(|q| (q.id, &q.model)))
+                .chain(
+                    state
+                        .pending_ship_losses
+                        .iter()
+                        .map(|(&id, l)| (id, &l.model)),
+                )
+                .collect::<BTreeMap<_, _>>();
+            if !self.special_units_enabled()
+                || state.special_ships.iter().any(|(id, class)| {
+                    models
+                        .get(id)
+                        .and_then(|model| self.ship_definition(model))
+                        .is_none_or(|def| def.kind != class.kind())
                 })
             {
                 return Err(crate::SaveError::InvalidNaval);

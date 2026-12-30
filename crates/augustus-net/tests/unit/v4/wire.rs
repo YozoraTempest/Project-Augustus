@@ -51,3 +51,38 @@ fn default_versions_keep_tcp_and_reject_old_combinations() {
         );
     }
 }
+
+#[test]
+fn special_ship_orders_round_trip_in_the_existing_control_frame() {
+    use augustus_core::{Command, SpecialShip};
+    for command in [
+        Command::BuildSpecialShip {
+            country: "AAA".into(),
+            province: 7,
+            class: SpecialShip::Galleass,
+        },
+        Command::CancelSpecialShip {
+            country: "AAA".into(),
+            province: 7,
+            order_id: 42,
+        },
+    ] {
+        let proposal = Proposal {
+            generation: 3,
+            seat: 2,
+            sequence: 7,
+            command,
+        };
+        let mut bytes = Vec::new();
+        Frame::from(Message::SubmitCommand(proposal.clone()))
+            .write(&mut bytes)
+            .unwrap();
+        let Frame::Control(decoded) = Frame::read(&bytes[..]).unwrap() else {
+            panic!()
+        };
+        let Message::SubmitCommand(restored) = *decoded else {
+            panic!()
+        };
+        assert_eq!(restored, proposal);
+    }
+}

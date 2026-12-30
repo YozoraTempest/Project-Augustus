@@ -77,6 +77,7 @@ pub(crate) struct WorldRestore {
 
     pub administration: Administration,
     pub companies: crate::TradeCompanyState,
+    pub faction_accounts: Vec<(String, String, i64)>,
     pub traditions: Option<crate::tradition::SavedTraditions>,
     pub government: BTreeMap<String, GovernmentHistory>,
     pub script: ScriptRestore,
@@ -105,6 +106,8 @@ pub struct SavedGame {
     espionage: crate::espionage::EspionageSnapshot,
     defender_of_faith: crate::religion::resources::DefenderOfFaithState,
 
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    faction_accounts: Vec<(String, String, i64)>,
     traditions: Option<crate::tradition::SavedTraditions>,
     celestial: crate::CelestialState,
     land_conditions: crate::world::prosperity::LandConditions,
@@ -211,6 +214,7 @@ impl SavedGame {
             rules_selection: world.rules_selection().clone(),
             administration: world.capture_administration(),
             trade_companies: world.capture_trade_companies(),
+            faction_accounts: world.capture_factions(),
             traditions: world.capture_traditions(),
             company_investments: world.capture_company_investments(),
             trading_policies: world.capture_trading_policies(),
@@ -328,6 +332,7 @@ impl SavedGame {
                 rebels: self.rebels,
                 exploration: self.exploration,
 
+                faction_accounts: self.faction_accounts,
                 traditions: self.traditions,
                 government: self.government_history,
                 script: ScriptRestore {

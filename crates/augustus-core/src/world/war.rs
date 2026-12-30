@@ -631,6 +631,9 @@ impl World {
         if attacker == defender {
             return Err(WarError::SelfTarget.into());
         }
+        if self.country_flat(attacker, crate::ModifierKey::CannotDeclareWar) > crate::Money::ZERO {
+            return Err(WarActionError::GovernmentRestricted);
+        }
         if self.hre.internal_peace && self.is_hre_member(attacker) && self.is_hre_member(defender) {
             return Err(WarError::ImperialInternalPeace.into());
         }

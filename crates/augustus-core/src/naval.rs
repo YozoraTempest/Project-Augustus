@@ -13,6 +13,14 @@ pub enum ShipKind {
     Transport,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SpecialShip {
+    Geobukseon,
+    Galleass,
+    VocIndiamen,
+}
+
 impl ShipKind {
     pub const ALL: [Self; 4] = [Self::Light, Self::Heavy, Self::Galley, Self::Transport];
     pub const fn id(self) -> &'static str {
@@ -145,6 +153,18 @@ pub(crate) struct PendingShipLoss {
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub(crate) struct NavalState {
+    #[serde(
+        default,
+        skip_serializing_if = "BTreeMap::is_empty",
+        deserialize_with = "crate::unique_map::deserialize"
+    )]
+    pub special_ships: BTreeMap<u32, SpecialShip>,
+    #[serde(
+        default,
+        skip_serializing_if = "BTreeMap::is_empty",
+        deserialize_with = "crate::unique_map::deserialize"
+    )]
+    pub ship_payments: BTreeMap<u32, (Money, u32)>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub pending_ship_losses: BTreeMap<u32, PendingShipLoss>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]

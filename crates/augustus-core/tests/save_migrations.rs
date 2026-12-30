@@ -1143,6 +1143,7 @@ mod government_persistence {
             government_abilities: Vec::new(),
             states_general_mechanic: false,
             factions: Vec::new(),
+            declares_factions: false,
             factions_frame: None,
             disallowed_trade_goods: Vec::new(),
             duration: None,

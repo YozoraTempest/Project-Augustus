@@ -67,9 +67,13 @@ impl World {
             }
             let fleet = self.naval.fleets.get_mut(&id).unwrap();
             let count = fleet.ships.len();
+            let mut lost = Vec::new();
             fleet.ships.retain(|ship, _| {
                 let health = fleet.condition.entry(*ship).or_default();
                 health.hull = health.hull.saturating_sub(damage);
+                if health.hull == 0 {
+                    lost.push(*ship);
+                }
                 health.hull > 0
             });
             fleet.condition.retain(|_, health| health.hull != 0);
@@ -78,6 +82,9 @@ impl World {
             let sunk = fleet.ships.is_empty();
             self.change_log.country(D::MILITARY, &country);
             if lost_ships {
+                for ship in lost {
+                    self.naval.special_ships.remove(&ship);
+                }
                 self.settle_transport_losses(id);
                 if !self.has_light(id) {
                     self.clear_protection(id);

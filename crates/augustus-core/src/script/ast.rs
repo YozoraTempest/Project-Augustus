@@ -157,6 +157,7 @@ pub enum Metric {
     NumOfAgeRewards,
     ArmySizePercentage,
     NavySizePercentage,
+    TradeIncomePercentage,
     NumOfMissionaries,
     NumOfPorts,
     NumOfColonists,
@@ -2256,6 +2257,21 @@ pub struct ScriptCatalog {
     /// 在未接入来源目录中发现非零值的生成资源修正键；对应被动族不得结算。
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     pub uncovered_power_modifier_keys: BTreeSet<String>,
+    /// 只有已核对但尚未模拟的外围来源，独立的账户仍可结算。
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub partial_monthly_keys: BTreeSet<String>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub modernization_advisors: BTreeMap<String, i64>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub trade_advisors: BTreeMap<String, (String, i64)>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub trade_privileges: BTreeMap<String, (String, i64)>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub modernization_privileges: BTreeMap<String, Vec<crate::PowerModifierValue>>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub faction_effects: BTreeMap<String, Vec<(crate::ModifierKey, crate::ModifierValue)>>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub political_rates: BTreeMap<String, BTreeMap<String, crate::Money>>,
     /// 实际来自静态目录的传统段。只声明同名事件修正不会自动激活。
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     pub tradition_modifiers: BTreeSet<String>,

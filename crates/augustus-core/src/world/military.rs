@@ -254,7 +254,18 @@ impl World {
         class: RegimentClass,
         date: GameDate,
     ) -> Result<RecruitmentQuote, RecruitmentError> {
-        let quota = if class == RegimentClass::RevolutionaryGuard {
+        let quota = if matches!(class, RegimentClass::Samurai | RegimentClass::Tercio) {
+            if kind != UnitKind::Infantry || !self.special_province(province, class) {
+                return Err(RecruitmentError::GuardUnavailable);
+            }
+            let quota = self
+                .special_regiment_quota(country, class)
+                .ok_or(RecruitmentError::GuardUnavailable)?;
+            if quota.free() == 0 {
+                return Err(RecruitmentError::GuardFull);
+            }
+            Some(quota)
+        } else if class == RegimentClass::RevolutionaryGuard {
             if !self.guard_kinds(country).contains(&kind) {
                 return Err(RecruitmentError::GuardUnavailable);
             }
@@ -268,11 +279,20 @@ impl World {
         };
         let (modifier, time) = self.recruitment_modifiers(country, kind, province);
         let days = self.military_rules.modified_days(kind, time);
-        let manpower = self.regiment_manpower(country, kind, class);
-        let cost = self
+        let mut manpower = self.regiment_manpower(country, kind, class);
+        let mut cost = self
             .regiment_cost(kind, class)
             .recruitment(modifier, manpower)
             .gold;
+        if let Some(terms) = self.special_construction_terms(class.id()) {
+            cost = cost
+                .checked_mul(terms.cost)
+                .ok_or(RecruitmentError::GuardUnavailable)?;
+            manpower = Money::from(manpower)
+                .checked_mul(terms.personnel)
+                .and_then(|v| v.ceil().try_into().ok())
+                .ok_or(RecruitmentError::GuardUnavailable)?;
+        }
         let country = self
             .country(country)
             .ok_or(RecruitmentError::UnknownCountry)?;
@@ -489,6 +509,11 @@ impl World {
             morale,
         );
         regiment.class = recruitment.class;
+        if let Some(terms) = self.special_construction_terms(regiment.class.id()) {
+            regiment.strength =
+                u32::try_from((Money::from(REGIMENT_STRENGTH) * terms.strength).trunc()).unwrap();
+            regiment.morale = u32::try_from((Money::from(morale) * terms.morale).trunc()).unwrap();
+        }
         if let Some((unit, pips)) = recruitment.unit {
             regiment.unit = unit;
             regiment.pips = pips;

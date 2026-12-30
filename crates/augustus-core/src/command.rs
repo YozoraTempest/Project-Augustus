@@ -817,6 +817,16 @@ pub enum Command {
         country: String,
         expected: crate::GovernmentRankQuote,
     },
+    BuildSpecialShip {
+        country: String,
+        province: u32,
+        class: crate::SpecialShip,
+    },
+    CancelSpecialShip {
+        country: String,
+        province: u32,
+        order_id: u32,
+    },
 }
 
 /// 交互报价锁定的支付快照；无付费动作必须显式声明 `None`。
@@ -942,6 +952,8 @@ impl Command {
             | Self::ChangeTradeCenter { country, .. }
             | Self::UpgradeGreatProject { country, .. }
             | Self::StartConstruction { country, .. }
+            | Self::BuildSpecialShip { country, .. }
+            | Self::CancelSpecialShip { country, .. }
             | Self::BuildShip { country, .. }
             | Self::CastImperialVote { country, .. }
             | Self::EnactImperialReform { country, .. }
@@ -1837,6 +1849,22 @@ impl World {
                 self.start_construction(&country, province, &building, date)?;
                 self.change_log
                     .province(D::CONSTRUCTION | D::TREASURY, province, Some(&country));
+                Ok(CommandOutcome::Applied)
+            }
+            Command::CancelSpecialShip {
+                country,
+                province,
+                order_id,
+            } => {
+                self.cancel_special_ship(&country, province, order_id, date)?;
+                Ok(CommandOutcome::Applied)
+            }
+            Command::BuildSpecialShip {
+                country,
+                province,
+                class,
+            } => {
+                self.start_special_ship(&country, province, class, date)?;
                 Ok(CommandOutcome::Applied)
             }
             Command::BuildShip {
