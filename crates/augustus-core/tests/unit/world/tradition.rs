@@ -173,6 +173,15 @@ fn devastation_stacks_with_local_supply_before_monthly_losses() {
     let damaged = forecast(&w);
     assert_eq!(damaged.supply_limit, 5);
     assert!(damaged.loss > 0);
+    let mut rules = w.economy_rules().clone();
+    rules
+        .devastation_permille
+        .remove(&ModifierKey::SupplyLimitModifier);
+    let exempt = w.clone().with_economy_rules(rules);
+    assert_eq!(
+        (forecast(&exempt).supply_limit, forecast(&exempt).loss),
+        (6, 0)
+    );
     Simulation::new(date()).advance_days(&mut w, 1, None);
     assert_eq!(w.armies()[&1].strength(), 6000 - u64::from(damaged.loss));
 }
@@ -873,6 +882,15 @@ fn march_times_use_destination_control_for_quotes_ai_and_actual_arrivals() {
     assert_eq!(quote(&w).arrives_on(), arrival(20));
     damage(&mut w, 3, 50);
     damage(&mut w, 4, 100);
+    for (key, days) in [
+        (LocalFriendlyMovementSpeed, 50),
+        (LocalHostileMovementSpeed, 24),
+    ] {
+        let mut rules = w.economy_rules().clone();
+        rules.devastation_permille.remove(&key);
+        let exempt = w.clone().with_economy_rules(rules);
+        assert_eq!(quote(&exempt).arrives_on(), arrival(days));
+    }
     let route = quote(&w);
     assert_eq!(route.legs()[0].arrives_on, arrival(14));
     assert_eq!(route.arrives_on(), arrival(54));
