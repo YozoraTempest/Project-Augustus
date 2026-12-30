@@ -79,6 +79,7 @@ fn world_with_ally(ally: bool) -> World {
         ),
         ("navy_tradition", vec![(NavalMoraleModifier, 250)]),
     ] {
+        catalog.tradition_modifiers.insert(id.into());
         catalog.modifiers.insert(
             id.into(),
             ModifierDef {

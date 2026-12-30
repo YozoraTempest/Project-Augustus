@@ -841,7 +841,7 @@ impl OpeningWorld {
                 defines,
                 &mut script_diagnostics,
             );
-            crate::script::compile_traditions(
+            crate::script::compile_static_power_sources(
                 stack,
                 &macros,
                 &mut script_diagnostics,

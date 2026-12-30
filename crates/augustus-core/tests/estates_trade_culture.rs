@@ -255,17 +255,35 @@ fn light_ship_protect_trade_boosts_node_power_and_clears_on_loss() {
 }
 #[test]
 fn culture_promotion_respects_slot_cap_and_removes_tax_penalty() {
-    let mut w = coast::cultures(realm());
+    let mut catalog = script::ScriptCatalog::default();
+    let id = "non_accepted_culture".to_owned();
+    catalog.modifiers.insert(
+        id.clone(),
+        script::ModifierDef {
+            id,
+            values: [
+                (K::LocalTaxModifier, ModifierValue::Permille(-270)),
+                (K::LocalSailorsModifier, ModifierValue::Permille(-200)),
+            ]
+            .into(),
+            power_values: vec![],
+            unsupported_keys: vec![],
+            invalid_keys: vec![],
+        },
+    );
+    let mut w =
+        coast::cultures(realm().with_script_catalog(catalog)).with_naval_rules(NavalRules {
+            ports: [(1, 4)].into(),
+            sailors_per_development: 100,
+            ..Default::default()
+        });
     let promote = |id: &str| Command::PromoteCulture {
         country: "AAA".into(),
         culture: id.into(),
     };
-    let tax = |w: &World| {
-        w.province_modifier_breakdown(1, K::LocalTaxModifier)
-            .unwrap()
-            .flat_total
-    };
+    let tax = |w: &World| w.province_annual_tax(1).unwrap();
     let before = tax(&w);
+    assert_eq!(w.sailors("AAA"), (1840, 1840));
     let unrest = w.province_unrest(1, date()).unwrap();
     assert!(matches!(
         w.execute(promote("hill"), date()),
@@ -274,6 +292,7 @@ fn culture_promotion_respects_slot_cap_and_removes_tax_penalty() {
     w.execute(promote("coast"), date()).unwrap();
     assert_eq!(w.culture_status(1), Some(CultureStatus::Accepted));
     assert!(tax(&w) > before);
+    assert_eq!(w.sailors("AAA"), (1840, 2300));
     assert_eq!(w.country("AAA").unwrap().monarch_power.dip, 400);
     assert!(matches!(
         w.execute(promote("hill"), date()),
@@ -288,6 +307,7 @@ fn culture_promotion_respects_slot_cap_and_removes_tax_penalty() {
     )
     .unwrap();
     assert_eq!(tax(&w), before);
+    assert_eq!(w.sailors("AAA"), (1840, 1840));
     assert!(w.province_unrest(1, date()).unwrap() > unrest);
 }
 
@@ -390,4 +410,73 @@ fn monthly_estate_ai_commits_only_safe_grants_in_order() {
     assert_eq!(land(&w), 15_000);
     assert_eq!(w.estate_influence_milli("AAA", "abbey", day), Some(60_000));
     assert_eq!(w.estates().countries["BBB"].crown_land_milli, 40_000);
+}
+
+#[test]
+fn tradition_moves_only_existing_estate_targets_and_loyalty_converges_monthly() {
+    use augustus_core::tradition::{Branch, MICRO_PER_POINT, TraditionSource};
+    let mut w = realm();
+    let mut catalog = w.script_catalog().clone();
+    for (id, key) in [
+        ("army_tradition", K::NoblesLoyaltyModifier),
+        ("navy_tradition", K::BurghersLoyaltyModifier),
+    ] {
+        catalog.tradition_modifiers.insert(id.into());
+        catalog.modifiers.insert(
+            id.into(),
+            script::ModifierDef {
+                id: id.into(),
+                values: [(key, ModifierValue::Permille(50))].into(),
+                unsupported_keys: vec![],
+                invalid_keys: vec![],
+                power_values: vec![],
+            },
+        );
+    }
+    let mut absent = guild("estate_rajput");
+    absent.trigger = T::Always(false);
+    let mut nobles = guild("estate_nobles");
+    nobles.loyalty_modifiers.push(EstateStaticModifierRule {
+        desc_key: "guild".into(),
+        trigger: T::Always(true),
+        value_milli: 1_000,
+    });
+    w = w.with_script_catalog(catalog).with_estates(
+        EstateRules {
+            definitions: vec![nobles, guild("estate_burghers"), absent],
+            default_loyalty_milli: 50_000,
+            loyalty_decay_min_milli: 1_200,
+            loyalty_decay_max_milli: 1_200,
+            ..Default::default()
+        },
+        Default::default(),
+    );
+    let eq = |w: &World, id: &str| w.estate_loyalty_equilibrium_milli("AAA", id, date());
+    for (branch, change, noble, town) in [
+        (Branch::Army, 0, 51_000, 50_000),
+        (Branch::Army, 50_000_000, 53_500, 50_000),
+        (Branch::Navy, 51_999_999, 53_500, 52_500),
+        (Branch::Army, 50_000_000, 56_000, 52_500),
+        (Branch::Army, -100 * MICRO_PER_POINT, 51_000, 52_500),
+    ] {
+        w.change_tradition("AAA", branch, change, TraditionSource::Script, date())
+            .unwrap();
+        assert_eq!(eq(&w, "estate_nobles"), Some(noble));
+        assert_eq!(eq(&w, "estate_burghers"), Some(town));
+        assert_eq!(eq(&w, "estate_rajput"), None);
+    }
+    let loyalty = |w: &World| w.estates().countries["AAA"].slots["estate_burghers"].loyalty_milli;
+    assert_eq!(loyalty(&w), 50_000);
+    let mut sim = Simulation::new(date());
+    sim.advance_days(&mut w, 30, Some("AAA"));
+    assert_eq!(loyalty(&w), 50_100);
+    let mut restored = SavedGame::capture(&w, &sim, "AAA")
+        .restore(&w)
+        .unwrap()
+        .world;
+    assert_eq!(eq(&restored, "estate_burghers"), eq(&w, "estate_burghers"));
+    for state in [&mut w, &mut restored] {
+        Simulation::new(sim.clock().date()).advance_days(state, 28, Some("AAA"));
+        assert_eq!(loyalty(state), 50_200);
+    }
 }

@@ -59,17 +59,19 @@ pub struct EconomyRules {
     pub advisor_cost_per_inflation: i64,
     /// 各兵种、船型每点通胀的费用千分率，保留声明的零值。
     pub unit_cost_per_inflation: BTreeMap<ModifierKey, i64>,
-    /// 要塞维护、思潮接纳和雇用兵团每点通胀的费用千分率。
+    /// 州维护按折后小计乘以每点通胀的比例，保留小数精度。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub state_maintenance_per_inflation: Option<Money>,
+    /// 建筑、殖民属国升级、要塞维护、思潮接纳和雇用兵团每点通胀的费用千分率。
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub fee_per_inflation: BTreeMap<ModifierKey, i64>,
-    pub bankruptcy_advisor_cost: i64,
+    pub bankruptcy_modifiers: BTreeMap<ModifierKey, crate::ModifierValue>,
     pub inflation_per_loan: Money,
     pub base_interest_permille: u32,
     pub loan_months: u32,
     pub loan_size_per_dev: Money,
     pub min_loan_size: Money,
     pub bankruptcy_years: u32,
-    pub bankruptcy_morale_penalty_permille: i64,
     pub trade_good_prices: BTreeMap<String, Money>,
     pub base_vassal_tribute_permille: i64,
     pub liberty_desire_per_development: BTreeMap<crate::SubjectKind, Money>,
@@ -78,6 +80,8 @@ pub struct EconomyRules {
     pub siege_institution_spread_permille: Option<i64>,
     pub siege_trade_power_permille: Option<i64>,
     pub siege_goods_permille: Option<i64>,
+    /// 每 100% 过度扩张的国家效果。腐败与政体资源沿用各自的结算。
+    pub overextension_modifiers: BTreeMap<ModifierKey, crate::ModifierValue>,
     pub war_exhaustion_permille: BTreeMap<ModifierKey, i64>,
     pub devastation_permille: BTreeMap<ModifierKey, i64>,
     pub devastation_goods_permille: Option<i64>,
@@ -132,15 +136,18 @@ impl Default for EconomyRules {
             colony_cost_per_inflation: None,
             advisor_cost_per_inflation: 0,
             unit_cost_per_inflation: BTreeMap::new(),
+            state_maintenance_per_inflation: None,
             fee_per_inflation: BTreeMap::new(),
-            bankruptcy_advisor_cost: 0,
+            bankruptcy_modifiers: BTreeMap::from([(
+                ModifierKey::LandMoraleModifier,
+                crate::ModifierValue::Permille(-500),
+            )]),
             inflation_per_loan: Money::ZERO,
             base_interest_permille: 40,
             loan_months: 60,
             loan_size_per_dev: Money::new(5, 1),
             min_loan_size: Money::from(10),
             bankruptcy_years: 5,
-            bankruptcy_morale_penalty_permille: -500,
             trade_good_prices: BTreeMap::new(),
             base_vassal_tribute_permille: 100,
             liberty_desire_per_development: BTreeMap::new(),
@@ -148,6 +155,16 @@ impl Default for EconomyRules {
             siege_institution_spread_permille: None,
             siege_trade_power_permille: None,
             siege_goods_permille: None,
+            overextension_modifiers: BTreeMap::from([
+                (
+                    ModifierKey::GlobalUnrest,
+                    crate::ModifierValue::Flat(Money::from(5)),
+                ),
+                (
+                    ModifierKey::StabilityCostModifier,
+                    crate::ModifierValue::Permille(500),
+                ),
+            ]),
             war_exhaustion_permille: BTreeMap::new(),
             devastation_permille: BTreeMap::new(),
             devastation_goods_permille: None,

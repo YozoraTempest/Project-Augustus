@@ -279,7 +279,7 @@ pub(super) fn province_projects(
         );
     }
     if let Some(status) = world.culture_status(id) {
-        info.set("culture_tax_permille", status.tax_permille());
+        info.set("culture_tax_permille", world.culture_tax(id));
         let description = (|| {
             let owner = owner?;
             let culture = opening.loaded_text(province.culture.as_deref()?)?;

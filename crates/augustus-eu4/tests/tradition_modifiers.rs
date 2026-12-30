@@ -18,10 +18,12 @@ fn naval_tradition_scales_the_loaded_trade_and_sailor_rates_once() {
     fs::write(
         dir.join("tidal.txt"),
         "navy_tradition = {
-             trade_steering = 0.64 privateer_efficiency = 0.32
-             sailors_recovery_speed = 0.16 naval_morale = 0
+             recover_navy_morale_speed = 0.12 blockade_efficiency = 0.88 trade_steering = 0.64 privateer_efficiency = 0.32
+             sailors_recovery_speed = 0.16 naval_morale = 0 burghers_loyalty_modifier = 0.05 vaisyas_loyalty_modifier = 0.05
          }
-         army_tradition = { land_morale = 0.12 }",
+         army_tradition = { land_morale = 0.12 nobles_loyalty_modifier = 0.05 maratha_loyalty_modifier = 0.05
+            rajput_loyalty_modifier = 0.05 janissaries_loyalty_modifier = 0.05
+            qizilbash_loyalty_modifier = 0.05 ghulams_loyalty_modifier = 0.05 }",
     )
     .unwrap();
     let base = ContentStack::single_base(concat!(
@@ -49,6 +51,8 @@ fn naval_tradition_scales_the_loaded_trade_and_sailor_rates_once() {
         let mut world = opening.into_world();
         let rates = |w: &augustus_core::World| {
             [
+                RecoverNavyMoraleSpeed,
+                BlockadeEfficiency,
                 TradeSteering,
                 PrivateerEfficiency,
                 SailorsRecoverySpeed,
@@ -73,8 +77,29 @@ fn naval_tradition_scales_the_loaded_trade_and_sailor_rates_once() {
                 )
                 .unwrap();
         }
+        for key in [
+            NoblesLoyaltyModifier,
+            MarathaLoyaltyModifier,
+            RajputLoyaltyModifier,
+            JanissariesLoyaltyModifier,
+            QizilbashLoyaltyModifier,
+            GhulamsLoyaltyModifier,
+            BurghersLoyaltyModifier,
+            VaisyasLoyaltyModifier,
+        ] {
+            let breakdown = world.country_modifier_breakdown("FRA", key).unwrap();
+            assert_eq!(breakdown.permille_total, 12, "{key:?} scripts={scripts}");
+            assert_eq!(
+                breakdown
+                    .entries
+                    .iter()
+                    .filter(|s| matches!(s.source, augustus_core::ModifierSource::Tradition { .. }))
+                    .count(),
+                1
+            );
+        }
         let after = rates(&world);
-        let delta: [i64; 5] = std::array::from_fn(|i| after[i] - before[i]);
-        assert_eq!(delta, [160, 80, 40, 0, 30], "scripts={scripts}");
+        let delta: [i64; 7] = std::array::from_fn(|i| after[i] - before[i]);
+        assert_eq!(delta, [30, 220, 160, 80, 40, 0, 30], "scripts={scripts}");
     }
 }

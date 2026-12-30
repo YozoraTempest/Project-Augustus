@@ -84,6 +84,10 @@ fn tradition_powers_follow_the_active_reform_and_current_country() {
                 "capital = 1 technology_group = belt government = monarchy",
             ),
             (
+                "decisions/credit.txt",
+                "country_decisions = { issue_notes = { potential = { always = yes } allow = { always = yes } effect = { add_inflation = 1.25 } } }",
+            ),
+            (
                 "common/static_modifiers/z.txt",
                 "army_tradition = { monthly_credit = 0.14 monthly_reserve = 0.1 }",
             ),
@@ -93,7 +97,7 @@ fn tradition_powers_follow_the_active_reform_and_current_country() {
         "charter_patch",
         &[(
             "common/static_modifiers/a.txt",
-            "base_values = { global_manpower = 12 } all_nations = { land_forcelimit = 6 } development = { land_forcelimit = 0.1 } army_tradition = { monthly_credit = 0.3 monthly_reserve = 0.1 } navy_tradition = { monthly_credit = -0.1 }",
+            "base_values = { global_manpower = 12 } all_nations = { land_forcelimit = 6 } development = { land_forcelimit = 0.1 } army_tradition = { monthly_credit = 0.3 monthly_reserve = 0.1 } navy_tradition = { monthly_credit = -0.1 } war_exhaustion = { monthly_credit = -0.005 monthly_reserve = 0.01 } war = { monthly_credit = 0.1 } inflation = { monthly_credit = -0.01 }",
         )],
     );
     for replace in [false, true] {
@@ -124,6 +128,52 @@ fn tradition_powers_follow_the_active_reform_and_current_country() {
             w.power_monthly_breakdown(tag, "guild", "credit", date, None)
         };
         assert!(preview(&w, "ENG").is_err());
+        if replace {
+            let mut notes = w.clone();
+            notes
+                .change_government_power(
+                    "FRA",
+                    "guild",
+                    "credit",
+                    PowerChange::SetMilli(500),
+                    date,
+                    None,
+                    None,
+                )
+                .unwrap();
+            assert_eq!(preview(&notes, "FRA").unwrap().monthly_micro, 0);
+            notes
+                .execute(
+                    augustus_core::Command::EnactDecision {
+                        country: "FRA".into(),
+                        decision_id: "issue_notes".into(),
+                    },
+                    date,
+                )
+                .unwrap();
+            assert_eq!(preview(&notes, "FRA").unwrap().monthly_micro, -12_500);
+            let mut sim = Simulation::new(date);
+            sim.advance_days(&mut notes, 20, Some("FRA"));
+            let restored = augustus_core::SavedGame::capture(&notes, &sim, "FRA")
+                .restore(game.state())
+                .unwrap();
+            let mut sim = restored.simulation;
+            let mut notes = restored.world;
+            let current = |w: &augustus_core::World, d| {
+                w.power_balance("FRA", "guild", "credit", d, None).unwrap()
+            };
+            let first = current(&notes, sim.clock().date());
+            assert_eq!((first.value_milli, first.remainder_micro), (487, 500));
+            let mut paused = notes
+                .clone()
+                .with_initial_country_flags([("FRA".into(), ["suspended".into()].into())].into());
+            Simulation::new(sim.clock().date()).advance_days(&mut paused, 31, Some("FRA"));
+            sim.advance_days(&mut notes, 31, Some("FRA"));
+            let second = current(&notes, sim.clock().date());
+            assert_eq!((second.value_milli, second.remainder_micro), (475, 0));
+            let resumed = paused.with_initial_country_flags(Default::default());
+            assert_eq!(current(&resumed, sim.clock().date()), first);
+        }
         for b in [Branch::Army, Branch::Navy] {
             w.change_tradition("FRA", b, 50_000_000, TraditionSource::Script, date)
                 .unwrap();
@@ -139,6 +189,35 @@ fn tradition_powers_follow_the_active_reform_and_current_country() {
         assert_eq!(fields[1]["trace"]["blocker"], "全局月增受抑制");
         let before = preview(&w, "FRA").unwrap();
         assert_eq!((before.monthly_micro, before.sources.len()), (delta, 2));
+        let mut conflict = w.clone();
+        conflict
+            .execute(
+                augustus_core::Command::DeclareWarWithOptions {
+                    attacker: "FRA".into(),
+                    defender: "ENG".into(),
+                    cb: Some(CasusBelli::NoCb),
+                    call_allies: vec![],
+                },
+                date,
+            )
+            .unwrap();
+        let strain = i64::from(conflict.country("FRA").unwrap().war_exhaustion_milli);
+        assert!(strain > 0);
+        let projected = preview(&conflict, "FRA").unwrap();
+        assert_eq!(projected.monthly_micro, delta + 100_000 - 5 * strain);
+        assert_eq!(projected.sources.len(), 4);
+        conflict.change_tag_atomic("FRA", "RIV", date).unwrap();
+        assert_eq!(
+            preview(&conflict, "RIV").unwrap().sources,
+            projected.sources
+        );
+        let held = conflict
+            .power_monthly_breakdown("RIV", "guild", "reserve", date, None)
+            .unwrap();
+        assert_eq!(
+            (held.monthly_micro, held.suppressed_monthly_sources_micro),
+            (0, 50_000 + 10 * strain)
+        );
         let reserve = w
             .power_monthly_breakdown("FRA", "guild", "reserve", date, None)
             .unwrap();
@@ -3117,6 +3196,8 @@ fn exhaustion_locks_paid_land_and_sea_dates_across_month_end_and_restore() {
     }
 }
 
+#[path = "static_coverage/conditions.rs"]
+mod conditions;
 #[path = "static_coverage/fees.rs"]
 mod fees;
 

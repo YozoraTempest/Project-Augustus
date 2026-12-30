@@ -75,14 +75,13 @@ impl<'a> Revenue<'a> {
             key,
             base,
             || {
-                let tolerance = world.tolerance_with(id, |faith| {
+                world.tolerance_with(id, |faith| {
                     Some(
                         self.local(id, &world.provinces[&id], faith)
                             .finish()
                             .flat_total,
                     )
-                });
-                world.tax_from_tolerance(tolerance)
+                })
             },
             super::super::LocalContext {
                 regions: self.regions,

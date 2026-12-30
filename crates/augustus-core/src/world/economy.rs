@@ -231,10 +231,10 @@ impl World {
             && let Some(country) = self.country(tag)
         {
             let finances = &country.finances;
-            let rate = if key != ModifierKey::AdvisorCost {
-                finances.truncated_inflation_permille(coefficient)
-            } else {
+            let rate = if matches!(key, ModifierKey::AdvisorCost | ModifierKey::BuildCost) {
                 finances.inflation_permille(coefficient)
+            } else {
+                finances.truncated_inflation_permille(coefficient)
             };
             if rate != 0 {
                 modifiers.push(ModifierEntry {
@@ -243,18 +243,18 @@ impl World {
                     value: ModifierValue::Permille(rate),
                 });
             }
-            if key == ModifierKey::AdvisorCost
-                && finances
-                    .bankrupt_until()
-                    .is_some_and(|until| self.government_eval_date() < until)
-                && self.economy_rules.bankruptcy_advisor_cost != 0
-            {
-                modifiers.push(ModifierEntry {
-                    scope: ModifierScope::Country,
-                    source: ModifierSource::Bankruptcy,
-                    value: ModifierValue::Permille(self.economy_rules.bankruptcy_advisor_cost),
-                });
-            }
+        }
+        if let Some(&value) = self.economy_rules.bankruptcy_modifiers.get(&key)
+            && self.countries[tag]
+                .finances
+                .bankrupt_until()
+                .is_some_and(|until| self.government_eval_date() < until)
+        {
+            modifiers.push(ModifierEntry {
+                scope: ModifierScope::Country,
+                source: ModifierSource::Bankruptcy,
+                value,
+            });
         }
         if key == ModifierKey::GlobalTaxIncome
             && let Some(tax) = self.economy_rules.all_nations_tax

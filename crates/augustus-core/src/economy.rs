@@ -355,6 +355,8 @@ impl CountryFinances {
         self.production_remainder += annual.production - budget.production * months;
         self.state_maintenance_remainder +=
             annual.state_maintenance - budget.state_maintenance * months;
+        // 省份小计重算后可能多出尾零，月账余额在存档和锁步中须有相同表示。
+        self.state_maintenance_remainder.normalize_assign();
         self.fort_remainder += annual.fort_maintenance - budget.fort_maintenance * months;
         self.interest_remainder += annual.loan_interest - budget.loan_interest * months;
         self.maintenance_remainder +=

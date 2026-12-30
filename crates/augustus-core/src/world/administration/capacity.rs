@@ -261,7 +261,7 @@ impl World {
             };
             // 国家项已在循环外收集；这里仅追加地方临时、建筑等省级来源。
             let local = |key| {
-                self.add_province_modifiers(id, p, key, ModifierAccumulator::new(key), || 0)
+                self.add_province_modifiers(id, p, key, ModifierAccumulator::new(key))
                     .finish()
             };
             let mut cost = ProvinceGoverningCost {

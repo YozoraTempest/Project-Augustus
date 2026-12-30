@@ -837,28 +837,36 @@ impl World {
             if province.kind != ProvinceKind::Land {
                 continue;
             }
-            let mut modifiers = |key| {
-                let base = match province.owner.as_deref() {
-                    None => ModifierAccumulator::new(key),
-                    Some(owner) => {
-                        let read = || {
-                            let mut base = ModifierAccumulator::new(key);
-                            self.collect_country_modifiers(owner, key, &mut base);
-                            base
-                        };
-                        match batch {
-                            Some(batch) => batch.base(self, owner, key, read),
-                            None => by_owner.entry((owner, key)).or_insert_with(read),
-                        }
-                        .clone()
+            let mut national = |key| match province.owner.as_deref() {
+                None => ModifierAccumulator::new(key),
+                Some(owner) => {
+                    let read = || {
+                        let mut base = ModifierAccumulator::new(key);
+                        self.collect_country_modifiers(owner, key, &mut base);
+                        base
+                    };
+                    match batch {
+                        Some(batch) => batch.base(self, owner, key, read),
+                        None => by_owner.entry((owner, key)).or_insert_with(read),
                     }
-                };
+                    .clone()
+                }
+            };
+            let mut modifiers = |key| {
                 self.add_local_modifiers(
                     id,
                     province,
                     key,
-                    base,
-                    || self.intolerance_tax(id),
+                    national(key),
+                    || {
+                        self.tolerance_with(id, |faith| {
+                            Some(
+                                self.add_province_modifiers(id, province, faith, national(faith))
+                                    .finish()
+                                    .flat_total,
+                            )
+                        })
+                    },
                     super::LocalContext {
                         regions: Some(regions),
                         ..Default::default()
@@ -976,7 +984,8 @@ impl World {
 
     fn merchant_bonus_with(&self, tag: &str, id: &str, global_rate: impl FnOnce() -> i64) -> i128 {
         let rules = &self.economy_rules;
-        let mut amount = rules.merchant_power
+        let mut amount = (rules.merchant_power
+            + self.country_flat(tag, ModifierKey::PlacedMerchantPower))
             * Money::new(
                 self.country_factor(tag, ModifierKey::PlacedMerchantPowerModifier),
                 3,
@@ -1001,20 +1010,16 @@ impl World {
 
     fn trade_merchants<'a>(&'a self, mut includes: impl FnMut(&str) -> bool) -> MerchantPowers<'a> {
         let mut merchants = MerchantPowers::new();
-        if self.economy_rules.merchant_power > Money::ZERO
-            || self.economy_rules.caravan_factor > Money::ZERO
-        {
-            for (tag, country) in self.countries.iter() {
-                let mut base = None;
-                for id in country.merchants.keys().filter(|id| includes(id)) {
-                    let bonus = self.merchant_bonus_with(tag, id, || {
-                        *base.get_or_insert_with(|| {
-                            self.country_rate(tag, ModifierKey::GlobalTradePower)
-                        })
-                    });
-                    if bonus > 0 {
-                        merchants.entry(id).or_default().insert(tag, bonus);
-                    }
+        for (tag, country) in self.countries.iter() {
+            let mut base = None;
+            for id in country.merchants.keys().filter(|id| includes(id)) {
+                let bonus = self.merchant_bonus_with(tag, id, || {
+                    *base.get_or_insert_with(|| {
+                        self.country_rate(tag, ModifierKey::GlobalTradePower)
+                    })
+                });
+                if bonus > 0 {
+                    merchants.entry(id).or_default().insert(tag, bonus);
                 }
             }
         }

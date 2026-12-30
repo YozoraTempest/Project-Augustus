@@ -75,6 +75,7 @@ fn opening(occupied: bool, rules: StateMaintenanceRules) -> World {
         })
         .with_economy_rules(EconomyRules {
             inflation_per_loan: Money::TEN,
+            state_maintenance_per_inflation: Some(Money::new(1, 2)),
             default_trade_good_price: Money::from(2),
             ..Default::default()
         })
@@ -374,4 +375,34 @@ fn occupied_tax_keeps_owner_local_rates_and_controller_income_separate() {
     w.provinces.get_mut(&2).unwrap().controller = None;
     assert!(!occupied(&w));
     assert_eq!(w.province_tax_country(2), Some("AAA"));
+}
+
+#[test]
+fn construction_ai_reserves_six_current_state_bills_after_inflation() {
+    let mut w = opening(false, StateMaintenanceRules::default());
+    let mut temple = w.buildings.definitions["hall"].clone();
+    temple.id = "temple".into();
+    temple.cost = Money::from(20);
+    w.buildings.definitions.insert(temple.id.clone(), temple);
+    let mut rules = w.economy_rules().clone();
+    rules
+        .fee_per_inflation
+        .insert(crate::ModifierKey::BuildCost, 50);
+    let mut w = w.with_economy_rules(rules);
+    w.country_mut("AAA").unwrap().finances.inflation = Money::TEN;
+    let budget = w.country_monthly_budget("AAA").unwrap();
+    assert_eq!(budget.state_maintenance, Money::new(193, 3));
+    assert_eq!(budget.total_expense(), budget.state_maintenance);
+    let threshold = Money::from(30) + budget.state_maintenance * Money::from(6);
+    for extra in [Money::ZERO, Money::new(1, 3)] {
+        let mut ai = w.clone();
+        ai.country_mut("AAA")
+            .unwrap()
+            .finances
+            .refund(threshold + extra);
+        ai.direct_peace_ai(&["BBB"], start(), start(), None);
+        let paid =
+            (1..=3).find_map(|id| ai.province(id)?.construction.as_ref().map(|p| p.paid_cost));
+        assert_eq!(paid, (extra > Money::ZERO).then_some(Money::from(30)));
+    }
 }

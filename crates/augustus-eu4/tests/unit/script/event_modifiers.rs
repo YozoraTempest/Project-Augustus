@@ -36,6 +36,12 @@ fn subject_upgrades_and_slot_exports_keep_rates_and_flat_counts_distinct() {
         );
     }
     for (name, key, raw, amount) in [
+        (
+            "placed_merchant_power",
+            PlacedMerchantPower,
+            "15",
+            Money::from(15),
+        ),
         ("num_of_pronoiars", NumOfPronoiars, "2", Money::TWO),
         (
             "pronoia_amount_check_influence",

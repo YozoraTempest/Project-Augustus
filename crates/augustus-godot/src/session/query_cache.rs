@@ -142,7 +142,7 @@ pub(super) fn invalidation_domain(req: &QueryRequest) -> DirtyDomains {
                 | DirtyDomains::GOVERNMENT
         }
         QueryRequest::DisastersOverview => DirtyDomains::DISASTERS,
-        QueryRequest::EstatesOverview => DirtyDomains::ESTATES,
+        QueryRequest::EstatesOverview => DirtyDomains::ESTATES | DirtyDomains::MODIFIERS,
         QueryRequest::GovernmentOverview | QueryRequest::GovernmentSummary => {
             DirtyDomains::GOVERNMENT | DirtyDomains::MODIFIERS
         }
@@ -325,7 +325,9 @@ impl QueryCache {
             || req.is_revolution()
             || matches!(
                 req,
-                QueryRequest::Rivalry { .. } | QueryRequest::MercenaryOffers { .. }
+                QueryRequest::Rivalry { .. }
+                    | QueryRequest::MercenaryOffers { .. }
+                    | QueryRequest::SubjectUpgrades
             )
             || req.is_great_powers()
             || req.is_administration()
@@ -358,7 +360,6 @@ impl QueryCache {
                                 | QueryRequest::TributaryInbox
                                 | QueryRequest::DiplomacyTarget { .. }
                                 | QueryRequest::RivalPicker { .. }
-                                | QueryRequest::SubjectUpgrades
                                 | QueryRequest::ScriptedActions { .. }
                                 | QueryRequest::MacroDiplomacy { .. }
                         ))
