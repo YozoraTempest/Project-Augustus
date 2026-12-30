@@ -2676,3 +2676,444 @@ fn joint_real_subject_prices_and_wartime_income() {
         assert_eq!(finances.treasury() - cash, bill.balance());
     }
 }
+
+mod institution_spread {
+    use super::*;
+    use augustus_core::{Command, GameDate, Simulation, World};
+
+    fn press() -> (OpeningWorld, Vec<scan::Block>) {
+        let (overlay, _dir) = layer("press", &[
+            ("history/provinces/3 - Gale.txt", "owner = FRA controller = ENG add_core = FRA base_tax = 8 base_production = 6 base_manpower = 5 trade_goods = reed"),
+            ("common/static_modifiers/press.txt", "
+              occupied = { local_institution_spread = -0.125 }
+              under_siege = { local_institution_spread = -0.25 }
+              devastation = { local_institution_spread = -2 }"),
+            ("common/institutions/press.txt", "press = {
+                history = { is_year = 1400 province_id = 4 }
+                can_embrace = { always = yes }
+                embracement_speed = { modifier = { factor = 12.011 any_neighbor_province = { press = 100 } } }
+            }
+            relay = {
+                history = { is_year = 1400 province_id = 2 }
+                can_embrace = { NOT = { province_id = 1 } }
+                embracement_speed = { modifier = { factor = 12 any_neighbor_province = { relay = 100 } } }
+            }"),
+            ("common/event_modifiers/press.txt", "patron = { global_institution_spread = 0.5 }"),
+            ("decisions/press.txt", "country_decisions = {
+              patronage = { ai_will_do = { factor = 0 } effect = { add_country_modifier = { name = patron duration = -1 } } }
+              damage = { ai_will_do = { factor = 0 } effect = {
+                add_treasury = 500
+                3 = {
+                  add_devastation = 25
+                  add_institution_embracement = { which = press value = 99 }
+                  add_institution_embracement = { which = relay value = 99.9 }
+                }
+              } }
+              ruin = { ai_will_do = { factor = 0 } effect = { 3 = { add_devastation = 100 } } }
+              transfer = { ai_will_do = { factor = 0 } effect = { 3 = { cede_province = ENG } } }
+            }"),
+        ]);
+        let content = stack(&[overlay]);
+        (opening(&content).unwrap(), scan::scan(&content).unwrap())
+    }
+
+    fn decision(w: &mut World, name: &str, date: GameDate) {
+        w.execute(
+            Command::EnactDecision {
+                country: "FRA".into(),
+                decision_id: name.into(),
+            },
+            date,
+        )
+        .unwrap();
+    }
+
+    #[test]
+    fn spread_follows_the_receiver_and_delays_ai_embrace() {
+        let (game, _) = press();
+        let date = game.start_date();
+        let mut w = game.into_world();
+        let growth = |w: &World, id| w.institution_monthly_growth(id, "press", date);
+        assert_eq!(growth(&w, 3), 1000);
+        assert_eq!(growth(&w, 2), 0);
+        decision(&mut w, "damage", date);
+        assert_eq!(w.institutions().progress(3, "press"), 99000);
+        assert_eq!(growth(&w, 3), 500);
+        let mut ruined = w.clone();
+        decision(&mut ruined, "ruin", date);
+        assert_eq!(growth(&ruined, 3), 0);
+        assert_eq!(
+            ruined.development_institution_gain(3),
+            w.development_institution_gain(3)
+        );
+        // The same affordable embrace is available a month earlier without devastation.
+        for (damaged, expected) in [(true, false), (false, true)] {
+            let mut rates = w.economy_rules().clone();
+            if !damaged {
+                rates
+                    .devastation_permille
+                    .remove(&ModifierKey::LocalInstitutionSpread);
+            }
+            let mut ai = w.clone().with_economy_rules(rates);
+            Simulation::new(date).advance_days(&mut ai, 20, Some("ENG"));
+            assert_eq!(ai.institutions().embraced("FRA", "press"), expected);
+        }
+        w.declare_war("ENG", "FRA", date).unwrap();
+        let mut patron = w.clone();
+        decision(&mut patron, "patronage", date);
+        assert_eq!(growth(&patron, 3), 563);
+        assert_eq!(growth(&patron, 2), 0);
+        decision(&mut patron, "transfer", date);
+        assert_eq!(patron.province(3).unwrap().owner.as_deref(), Some("ENG"));
+        assert_eq!(growth(&patron, 3), 500);
+        assert_eq!(growth(&w, 3), 375);
+        let mut treaty = w.clone();
+        treaty.make_peace("ENG", "FRA", &[], date).unwrap();
+        assert_eq!(growth(&treaty, 3), 500);
+    }
+
+    #[test]
+    fn relief_stacks_three_sources_only_on_the_damaged_city() {
+        let (game, blocks) = press();
+        let date = game.start_date();
+        let initial = game.into_world();
+        let mut relief = initial.clone();
+        decision(&mut relief, "damage", date);
+        relief.declare_war("ENG", "FRA", date).unwrap();
+        let key = ModifierKey::LocalInstitutionSpread;
+        let army = relief
+            .armies()
+            .values()
+            .find(|a| a.country == "FRA")
+            .unwrap()
+            .id();
+        let days = relief
+            .quote_movement("FRA", army, 3, date)
+            .unwrap()
+            .days_remaining(date);
+        relief.move_army("FRA", army, 3, date).unwrap();
+        let mut clock = Simulation::new(date);
+        clock.advance_days(&mut relief, days, None);
+        let growth =
+            |w: &World, id| w.institution_monthly_growth(id, "press", clock.clock().date());
+        assert!(relief.province(3).unwrap().under_siege());
+        assert_eq!(growth(&relief, 3), 125);
+        use augustus_core::sync::{SeatFrame, SeatSyncTarget};
+        for tag in ["FRA", "ENG"] {
+            let (seat, _) = relief.extract_seat_baseline(
+                SeatSyncTarget::Country(tag.into()),
+                &[2; 7],
+                SeatFrame {
+                    date: clock.clock().date(),
+                    humans: &["FRA", "ENG"],
+                    events: &[],
+                },
+            );
+            let units = seat
+                .initial
+                .extensions()
+                .and_then(|e| e.devastation_units.get(&3))
+                .copied();
+            assert_eq!(units, (tag == "FRA").then_some(Some(Money::from(300))));
+            if tag == "FRA" {
+                let mut mirror = initial.clone();
+                mirror
+                    .apply_authoritative_baseline(&initial, &seat)
+                    .unwrap();
+                assert_eq!(growth(&mirror, 3), 125);
+            }
+        }
+        let report = audit::report(&blocks, Some(&relief));
+        let fields = report
+            .iter()
+            .flat_map(|b| b["fields"].as_array().unwrap())
+            .filter(|f| f["raw_key"] == "local_institution_spread")
+            .collect::<Vec<_>>();
+        assert_eq!(fields.len(), 3);
+        for f in fields {
+            assert_eq!(f["status"], "已装配", "{f}");
+            assert_eq!(f["sample"]["local_permille"], -875);
+        }
+        let actual = |mut branch: World| {
+            let mut sim = clock.clone();
+            let before = branch.institutions().progress(3, "press");
+            sim.advance_days(&mut branch, 20 - days, None);
+            branch.institutions().progress(3, "press") - before
+        };
+        assert_eq!(actual(relief.clone()), 125);
+        for (source, expected) in [
+            (ModifierSource::Occupied, 250),
+            (ModifierSource::UnderSiege, 375),
+            (ModifierSource::Devastation, 625),
+        ] {
+            let mut rules = relief.economy_rules().clone();
+            match source {
+                ModifierSource::Occupied => {
+                    rules.occupied_modifiers.remove(&key);
+                }
+                ModifierSource::UnderSiege => rules.siege_institution_spread_permille = None,
+                _ => {
+                    rules.devastation_permille.remove(&key);
+                }
+            }
+            let without = relief.clone().with_economy_rules(rules);
+            assert_eq!(growth(&without, 3), expected);
+            assert_eq!(growth(&without, 2), 0);
+            assert_eq!(actual(without), expected);
+        }
+        clock.advance_days(&mut relief, augustus_core::OCCUPATION_PHASE_DAYS, None);
+        assert_eq!(
+            relief.province(3).unwrap().controller.as_deref(),
+            Some("FRA")
+        );
+        assert_eq!(
+            relief.institution_monthly_growth(3, "press", clock.clock().date()),
+            500
+        );
+    }
+
+    #[test]
+    fn monthly_spread_reads_one_frontier_across_save_and_saturation() {
+        let (game, _) = press();
+        let date = game.start_date();
+        let initial = game.into_world();
+        let mut w = initial.clone();
+        decision(&mut w, "damage", date);
+        w.declare_war("ENG", "FRA", date).unwrap();
+        let key = ModifierKey::LocalInstitutionSpread;
+
+        let quote = |w: &World, now| w.quote_embrace_institution("FRA", "press", now);
+        let mut sim = Simulation::new(date);
+        sim.advance_days(&mut w, 20, None);
+        assert_eq!(w.institutions().progress(3, "press"), 99375);
+        // The opposite direction (2 → 3 → 4) catches interleaved reads and writes.
+        assert_eq!(w.institutions().progress(1, "relay"), 0);
+        assert_eq!(w.institutions().progress(3, "relay"), 100000);
+        assert_eq!(w.institutions().progress(4, "relay"), 0);
+        use augustus_core::{SAVE_SCHEMA_VERSION, SaveCodec, SaveEnvelope, SavedGame};
+        let bytes = SaveCodec::encode_json(&SaveEnvelope {
+            rules_selection: w.rules_selection().clone(),
+            schema_version: SAVE_SCHEMA_VERSION,
+            module_id: "eu4".into(),
+            content_root: "eu4".into(),
+            opening_date: date,
+            debug_tainted: false,
+            game: SavedGame::capture(&w, &sim, "FRA"),
+        })
+        .unwrap();
+        let mut loaded = SaveCodec::decode_current_json(&bytes)
+            .unwrap()
+            .game
+            .restore(&initial)
+            .unwrap();
+        for (days, progress, next) in [(31, 99750, 0), (31, 100000, 0), (28, 100000, 1000)] {
+            sim.advance_days(&mut w, days, None);
+            loaded
+                .simulation
+                .advance_days(&mut loaded.world, days, None);
+            for state in [&w, &loaded.world] {
+                assert_eq!(state.institutions().progress(3, "press"), progress);
+                assert_eq!(state.institutions().progress(2, "press"), next);
+                assert_eq!(
+                    state.institutions().progress(4, "relay"),
+                    u32::from(sim.clock().date().month()) * 1000
+                );
+                assert_eq!(quote(state, sim.clock().date()).is_ok(), progress == 100000);
+            }
+        }
+        assert_eq!(
+            w.institution_monthly_growth(3, "press", sim.clock().date()),
+            0
+        );
+        let mut rules = w.economy_rules().clone();
+        rules.devastation_permille.remove(&key);
+        rules.occupied_modifiers.remove(&key);
+        let without = w.clone().with_economy_rules(rules);
+        assert_eq!(
+            quote(&w, sim.clock().date()),
+            quote(&without, sim.clock().date())
+        );
+    }
+}
+
+#[test]
+fn institution_spread_follows_the_last_visible_province_block() {
+    use ModifierKey::LocalInstitutionSpread as Spread;
+    let (low, _low) = layer(
+        "low",
+        &[(
+            "common/static_modifiers/z.txt",
+            "
+        occupied = { local_institution_spread = -0.1 }
+        under_siege = { local_institution_spread = -0.2 }
+        devastation = { local_institution_spread = -2 }",
+        )],
+    );
+    let original = [-100, -200, -2000].map(Some);
+    for (i, block) in ["occupied", "under_siege", "devastation"]
+        .into_iter()
+        .enumerate()
+    {
+        for (name, field, rate, reverse, replace) in [
+            (
+                "a",
+                "local_institution_spread = 0.1256",
+                Some(126),
+                false,
+                false,
+            ),
+            (
+                "a",
+                "local_institution_spread = 0.1256",
+                Some(126),
+                true,
+                false,
+            ),
+            ("z", "local_institution_spread = 0", Some(0), false, false),
+            ("a", "local_institution_spread = broken", None, false, false),
+            ("a", "trade_goods_size_modifier = -1", None, false, false),
+            (
+                "a",
+                "local_institution_spread = -0.0376",
+                Some(-38),
+                false,
+                true,
+            ),
+        ] {
+            let text = format!(
+                "base_values = {{ global_manpower = 12 }} all_nations = {{ land_forcelimit = 6 }}
+                development = {{ land_forcelimit = 0.1 }}
+                {block} = {{ local_institution_spread = 1 }} {block} = {{ {field} }}"
+            );
+            let (mut high, _high) = layer("high", &[(&format!("{DIR}/{name}.txt"), &text)]);
+            if replace {
+                high.replace_paths.push(DIR.into());
+            }
+            let mut layers = [low.clone(), high];
+            if reverse {
+                layers.reverse();
+            }
+            let content = stack(&layers);
+            let game = opening(&content).unwrap();
+            let w = game.state();
+            let r = w.economy_rules();
+            let actual = [
+                match r.occupied_modifiers.get(&Spread) {
+                    Some(ModifierValue::Permille(n)) => Some(*n),
+                    _ => None,
+                },
+                r.siege_institution_spread_permille,
+                r.devastation_permille.get(&Spread).copied(),
+            ];
+            let mut expected = if replace || name == "z" {
+                [None; 3]
+            } else {
+                original
+            };
+            if !reverse {
+                expected[i] = rate;
+            }
+            assert_eq!(actual, expected, "{block} {name} {field}");
+            let report = audit::report(&scan::scan(&content).unwrap(), Some(w));
+            let effective = report
+                .iter()
+                .filter(|b| b["name"] == block)
+                .flat_map(|b| b["fields"].as_array().unwrap())
+                .filter(|f| f["raw_key"] == "local_institution_spread" && f["effective"] == true)
+                .collect::<Vec<_>>();
+            assert_eq!(effective.len(), usize::from(expected[i].is_some()));
+            if let Some(field) = effective.first() {
+                assert_eq!(
+                    field["observed"],
+                    serde_json::json!(expected[i].map(ModifierValue::Permille))
+                );
+            }
+        }
+    }
+}
+
+#[test]
+#[ignore = "requires local EU4 1.37.5 runtime"]
+fn real_feudalism_uses_receiving_land_after_monthly_recovery() {
+    use augustus_core::{Command, Simulation, World};
+    use augustus_eu4::assets::{
+        dlc::{RulesPreset, assemble_rules},
+        mods::ModCatalog,
+    };
+    let root = std::path::PathBuf::from(std::env::var_os("EU4_GAME_DIR").unwrap());
+    let mounted = assemble_rules(
+        &root,
+        &ModCatalog::default(),
+        RulesPreset::Base1375Free.selection(),
+    )
+    .unwrap();
+    // Keep the opening, institution definitions and static modifiers intact.
+    let (extra, _tmp) = layer("press", &[("decisions/press.txt", "country_decisions = {
+        damage_press = { effect = { 183 = { add_institution_embracement = { which = feudalism value = -100 } add_devastation = 25 } } }
+    }")]);
+    let content = ContentStack::from_layers([mounted.stack.layers(), &[extra]].concat());
+    let game = opening(&content).unwrap();
+    let date = game.start_date();
+    let mut w = game.into_world();
+    let key = ModifierKey::LocalInstitutionSpread;
+    let mut rates = w.economy_rules().clone();
+    assert_eq!(
+        rates.occupied_modifiers[&key],
+        ModifierValue::Permille(-100)
+    );
+    assert_eq!(rates.siege_institution_spread_permille, Some(-100));
+    assert_eq!(rates.devastation_permille.remove(&key), Some(-2000));
+    let now = std::time::Instant::now();
+    let incoming = |w: &World| {
+        w.province_entries()
+            .filter_map(|(&id, _)| {
+                let amount = w.institution_monthly_growth(id, "feudalism", date);
+                (amount > 0).then_some((id, amount))
+            })
+            .collect::<Vec<_>>()
+    };
+    let original = incoming(&w);
+    assert!(!original.is_empty());
+    eprintln!("incoming={} elapsed={:?}", original.len(), now.elapsed());
+    assert_eq!(w.institutions().progress(183, "feudalism"), 100000);
+    w.execute(
+        Command::EnactDecision {
+            country: "FRA".into(),
+            decision_id: "damage_press".into(),
+        },
+        date,
+    )
+    .unwrap();
+    let mut without = w.clone().with_economy_rules(rates);
+    let growth = |w: &World| w.institution_monthly_growth(183, "feudalism", date);
+    let detail = |w: &World| {
+        w.province_modifier_breakdown(183, key)
+            .unwrap()
+            .permille_total
+    };
+    assert_eq!(detail(&w) - detail(&without), -500);
+    assert!(growth(&w) > 0 && growth(&w) < growth(&without));
+    eprintln!("Paris monthly={}/{}", growth(&w), growth(&without));
+    let mut sim = Simulation::new(date);
+    let mut other = sim.clone();
+    sim.advance_days(&mut w, 20, None);
+    other.advance_days(&mut without, 20, None);
+    let actual = |w: &World| w.institutions().progress(183, "feudalism");
+    eprintln!(
+        "Paris actual={}/{} devastation={:?}",
+        actual(&w),
+        actual(&without),
+        w.province_devastation(183)
+    );
+    assert!(actual(&w) > 0 && actual(&w) < actual(&without));
+    assert_eq!(
+        actual(&w),
+        w.institution_monthly_growth(183, "feudalism", sim.clock().date())
+    );
+    for (id, _) in original {
+        assert_eq!(
+            w.institutions().progress(id, "feudalism"),
+            without.institutions().progress(id, "feudalism")
+        );
+    }
+}

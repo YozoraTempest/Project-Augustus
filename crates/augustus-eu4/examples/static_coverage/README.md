@@ -31,6 +31,7 @@ cargo run --locked -p augustus-eu4 --example static_coverage -- "$EU4_GAME_DIR" 
 - 占领、围城、荒废和繁荣四块的 `trade_goods_size_modifier` 各自按 LayerBlockLast 装配。无合格省份时只核对声明千分数。存在样本时记录地方贡献、年产量、年贸易价值和生产收入。荒废样本记录缩放后的实际贡献，公式及边界另由贸易与月结测试验证。
 - `inflation` 下三类陆军招募费、四类造船费与 `colony_cost_modifier` 从同一个生效段分别读取，单位均为每点通胀的费用千分率。无通胀时只核对系数，有通胀时按键核对乘后截位的通胀明细。`consumer` 指向对应报价，实际付款由下单测试验证。殖民费用优先采样正在殖民的国家并显示月费。月费为零可能是没有在建殖民地或折扣抵消。
 - `war_exhaustion.global_unrest` 按每点厌战的动乱平值导出。无厌战开局只能核对系数。有厌战时核对国家明细中按当前毫点缩放的贡献，系数为零时应无该来源条目。同块的 `global_trade_goods_size_modifier`、`manpower_recovery_speed` 和 `sailors_recovery_speed` 按每点厌战的千分率导出，有样本时比对即时来源合计。满池的人力实际可恢复量为零。
+- `occupied`、`under_siege`、`devastation` 中的 `local_institution_spread` 各按末段覆盖。报告列出接收省、所有者、来源贡献与地方合计，月增及传满日期由传播用例核对。
 - `occupied` 和 `devastation` 各自的 `local_manpower_modifier`、`local_sailors_modifier` 按末段覆盖。报告区分合格城市与港口，列出地方贡献、省主容量和水手余额。没有合格省份时只核对系数，月度实收由跨月用例另验。
 - 历史序号为旧表去掉表头后从 1 开始的数据行号。按原始块键关联，再区分本体文件及行号一致、同名其他声明、新增和缺失。重复声明可对应同一历史序号。位置相同也不保证数值相同。旧主状态只作对照，#312 已修国家年税，#311 涉及的 61 个脚本组合仍需分别复测。
 

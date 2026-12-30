@@ -634,6 +634,12 @@ fn siege_tradition_requires_a_fort_and_an_actual_change_of_control() {
     let mut economy = w.economy_rules().clone();
     economy.siege_goods_permille = Some(-317);
     economy.siege_trade_power_permille = Some(-237);
+    economy.siege_institution_spread_permille = Some(-100);
+    let spread = |w: &World| {
+        w.province_modifier_breakdown(2, ModifierKey::LocalInstitutionSpread)
+            .unwrap()
+            .permille_total
+    };
     w = w.with_economy_rules(economy);
     let rate = |w: &World| {
         w.province_modifier_breakdown(2, ModifierKey::GoodsProducedModifier)
@@ -643,16 +649,24 @@ fn siege_tradition_requires_a_fort_and_an_actual_change_of_control() {
     w.tick_sieges(date().checked_add_days(28).unwrap(), None);
     assert!(w.province(2).unwrap().siege.is_some());
     assert_eq!(rate(&w), -317);
+    assert_eq!(spread(&w), -100);
+    assert!(
+        w.change_log()
+            .domains
+            .contains(crate::DirtyDomains::INSTITUTIONS)
+    );
     assert_eq!(w.province_trade_power(2).unwrap().local_permille, -237);
     w.military.armies.get_mut(&1).unwrap().province = 4;
     w.tick_sieges(date().checked_add_days(29).unwrap(), None);
     assert_eq!(w.province_trade_power(2).unwrap().local_permille, 0);
+    assert_eq!(spread(&w), 0);
     assert_eq!(rate(&w), 0);
     w.military.armies.get_mut(&1).unwrap().province = 2;
     w.provinces.get_mut(&2).unwrap().garrison = Some(0);
     w.tick_sieges(date().checked_add_days(30).unwrap(), None);
     assert_eq!(w.province(2).unwrap().controller.as_deref(), Some("AAA"));
     assert_eq!(rate(&w), 0);
+    assert_eq!(spread(&w), 0);
     let captured = w.traditions("AAA").unwrap();
     assert!(captured.army.balance_micro > 0);
     w.tick_sieges(date().checked_add_days(31).unwrap(), None);
@@ -665,6 +679,7 @@ fn occupied_port_stock_follows_the_owner_through_rebel_control_recovery_and_peac
     use ModifierKey::*;
     let rules = EconomyRules {
         occupied_modifiers: [
+            (LocalInstitutionSpread, ModifierValue::Permille(-100)),
             (LocalSailorsModifier, ModifierValue::Permille(-500)),
             (LocalManpowerModifier, ModifierValue::Permille(-500)),
         ]
@@ -686,7 +701,13 @@ fn occupied_port_stock_follows_the_owner_through_rebel_control_recovery_and_peac
         w = w
             .with_naval_rules(ports.clone())
             .with_economy_rules(rules.clone());
+        let spread = |w: &World| {
+            w.province_modifier_breakdown(1, LocalInstitutionSpread)
+                .unwrap()
+                .permille_total
+        };
         w.set_province_controller(1, "BBB");
+        assert_eq!(spread(&w), if hostile { -100 } else { 0 });
         assert_eq!(w.sailors("BBB"), (0, 0));
         let stock = if hostile { 150 } else { 300 };
         assert_eq!(w.sailors("AAA"), (stock, stock));
@@ -714,6 +735,7 @@ fn occupied_port_stock_follows_the_owner_through_rebel_control_recovery_and_peac
             assert_eq!(treaty.sailors("AAA"), (reduced, 225));
         }
         w.set_province_controller(1, REBEL_TAG);
+        assert_eq!(spread(&w), 0);
         assert_eq!(w.sailors("AAA"), (reduced, 225));
         w.set_province_controller(1, "AAA");
         damage(&mut w, -25);
