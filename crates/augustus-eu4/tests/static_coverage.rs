@@ -14,6 +14,9 @@ mod audit;
 #[path = "../examples/static_coverage/scan.rs"]
 mod scan;
 
+#[path = "static_coverage/joint_campaign.rs"]
+mod joint_campaign;
+
 const DIR: &str = "common/static_modifiers";
 
 fn layer(id: &str, files: &[(&str, &str)]) -> (ContentLayer, tempfile::TempDir) {
