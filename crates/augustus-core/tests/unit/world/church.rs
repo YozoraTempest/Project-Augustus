@@ -477,16 +477,24 @@ fn m7c_mcp_church_war_modifiers() {
 }
 
 #[test]
-fn legacy_unlock_survives_conversion_and_does_not_replay_equipment() {
+fn saved_unlock_survives_conversion_and_does_not_replay_equipment() {
     let mut w = fixture(true);
     credit(&mut w);
     apply(&mut w, AspectChange::Add("a".into()));
     let id = "anglican_aspect";
     let save = crate::SavedGame::capture(&w, &crate::Simulation::new(date()), "AAA");
-    let mut json = serde_json::to_value(save).unwrap();
+    let mut json = serde_json::to_value(&save).unwrap();
     json["church"]["accounts"]["AAA"]["unlocked"] = serde_json::json!([id]);
     let legacy: crate::SavedGame = serde_json::from_value(json).unwrap();
-    let mut restored = legacy.restore(&fixture(true)).unwrap().world;
+    assert!(legacy.restore(&fixture(true)).is_err());
+    let mut current = serde_json::to_value(save).unwrap();
+    current["script"]["country_flags"]["AAA"] =
+        serde_json::json!(["unlocked_church_aspect_anglican_aspect"]);
+    let mut restored = serde_json::from_value::<crate::SavedGame>(current)
+        .unwrap()
+        .restore(&fixture(true))
+        .unwrap()
+        .world;
     let flag = "unlocked_church_aspect_anglican_aspect";
     assert!(restored.script_state().country_flags["AAA"].contains(flag));
     assert!(restored.church_account("AAA").unwrap().unlocked.is_empty());

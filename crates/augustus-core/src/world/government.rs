@@ -199,7 +199,7 @@ fn fixed_rank_for(
         .last()
 }
 
-/// 按当前状态构造一份最小、自洽的履历，用于旧档兼容回填与缺失行兜底。
+/// 按当前状态构造一份最小、自洽的履历，用于初始化政体与缺失行兜底。
 pub fn default_government_history(
     rules: &GovernmentRules,
     government: &GovernmentPublic,
@@ -1577,7 +1577,7 @@ impl World {
         if let Some(history) = self.government_history.get(tag) {
             return Some(history.ever.contains(id));
         }
-        // 旧档迁移捕获完整履历前，当前项按“已曾采用”保守回退。
+        // 没有完整履历时，当前项按“已曾采用”保守回退。
         let Some(government) = self.government(tag) else {
             return Some(false);
         };
@@ -3011,28 +3011,6 @@ impl World {
                 "no first-tier reform with positive colonial eligibility passed in this subject context"
                     .to_owned(),
             ),
-        }
-    }
-
-    /// 旧档补全完整私有履历时，先为已有政体的国家补一份自洽行。
-    pub(crate) fn restore_government_history_fallback(&mut self) {
-        if !self.has_government_content() {
-            return;
-        }
-        let missing: Vec<(String, GovernmentHistory)> = self
-            .country_entries()
-            .filter_map(|(tag, country)| {
-                let government = country.government.as_ref()?;
-                (!self.government_history.contains_key(tag)).then(|| {
-                    (
-                        tag.clone(),
-                        default_government_history(self.government_rules(), government),
-                    )
-                })
-            })
-            .collect();
-        for (tag, history) in missing {
-            self.government_history.insert(tag, history);
         }
     }
 

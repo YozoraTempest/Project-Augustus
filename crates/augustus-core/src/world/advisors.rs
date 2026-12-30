@@ -909,11 +909,10 @@ impl World {
     pub(super) fn restore_advisors(
         &mut self,
         opening: &World,
-        saved: Option<AdvisorAccounts>,
+        accounts: AdvisorAccounts,
         date: GameDate,
     ) -> Result<(), SaveError> {
         self.advisors.catalog.clone_from(&opening.advisors.catalog);
-        let accounts = saved.unwrap_or_default();
         for (tag, slots) in &accounts.countries {
             let c = self
                 .advisors

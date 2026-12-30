@@ -5354,7 +5354,7 @@ fn matching_unaccepted_culture_discounts_salary_without_unlocking_promotion() {
 }
 
 #[test]
-fn advisor_scripted_attributes_and_legacy_culture_survive_restore() {
+fn advisor_scripted_attributes_and_office_flags_survive_restore() {
     use augustus_core::{
         court::{Appointment, Role},
         script::{CourtAttributeSource::Literal, EffectStmt},
@@ -5364,6 +5364,7 @@ fn advisor_scripted_attributes_and_legacy_culture_survive_restore() {
     let mut catalog = base.script_catalog().clone();
     let decision = catalog.decisions.get_mut("new_culture").unwrap();
     decision.effect = vec![
+        EffectStmt::SetCourtCulture(Role::Ruler, Literal("marsh".into())),
         EffectStmt::SetCourtReligion(Role::Ruler, Literal("moon".into())),
         EffectStmt::DefineAdvisor {
             kind: "scribe".into(),
@@ -5386,7 +5387,7 @@ fn advisor_scripted_attributes_and_legacy_culture_survive_restore() {
         Role::Ruler,
         ruler,
         Appointment {
-            flags: ["augustus_culture_marsh".into()].into(),
+            flags: ["augustus_culture_coast".into()].into(),
             ..Default::default()
         },
     );
@@ -5411,7 +5412,7 @@ fn advisor_scripted_attributes_and_legacy_culture_survive_restore() {
                 .unwrap()
                 .office
                 .flags
-                .is_empty()
+                .contains("augustus_culture_coast")
         );
     }
 }

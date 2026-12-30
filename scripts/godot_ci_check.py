@@ -2,6 +2,7 @@
 """Import the project and check production resources with the built GDExtension."""
 
 import argparse
+import gzip
 from collections import Counter
 import os
 from pathlib import Path
@@ -257,6 +258,11 @@ def main():
             output = session_root / relative
             output.parent.mkdir(parents=True, exist_ok=True)
             output.write_text(data, encoding="utf-8")
+        # The version must be checked even before any world data can be read.
+        (Path(directory) / "session.augustus.old").write_bytes(b'{"schema_version":13}')
+        (Path(directory) / "session.augustus.future").write_bytes(
+            gzip.compress(b'{"schema_version":4294967295}')
+        )
         run_step(
             "session check",
             [*command, "--script", "res://tests/ci_session_check.gd", "--",

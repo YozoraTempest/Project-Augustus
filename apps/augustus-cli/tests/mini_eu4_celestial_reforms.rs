@@ -404,7 +404,7 @@ fn emperor_benefits_survive_reload_with_busy_diplomats_and_end_on_extinction() {
     let province = (4..=6)
         .find(|&p| w.quote_claim("FRA", "ENG", p, date).is_ok())
         .unwrap();
-    // Only pre-v20 saves may introduce a timed claim. New claims require a paid covert order.
+    // A converted v27 campaign can retain an in-flight claim. New claims require a paid covert order.
     assert!(
         w.execute(
             Command::FabricateClaim {
@@ -419,37 +419,13 @@ fn emperor_benefits_survive_reload_with_busy_diplomats_and_end_on_extinction() {
     let (slot, completes_on) = w.quote_claim("FRA", "ENG", province, date).unwrap();
     let mut save = serde_json::json!(SaveEnvelope {
         rules_selection: Default::default(),
-        schema_version: 19,
+        schema_version: SAVE_SCHEMA_VERSION,
         module_id: "eu4".into(),
         content_root: "mini".into(),
         debug_tainted: false,
         opening_date: date,
         game: SavedGame::capture(&w, &sim, "FRA"),
     });
-    for section in ["diplomacy", "diplomacy_rules"] {
-        save["game"][section]
-            .as_object_mut()
-            .unwrap()
-            .remove("succession");
-    }
-    for key in [
-        "lineage",
-        "court",
-        "church",
-        "identity",
-        "rivalry",
-        "trade_centers",
-        "great_powers",
-        "revolution",
-        "revolutionary_guard",
-        "company_investments",
-        "trading_policies",
-        "trade_propagation",
-        "defender_of_faith",
-        "espionage",
-    ] {
-        save["game"].as_object_mut().unwrap().remove(key);
-    }
     let task = augustus_core::DiplomatTask::FabricatingClaim {
         target_country: "ENG".into(),
         province,

@@ -50,7 +50,7 @@ pub struct IdeaEffect {
 pub struct IdeaGroupProgress {
     pub group: String,
     pub purchased: usize,
-    /// Old saves have no receipts. Only the missing prefix uses the standard price.
+    /// The save must include one receipt per purchased idea.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub paid: Vec<u32>,
 }
@@ -131,30 +131,6 @@ impl World {
             .and_then(|s| s.definitions().get(id))
             .or_else(|| self.idea_rules.national.values().find(|n| n.id == id))
     }
-    pub(crate) fn restore_implicit_ideas(
-        &self,
-        lineage: &mut crate::identity::IdentitySyncSnapshot,
-    ) {
-        let Some(selector) = &self.idea_selector else {
-            return;
-        };
-        for tag in self.country_tags() {
-            if lineage
-                .countries
-                .get(tag)
-                .is_some_and(|c| c.definition_id.is_some())
-            {
-                continue;
-            }
-            let old = selector.legacy_opening(tag);
-            if old != self.idea_rules.national.get(tag).map(|g| g.id.as_str()) {
-                let identity = lineage.countries.entry(tag.clone()).or_default();
-                identity.definition_id = old.map(str::to_owned);
-                identity.no_national_ideas = old.is_none();
-            }
-        }
-    }
-
     pub fn effective_national_ideas(&self, tag: &str) -> Option<&NationalIdeaRules> {
         if self.has_revolutionary_ideas(tag) {
             return self.national_definition("FRA_ideas_2");
@@ -378,5 +354,4 @@ impl NationalIdeaRules {
 pub trait NationalIdeaSelector: std::fmt::Debug + Send + Sync {
     fn definitions(&self) -> &BTreeMap<String, NationalIdeaRules>;
     fn select(&self, world: &World, tag: &str, date: crate::GameDate) -> Option<&str>;
-    fn legacy_opening(&self, tag: &str) -> Option<&str>;
 }

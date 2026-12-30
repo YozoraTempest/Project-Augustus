@@ -9,7 +9,6 @@ use std::fs;
 #[test]
 fn preview_and_opening_follow_the_same_dated_idea_override() {
     use augustus_core::{SAVE_SCHEMA_VERSION, SaveCodec, SaveEnvelope, SavedGame, Simulation};
-    use serde_json::json;
     let low = tempfile::tempdir().unwrap();
     let high = tempfile::tempdir().unwrap();
     for (root, path, text) in [
@@ -105,15 +104,8 @@ fn preview_and_opening_follow_the_same_dated_idea_override() {
             debug_tainted: false,
             game: SavedGame::capture(world, &sim, "ENG"),
         };
-        let mut legacy = json!(capture(content));
-        legacy["schema_version"] = json!(25);
-        let bytes = serde_json::to_vec(&legacy).unwrap();
-        assert!(SaveCodec::decode_current_json(&bytes).is_err());
-        let decoded = SaveCodec::decode_json(&bytes).unwrap();
-        assert!(SaveCodec::encode_json(&decoded).is_err());
-        let mut world = decoded.game.restore(content).unwrap().world;
-        // The old path order used the lower layer's 80.txt after 02.txt.
-        assert_eq!(world.effective_national_ideas("ENG").unwrap().id, "charter");
+        let mut world = content.clone();
+        world.swap_free_idea_group("ENG");
         let current = SaveCodec::encode_json(&capture(&world)).unwrap();
         world = SaveCodec::decode_current_json(&current)
             .unwrap()
@@ -121,14 +113,14 @@ fn preview_and_opening_follow_the_same_dated_idea_override() {
             .restore(content)
             .unwrap()
             .world;
-        assert_eq!(world.effective_national_ideas("ENG").unwrap().id, "charter");
+        assert_eq!(world.effective_national_ideas("ENG").unwrap().id, expected);
         world.swap_free_idea_group("ENG");
         assert_eq!(world.effective_national_ideas("ENG").unwrap().id, expected);
     }
 }
 
 #[test]
-fn dated_colony_and_legacy_absence_survive_idea_directory_replacement() {
+fn dated_colony_and_saved_explicit_absence_survive_idea_directory_replacement() {
     use augustus_core::{SAVE_SCHEMA_VERSION, SaveCodec, SaveEnvelope, SavedGame, Simulation};
     use serde_json::json;
     let original = tempfile::tempdir().unwrap();
@@ -208,10 +200,11 @@ fn dated_colony_and_legacy_absence_survive_idea_directory_replacement() {
         debug_tainted: false,
         game: SavedGame::capture(world, &sim, "ENG"),
     };
-    let mut old = json!(capture(content));
-    old["schema_version"] = json!(24);
-    old["game"].as_object_mut().unwrap().remove("lineage");
-    let restored = SaveCodec::decode_json(&serde_json::to_vec(&old).unwrap())
+    // A v27 save converted before the upgrade may explicitly keep no group.
+    let mut saved = json!(capture(content));
+    saved["game"]["lineage"]["countries"]["ENG"] =
+        json!({"definition_id":null,"no_national_ideas":true,"is_former_colonial_nation":false});
+    let restored = SaveCodec::decode_json(&serde_json::to_vec(&saved).unwrap())
         .unwrap()
         .game
         .restore(content)
@@ -227,8 +220,14 @@ fn dated_colony_and_legacy_absence_survive_idea_directory_replacement() {
         .world;
     assert!(resumed.effective_national_ideas("ENG").is_none());
     let mut invalid = json!(capture(&resumed));
-    invalid["schema_version"] = json!(25);
-    assert!(SaveCodec::decode_json(&serde_json::to_vec(&invalid).unwrap()).is_err());
+    invalid["game"]["lineage"]["countries"]["ENG"]["definition_id"] = json!("harbour");
+    assert!(
+        SaveCodec::decode_json(&serde_json::to_vec(&invalid).unwrap())
+            .unwrap()
+            .game
+            .restore(content)
+            .is_err()
+    );
     resumed.swap_free_idea_group("ENG");
     assert_eq!(
         resumed.effective_national_ideas("ENG").unwrap().id,
@@ -493,12 +492,11 @@ fn active_ideas_use_live_mod_groups_without_reassigning_opening_ideas() {
             .and_then(|c| c.definition_id.as_ref())
             .is_none()
     );
-    // v25: FRA had no explicit selection, ENG made its choice before conversion.
-    // Neither the new ROOT rule nor the current faith may replace those results.
+    // ENG made its choice before conversion. Keep the saved FRA override too.
     w.change_state_religion("ENG", "tide", date, FaithChangeOrigin::Script, None)
         .unwrap();
     let envelope = augustus_core::SaveEnvelope {
-        schema_version: 25,
+        schema_version: augustus_core::SAVE_SCHEMA_VERSION,
         rules_selection: content.rules_selection().clone(),
         module_id: "eu4".into(),
         content_root: "mini".into(),
@@ -506,7 +504,10 @@ fn active_ideas_use_live_mod_groups_without_reassigning_opening_ideas() {
         debug_tainted: false,
         game: SavedGame::capture(&w, &sim, "ENG"),
     };
-    let bytes = serde_json::to_vec(&envelope).unwrap();
+    let mut saved = serde_json::json!(envelope);
+    saved["game"]["lineage"]["countries"]["FRA"] =
+        serde_json::json!({"definition_id":"fallback","is_former_colonial_nation":false});
+    let bytes = serde_json::to_vec(&saved).unwrap();
     w = augustus_core::SaveCodec::decode_json(&bytes)
         .unwrap()
         .game
@@ -615,7 +616,7 @@ fn reselecting_mod_religion_activates_only_its_policy_slot_issues() {
 }
 
 #[test]
-fn shared_charter_macros_and_legacy_faith_follow_the_same_opening() {
+fn shared_charter_macros_and_saved_faith_follow_the_same_opening() {
     use augustus_core::{
         AspectChange, Command, FaithBlock, FaithHistoryOp,
         FaithResourceKind::ChurchPower,
@@ -856,7 +857,6 @@ fn shared_charter_macros_and_legacy_faith_follow_the_same_opening() {
         debug_tainted: false,
         game: SavedGame::capture(world, &sim, "ENG"),
     };
-    // v25 ignored trigger macros for implicit national ideas and kept a separate unlock set.
     let mut explicit = world.clone();
     explicit.swap_free_idea_group("ENG");
     assert_eq!(
@@ -868,13 +868,16 @@ fn shared_charter_macros_and_legacy_faith_follow_the_same_opening() {
         Some("charter")
     );
     for (original, expected) in [(&world, "legacy"), (&explicit, "charter")] {
-        let mut old = json!(capture(original));
-        old["schema_version"] = json!(25);
-        old["game"]["church"]["accounts"]["ENG"]["unlocked"] = json!(["ferry", "pier"]);
-        let bytes = serde_json::to_vec(&old).unwrap();
-        assert!(SaveCodec::decode_current_json(&bytes).is_err());
-        let decoded = SaveCodec::decode_json(&bytes).unwrap();
-        assert!(SaveCodec::encode_json(&decoded).is_err());
+        let mut saved = json!(capture(original));
+        if expected == "legacy" {
+            saved["game"]["lineage"]["countries"]["ENG"] =
+                json!({"definition_id":"legacy","is_former_colonial_nation":false});
+        }
+        saved["game"]["script"]["country_flags"]["ENG"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!("unlocked_church_aspect_pier"));
+        let decoded = SaveCodec::decode_current_json(&serde_json::to_vec(&saved).unwrap()).unwrap();
         let verify = |w: &World| {
             assert_eq!(w.effective_national_ideas("ENG").unwrap().id, expected);
             assert!(w.script_state().country_flags["ENG"].contains("unlocked_church_aspect_pier"));

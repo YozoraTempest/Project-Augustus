@@ -8656,7 +8656,7 @@ fn diplomatic_invitations_wait_for_the_recipient_and_keep_the_inbox_private() {
 
 #[test]
 fn mandate_war_save_rejects_future_and_legacy_claims_but_allows_expired_white_peace() {
-    use augustus_core::{CELESTIAL_SCHEMA_VERSION, CasusBelli, SaveCodec};
+    use augustus_core::{CasusBelli, SaveCodec};
     let opening = mandate_opening(true);
     let date = opening.start_date();
     let world = contest(&opening);
@@ -8713,41 +8713,7 @@ fn mandate_war_save_rejects_future_and_legacy_claims_but_allows_expired_white_pe
     );
 
     let mut old = current.clone();
-    old["schema_version"] = json!(CELESTIAL_SCHEMA_VERSION);
-    mod v18 {
-        include!(concat!(
-            env!("CARGO_MANIFEST_DIR"),
-            "/../../tests/support/v18.rs"
-        ));
-    }
-    v18::remove_release_fields(&mut old);
-    for key in ["land_conditions", "corruption", "advisors"] {
-        old["game"].as_object_mut().unwrap().remove(key).unwrap();
-    }
-    for key in ["reign", "passed_reforms"] {
-        old["game"]["celestial"]
-            .as_object_mut()
-            .unwrap()
-            .remove(key)
-            .unwrap();
-    }
-    old["game"]["diplomacy"]
-        .as_object_mut()
-        .unwrap()
-        .remove("last_tributary_offer")
-        .unwrap();
-    let mut ordinary = old.clone();
-    ordinary["game"]["wars"]["active"][&id]["casus_belli"] = json!(CasusBelli::NoCb);
-    let original = decode(&ordinary)
-        .unwrap()
-        .game
-        .restore(opening.state())
-        .unwrap();
-    assert_eq!(original.world.celestial().reign, 0);
-    assert_eq!(
-        original.world.war(war_id).unwrap().casus_belli(),
-        CasusBelli::NoCb
-    );
+    old["schema_version"] = json!(17);
     assert!(decode(&old).is_err());
 
     // 原帝复位后，上一任期的战争仍允许普通和谈。

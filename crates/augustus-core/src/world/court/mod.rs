@@ -83,15 +83,6 @@ pub struct CourtSyncSnapshot {
 }
 
 impl World {
-    pub(super) fn migrate_court(&mut self, date: GameDate) {
-        if self
-            .country_tags()
-            .any(|t| self.person_id(t, Role::Ruler).is_some())
-        {
-            self.court.legacy_since = Some(date);
-        }
-        self.unite_courts();
-    }
     pub fn capture_court(&self) -> CourtSyncSnapshot {
         (*self.court).clone()
     }
@@ -117,7 +108,7 @@ impl World {
                 })
         })
     }
-    pub fn restore_court(&mut self, mut data: CourtSyncSnapshot) -> bool {
+    pub fn restore_court(&mut self, data: CourtSyncSnapshot) -> bool {
         if data.households.iter().any(|(t, h)| {
             self.country(t).is_none()
                 || h.roles
@@ -133,19 +124,6 @@ impl World {
         }) || data.people.keys().any(|id| id.0 == 0 || id.0 > data.serial)
         {
             return false;
-        }
-        // 旧版脚本把改后的文化放在任职标志中。先完成存档一致性检查，再将其还原为人物属性。
-        for person in data.people.values_mut() {
-            if let Some(flag) = person
-                .office
-                .flags
-                .iter()
-                .find(|key| key.starts_with("augustus_culture_"))
-                .cloned()
-            {
-                person.profile.culture = flag.strip_prefix("augustus_culture_").map(str::to_owned);
-                person.office.flags.remove(&flag);
-            }
         }
         self.court = data.into();
         for tag in self.country_tags().cloned().collect::<Vec<_>>() {

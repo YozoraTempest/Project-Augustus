@@ -40,7 +40,7 @@ impl World {
             return Err(RecruitmentError::RecruitmentNotActive);
         }
         let total = Money::from(project.started_on.days_until(project.completes_on));
-        let mut cost = project.paid_cost.expect("core_text");
+        let mut cost = project.paid_cost;
         // 排队订单进度为零，全额退回实付金币。进行中的订单沿用原版严格大于分界的比较。
         if date >= project.started_on {
             let elapsed = Money::from(project.started_on.days_until(date));
@@ -49,7 +49,7 @@ impl World {
                 cost = (cost / Money::TWO).trunc_with_scale(3);
             }
         }
-        let manpower = project.paid_manpower.expect("paid manpower restored");
+        let manpower = project.paid_manpower;
         Ok(RecruitmentRefund { cost, manpower })
     }
 

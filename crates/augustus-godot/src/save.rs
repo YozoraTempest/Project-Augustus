@@ -3,8 +3,7 @@
 use std::{fs, io::Write, path::Path};
 
 use augustus_core::{
-    GameDate, MIN_SUPPORTED_SAVE_SCHEMA_VERSION, SAVE_SCHEMA_VERSION, SaveCodec, SaveCodecError,
-    SaveEnvelope, SavedGame,
+    GameDate, SAVE_SCHEMA_VERSION, SaveCodec, SaveCodecError, SaveEnvelope, SavedGame,
 };
 use godot::{classes::file_access::CompressionMode, prelude::*};
 use serde::{Deserialize, Serialize, de::IgnoredAny};
@@ -31,7 +30,6 @@ fn read_json(path: &Path) -> Result<Vec<u8>, String> {
 
 #[derive(Deserialize)]
 struct SaveListing {
-    schema_version: u32,
     module_id: String,
     content_root: String,
     opening_date: GameDate,
@@ -163,6 +161,12 @@ impl SaveFile {
     pub fn inspect(path: &Path) -> VarDictionary {
         let mut result = VarDictionary::new();
         let listing = read_json(path).and_then(|bytes| {
+            SaveCodec::check_schema(&bytes).map_err(|error| {
+                if matches!(error, SaveCodecError::UnsupportedSchemaVersion { .. }) {
+                    result.set("error_key", "SAVEITEM_UNSAFE_EXPLANTION");
+                }
+                save_error(&error)
+            })?;
             serde_json::from_slice::<SaveListing>(&bytes)
                 .map_err(|error| save_error(&SaveCodecError::Decode(error)))
         });
@@ -172,15 +176,7 @@ impl SaveFile {
                 result.set("country", entry.game.player_country.as_str());
                 result.set("date", entry.game.clock.date.to_string().as_str());
                 result.set("directory", entry.content_root.as_str());
-                let error = if !(MIN_SUPPORTED_SAVE_SCHEMA_VERSION..=SAVE_SCHEMA_VERSION)
-                    .contains(&entry.schema_version)
-                {
-                    result.set("error_key", "SAVEITEM_UNSAFE_EXPLANTION");
-                    save_error(&SaveCodecError::UnsupportedSchemaVersion {
-                        found: entry.schema_version,
-                        expected: SAVE_SCHEMA_VERSION,
-                    })
-                } else if entry.module_id != "eu4" {
+                let error = if entry.module_id != "eu4" {
                     project("save.wrong_module", &[])
                 } else if !Path::new(&entry.content_root)
                     .join("map/default.map")

@@ -6,16 +6,16 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use augustus_core::{
     AcceptanceFactor, Command, Country, CourtPerson, DevelopmentKind, DiplomaticAction,
-    DirtyDomains, EstateDef, EstateRules, EstateState, EventKind, EventSink, EventType,
-    FAITH_SCHEMA_VERSION, Faith, FaithBalance, FaithBalanceSource, FaithBlock, FaithChangeOrigin,
-    FaithFeatures, FaithHistoryIssueCode, FaithHistoryOp, FaithIncomeCondition,
-    FaithPassiveSegment, FaithResourceKind, FaithResourceRules, FaithResourceState,
-    FaithStaticIncome, FaithSupport, FaithSupportGap, FaithSupportGapCode, FaithSupportScope,
-    FaithSupportStatus, FaithSwitchState, FervorFocusChangeReason, FervorFocusDef, FervorFocusStop,
-    GameDate, IdeaEffect, IdeaRules, ModifierKey, ModifierSource, ModifierValue, Money,
-    NationalIdeaRules, POLICY_SCHEMA_VERSION, Province, ProvinceKind, RebelBehavior, RebelRules,
-    RebelTypeDef, ReligionRules, RestoredGame, SAVE_SCHEMA_VERSION, SaveCodec, SaveCodecError,
-    SaveEnvelope, SaveError, SavedGame, Simulation, SimulationEvent, TradeGraph, TradeNode, World,
+    DirtyDomains, EstateDef, EstateRules, EstateState, EventKind, EventSink, EventType, Faith,
+    FaithBalance, FaithBalanceSource, FaithBlock, FaithChangeOrigin, FaithFeatures,
+    FaithHistoryIssueCode, FaithHistoryOp, FaithIncomeCondition, FaithPassiveSegment,
+    FaithResourceKind, FaithResourceRules, FaithResourceState, FaithStaticIncome, FaithSupport,
+    FaithSupportGap, FaithSupportGapCode, FaithSupportScope, FaithSupportStatus, FaithSwitchState,
+    FervorFocusChangeReason, FervorFocusDef, FervorFocusStop, GameDate, IdeaEffect, IdeaRules,
+    ModifierKey, ModifierSource, ModifierValue, Money, NationalIdeaRules, Province, ProvinceKind,
+    RebelBehavior, RebelRules, RebelTypeDef, ReligionRules, RestoredGame, SAVE_SCHEMA_VERSION,
+    SaveCodec, SaveCodecError, SaveEnvelope, SaveError, SavedGame, Simulation, SimulationEvent,
+    TradeGraph, TradeNode, World,
     lockstep::{Host, content_fingerprint},
     script::{DecisionDef, EffectStmt, ModifierDef, ScriptCatalog, TriggerExpr, WeightSpec},
     sync::{
@@ -1092,115 +1092,6 @@ fn faith_state_restore_preserves_saved_fact_without_replaying_opening_history() 
             .unwrap()
             .value_micro
     );
-}
-
-#[test]
-fn v13_save_migrates_to_v14_with_canonical_empty_faith_shells() {
-    let rules = base_rules();
-    let world = faith_world("sunni", rules);
-    let simulation = Simulation::new(opening());
-    let current = save_json(&world, &simulation);
-    assert_eq!(current["schema_version"], json!(SAVE_SCHEMA_VERSION));
-    assert_eq!(FAITH_SCHEMA_VERSION, POLICY_SCHEMA_VERSION - 1);
-    assert!(
-        current["game"]["countries"][0]
-            .get("faith_resources")
-            .is_some()
-    );
-
-    let mut v13 = current.clone();
-    v13["schema_version"] = json!(FAITH_SCHEMA_VERSION - 1);
-    mod v18 {
-        include!(concat!(
-            env!("CARGO_MANIFEST_DIR"),
-            "/../../tests/support/v18.rs"
-        ));
-    }
-    v18::remove_release_fields(&mut v13);
-    v13["game"]
-        .as_object_mut()
-        .unwrap()
-        .remove("land_conditions");
-    let game = v13["game"].as_object_mut().unwrap();
-    game.remove("corruption");
-    game.remove("advisors");
-    game.get_mut("diplomacy")
-        .unwrap()
-        .as_object_mut()
-        .unwrap()
-        .remove("last_tributary_offer");
-    v13["game"].as_object_mut().unwrap().remove("celestial");
-    for country in v13["game"]["countries"].as_array_mut().unwrap() {
-        let country = country.as_object_mut().unwrap();
-        if let Some(bill) = country
-            .get_mut("finances")
-            .and_then(|f| f.get_mut("last_settlement"))
-            .and_then(serde_json::Value::as_object_mut)
-        {
-            bill.remove("advisor_salaries");
-        }
-        country.remove("faith_resources");
-        country.remove("policies");
-        country.remove("parliament");
-    }
-    let envelope = decode_save(&v13).unwrap();
-    assert_eq!(envelope.schema_version, SAVE_SCHEMA_VERSION);
-    assert!(matches!(
-        SaveCodec::encode_json(&envelope),
-        Err(SaveCodecError::Encode(_))
-    ));
-    let restored = envelope.game.restore(&world).unwrap();
-    assert!(
-        restored
-            .world
-            .country("AAA")
-            .unwrap()
-            .faith_resources()
-            .is_empty()
-    );
-    // 缺行按资格读默认，不重放历史也不补月增。
-    assert_eq!(
-        restored
-            .world
-            .faith_resource("AAA", FaithResourceKind::Piety)
-            .unwrap()
-            .value_micro,
-        0
-    );
-    let resaved = save_json(&restored.world, &restored.simulation);
-    assert_eq!(resaved["schema_version"], json!(SAVE_SCHEMA_VERSION));
-    assert_eq!(
-        resaved["game"]["countries"][0]["faith_resources"],
-        json!({"revision": 0, "balance": null, "active_foci": []})
-    );
-    let again = decode_save(&resaved).unwrap().game.restore(&world).unwrap();
-    assert!(
-        again
-            .world
-            .country("AAA")
-            .unwrap()
-            .faith_resources()
-            .is_empty()
-    );
-    let second = decode_save(&v13).unwrap().game.restore(&world).unwrap();
-    assert!(
-        second
-            .world
-            .country("AAA")
-            .unwrap()
-            .faith_resources()
-            .is_empty()
-    );
-
-    // 旧源提前携带信仰字段（即使为 null）必须在迁移前拒绝。
-    for forged in [
-        json!({"revision": 0, "balance": null, "active_foci": []}),
-        Value::Null,
-    ] {
-        let mut conflict = v13.clone();
-        country_mut(&mut conflict, "AAA")["faith_resources"] = forged;
-        assert!(decode_save(&conflict).is_err());
-    }
 }
 
 #[test]

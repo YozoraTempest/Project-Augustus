@@ -60,7 +60,7 @@ flowchart LR
 
 以建国为例，模拟端在一次提交中迁移国家身份和关联数据，保留原有席位。国家代次用来区分先后使用同一国号的国家。建国前取得的报价随身份变化失效，界面要按新身份重新查询。宫廷人物也有独立身份，联统双方可以指向同一位君主。
 
-[存档格式 27](../crates/augustus-core/src/save.rs)支持从 v1 逐版迁移。恢复时先装配开局内容，再恢复持久数据和跨日任务。旧档缺失的历史按迁移规则处理，不能把现行开局奖励重新发给旧局。联机开房只接受当前格式、规则匹配且未受调试污染的存档。当前锁步协议 52、规则 51、随机算法 1，网络使用 TCP v4。
+[SaveCodec](../crates/augustus-core/src/save.rs) 只接受当前存档格式 27。先检查顶层版本，再从原始 JSON 校验重键、必填字段和规则选择。按原内容栈恢复持久数据与跨日任务，保留已转存的 v27 状态，不重放开局奖励。检查点独立校验锁步协议，复用同一世界恢复逻辑。联机开房只接受当前格式、规则匹配且未受调试污染的存档。当前锁步协议 52、规则 51、随机算法 1，网络使用 TCP v4。
 
 ### 3.3 从提交到刷新
 
@@ -104,7 +104,7 @@ flowchart LR
 7. **松耦合容错绑定**：`godot/scenes/game/binders/` 严禁出现含 `/` 的 `get_node`/`$` 深路径；只按逻辑 `name` 经 `UiView` 操作控件并静默容忍缺失。`move_template` 仅允许移动已挂载的动态模板实例，`place_template` 仅允许动态模板实例或顶层根窗口在自身运行时内就地停靠。两者均拒绝搬移原版 `.gui` 静态子控件。需求与生效的原版 `.gui` 父子层级、显示条件或槽位归属冲突时，必须立即停工上报维护者确认，禁止私改父节点、隐藏无关控件借位或用外置补丁强加入口。
 8. **增量列表复用**：`godot/scenes/**/*.gd` 严禁在 `for` 循环体内调用 `.free()`/`.queue_free()`；动态列表使用 `UiView.bind_keyed_list` / `UiListController`。
 9. **单轨刷新与统一色码**：禁止在 `godot/scenes/game/` 手写 `1 << N` 位掩码（一律 `AugustusSession.DIRTY_*`）；禁止绕开 `UiRefreshController` 裸连 `world_committed`；禁止在 `godot/scenes/` 出现裸 `§` 色码字面量及前端手写 `§` 解析器、`JSON.parse_string` UI 文档或 `Expression`/`eval`。
-10. **存档与确定性闭环**：新增核心状态须纳入 `SavedGame` 与 `SaveCodec` 迁移并传播 `debug_tainted`，保持 `BTreeMap`、定点 `Money`/`Decimal` 与确定性 `RandomStream` 约束。
+10. **存档与确定性闭环**：新增核心状态须纳入 `SavedGame` 与 `SaveCodec` 读写并传播 `debug_tainted`，保持 `BTreeMap`、定点 `Money`/`Decimal` 与确定性 `RandomStream` 约束。
 
 ### 4.2 自动检查的覆盖范围
 

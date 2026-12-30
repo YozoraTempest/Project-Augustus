@@ -28,16 +28,11 @@ impl World {
 
     pub(super) fn restore_institutions(
         &mut self,
-        saved: crate::save::InstitutionRestore,
+        saved: crate::InstitutionState,
         date: GameDate,
     ) -> Result<(), SaveError> {
-        // Historical conditions may query dated country modifiers during replay.
         self.modifier_date = Some(date);
-        self.institutions = saved.state.into();
-        if saved.replay_history {
-            // Keep any scripted progress and the saved random stream.
-            self.replay_institutions(date);
-        }
+        self.institutions = saved.into();
         let state = &self.institutions;
         let known = |key: &String| {
             self.institution_rules

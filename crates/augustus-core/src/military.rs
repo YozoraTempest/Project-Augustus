@@ -223,11 +223,8 @@ pub struct Recruitment {
     pub kind: UnitKind,
     pub started_on: GameDate,
     pub completes_on: GameDate,
-    // 旧存档缺少实付记录，由 World 恢复时按当时已实现的招募规则补齐。
-    #[serde(default)]
-    pub(crate) paid_cost: Option<Money>,
-    #[serde(default)]
-    pub(crate) paid_manpower: Option<u64>,
+    pub(crate) paid_cost: Money,
+    pub(crate) paid_manpower: u64,
     /// Model and pips are fixed when the order is accepted.
     #[serde(default)]
     pub unit: Option<(String, Option<UnitPips>)>,
@@ -481,8 +478,7 @@ pub struct MilitaryState {
     pub(crate) guard_countries: Shared<BTreeMap<String, GuardCountry>>,
     #[serde(skip)]
     pub(crate) army_professionalism: Shared<BTreeMap<String, Professionalism>>,
-    // 每个省份按完成顺序保存订单。第 9 版之前每个省份只有一个对象，读取时视为仅含队首的队列。
-    #[serde(deserialize_with = "deserialize_recruitments")]
+    // 每省按完成顺序保存订单队列。
     pub(crate) recruitments: Shared<BTreeMap<u32, Vec<Recruitment>>>,
     pub(crate) next_army_id: u32,
     /// 进行中的战斗。旧档没有战斗，读入后为空。
@@ -681,34 +677,6 @@ pub enum RecruitmentError {
         level: u32,
         kind: String,
     },
-}
-
-fn deserialize_recruitments<'de, D>(
-    deserializer: D,
-) -> Result<Shared<BTreeMap<u32, Vec<Recruitment>>>, D::Error>
-where
-    D: serde::Deserializer<'de>,
-{
-    #[derive(Deserialize)]
-    #[serde(untagged)]
-    enum Slot {
-        Orders(Vec<Recruitment>),
-        Single(Recruitment),
-    }
-
-    Ok(BTreeMap::<u32, Slot>::deserialize(deserializer)?
-        .into_iter()
-        .map(|(province, slot)| {
-            (
-                province,
-                match slot {
-                    Slot::Orders(orders) => orders,
-                    Slot::Single(order) => vec![order],
-                },
-            )
-        })
-        .collect::<BTreeMap<_, _>>()
-        .into())
 }
 
 impl RecruitmentError {

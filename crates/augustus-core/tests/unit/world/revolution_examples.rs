@@ -148,7 +148,16 @@ pub fn world() -> World {
         .with_opening_states()
         .with_great_powers(Default::default(), vec![], date())
         .with_revolution(rules(), Default::default(), 19);
-    w.restore_government_history_fallback();
+    let histories = w
+        .country_entries()
+        .filter_map(|(tag, c)| {
+            Some((
+                tag.clone(),
+                crate::default_government_history(w.government_rules(), c.government.as_ref()?),
+            ))
+        })
+        .collect();
+    w = w.with_government_history(histories);
     let quote = w.quote_area_status("FRA", "bay", false, date()).unwrap();
     w.set_area_status("FRA", quote, date()).unwrap();
     w.ages.current_age = "age_of_revolutions".into();

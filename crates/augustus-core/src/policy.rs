@@ -773,7 +773,7 @@ impl PolicyState {
         self.active.get(id).map(ActivePolicy::started_on)
     }
 
-    /// 语义为空且修订号为零的规范空壳；旧档迁移只产生这种形状。
+    /// 语义为空且修订号为零的规范空壳。
     pub fn is_empty(&self) -> bool {
         self.revision == 0 && self.active.is_empty()
     }

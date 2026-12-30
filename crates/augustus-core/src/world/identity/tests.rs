@@ -504,10 +504,10 @@ fn v25_formation_restores_generations_before_lineage() {
     assert!(restored.identity_events().is_empty());
 }
 #[test]
-fn v24_rejects_even_an_empty_v25_lineage() {
+fn current_save_requires_lineage_even_without_formations() {
     let w = world();
     let mut save = serde_json::json!(crate::SaveEnvelope {
-        schema_version: 24,
+        schema_version: crate::SAVE_SCHEMA_VERSION,
         module_id: "eu4".into(),
         content_root: "mini".into(),
         rules_selection: w.rules_selection().clone(),
@@ -517,9 +517,9 @@ fn v24_rejects_even_an_empty_v25_lineage() {
     });
     let decode =
         |s: &serde_json::Value| crate::SaveCodec::decode_json(&serde_json::to_vec(s).unwrap());
-    assert!(decode(&save).is_err());
-    save["game"].as_object_mut().unwrap().remove("lineage");
     decode(&save).unwrap();
+    save["game"].as_object_mut().unwrap().remove("lineage");
+    assert!(decode(&save).is_err());
 }
 
 #[test]
