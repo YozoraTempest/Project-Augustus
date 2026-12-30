@@ -142,7 +142,7 @@ pub(super) fn invalidation_domain(req: &QueryRequest) -> DirtyDomains {
                 | DirtyDomains::GOVERNMENT
         }
         QueryRequest::DisastersOverview => DirtyDomains::DISASTERS,
-        QueryRequest::EstatesOverview => DirtyDomains::ESTATES,
+        QueryRequest::EstatesOverview => DirtyDomains::ESTATES | DirtyDomains::MODIFIERS,
         QueryRequest::GovernmentOverview | QueryRequest::GovernmentSummary => {
             DirtyDomains::GOVERNMENT | DirtyDomains::MODIFIERS
         }

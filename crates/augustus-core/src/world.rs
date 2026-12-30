@@ -1302,7 +1302,7 @@ impl World {
         }
         self.collect_advisor_modifiers(tag, key, modifiers);
         self.collect_celestial_modifiers(tag, key, modifiers);
-        self.collect_economy_country_modifiers(tag, key, modifiers);
+        self.collect_economy_country_modifiers(key, modifiers);
         if sources.technology {
             self.collect_technology_modifiers(tag, key, modifiers);
         }

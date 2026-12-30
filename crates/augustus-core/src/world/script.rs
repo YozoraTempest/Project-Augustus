@@ -1643,11 +1643,16 @@ impl World {
             }
             AddStabilityOrAdmPower(n) | AddStability(n) => {
                 a.stability = n.saturating_add(a.stability.into()).clamp(-3, 3) as i8;
-                D::MODIFIERS | D::TREASURY
+                D::MODIFIERS
+                    | D::TREASURY
+                    | D::GOVERNMENT_MECHANICS
+                    | D::FAITH
+                    | D::INSTITUTIONS
+                    | D::REBELS
             }
             AddPrestige(n) => {
                 a.add_prestige_milli(*n);
-                D::MODIFIERS | D::DIPLOMACY | D::MILITARY | D::TREASURY
+                super::politics::prestige_domains()
             }
             AddLegitimacy(n) => {
                 a.add_legitimacy_milli(*n);

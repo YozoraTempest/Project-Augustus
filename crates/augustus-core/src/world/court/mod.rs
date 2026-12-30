@@ -35,9 +35,27 @@ impl Role {
 pub struct Appointment {
     pub since: Option<GameDate>,
     pub claim: Option<u32>,
+    /// 本人未满一点的有符号宣称变化，按百万分之一点保存。
+    #[serde(default, skip_serializing_if = "zero_claim_remainder")]
+    pub claim_remainder_micro: i32,
     pub traits: Map<String, GameDate>,
     pub flags: Set<String>,
     pub regent: bool,
+}
+
+fn zero_claim_remainder(value: &i32) -> bool {
+    *value == 0
+}
+
+impl Appointment {
+    fn valid_claim_remainder(&self) -> bool {
+        let r = self.claim_remainder_micro;
+        r == 0
+            || (r.unsigned_abs() < 1_000_000
+                && self
+                    .claim
+                    .is_some_and(|n| n <= 100 && (n > 0 || r > 0) && (n < 100 || r < 0)))
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -109,19 +127,24 @@ impl World {
         })
     }
     pub fn restore_court(&mut self, data: CourtSyncSnapshot) -> bool {
-        if data.households.iter().any(|(t, h)| {
-            self.country(t).is_none()
-                || h.roles
-                    .values()
-                    .chain(h.exiles.values())
-                    .any(|id| data.people.get(id).is_none_or(|p| p.died.is_some()))
-                || h.roles.values().collect::<Set<_>>().len() != h.roles.len()
-                || h.regency
-                    != h.roles
-                        .get(&Role::Ruler)
-                        .and_then(|id| data.people.get(id))
-                        .is_some_and(|p| p.office.regent)
-        }) || data.people.keys().any(|id| id.0 == 0 || id.0 > data.serial)
+        if data
+            .people
+            .values()
+            .any(|p| !p.office.valid_claim_remainder())
+            || data.households.iter().any(|(t, h)| {
+                self.country(t).is_none()
+                    || h.roles
+                        .values()
+                        .chain(h.exiles.values())
+                        .any(|id| data.people.get(id).is_none_or(|p| p.died.is_some()))
+                    || h.roles.values().collect::<Set<_>>().len() != h.roles.len()
+                    || h.regency
+                        != h.roles
+                            .get(&Role::Ruler)
+                            .and_then(|id| data.people.get(id))
+                            .is_some_and(|p| p.office.regent)
+            })
+            || data.people.keys().any(|id| id.0 == 0 || id.0 > data.serial)
         {
             return false;
         }
@@ -198,7 +221,9 @@ impl World {
         let Some(id) = self.person_id(tag, Role::Heir) else {
             return false;
         };
-        self.court.people.get_mut(&id).unwrap().office.claim = Some(claim);
+        let office = &mut self.court.people.get_mut(&id).unwrap().office;
+        office.claim = Some(claim);
+        office.claim_remainder_micro = 0;
         self.set_weak_heir_claim(tag, claim < 33);
         self.mark_court(tag);
         true

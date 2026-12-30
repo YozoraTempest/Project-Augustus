@@ -483,6 +483,14 @@ impl World {
             expires_on: None,
         });
 
+        if let Some((name, bonus)) = w.estate_loyalty_bonus(tag, estate_id) {
+            loyalty += bonus;
+            loyalty_breakdown.push(EstateBreakdownEntry {
+                desc_key: name.into(),
+                value_milli: bonus as i32,
+                expires_on: None,
+            });
+        }
         if let Some(def) = def {
             for m in &def.loyalty_modifiers {
                 if eval.eval_bool(scope, &m.trigger) {

@@ -11,6 +11,20 @@ use crate::events::{EventKind, EventSink, emit};
 
 use super::World;
 
+fn bankruptcy_domains() -> D {
+    D::TREASURY
+        | D::MODIFIERS
+        | D::MILITARY
+        | D::MANPOWER
+        | D::GOVERNMENT_MECHANICS
+        | D::PROVINCE_ECO
+        | D::INSTITUTIONS
+        | D::FAITH
+        | D::CELESTIAL
+        | D::SCRIPT
+        | D::REBELS
+}
+
 struct CreditTerms {
     inflation: Money,
     principal: Money,
@@ -236,7 +250,7 @@ impl World {
         country.monarch_power.dip = 0;
         country.monarch_power.mil = 0;
         self.change_log
-            .country(D::TREASURY | D::MONARCH_PWR | D::MODIFIERS, tag);
+            .country(bankruptcy_domains() | D::MONARCH_PWR, tag);
         for (&id, province) in &mut self.provinces {
             if province
                 .construction
@@ -297,7 +311,7 @@ impl World {
         for tag in expired {
             let country = self.countries.get_mut(&tag).unwrap();
             country.finances.bankrupt_until = None;
-            self.change_log.country(D::TREASURY | D::MODIFIERS, &tag);
+            self.change_log.country(bankruptcy_domains(), &tag);
         }
     }
 
@@ -427,30 +441,17 @@ impl World {
 
     pub(super) fn collect_economy_country_modifiers(
         &self,
-        tag: &str,
         key: ModifierKey,
         modifiers: &mut ModifierAccumulator,
     ) {
-        match key {
-            ModifierKey::InterestRate => modifiers.push(ModifierEntry {
+        if key == ModifierKey::InterestRate {
+            modifiers.push(ModifierEntry {
                 scope: ModifierScope::Global,
                 source: ModifierSource::BaseRule,
                 value: ModifierValue::Permille(i64::from(
                     self.economy_rules.base_interest_permille,
                 )),
-            }),
-            ModifierKey::LandMoraleModifier
-                if self.countries[tag].finances.bankruptcy().is_some() =>
-            {
-                modifiers.push(ModifierEntry {
-                    scope: ModifierScope::Country,
-                    source: ModifierSource::Bankruptcy,
-                    value: ModifierValue::Permille(
-                        self.economy_rules.bankruptcy_morale_penalty_permille,
-                    ),
-                });
-            }
-            _ => {}
+            });
         }
     }
 }

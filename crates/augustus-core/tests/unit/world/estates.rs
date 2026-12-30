@@ -216,3 +216,71 @@ fn estate_breakdown_keeps_duplicate_values_and_uses_current_loyalty_and_rules() 
     assert_eq!(values(&replacement), (vec![20, 60], vec![]));
     assert_eq!(values(&world), (vec![20, 60], vec![-5, 5, 10, 10, 37, 37]));
 }
+
+#[test]
+fn prestige_selects_one_brahmin_rate_and_caps_equilibrium_only() {
+    let date = GameDate::new(1444, 11, 11).unwrap();
+    let mut w = single_country();
+    let c = w.countries.get_mut("AAA").unwrap();
+    c.religion = Some("hinduism".into());
+    c.prestige_milli = 100_000;
+    let mut rules = w.economy_rules().clone();
+    rules.prestige_modifiers = BTreeMap::from([
+        (K::BrahminsHinduLoyaltyModifier, Value::Permille(50)),
+        (K::BrahminsOtherLoyaltyModifier, Value::Permille(80)),
+        (K::BrahminsMuslimLoyaltyModifier, Value::Permille(70)),
+        (K::BurghersLoyaltyModifier, Value::Permille(600)),
+    ]);
+    let mut w = w.with_economy_rules(rules).with_estates(
+        EstateRules {
+            default_loyalty_milli: 50_000,
+            loyalty_decay_min_milli: 100,
+            loyalty_decay_max_milli: 100,
+            definitions: ["estate_brahmins", "estate_burghers", "estate_nobles"]
+                .into_iter()
+                .map(|id| EstateDef {
+                    id: id.into(),
+                    trigger: TriggerExpr::Always(id != "estate_nobles"),
+                    ..Default::default()
+                })
+                .collect(),
+            ..Default::default()
+        },
+        Default::default(),
+    );
+    let eq = |w: &World, id| w.estate_loyalty_equilibrium_milli("AAA", id, date);
+    assert_eq!(eq(&w, "estate_nobles"), None);
+    assert_eq!(eq(&w, "estate_brahmins"), Some(55_000));
+    let QueryResponse::EstatesOverview(view) = w.execute_query(
+        &SeatSyncTarget::Country("AAA".into()),
+        &[],
+        LedgerPolicy::Standard,
+        date,
+        &QueryRequest::EstatesOverview,
+    ) else {
+        panic!("missing estate overview")
+    };
+    let brahmins = view
+        .estates
+        .iter()
+        .find(|row| row.estate_id == "estate_brahmins")
+        .unwrap();
+    assert_eq!(brahmins.loyalty_equilibrium_milli, 55_000);
+    assert_eq!(brahmins.loyalty_milli, 50_000);
+    assert!(
+        brahmins
+            .loyalty_breakdown
+            .iter()
+            .any(|b| b.desc_key == "brahmins_hindu_loyalty_modifier" && b.value_milli == 5000)
+    );
+    assert_eq!(eq(&w, "estate_burghers"), Some(100_000));
+    w.countries.get_mut("AAA").unwrap().prestige_milli = -100_000;
+    assert_eq!(eq(&w, "estate_brahmins"), Some(45_000));
+    assert_eq!(eq(&w, "estate_burghers"), Some(0));
+    assert_eq!(
+        w.estates.countries["AAA"].slots["estate_burghers"].loyalty_milli,
+        50_000
+    );
+    w.settle_estates(date, None, None);
+    assert!(w.estates.countries["AAA"].slots["estate_burghers"].loyalty_milli < 50_000);
+}

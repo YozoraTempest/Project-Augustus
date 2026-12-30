@@ -62,8 +62,38 @@ pub fn resolve_binding(block: &str, field: &str, scope: ModifierScope) -> Option
     if scope != ModifierScope::Country {
         return None;
     }
-    let key = script::parse_modifier_key(field)?;
+    if block == "corruption" && field == "min_autonomy" {
+        return Some(Modifier(MinLocalAutonomy));
+    }
+    if field == "monthly_heir_claim_increase"
+        && matches!(block, "prestige" | "corruption" | "base_values")
+    {
+        return Some(Modifier(MonthlyHeirClaimIncrease));
+    }
+    let key = loyalty_key(field).or_else(|| script::parse_modifier_key(field))?;
     Some(match (block, key) {
+        ("bankruptcy" | "corruption", MonthlyMandate)
+        | ("bankruptcy", GreatProjectUpgradeCost | MonthlyFervorIncrease) => Settlement(key),
+        (
+            "bankruptcy",
+            InterestRate
+            | LandMoraleModifier
+            | NavalMoraleModifier
+            | ReinforceSpeed
+            | ManpowerRecoverySpeed
+            | SailorsRecoverySpeed
+            | AdvisorCost
+            | GlobalAutonomy
+            | GlobalInstitutionSpread
+            | YearlyAbsolutism
+            | TechnologyCost
+            | IdeaCost,
+        ) => Modifier(key),
+        (
+            "corruption",
+            GlobalSpyDefence | SpyOffence | AllPowerCost | GlobalUnrest | MonthlyHeirClaimIncrease,
+        ) => Modifier(key),
+        ("corruption", _) if loyalty_key(field).is_some() => Modifier(key),
         ("inflation", StateMaintenanceModifier)
         | ("all_nations", GlobalTaxIncome)
         | ("subject_nation", GlobalTaxIncome | LandForcelimitFlat | NavalForcelimitFlat) => {
@@ -167,7 +197,16 @@ fn movement_key(field: &str) -> Option<ModifierKey> {
 
 /// 普通修正的单位转换。专用基础仍由领域读取器校验。
 pub fn parse_value(field: &str, raw: &str) -> Option<(ModifierKey, ModifierValue)> {
-    if let Some(key) = movement_key(field) {
+    if field == "monthly_heir_claim_increase" {
+        return Some((
+            ModifierKey::MonthlyHeirClaimIncrease,
+            ModifierValue::Flat(raw.parse().ok()?),
+        ));
+    }
+    if field == "min_autonomy" {
+        return script::modifier_value(ModifierKey::MinLocalAutonomy, field, raw);
+    }
+    if let Some(key) = movement_key(field).or_else(|| loyalty_key(field)) {
         return script::modifier_value(key, field, raw);
     }
     script::parse_modifier_value(field, raw)
@@ -175,4 +214,29 @@ pub fn parse_value(field: &str, raw: &str) -> Option<(ModifierKey, ModifierValue
 
 pub(crate) fn country(block: &str, field: &str) -> Option<StaticBinding> {
     resolve_binding(block, field, ModifierScope::Country)
+}
+
+// 地权与特权仍使用 EstateModifierBundle 的按标识结算。
+pub(crate) fn loyalty_key(field: &str) -> Option<ModifierKey> {
+    use ModifierKey::*;
+    Some(match field {
+        "brahmins_hindu_loyalty_modifier" => BrahminsHinduLoyaltyModifier,
+        "brahmins_muslim_loyalty_modifier" => BrahminsMuslimLoyaltyModifier,
+        "brahmins_other_loyalty_modifier" => BrahminsOtherLoyaltyModifier,
+        "maratha_loyalty_modifier" => MarathaLoyaltyModifier,
+        "burghers_loyalty_modifier" => BurghersLoyaltyModifier,
+        "vaisyas_loyalty_modifier" => VaisyasLoyaltyModifier,
+        "cossacks_loyalty_modifier" => CossacksLoyaltyModifier,
+        "nomadic_tribes_loyalty_modifier" => NomadicTribesLoyaltyModifier,
+        "dhimmi_loyalty_modifier" => DhimmiLoyaltyModifier,
+        "jains_loyalty_modifier" => JainsLoyaltyModifier,
+        "rajput_loyalty_modifier" => RajputLoyaltyModifier,
+        "eunuchs_loyalty_modifier" => EunuchsLoyaltyModifier,
+        "janissaries_loyalty_modifier" => JanissariesLoyaltyModifier,
+        "qizilbash_loyalty_modifier" => QizilbashLoyaltyModifier,
+        "ghulams_loyalty_modifier" => GhulamsLoyaltyModifier,
+        "church_loyalty_modifier" => ChurchLoyaltyModifier,
+        "nobles_loyalty_modifier" => NoblesLoyaltyModifier,
+        _ => return None,
+    })
 }

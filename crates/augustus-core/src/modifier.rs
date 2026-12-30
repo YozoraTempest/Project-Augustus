@@ -251,6 +251,22 @@ pub enum ModifierKey {
     MercenaryCost,
     GlobalRegimentRecruitSpeed,
     ColonialSubjectTypeUpgradeCostModifier,
+    BrahminsHinduLoyaltyModifier,
+    BrahminsMuslimLoyaltyModifier,
+    BrahminsOtherLoyaltyModifier,
+    MarathaLoyaltyModifier,
+    BurghersLoyaltyModifier,
+    VaisyasLoyaltyModifier,
+    CossacksLoyaltyModifier,
+    NomadicTribesLoyaltyModifier,
+    DhimmiLoyaltyModifier,
+    JainsLoyaltyModifier,
+    RajputLoyaltyModifier,
+    EunuchsLoyaltyModifier,
+    JanissariesLoyaltyModifier,
+    QizilbashLoyaltyModifier,
+    GhulamsLoyaltyModifier,
+    MonthlyHeirClaimIncrease,
 }
 impl ModifierKey {
     /// 判断修正是否是脚本许可项。每个来源以 0 或 1 计入，合计大于零即生效。

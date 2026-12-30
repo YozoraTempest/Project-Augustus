@@ -62,7 +62,15 @@ impl World {
                 | DirtyDomains::SCRIPT
                 | DirtyDomains::CELESTIAL
                 | DirtyDomains::PROVINCE_ECO
-                | DirtyDomains::REBELS,
+                | DirtyDomains::REBELS
+                | DirtyDomains::TRADE
+                | DirtyDomains::TREASURY
+                | DirtyDomains::MANPOWER
+                | DirtyDomains::ESTATES
+                | DirtyDomains::GOVERNMENT_MECHANICS
+                | DirtyDomains::MONARCH_PWR
+                | DirtyDomains::DIPLOMACY
+                | DirtyDomains::COURT,
             tag,
         );
         if account == CorruptionAccount::default() {
