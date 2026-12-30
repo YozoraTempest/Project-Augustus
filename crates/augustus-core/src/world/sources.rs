@@ -146,6 +146,7 @@ impl World {
         }
         for key in [GlobalAutonomy, GlobalUnrest].into_iter().chain(
             [
+                &rules.overextension_modifiers,
                 &rules.prestige_modifiers,
                 &rules.legitimacy_modifiers,
                 &rules.stability_modifiers,
@@ -198,6 +199,7 @@ impl World {
         }
         for key in [AdvisorCost]
             .into_iter()
+            .chain(rules.bankruptcy_modifiers.keys().copied())
             .chain(rules.base_modifiers.keys().copied())
             .chain(
                 rules

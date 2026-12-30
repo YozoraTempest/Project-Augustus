@@ -837,28 +837,36 @@ impl World {
             if province.kind != ProvinceKind::Land {
                 continue;
             }
-            let mut modifiers = |key| {
-                let base = match province.owner.as_deref() {
-                    None => ModifierAccumulator::new(key),
-                    Some(owner) => {
-                        let read = || {
-                            let mut base = ModifierAccumulator::new(key);
-                            self.collect_country_modifiers(owner, key, &mut base);
-                            base
-                        };
-                        match batch {
-                            Some(batch) => batch.base(self, owner, key, read),
-                            None => by_owner.entry((owner, key)).or_insert_with(read),
-                        }
-                        .clone()
+            let mut national = |key| match province.owner.as_deref() {
+                None => ModifierAccumulator::new(key),
+                Some(owner) => {
+                    let read = || {
+                        let mut base = ModifierAccumulator::new(key);
+                        self.collect_country_modifiers(owner, key, &mut base);
+                        base
+                    };
+                    match batch {
+                        Some(batch) => batch.base(self, owner, key, read),
+                        None => by_owner.entry((owner, key)).or_insert_with(read),
                     }
-                };
+                    .clone()
+                }
+            };
+            let mut modifiers = |key| {
                 self.add_local_modifiers(
                     id,
                     province,
                     key,
-                    base,
-                    || self.intolerance_tax(id),
+                    national(key),
+                    || {
+                        self.tolerance_with(id, |faith| {
+                            Some(
+                                self.add_province_modifiers(id, province, faith, national(faith))
+                                    .finish()
+                                    .flat_total,
+                            )
+                        })
+                    },
                     super::LocalContext {
                         regions: Some(regions),
                         ..Default::default()

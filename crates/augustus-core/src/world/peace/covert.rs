@@ -445,8 +445,12 @@ impl World {
                         .clone()
                         .ok_or(Invalid)?;
                     let id = self.countries[target].capital.ok_or(Invalid)?;
-                    self.countries.get_mut(target).unwrap().primary_culture = Some(culture.clone());
-                    self.provinces.get_mut(&id).ok_or(Invalid)?.culture = Some(culture);
+                    self.change_sailor_capacity(target, |w| {
+                        w.countries.get_mut(target).unwrap().primary_culture =
+                            Some(culture.clone());
+                        w.provinces.get_mut(&id).ok_or(Invalid)?.culture = Some(culture);
+                        Ok::<_, PeaceError>(())
+                    })?;
                     self.change_log.province(
                         D::PROVINCE_ECO | D::MODIFIERS | D::SCRIPT,
                         id,

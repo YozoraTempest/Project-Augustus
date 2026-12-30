@@ -262,7 +262,12 @@ impl World {
                 .and_then(|g| g.continent.as_deref())
         };
         let capital_continent = continent(capital);
-        let inflation_rate = country.finances.inflation / Money::from(100);
+        // Apply inflation after provincial discounts, outside the cached subtotal.
+        let inflation_rate = self
+            .economy_rules
+            .state_maintenance_per_inflation
+            .map_or(Money::ZERO, |rate| country.finances.inflation * rate)
+            .max(-Money::ONE);
         // Cloned worlds can diverge. Keep the origin and all its destinations under one owner lock.
         let owner = map.owner(tag);
         let mut cache = owner.lock().unwrap();

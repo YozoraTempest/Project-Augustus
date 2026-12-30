@@ -15,6 +15,19 @@ use super::World;
 use crate::politics::{CoreGrade, CoreOrder, CoreQuote, CoreTarget, CoreTransition};
 use crate::script::LandStatus;
 
+pub(super) fn prestige_domains() -> D {
+    D::MODIFIERS
+        | D::DIPLOMACY
+        | D::MILITARY
+        | D::TREASURY
+        | D::ESTATES
+        | D::TRADE
+        | D::GOVERNMENT_MECHANICS
+        | D::FAITH
+        | D::COURT
+        | D::INSTITUTIONS
+}
+
 pub(super) fn war_exhaustion_domains() -> D {
     D::GOVERNMENT_MECHANICS
         | D::MODIFIERS
@@ -231,10 +244,7 @@ impl World {
                 reduced_morale.push(tag.clone());
             }
             if old != (country.prestige_milli, country.legitimacy_milli) {
-                self.change_log.country(
-                    D::MODIFIERS | D::SCRIPT | D::DIPLOMACY | D::MILITARY | D::TREASURY,
-                    tag,
-                );
+                self.change_log.country(prestige_domains() | D::SCRIPT, tag);
             }
             let exhaustion = (i32::from(country.war_exhaustion_milli) + monthly[tag].0)
                 .clamp(0, i32::from(crate::country::MAX_WAR_EXHAUSTION_MILLI))
@@ -422,15 +432,8 @@ impl World {
             return Err(PoliticsError::AlreadyMaxStability);
         }
         let base = u64::from(self.politics_rules.base_stability_cost);
-        let overextension = u64::from(
-            self.country_overextension_permille(tag)
-                .expect("known country"),
-        );
-
-        // Both surcharges are additive percentages of the base cost.
         let disunity = 1_000 - u64::from(self.religious_unity_permille(tag).unwrap_or(1_000));
         let numerator = 2_000
-            + overextension
             + 2 * disunity * u64::from(self.religion_rules.disunity_stability_permille) / 1_000;
         let numerator = numerator
             .saturating_add_signed(
@@ -446,6 +449,16 @@ impl World {
         let country = self.countries.get_mut(tag).expect("known country");
         country.monarch_power.spend(MonarchPowerKind::Adm, cost)?;
         country.stability += 1;
+        self.change_log.country(
+            D::MODIFIERS
+                | D::GOVERNMENT_MECHANICS
+                | D::FAITH
+                | D::INSTITUTIONS
+                | D::REBELS
+                | D::TREASURY
+                | D::MONARCH_PWR,
+            tag,
+        );
         self.absolutism_action(tag, crate::AbsolutismAction::Stability);
         Ok(())
     }
@@ -848,11 +861,18 @@ impl World {
             if let Some(tolerance) = self.province_tolerance(id)
                 && !tolerance.is_zero()
             {
-                modifiers.push(ModifierEntry {
-                    scope: ModifierScope::Province,
-                    source: ModifierSource::ReligiousIntolerance,
-                    value: ModifierValue::Flat(-tolerance),
-                });
+                let rate = if tolerance < Money::ZERO {
+                    self.religion_rules.intolerance_unrest
+                } else {
+                    self.religion_rules.tolerance_unrest
+                };
+                if !rate.is_zero() {
+                    modifiers.push(ModifierEntry {
+                        scope: ModifierScope::Province,
+                        source: ModifierSource::ReligiousIntolerance,
+                        value: ModifierValue::Flat(tolerance * rate),
+                    });
+                }
             }
         }
         if province
@@ -966,26 +986,34 @@ impl World {
                 value: ModifierValue::Permille(value),
             });
         }
-        if key == ModifierKey::GlobalUnrest {
-            if country.war_exhaustion_milli != 0
-                && let Some(rate) = rules.unrest_per_war_exhaustion
-                && !rate.is_zero()
-            {
-                let points = Money::new(i64::from(country.war_exhaustion_milli), 3);
-                modifiers.push(ModifierEntry {
-                    scope: ModifierScope::Country,
-                    source: ModifierSource::WarExhaustion,
-                    value: ModifierValue::Flat(points * rate),
-                });
-            }
-            let permille = self
-                .country_overextension_permille(tag)
-                .expect("known country");
-            if permille > 0 {
+        if key == ModifierKey::GlobalUnrest
+            && country.war_exhaustion_milli != 0
+            && let Some(rate) = rules.unrest_per_war_exhaustion
+            && !rate.is_zero()
+        {
+            let points = Money::new(i64::from(country.war_exhaustion_milli), 3);
+            modifiers.push(ModifierEntry {
+                scope: ModifierScope::Country,
+                source: ModifierSource::WarExhaustion,
+                value: ModifierValue::Flat(points * rate),
+            });
+        }
+        if let Some(rate) = rules.overextension_modifiers.get(&key)
+            && let Some(permille @ 1..) = self.country_overextension_permille(tag)
+        {
+            let value = match rate {
+                ModifierValue::Flat(n) => ModifierValue::Flat(*n * Money::new(permille.into(), 3)),
+                ModifierValue::Permille(n) => ModifierValue::Permille(
+                    (i128::from(*n) * i128::from(permille) / 1000)
+                        .clamp(i128::from(i64::MIN), i128::from(i64::MAX))
+                        as i64,
+                ),
+            };
+            if value != ModifierValue::Permille(0) && value != ModifierValue::Flat(Money::ZERO) {
                 modifiers.push(ModifierEntry {
                     scope: ModifierScope::Country,
                     source: ModifierSource::Overextension { permille },
-                    value: ModifierValue::Flat(Money::new(i64::from(permille) * 5, 3)),
+                    value,
                 });
             }
         }

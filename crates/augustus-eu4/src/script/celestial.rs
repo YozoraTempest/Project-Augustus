@@ -193,7 +193,11 @@ fn modifier(d: &mut Decl, f: &Field, scope: Scope, kind: Kind) {
     let value = match (f.key.as_str(), raw.parse::<Money>()) {
         ("imperial_mandate", Ok(n)) => Modifier::MonthlyMandate(n),
         ("meritocracy", Ok(n)) => Modifier::YearlyMeritocracy(n),
-        _ => match parse_modifier_value(&f.key, raw) {
+        _ => match if kind == Kind::Static && d.id == "corruption" {
+            crate::world::static_modifiers::parse_value(&f.key, raw)
+        } else {
+            parse_modifier_value(&f.key, raw)
+        } {
             Some((key, value)) => Modifier::Mapped(key, value),
             None => Modifier::Unmapped(f.key.clone(), f.value.clone()),
         },

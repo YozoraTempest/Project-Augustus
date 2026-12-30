@@ -25,6 +25,9 @@ pub struct ReligionRules {
     pub maintenance_per_inflation: Money,
     pub maintenance_yearly: Money,
     pub maintenance_start_year: i16,
+    pub tolerance_unrest: Money,
+    pub intolerance_unrest: Money,
+    pub intolerance_goods_permille: i64,
     pub intolerance_tax_permille: i64,
     pub disunity_stability_permille: u32,
 }
@@ -69,6 +72,9 @@ impl Default for ReligionRules {
             maintenance_per_inflation: Money::ZERO,
             maintenance_yearly: Money::ZERO,
             maintenance_start_year: 1,
+            tolerance_unrest: -Money::ONE,
+            intolerance_unrest: -Money::ONE,
+            intolerance_goods_permille: 0,
             intolerance_tax_permille: 100,
             disunity_stability_permille: 1000,
         }

@@ -23,6 +23,16 @@ pub fn resolve_binding(block: &str, field: &str, scope: ModifierScope) -> Option
     use StaticBinding::*;
     if scope == ModifierScope::Province {
         return match (block, field) {
+            (
+                "same_culture_group" | "non_accepted_culture" | "non_accepted_culture_republic",
+                "local_manpower_modifier" | "local_sailors_modifier" | "local_tax_modifier",
+            )
+            | ("non_accepted_culture" | "non_accepted_culture_republic", "local_unrest")
+            | ("non_accepted_culture", "local_missionary_strength")
+            | ("intolerance", "local_tax_modifier" | "trade_goods_size_modifier")
+            | ("tolerance" | "intolerance", "local_unrest") => {
+                Some(Modifier(script::parse_modifier_key(field)?))
+            }
             ("occupied" | "devastation", "local_manpower_modifier") => {
                 Some(Modifier(LocalManpowerModifier))
             }
@@ -52,6 +62,14 @@ pub fn resolve_binding(block: &str, field: &str, scope: ModifierScope) -> Option
     if scope != ModifierScope::Country {
         return None;
     }
+    if block == "corruption" && field == "min_autonomy" {
+        return Some(Modifier(MinLocalAutonomy));
+    }
+    if field == "monthly_heir_claim_increase"
+        && matches!(block, "prestige" | "corruption" | "base_values")
+    {
+        return Some(Modifier(MonthlyHeirClaimIncrease));
+    }
     let key = loyalty_key(field).or_else(|| script::parse_modifier_key(field))?;
     Some(match (block, key) {
         (
@@ -78,13 +96,38 @@ pub fn resolve_binding(block: &str, field: &str, scope: ModifierScope) -> Option
             | VaisyasLoyaltyModifier,
         ) => Modifier(key),
         ("navy_tradition", PrivateerEfficiency) => Unsupported,
-        ("all_nations", GlobalTaxIncome)
+        ("bankruptcy" | "corruption", MonthlyMandate)
+        | ("bankruptcy", GreatProjectUpgradeCost | MonthlyFervorIncrease) => Settlement(key),
+        (
+            "bankruptcy",
+            InterestRate
+            | LandMoraleModifier
+            | NavalMoraleModifier
+            | ReinforceSpeed
+            | ManpowerRecoverySpeed
+            | SailorsRecoverySpeed
+            | AdvisorCost
+            | GlobalAutonomy
+            | GlobalInstitutionSpread
+            | YearlyAbsolutism
+            | TechnologyCost
+            | IdeaCost,
+        ) => Modifier(key),
+        (
+            "corruption",
+            GlobalSpyDefence | SpyOffence | AllPowerCost | GlobalUnrest | MonthlyHeirClaimIncrease,
+        ) => Modifier(key),
+        ("corruption", _) if loyalty_key(field).is_some() => Modifier(key),
+        ("inflation", StateMaintenanceModifier)
+        | ("all_nations", GlobalTaxIncome)
         | ("subject_nation", GlobalTaxIncome | LandForcelimitFlat | NavalForcelimitFlat) => {
             Settlement(key)
         }
         (
             "inflation",
-            InfantryCost
+            BuildCost
+            | AdvisorCost
+            | InfantryCost
             | CavalryCost
             | ArtilleryCost
             | HeavyShipCost
@@ -92,6 +135,7 @@ pub fn resolve_binding(block: &str, field: &str, scope: ModifierScope) -> Option
             | GalleyCost
             | TransportCost
             | ColonyCostModifier
+            | ColonialSubjectTypeUpgradeCostModifier
             | FortMaintenanceModifier
             | EmbracementCost
             | MercenaryCost,
@@ -105,6 +149,14 @@ pub fn resolve_binding(block: &str, field: &str, scope: ModifierScope) -> Option
             | GlobalShipRecruitSpeed
             | CoreCreationCost
             | SiegeAbility,
+        ) => Modifier(key),
+        (
+            "over_extension",
+            MercenaryCost
+            | StabilityCostModifier
+            | GlobalUnrest
+            | DiplomaticReputation
+            | ImproveRelationModifier,
         ) => Modifier(key),
         ("war_exhaustion", GoodsProducedModifier)
             if field == "global_trade_goods_size_modifier" =>
@@ -169,6 +221,15 @@ fn movement_key(field: &str) -> Option<ModifierKey> {
 
 /// 普通修正的单位转换。专用基础仍由领域读取器校验。
 pub fn parse_value(field: &str, raw: &str) -> Option<(ModifierKey, ModifierValue)> {
+    if field == "monthly_heir_claim_increase" {
+        return Some((
+            ModifierKey::MonthlyHeirClaimIncrease,
+            ModifierValue::Flat(raw.parse().ok()?),
+        ));
+    }
+    if field == "min_autonomy" {
+        return script::modifier_value(ModifierKey::MinLocalAutonomy, field, raw);
+    }
     if let Some(key) = movement_key(field).or_else(|| loyalty_key(field)) {
         return script::modifier_value(key, field, raw);
     }
