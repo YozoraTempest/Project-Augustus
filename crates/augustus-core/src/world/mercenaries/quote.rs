@@ -50,6 +50,15 @@ impl Template {
     }
 }
 impl World {
+    // 报价使用满额维护。现役军团另由军费结算应用滑杆和超编加价。
+    pub(super) fn company_factor(&self, tag: &str, template: &Template) -> Money {
+        let rate = self.country_factor(tag, crate::ModifierKey::MercMaintenanceModifier);
+        template
+            .cost_modifier
+            .max(self.script_catalog.mercenaries.rules.floor)
+            * Money::new(rate, 3)
+    }
+
     pub fn quote_mercenary(
         &self,
         tag: &str,
@@ -136,8 +145,16 @@ impl World {
         };
         let reserve =
             t.manpower_pool.unwrap_or(rules.reserve * Money::from(size)) + Money::from(extra);
-        let capacity = u64::try_from((reserve * Money::from(crate::REGIMENT_STRENGTH)).floor())
-            .unwrap_or_default();
+        let capacity = u64::try_from(
+            (reserve
+                * Money::from(crate::REGIMENT_STRENGTH)
+                * Money::new(
+                    self.country_factor(tag, crate::ModifierKey::MercenaryManpower),
+                    3,
+                ))
+            .floor(),
+        )
+        .unwrap_or_default();
         let annual: Money = UnitKind::ALL
             .into_iter()
             .zip(units)
@@ -152,7 +169,7 @@ impl World {
             3,
         )
         .max(Money::ZERO);
-        let monthly = annual * t.cost_modifier.max(rules.floor) * maintenance / Money::from(12);
+        let monthly = annual * self.company_factor(tag, t) * maintenance / Money::from(12);
         // 雇用折扣与通胀只影响签约价，不改变每月维护和后备补员。
         let hire = Money::new(
             self.country_factor(tag, crate::ModifierKey::MercenaryCost),
