@@ -6,6 +6,7 @@ use super::{ModifierKey, World};
 #[derive(Debug, Clone, Copy, Default)]
 pub(super) struct Sources {
     pub age: bool,
+    pub campaign: bool,
     pub institution: bool,
     pub center_province: bool,
     pub center_area: bool,
@@ -45,6 +46,11 @@ impl World {
             }
             mark(&mut entries[i]);
         };
+        for values in self.campaign_rules.modifiers.values() {
+            for &key in values.keys() {
+                include(key, |s| s.campaign = true)
+            }
+        }
         let age = &self.age_rules;
         for &(key, _) in age
             .golden_era_modifiers

@@ -517,6 +517,7 @@ pub fn execute_debug(
                 world.change_log.mark(D::CLOCK);
             }
             world.track_player_visibility(Some(&tag));
+            world.set_local_control(Some(&tag));
             *ctx.player = Some(tag);
             return Ok(DebugOutcome::PlayerChanged {
                 country: ctx.player.clone(),
@@ -526,6 +527,7 @@ pub fn execute_debug(
             if ctx.player.take().is_some() {
                 world.change_log.mark(D::CLOCK);
             }
+            world.set_local_control(None);
             world.track_player_visibility(None);
             return Ok(DebugOutcome::PlayerChanged { country: None });
         }

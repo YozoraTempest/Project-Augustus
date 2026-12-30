@@ -725,6 +725,7 @@ impl World {
         restore: crate::save::WorldRestore,
     ) -> Result<Self, SaveError> {
         let crate::save::WorldRestore {
+            campaign,
             court,
             church,
             administration,
@@ -1086,6 +1087,9 @@ impl World {
         }
         // The great-power restore validates the generations before rebuilding its scoreboard.
         restored.restore_great_powers(date, great_powers)?;
+        restored.campaign_rules = self.campaign_rules.clone();
+        restored.modifier_keys.sources.take();
+        restored.restore_campaign(campaign)?;
         if lineage.history.last().is_some_and(|edge| edge.date > date) {
             return Err(SaveError::InvalidDomain("game.lineage".into()));
         }

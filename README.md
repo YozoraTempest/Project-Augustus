@@ -111,6 +111,7 @@ cargo run --release --locked -p augustus-server -- serve --game-dir "<EU4_DIR>" 
 | 入口 | 关键参数 | 说明 |
 | --- | --- | --- |
 | `headless-sim` / Godot | `--start-date` / `--bookmark` | 指定开局日期（如 `1618.5.23`）或书签名，二者互斥；省略时采用当前内容默认书签，`--load-save` 仅接受 v27 JSON 并沿用存档日期。 |
+| `headless-sim` / `observe` / `mcp`（无头）/ `augustus-server serve` | `--difficulty` / `--lucky-nations` / `--luck-seed` | [开局难度和幸运国家](docs/GAMEPLAY_RULES.md#开局难度和幸运国家)。默认普通且关闭幸运。例如 `--difficulty hard --lucky-nations random --luck-seed 42`。 |
 | `headless-sim` | `--no-scripts` / `--mod` / `--overlays` | 关闭脚本、按顺序指定 .mod 描述符，或传入 DLC 与 Mod 内容层的 JSON 清单。 |
 | [`augustus-server`](apps/augustus-server/src/main.rs) | `--bookmark` / `--save` | `--bookmark` 同时接受日期或书签名；省略时选用当前内容默认书签（仅空目录回退 `1444.11.11`），显式传日期则作手动开局。`--save` 仅接受干净 v27 存档且与 `--bookmark` 互斥。 |
 | `augustus-server serve` | `--mods` / `--playset` / `--no-scripts` | 通过逗号分隔 Mod 或读取 Paradox Playset 配置内容栈；另支持 `--bind` 或互斥的 `--relay relay(s)://host:port`（可配 `--tls-ca`）、`--password`、`--admin-password`、`--max-humans`、`--observers`、`--limited-ledger`、`--auto-start-when-ready`、`--autosave-months`。 |

@@ -58,6 +58,7 @@ pub(crate) struct DiplomacyRestore {
 }
 
 pub(crate) struct WorldRestore {
+    pub(crate) campaign: crate::campaign::Campaign,
     pub court: crate::CourtSyncSnapshot,
     pub church: crate::ChurchState,
     pub lineage: crate::identity::IdentitySyncSnapshot,
@@ -86,6 +87,8 @@ pub(crate) struct WorldRestore {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SavedGame {
+    #[serde(default)]
+    campaign: crate::campaign::Campaign,
     court: crate::CourtSyncSnapshot,
     church: crate::ChurchState,
     lineage: crate::identity::IdentitySyncSnapshot,
@@ -207,6 +210,7 @@ impl SavedGame {
         let (countries, provinces) = world.capture_entities();
         Self {
             court: world.capture_court(),
+            campaign: world.campaign.clone(),
             church: world.capture_church_power_and_reformation(),
             rules_selection: world.rules_selection().clone(),
             administration: world.capture_administration(),
@@ -310,6 +314,7 @@ impl SavedGame {
             self.clock.date,
             WorldRestore {
                 court: self.court,
+                campaign: self.campaign,
                 church: self.church,
                 administration: self.administration,
                 companies: self.trade_companies,

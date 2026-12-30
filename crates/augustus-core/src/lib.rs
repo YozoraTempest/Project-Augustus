@@ -110,6 +110,7 @@ mod unique_map;
 mod war;
 mod world;
 pub use court::{CourtSyncSnapshot, MonarchDeathOutcome, PersonId};
+pub use world::campaign;
 pub use world::capital::{CapitalAction, CapitalRules, TradeCenter, TradeCentersAndPorts};
 pub use world::{
     AspectChange, CenterProgress, ChurchAccount, ChurchState, FaithInteractionsSyncSnapshot, court,

@@ -134,6 +134,7 @@ impl<'a> Text<'a> {
         for (source, value) in entries {
             let reform = capacity && matches!(&source, ModifierSource::GovernmentReform { .. });
             let (source, level) = match source {
+                ModifierSource::Campaign { block } => (block, String::new()),
                 ModifierSource::AnnexedSubjects => ("annexers_legacy".into(), String::new()),
                 ModifierSource::LargeColonialNation { .. } => {
                     ("large_colonial_nation".into(), String::new())

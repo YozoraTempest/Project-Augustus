@@ -145,6 +145,14 @@ struct FrameState {
 }
 
 impl FrameState {
+    fn control_roster(&self, world: &World) -> crate::campaign::ControlRoster {
+        world.control_roster(
+            self.ai_enabled,
+            self.seats
+                .values()
+                .map(|s| (s.country.as_str(), s.peer.is_some())),
+        )
+    }
     fn seat_for_peer(&self, peer: PeerId) -> Option<SeatId> {
         self.seats
             .iter()
@@ -306,6 +314,13 @@ impl FrameState {
                 Control::Assign { seat, peer } => self.seats.get_mut(&seat).unwrap().peer = peer,
             }
         }
+        if frame
+            .controls
+            .iter()
+            .any(|c| matches!(c, Control::Assign { .. }))
+        {
+            world.apply_control(self.control_roster(world));
+        }
         let days = if frame.advance {
             let humans = self
                 .seats
@@ -430,6 +445,7 @@ impl Host {
             ai_enabled,
         };
         state.validate_roster(world)?;
+        world.apply_control(state.control_roster(world));
         if !local {
             world.enable_lockstep_exploration();
         }
@@ -625,6 +641,9 @@ impl Checkpoint {
             return Err(FrameError::Checkpoint);
         }
         self.frame.validate_roster(&world)?;
+        if !world.has_control(&self.frame.control_roster(&world)) {
+            return Err(FrameError::Checkpoint);
+        }
         world.restore_lockstep_exploration();
         simulation.set_paused(self.paused);
         Ok((
