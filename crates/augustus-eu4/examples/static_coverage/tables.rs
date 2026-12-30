@@ -41,7 +41,7 @@ pub(super) fn read(w: &World, b: &Block, f: &Field) -> Option<Reader> {
                 matches!(
                     income.support.status,
                     FaithSupportStatus::Deferred | FaithSupportStatus::Blocked
-                ),
+                ) || income.condition.is_none_or(|c| c.is_deferred()),
                 "信仰收入来源受限",
             )
             .endpoint("faith_monthly_breakdown"),

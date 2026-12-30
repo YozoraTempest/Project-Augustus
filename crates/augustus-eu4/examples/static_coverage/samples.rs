@@ -52,12 +52,13 @@ pub(super) fn observe(w: &World, b: &Block, f: &Field, date: Option<GameDate>, t
                 && let Some(row) = q
                     .sources
                     .iter()
-                    .find(|row| matches!(&row.source,S::FaithResource{section,..} if section==id))
+                    .find(|row| matches!(&row.source,S::FaithResource{section,kind,religion} if section==id && *kind==q.kind && religion==&q.religion))
             {
                 record(
                     t,
-                    json!({"country":tag,"source":row.source,"amount_micro":row.amount_micro}),
+                    json!({"country":tag,"source":row.source,"amount_micro":row.amount_micro,"current_micro":q.current_micro,"clipped":q.clipped,"date":date}),
                 );
+                t["observation"]=json!("信仰月度预览");
                 break;
             }
         }

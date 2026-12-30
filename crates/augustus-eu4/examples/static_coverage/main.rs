@@ -124,6 +124,10 @@ fn counts(rows: &[serde_json::Value]) -> serde_json::Value {
                     t["consumer"].is_string() && t["blocker"].is_null(),
                 ),
                 ("sample", !t["sample"].is_null() || !f["sample"].is_null()),
+                ("aggregate_detail", t["aggregate"] == "已见明细"),
+                ("endpoint_query", t["consumption"] == "终点已查询"),
+                ("unsupported", t["consumption"] == "明确未支持"),
+                ("not_consumed", t["consumption"] == "未消费"),
                 ("unknown", t["assembly"] == "未知"),
             ] {
                 let (n, pairs) = bins.entry(key).or_insert((0, BTreeSet::new()));

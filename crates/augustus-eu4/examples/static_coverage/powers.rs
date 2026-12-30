@@ -103,10 +103,10 @@ pub(super) fn observe(w: &World, b: &Block, out: &Value, date: Option<GameDate>,
             continue;
         }
         t["consumer"] = json!(receiver);
-        let mut sample =
-            json!({"country":tag,"source":row,"frozen":q.held_frozen,"ratio":input.map(|x|x.1)});
+        let mut sample = json!({"country":tag,"date":date,"stored":w.government_mechanics(tag).and_then(|s|s.power(mid,power)).is_some(),"balance":q.balance,"source":row,"frozen":q.held_frozen,"ratio":input.map(|x|x.1)});
         match kind {
             Monthly => {
+                sample["raw_monthly_micro"] = json!(q.raw_monthly_micro);
                 sample["capped"] = json!(q.capped);
                 sample["projected_delta"] = json!(q.monthly_micro);
                 sample["suppressed_total"] = json!(q.suppressed_monthly_sources_micro);
@@ -122,4 +122,27 @@ pub(super) fn observe(w: &World, b: &Block, out: &Value, date: Option<GameDate>,
         });
         break;
     }
+}
+
+// 有资格的默认余额可以不存行。逐机制查询资格，逐账户查询持久化状态，
+// 两项计数都不代表当前静态来源有贡献。
+pub(super) fn accounts(w: &World, mid: &str, power: &str, date: GameDate) -> Value {
+    let mut eligible = 0;
+    let mut stored = 0;
+    let mut readable = 0;
+    for tag in w.countries().keys() {
+        if w.has_government_mechanic_at(tag, mid, date, None) == Some(true) {
+            eligible += 1;
+        }
+        if w.government_mechanics(tag)
+            .and_then(|s| s.power(mid, power))
+            .is_some()
+        {
+            stored += 1;
+        }
+        if w.power_balance(tag, mid, power, date, None).is_ok() {
+            readable += 1;
+        }
+    }
+    json!({"date":date,"eligible_mechanics":eligible,"stored":stored,"readable":readable})
 }

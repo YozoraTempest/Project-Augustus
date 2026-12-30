@@ -15,6 +15,8 @@ mod quotes;
 mod samples;
 #[path = "scalars.rs"]
 mod scalars;
+#[path = "subjects.rs"]
+mod subjects;
 #[path = "tables.rs"]
 mod tables;
 
@@ -28,6 +30,7 @@ enum Order {
     LayerBlockAll,
     PathBlockFirstValid,
     PathBlockLast,
+    PathBlockAll,
     LayerBlockLastMapped,
     PathBlockLastMapped,
 }
@@ -63,6 +66,7 @@ pub(super) fn annotate(
     world: Option<&World>,
     date: Option<GameDate>,
 ) {
+    let mut accounts = std::collections::BTreeMap::new();
     let mut groups = std::collections::BTreeMap::new();
     for (i, b) in blocks.iter().enumerate() {
         groups.entry(&b.name).or_insert_with(Vec::new).push(i);
@@ -75,8 +79,19 @@ pub(super) fn annotate(
             let mut t = json!({"selection":"未知","assembly":"未知","provider":null,"scope":null,"consumer":null,
                 "eligibility":"未检查","observation":"未检查","blocker":null,"reason":"未定位此来源的读取器"});
             if let Some(w) = world {
+                if let (Some(mid), Some(power), Some(date)) =
+                    (out["mechanic_id"].as_str(), out["power_id"].as_str(), date)
+                {
+                    t["accounts"] = accounts
+                        .entry((mid.to_owned(), power.to_owned()))
+                        .or_insert_with(|| powers::accounts(w, mid, power, date))
+                        .clone();
+                }
                 let unsupported = super::binding(b, f) == Some(super::StaticBinding::Unsupported);
-                if !unsupported
+                let privateer = b.name == "navy_tradition"
+                    && f.raw_key == "privateer_efficiency"
+                    && w.script_catalog().tradition_modifiers.contains(&b.name);
+                if (!unsupported || privateer)
                     && let Some(r) = scalars::read(w, &b.name, f).or_else(|| tables::read(w, b, f))
                 {
                     let winner = selected(blocks, ids, i, f, r.order);
@@ -115,6 +130,28 @@ pub(super) fn annotate(
                         powers::observe(w, b, out, date, &mut t);
                     }
                 }
+                subjects::observe(w, b, f, i == last, ids.last() == Some(&i), &mut t);
+                if t["assembly"] == "一致" {
+                    match (b.name.as_str(), f.raw_key.as_str()) {
+                        ("navy_tradition", "privateer_efficiency") if privateer => {
+                            t["aggregate_reader"] = json!("collect_tradition_modifiers");
+                            t["blocker"] = json!("明确未支持");
+                            t["reason"] = json!("传统系数进入国家汇总，未定位收入分配");
+                            t["consumption"] = json!("明确未支持");
+                        }
+                        ("defender_of_faith", _) => {
+                            t["blocker"] = json!("护教资格使用分级规则");
+                            t["reason"] = json!("旧段同名值不能归到当前护教等级");
+                            t["consumption"] = json!("未消费");
+                        }
+                        ("base_values", "tolerance_of_heathens_capacity") => {
+                            t["blocker"] = json!("异教容忍上限固定");
+                            t["reason"] = json!("国家明细不改变实际异教上限");
+                            t["consumption"] = json!("未消费");
+                        }
+                        _ => {}
+                    }
+                }
                 if i == last {
                     if b.event_collision || w.script_catalog().ambiguous_modifiers.contains(&b.name)
                     {
@@ -126,6 +163,28 @@ pub(super) fn annotate(
             } else {
                 t["reason"] = json!("开局失败，未核对规则");
             }
+            t["settlement"] = json!("未执行");
+            if t["consumption"].is_null() {
+                t["consumption"] = json!(if t["blocker"] == "明确未支持" {
+                    "明确未支持"
+                } else if !t["blocker"].is_null() {
+                    "受限"
+                } else if matches!(
+                    t["observation"].as_str(),
+                    Some("月度预览" | "主动增益系数" | "信仰月度预览" | "州费预算" | "报价")
+                ) {
+                    "预览"
+                } else if !t["sample"]["result"].is_null() {
+                    "终点已查询"
+                } else {
+                    "待查"
+                });
+            }
+            t["aggregate"] = json!(match t["observation"].as_str() {
+                Some("来源明细") => "已见明细",
+                Some("同类明细无法区分" | "同源分量无法区分") => "无法归因",
+                _ => "未确认",
+            });
             out["trace"] = t;
         }
     }
@@ -199,7 +258,7 @@ fn selected(blocks: &[Block], ids: &[usize], i: usize, f: &Field, order: Order) 
     let by_key = matches!(order, LayerKey | LayerKeyFirst | PathKey);
     let by_path = matches!(
         order,
-        PathKey | PathBlockFirstValid | PathBlockLast | PathBlockLastMapped
+        PathKey | PathBlockAll | PathBlockFirstValid | PathBlockLast | PathBlockLastMapped
     );
     let last = ids
         .iter()
@@ -211,7 +270,7 @@ fn selected(blocks: &[Block], ids: &[usize], i: usize, f: &Field, order: Order) 
     }
     let mut fields = blocks[i].fields.iter().filter(|x| key(x));
     match order {
-        LayerBlockAll => return true,
+        LayerBlockAll | PathBlockAll => return true,
         LayerBlockFirst | LayerKeyFirst => fields.next(),
         PathBlockFirstValid => fields.find(|x| decimal(x).is_some()),
         _ => fields.next_back(),

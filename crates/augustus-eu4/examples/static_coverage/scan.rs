@@ -18,6 +18,8 @@ pub struct Field {
 pub struct Block {
     #[serde(skip)]
     pub event_collision: bool,
+    #[serde(skip)]
+    pub overlord_types: Vec<String>,
     pub layer: usize,
     pub layer_id: String,
     pub path: String,
@@ -38,6 +40,7 @@ pub fn scan(stack: &ContentStack) -> Result<Vec<Block>, Box<dyn Error + Send + S
         }
     }
     let mut blocks = Vec::new();
+    let refs = overlord_sources(stack)?;
     for path in stack.list_files("common/static_modifiers", "txt", false)? {
         let file = stack.read(path)?;
         let layer = stack
@@ -76,14 +79,20 @@ pub fn scan(stack: &ContentStack) -> Result<Vec<Block>, Box<dyn Error + Send + S
                     raw: value.read_string().ok(),
                 })
                 .collect();
+            let name = block.read_str().into_owned();
             blocks.push(Block {
-                event_collision: events.contains(block.read_str().as_ref()),
+                overlord_types: refs
+                    .iter()
+                    .filter(|(_, names)| names.contains(&name))
+                    .map(|(ty, _)| ty.clone())
+                    .collect(),
+                event_collision: events.contains(&name),
                 layer,
                 layer_id: file.layer_id.clone(),
                 path: file.virtual_path.to_string_lossy().replace('\\', "/"),
                 line: line(block.read_scalar().as_bytes()),
                 ordinal: i + 1,
-                name: block.read_str().into_owned(),
+                name,
                 fields,
             });
         }
@@ -102,4 +111,82 @@ impl Encoding for ScriptEncoding {
             jomini::Windows1252Encoding::decode(bytes)
         }
     }
+}
+
+// 生产表只保留扁平值。另取引用名用于归因，实际数值仍查开局表。
+// 按层、路径拼接同名类型，最后一次 copy_from 或 clear 之前的引用均失效。
+fn overlord_sources(
+    stack: &ContentStack,
+) -> Result<std::collections::BTreeMap<String, Vec<String>>, Box<dyn Error + Send + Sync>> {
+    use std::collections::BTreeMap;
+    #[derive(Default)]
+    struct References {
+        parent: Option<String>,
+        local: Vec<String>,
+    }
+    let mut defs = BTreeMap::<String, References>::new();
+    let mut files = stack
+        .list_files("common/subject_types", "txt", false)?
+        .into_iter()
+        .map(|p| stack.read(p))
+        .collect::<Result<Vec<_>, _>>()?;
+    files.sort_by_key(|f| stack.layers().iter().position(|l| l.id == f.layer_id));
+    let equal =
+        |op: Option<jomini::text::Operator>| op.is_none_or(|x| x == jomini::text::Operator::Equal);
+    for file in files {
+        let tape = TextTape::from_slice(&file.bytes)?;
+        for (key, _, body) in ObjectReader::new(&tape, ScriptEncoding).fields() {
+            let Ok(body) = body.read_object() else {
+                continue;
+            };
+            let refs = defs.entry(key.read_str().into_owned()).or_default();
+            for (name, op, v) in body.fields() {
+                match name.read_str().as_ref() {
+                    "copy_from" => {
+                        *refs = References {
+                            parent: v.read_string().ok(),
+                            local: vec![],
+                        }
+                    }
+                    "modifier_overlord" if v.read_str().is_ok_and(|s| s == "clear") => {
+                        *refs = References::default()
+                    }
+                    "modifier_overlord" if equal(op) => {
+                        let Ok(obj) = v.read_object() else { continue };
+                        let mut fields = obj.fields();
+                        if let Some((k, op, val)) = fields.next()
+                            && k.read_str() == "modifier"
+                            && equal(op)
+                            && fields.next().is_none()
+                            && let Ok(id) = val.read_string()
+                        {
+                            refs.local.push(id);
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+    }
+    let mut result = BTreeMap::new();
+    for (id, refs) in &defs {
+        let mut chain = vec![refs];
+        let mut current = refs;
+        while let Some(parent) = current.parent.as_ref().and_then(|p| defs.get(p)) {
+            if chain.len() >= defs.len() {
+                break;
+            } // 循环由开局加载器诊断
+            chain.push(parent);
+            current = parent;
+        }
+        result.insert(
+            id.clone(),
+            chain
+                .into_iter()
+                .rev()
+                .flat_map(|r| r.local.iter().cloned())
+                .collect(),
+        );
+    }
+    Ok(result)
 }

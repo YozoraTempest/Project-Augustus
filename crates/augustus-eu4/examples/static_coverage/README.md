@@ -37,6 +37,18 @@ cargo run --locked -p augustus-eu4 --example static_coverage -- "$EU4_GAME_DIR" 
 
 占领月荒废按省主、控制者是否存在且不同取样，围城沿用省份的围城状态。贸易中心、投资、巨型工程只取满足当前来源条件并可成功报价的对象。属国用结算的条件求值器统计合格关系。天朝修正核对实际来源索引，信仰与政体资源按具体段、资源和分量检查月度来源，保留抑制与支持诊断。战斗的开关和系数来自当前操练或卫队规则，未执行战斗。
 
+## 宗主、殖民与结算边界
+
+`subject_types.modifier_overlord` 按层和路径拼接类型声明。解析引用时跟随 `copy_from`、`clear`，仅追踪没有条件的单一 modifier 引用。静态段按层、路径取末段，保留段内重复值。工具逐类型比对开局规则中该键的有序值列。额外同键贡献无法拆分时保留待核。带触发器的普通奖励不据同名推断，`modifier_subject` 不作为宗主来源。
+
+`colony_rules.large_colonial_modifiers` 按虚拟路径取末段。类型开关、城市数和关系是否合格以生产汇总返回的殖民地标签为准。两条路径的接收方都是宗主；名称以 `_subject` 结尾也可能由宗主接收。若同段另有独立读取，见 `trace.overlord`。普通属国明细只有种类，无法从同类多个贡献反推某一个属国，遇到多条时仅列关系数。陆海军上限和商人容量可另见 `sample.result`，该值包含其他来源。
+
+- `aggregate` 标记是否取得来源明细。`consumption` 区分终点已查询、预览、未消费、明确未支持、受限和待查。读取点只到汇总时，消费仍可待查。开局只读，`settlement` 恒为未执行。实际余额与订单使用下面的测试单独核对。
+- 海军传统私掠效率经 `aggregate_reader` 进入国家汇总，私掠分账未支持。异教容忍上限当前固定，旧护教段不能代替分级规则。信仰收入按宗教、资源、段名匹配月度明细，预览与跨月余额分别取数。
+- `accounts` 按当日、机制和资源统计机制合格国家数、实际存行数和可查询余额数。默认余额可以省略存行，支持被阻断时也可能已有机制资格。单国样本另列日期、余额、冻结状态和是否存行。主动正增系数不计作月增，抑制和触顶分别看来源及整月账。月初先更新的政治状态可能改变随后实收。
+
+离线脚本支持历史的“主状态／工具有效”和“五轮／五轮旧口径”列。缺少块行号时仍核对文件与字段行。原始 CSV 列序保留，新增信息追加在末尾。
+
 ## 国家状态、地方条件和通胀
 
 `trace.consumer` 表示能定位的读取点，可能只是国家或地方汇总函数。若能定位更具体的下游，另列 `target`。样本从当前国家、省份或账本读取，`precision` 说明对应单位的处理方式。三个常见的判断边界如下。
@@ -95,6 +107,10 @@ cargo test --locked -p augustus-eu4 --test static_coverage -- --ignored --nocapt
 |exhaustion_locks_paid_land_and_sea_dates_across_month_end_and_restore|同一场景验证通胀改价和厌战改期、已付队列、撤销退款、席位可见性和读档后的实际交付。|
 |real_exhaustion_project_times|本机七包开局检查四项厌战来源、步骑和四类舰船的工期。|
 |coverage_distinguishes_zero_removal_and_invalid_capacity_from_double_counting|覆盖检查自身的反例。模拟 DLC 和 Mod 反向文件名，验证有键继承和整段清除、零、非法、明确未支持，用公开规则分别丢掉专用值和恢复普通表重复，检查两种诊断。|
+|overlord_routes_follow_the_relation_and_their_own_file_order|反向层序与路径、继承、清除、条件引用、关系撤销、城市数门槛及宗主表缺项，核对双方陆军上限。|
+|privateering_aggregate_does_not_imply_a_payout|海军传统增减前后只查国家私掠效率，保留分账阻断。|
+|heathen_capacity_distinguishes_country_entries_from_the_local_cap|异教容量为零和非零时，同时核对国家汇总与省份实际容忍。|
+|real_fervor_separates_peace_income_from_deferred_sources|七包开局先只改国教，再按有地国家国教重新初始化可用宗教。单独撤下和平收入，比较跨月热忱实收。|
 
 原版对照需要在相同版本、内容与资格下记录原版实机结果。该工具只运行项目引擎。
 
