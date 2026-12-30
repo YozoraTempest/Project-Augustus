@@ -367,6 +367,7 @@ impl FrameState {
         );
         Ok(Checkpoint {
             protocol: PROTOCOL_VERSION,
+            rules_selection: world.rules_selection().clone(),
             frame: self.clone(),
             paused: clock.is_paused(),
             game: SavedGame::capture_observing(world, &normalized),
@@ -611,6 +612,7 @@ impl Host {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Checkpoint {
     protocol: u32,
+    rules_selection: crate::RulesSelection,
     frame: FrameState,
     paused: bool,
     game: SavedGame,
@@ -634,7 +636,9 @@ impl Checkpoint {
         if self.protocol != PROTOCOL_VERSION {
             return Err(FrameError::Checkpoint);
         }
-        let restored = self.game.restore_with_observer(content)?;
+        let restored = self
+            .game
+            .restore_checkpoint(content, self.rules_selection)?;
         let mut world = restored.world;
         let mut simulation = restored.simulation;
         if !restored.player_country.is_empty() {

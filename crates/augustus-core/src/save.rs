@@ -292,6 +292,19 @@ impl SavedGame {
         self.restore_with_mode(content, true)
     }
 
+    // Like SaveEnvelope, a serialized checkpoint owns its content selection.
+    pub(crate) fn restore_checkpoint(
+        mut self,
+        content: &World,
+        selection: RulesSelection,
+    ) -> Result<RestoredGame, SaveError> {
+        if !selection.valid() || &selection != content.rules_selection() {
+            return Err(SaveError::IncompatibleContent);
+        }
+        self.rules_selection = selection;
+        self.restore_with_observer(content)
+    }
+
     fn restore_with_mode(
         self,
         content: &World,
