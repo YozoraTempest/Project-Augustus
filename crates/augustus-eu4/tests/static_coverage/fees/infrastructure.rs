@@ -202,10 +202,15 @@ fn real_inflation_separates_french_building_and_state_payments() {
         .unwrap();
     assert_eq!(before - cash(&colonial), Money::from(110));
     assert_eq!(adm - colonial.country("FRA").unwrap().monarch_power.adm, 25);
-    for (build, state, price, charge, net) in [
-        (10, 10, 220, 1843, 381065),
-        (0, 10, 200, 1843, 381065),
-        (10, 0, 220, 1676, 397765),
+    // 外省产量会经贸易网络进入本国账单。单独撤去负容忍的产量影响，核对州费不变。
+    let goods = w.religion_rules().intolerance_goods_permille;
+    assert_eq!(goods, 100);
+    for (build, state, goods_rate, price, charge, trade, net) in [
+        (10, 10, goods, 220, 1843, 3299, 380765),
+        (0, 10, goods, 200, 1843, 3299, 380765),
+        (10, 0, goods, 220, 1676, 3299, 397465),
+        (10, 10, 0, 220, 1843, 3302, 381065),
+        (10, 0, 0, 220, 1676, 3302, 397765),
     ] {
         // Change only the loaded coefficient under test, preserving all other expenses.
         let mut rates = w.economy_rules().clone();
@@ -213,7 +218,12 @@ fn real_inflation_separates_french_building_and_state_payments() {
             .fee_per_inflation
             .insert(ModifierKey::BuildCost, build);
         rates.state_maintenance_per_inflation = Some(Money::new(state, 3));
-        let mut branch = w.clone().with_economy_rules(rates);
+        let mut religion = w.religion_rules().clone();
+        religion.intolerance_goods_permille = goods_rate;
+        let mut branch = w
+            .clone()
+            .with_economy_rules(rates)
+            .with_religion_rules(religion);
         let before = cash(&branch);
         let bill = Money::new(charge, 3);
         assert_eq!(
@@ -245,12 +255,14 @@ fn real_inflation_separates_french_building_and_state_payments() {
             .last_settlement()
             .unwrap();
         eprintln!(
-            "FRA build={build} state={state} price={price} payment={} net={} treasury_delta={}",
+            "FRA build={build} state={state} goods_rate={goods_rate} price={price} payment={} trade={} net={} treasury_delta={}",
             last.state_maintenance,
+            last.trade,
             last.balance(),
             cash(&branch) - before
         );
         assert_eq!(last.state_maintenance, bill);
+        assert_eq!(last.trade, Money::new(trade, 3));
         assert_eq!(last.balance(), Money::new(net, 5));
         assert_eq!(cash(&branch) - before, last.balance());
     }
