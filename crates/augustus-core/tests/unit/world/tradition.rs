@@ -151,21 +151,30 @@ fn supply_threshold_changes_next_month_attrition_only_in_the_target_province() {
 
 #[test]
 fn devastation_stacks_with_local_supply_before_monthly_losses() {
-    let mut w = source(world(), ModifierKey::SupplyLimitModifier, ModifierValue::Permille(250))
-        .with_economy_rules(EconomyRules {
-            devastation_permille: [(ModifierKey::SupplyLimitModifier,-500)].into(),
-            ..Default::default()
-        });
-    toggle(&mut w,ScopeTarget::Province(1),true);
-    let forecast=|w:&World| w.supply_forecast(1,date()).unwrap();
-    assert_eq!((forecast(&w).supply_limit,forecast(&w).loss),(6,0));
-    w.script_change(&ScopeContext::new(ScopeTarget::Province(1)),
-        &EffectStmt::AddDevastation(Money::from(50)),date(),None).unwrap();
-    let damaged=forecast(&w);
-    assert_eq!(damaged.supply_limit,5);
-    assert!(damaged.loss>0);
-    Simulation::new(date()).advance_days(&mut w,1,None);
-    assert_eq!(w.armies()[&1].strength(),6000-u64::from(damaged.loss));
+    let mut w = source(
+        world(),
+        ModifierKey::SupplyLimitModifier,
+        ModifierValue::Permille(250),
+    )
+    .with_economy_rules(EconomyRules {
+        devastation_permille: [(ModifierKey::SupplyLimitModifier, -500)].into(),
+        ..Default::default()
+    });
+    toggle(&mut w, ScopeTarget::Province(1), true);
+    let forecast = |w: &World| w.supply_forecast(1, date()).unwrap();
+    assert_eq!((forecast(&w).supply_limit, forecast(&w).loss), (6, 0));
+    w.script_change(
+        &ScopeContext::new(ScopeTarget::Province(1)),
+        &EffectStmt::AddDevastation(Money::from(50)),
+        date(),
+        None,
+    )
+    .unwrap();
+    let damaged = forecast(&w);
+    assert_eq!(damaged.supply_limit, 5);
+    assert!(damaged.loss > 0);
+    Simulation::new(date()).advance_days(&mut w, 1, None);
+    assert_eq!(w.armies()[&1].strength(), 6000 - u64::from(damaged.loss));
 }
 
 fn cutter() -> ShipDefinition {
@@ -824,5 +833,90 @@ fn recruitment_and_ai_use_the_same_pool_after_two_months_of_exhaustion() {
             assert_eq!(w.country("AAA").unwrap().finances.treasury(), cash);
             assert!(w.recruitment_queue(1).is_empty());
         }
+    }
+}
+
+#[test]
+fn march_times_use_destination_control_for_quotes_ai_and_actual_arrivals() {
+    use crate::world::movement::{RouteRequest, Transit};
+    use ModifierKey::*;
+    let rates = EconomyRules {
+        devastation_permille: [
+            (LocalFriendlyMovementSpeed, -500),
+            (LocalHostileMovementSpeed, -750),
+        ]
+        .into(),
+        ..Default::default()
+    };
+    let damage = |w: &mut World, id, n: i32| {
+        w.script_change(
+            &ScopeContext::new(ScopeTarget::Province(id)),
+            &EffectStmt::AddDevastation(Money::from(n)),
+            date(),
+            None,
+        )
+        .unwrap()
+    };
+    let arrival = |n| date().checked_add_days(n).unwrap();
+    let quote = |w: &World| w.quote_movement("AAA", 1, 4, date()).unwrap();
+    let mut neutral = world().with_economy_rules(rates.clone());
+    damage(&mut neutral, 4, 100);
+    assert!(neutral.quote_movement("AAA", 1, 4, date()).is_err());
+    neutral.diplomacy.grant_military_access("AAA", "BBB");
+    assert_eq!(quote(&neutral).arrives_on(), arrival(20));
+    neutral.diplomacy.add_alliance("AAA", "BBB");
+    assert_eq!(quote(&neutral).arrives_on(), arrival(30));
+
+    let opening = war().with_economy_rules(rates);
+    let mut w = opening.clone();
+    damage(&mut w, 1, 100);
+    assert_eq!(quote(&w).arrives_on(), arrival(20));
+    damage(&mut w, 3, 50);
+    damage(&mut w, 4, 100);
+    let route = quote(&w);
+    assert_eq!(route.legs()[0].arrives_on, arrival(14));
+    assert_eq!(route.arrives_on(), arrival(54));
+    let travel = w.land_travel_batch(
+        "AAA",
+        &[(1.into(), Money::ONE); 24],
+        &Default::default(),
+        Transit::Diplomatic,
+    );
+    assert!(travel.iter().all(|days| days[&3] == 14 && days[&4] == 54));
+    let retreat = w
+        .land_route(
+            "AAA",
+            4,
+            Money::from(2),
+            date(),
+            RouteRequest {
+                kept: None,
+                exiled: false,
+                retreating: true,
+                position: 1.into(),
+                blocked: &Default::default(),
+            },
+        )
+        .unwrap();
+    assert_eq!(retreat.arrives_on(), arrival(27));
+    let mut occupied = w.clone();
+    occupied.set_province_controller(4, "AAA");
+    assert_eq!(quote(&occupied).arrives_on(), arrival(34));
+    w.move_army("AAA", 1, 4, date()).unwrap();
+    damage(&mut w, 4, -100);
+    let sim = Simulation::new(date());
+    let mut loaded = crate::SavedGame::capture(&w, &sim, "AAA")
+        .restore(&opening)
+        .unwrap();
+    for day in 1..=54 {
+        loaded.world.complete_movements(arrival(day), None);
+        assert_eq!(
+            loaded.world.armies()[&1].province,
+            match day {
+                1..=13 => 1,
+                14..=53 => 3,
+                _ => 4,
+            }
+        );
     }
 }

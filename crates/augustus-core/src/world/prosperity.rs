@@ -120,6 +120,16 @@ impl World {
         rate: i64,
         month: Option<&LandMonth>,
     ) -> Option<i64> {
+        self.scaled_devastation_by(id, month, || Some(rate))
+    }
+
+    // 寻路只需在确有荒废时查询军队与控制方的关系。
+    pub(super) fn scaled_devastation_by(
+        &self,
+        id: u32,
+        month: Option<&LandMonth>,
+        rate: impl FnOnce() -> Option<i64>,
+    ) -> Option<i64> {
         let units = if self.shadow_target.is_some() {
             self.shadow_forces.devastation_units.get(&id)?
         } else {
@@ -130,7 +140,7 @@ impl World {
         if units.is_zero() {
             return None;
         }
-        let scaled = (Money::from(rate) * *units / Money::from(1200)).round();
+        let scaled = (Money::from(rate()?) * *units / Money::from(1200)).round();
         Some(i64::try_from(scaled).expect("bounded devastation"))
     }
 

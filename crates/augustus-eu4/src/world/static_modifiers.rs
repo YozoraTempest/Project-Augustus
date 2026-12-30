@@ -32,7 +32,9 @@ pub fn resolve_binding(block: &str, field: &str, scope: ModifierScope) -> Option
             ("occupied" | "under_siege", "province_trade_power_modifier") => {
                 Some(Modifier(ProvinceTradePowerModifier))
             }
-            ("devastation" | "prosperity", "local_development_cost") => Some(Modifier(LocalDevelopmentCost)),
+            ("devastation" | "prosperity", "local_development_cost") => {
+                Some(Modifier(LocalDevelopmentCost))
+            }
             ("prosperity", "local_autonomy") => Some(Modifier(MonthlyAutonomyChange)),
             ("devastation", "supply_limit_modifier") => Some(Modifier(SupplyLimitModifier)),
             ("occupied", "local_tax_modifier") => Some(Modifier(LocalTaxModifier)),
@@ -40,6 +42,7 @@ pub fn resolve_binding(block: &str, field: &str, scope: ModifierScope) -> Option
                 "occupied" | "under_siege" | "devastation" | "prosperity",
                 "trade_goods_size_modifier",
             ) => Some(Modifier(GoodsProducedModifier)),
+            ("devastation", name) if let Some(key) = movement_key(name) => Some(Modifier(key)),
             _ => None,
         };
     }
@@ -112,8 +115,20 @@ pub(crate) fn base_field(block: &script::Field, key: ModifierKey) -> Option<&scr
         .find(|field| country(&block.key, &field.key) == Some(StaticBinding::Base(key)))
 }
 
+// 只开放静态荒废段，不改变事件、理念等脚本的支持范围。
+fn movement_key(field: &str) -> Option<ModifierKey> {
+    match field {
+        "local_friendly_movement_speed" => Some(ModifierKey::LocalFriendlyMovementSpeed),
+        "local_hostile_movement_speed" => Some(ModifierKey::LocalHostileMovementSpeed),
+        _ => None,
+    }
+}
+
 /// 普通修正的单位转换。专用基础仍由领域读取器校验。
 pub fn parse_value(field: &str, raw: &str) -> Option<(ModifierKey, ModifierValue)> {
+    if let Some(key) = movement_key(field) {
+        return script::modifier_value(key, field, raw);
+    }
     script::parse_modifier_value(field, raw)
 }
 

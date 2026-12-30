@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
 use augustus_core::{
-    Army, GameDate, Leader, MilitaryRules, Money, ProvinceKind, REGIMENT_STRENGTH,
-    RETREAT_LOCK_DAYS, Recruitment, RecruitmentError, UnitKind,
+    Army, GameDate, Leader, Money, ProvinceKind, REGIMENT_STRENGTH, RETREAT_LOCK_DAYS, Recruitment,
+    RecruitmentError, UnitKind,
 };
 use augustus_eu4::world::{OpeningWorld, army_counters::ArmyCounter};
 use godot::prelude::*;
@@ -408,22 +408,26 @@ pub(crate) fn army_info(
     } else {
         info.set("movement", &Variant::nil());
     }
+    // 总览也按军队列出相邻省份。只估算可指挥部队的直接路段，不为每一邻省重新寻路。
+    let speed =
+        (player == Some(army.country.as_str())).then(|| world.state().army_march_speed(army));
     let targets: Vec<_> = world
         .state()
         .land_neighbors(army.province)
         .into_iter()
         .flatten()
         .filter(|(id, _)| world.state().can_enter(&army.country, **id))
-        .map(|(&id, &distance)| {
-            let days = MilitaryRules::travel_days(
-                distance,
-                army.march_speed(world.state().military_rules()),
-            );
+        .filter_map(|(&id, &distance)| {
+            let days = world
+                .state()
+                .land_leg_days(&army.country, id, distance, speed?);
             let duration = world
                 .loaded_text("DURATION_DAYS")
                 .unwrap_or_default()
                 .replace("$NUM$", &days.to_string());
-            GString::from(format!("{} ({duration})", world.province_name(id)).as_str())
+            Some(GString::from(
+                format!("{} ({duration})", world.province_name(id)).as_str(),
+            ))
         })
         .collect();
     info.set("move_targets", &PackedStringArray::from(targets.as_slice()));

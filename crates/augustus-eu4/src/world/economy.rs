@@ -41,11 +41,20 @@ fn filtered_modifier_values(
     object: &ObjectReader<'_, '_, Utf8OrWindows1252>,
     accept: impl Fn(&str, ModifierKey) -> bool,
 ) -> Result<ModifierValues, Error> {
+    read_modifier_values(file, object, script::parse_modifier_value, accept)
+}
+
+fn read_modifier_values(
+    file: &ContentFile,
+    object: &ObjectReader<'_, '_, Utf8OrWindows1252>,
+    parse: impl Fn(&str, &str) -> Option<(ModifierKey, ModifierValue)>,
+    accept: impl Fn(&str, ModifierKey) -> bool,
+) -> Result<ModifierValues, Error> {
     let mut rates = ModifierValues::new();
     for (key, operator, value) in object.fields() {
         let name = key.read_str();
         if let Ok(raw) = value.read_str()
-            && let Some((key, amount)) = script::parse_modifier_value(&name, &raw)
+            && let Some((key, amount)) = parse(&name, &raw)
         {
             script::equal(file, operator, &name)?;
             if accept(&name, key) {
@@ -95,13 +104,18 @@ fn load_layered_modifiers(
                 block.as_ref(),
                 "occupied" | "under_siege" | "devastation" | "prosperity"
             ) {
-                let rates = filtered_modifier_values(&file, &object, |name, key| {
-                    static_modifiers::resolve_binding(
-                        &block,
-                        name,
-                        augustus_core::ModifierScope::Province,
-                    ) == Some(StaticBinding::Modifier(key))
-                })?;
+                let rates = read_modifier_values(
+                    &file,
+                    &object,
+                    static_modifiers::parse_value,
+                    |name, key| {
+                        static_modifiers::resolve_binding(
+                            &block,
+                            name,
+                            augustus_core::ModifierScope::Province,
+                        ) == Some(StaticBinding::Modifier(key))
+                    },
+                )?;
                 let rate = match rates.get(&ModifierKey::GoodsProducedModifier) {
                     Some(ModifierValue::Permille(rate)) => Some(*rate),
                     _ => None,
@@ -126,7 +140,9 @@ fn load_layered_modifiers(
                     "prosperity" => {
                         rules.prosperity_goods_permille = rate;
                         rules.prosperity_modifiers = rates;
-                        rules.prosperity_modifiers.remove(&ModifierKey::GoodsProducedModifier);
+                        rules
+                            .prosperity_modifiers
+                            .remove(&ModifierKey::GoodsProducedModifier);
                     }
                     _ => unreachable!(),
                 }
