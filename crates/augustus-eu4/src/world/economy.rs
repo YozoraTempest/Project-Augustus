@@ -137,7 +137,12 @@ fn load_layered_modifiers(
                         Some(ModifierValue::Permille(rate)) => Some(*rate),
                         _ => None,
                     };
-                    rules.infantry_cost_per_inflation = per_point(ModifierKey::InfantryCost);
+                    rules.unit_cost_per_inflation = rates
+                        .keys()
+                        .copied()
+                        .filter(|key| *key != ModifierKey::ColonyCostModifier)
+                        .filter_map(|key| Some((key, per_point(key)?)))
+                        .collect();
                     rules.colony_cost_per_inflation = per_point(ModifierKey::ColonyCostModifier);
                     continue;
                 }

@@ -144,6 +144,11 @@ fn policy_consumers_match_supported_modifier_keys() {
             PolicyConsumer::CaptureShipChance,
         ),
         (ModifierKey::CavalryCost, PolicyConsumer::CavalryCost),
+        (ModifierKey::ArtilleryCost, PolicyConsumer::ArtilleryCost),
+        (ModifierKey::HeavyShipCost, PolicyConsumer::HeavyShipCost),
+        (ModifierKey::LightShipCost, PolicyConsumer::LightShipCost),
+        (ModifierKey::GalleyCost, PolicyConsumer::GalleyCost),
+        (ModifierKey::TransportCost, PolicyConsumer::TransportCost),
         (ModifierKey::InfantryCost, PolicyConsumer::InfantryCost),
         (
             ModifierKey::GlobalRegimentCost,
@@ -267,6 +272,11 @@ fn policy_consumers_match_supported_modifier_keys() {
             | HostileAttrition => D::MILITARY,
             CavalryCost
             | InfantryCost
+            | ArtilleryCost
+            | HeavyShipCost
+            | LightShipCost
+            | GalleyCost
+            | TransportCost
             | GlobalRegimentCost
             | NavalMaintenanceModifier
             | GlobalShipCost

@@ -348,7 +348,7 @@ macro_rules! policy_consumers {
         pub enum PolicyConsumer { $($consumer,)+ }
 
         impl PolicyConsumer {
-            pub const ALL: [Self; 41] = [$(Self::$consumer,)+];
+            pub const ALL: [Self; 46] = [$(Self::$consumer,)+];
 
             pub const fn as_str(self) -> &'static str {
                 match self { $(Self::$consumer => $path,)+ }
@@ -391,6 +391,11 @@ policy_consumers! {
     ShipDurability => ShipDurability, Permille, "world.ship_durability", D::MILITARY;
     CaptureShipChance => CaptureShipChance, Permille, "world.capture_ship_chance", D::MILITARY;
     CavalryCost => CavalryCost, Permille, "world.cavalry_cost", D::MILITARY | D::TREASURY;
+    ArtilleryCost => ArtilleryCost, Permille, "world.artillery_cost", D::MILITARY | D::TREASURY;
+    HeavyShipCost => HeavyShipCost, Permille, "world.heavy_ship_cost", D::MILITARY | D::TREASURY;
+    LightShipCost => LightShipCost, Permille, "world.light_ship_cost", D::MILITARY | D::TREASURY;
+    GalleyCost => GalleyCost, Permille, "world.galley_cost", D::MILITARY | D::TREASURY;
+    TransportCost => TransportCost, Permille, "world.transport_cost", D::MILITARY | D::TREASURY;
     InfantryCost => InfantryCost, Permille, "world.infantry_cost", D::MILITARY | D::TREASURY;
     GlobalRegimentCost => GlobalRegimentCost, Permille, "world.global_regiment_cost", D::MILITARY | D::TREASURY;
     NavalMaintenanceModifier => NavalMaintenanceModifier, Permille, "world.naval_maintenance_modifier", D::MILITARY | D::TREASURY;
