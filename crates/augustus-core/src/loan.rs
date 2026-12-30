@@ -59,7 +59,10 @@ pub struct EconomyRules {
     pub advisor_cost_per_inflation: i64,
     /// 各兵种、船型每点通胀的费用千分率，保留声明的零值。
     pub unit_cost_per_inflation: BTreeMap<ModifierKey, i64>,
-    /// 要塞维护、思潮接纳和雇用兵团每点通胀的费用千分率。
+    /// 州维护按折后小计乘以每点通胀的比例，保留小数精度。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub state_maintenance_per_inflation: Option<Money>,
+    /// 建筑、殖民属国升级、要塞维护、思潮接纳和雇用兵团每点通胀的费用千分率。
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub fee_per_inflation: BTreeMap<ModifierKey, i64>,
     pub bankruptcy_advisor_cost: i64,
@@ -132,6 +135,7 @@ impl Default for EconomyRules {
             colony_cost_per_inflation: None,
             advisor_cost_per_inflation: 0,
             unit_cost_per_inflation: BTreeMap::new(),
+            state_maintenance_per_inflation: None,
             fee_per_inflation: BTreeMap::new(),
             bankruptcy_advisor_cost: 0,
             inflation_per_loan: Money::ZERO,

@@ -793,3 +793,26 @@ fn economy_page_drops_pre_occupation_rows_when_control_changes() {
             .is_empty()
     );
 }
+
+#[test]
+fn subject_upgrade_prices_refresh_without_waiting_for_the_previous_seat_frame() {
+    let mut cache = QueryCache::default();
+    let now = Instant::now();
+    let req = QueryRequest::SubjectUpgrades;
+    let reply = QueryResponse::SubjectUpgrades(Default::default());
+    let (old, _) = cache.request(req.clone(), 1, now).1.unwrap();
+    let (new, _) = cache.request(req.clone(), 2, now).1.unwrap();
+    assert!(
+        cache
+            .receive(Some(2), false, vec![(old, 2, reply.clone())])
+            .is_empty()
+    );
+    let accepted = cache.receive(Some(2), false, vec![(new, 2, reply)]);
+    assert!(
+        accepted[0]
+            .domain
+            .contains(DirtyDomains::TREASURY | DirtyDomains::MODIFIERS)
+    );
+    assert!(cache.request(req.clone(), 2, now).0.is_some());
+    assert!(cache.request(req, 3, now).0.is_none());
+}

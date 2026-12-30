@@ -2,7 +2,10 @@
 
 use std::fs;
 
-use augustus_core::{Command, GameDate, Money, SubjectUpgradeError, script::ScriptError};
+use augustus_core::{
+    Command, GameDate, LedgerPolicy, Money, QueryRequest, QueryResponse, SubjectUpgradeError,
+    script::ScriptError, sync::SeatSyncTarget,
+};
 use augustus_eu4::{
     content::{ContentLayer, ContentStack, LayerKind, MountSource},
     world::OpeningWorld,
@@ -38,7 +41,8 @@ fn colonial_upgrade_charges_the_parent_and_rolls_back_an_unpayable_effect() {
         ),
         (
             "common/subject_type_upgrades/charters.txt",
-            "survey_harbor = {
+            "open_grant = { cost = 8.5 }
+            survey_harbor = {
                 can_upgrade_trigger = {
                     is_subject_of_type = harbor_charter
                     FROM = { can_be_overlord = harbor_charter }
@@ -58,8 +62,16 @@ fn colonial_upgrade_charges_the_parent_and_rolls_back_an_unpayable_effect() {
             }",
         ),
         (
+            "common/static_modifiers/charters.txt",
+            "base_values = { colonial_subject_type_upgrade_cost_modifier = -0.1 }
+             inflation = { colonial_subject_type_upgrade_cost_modifier = 0.01 colony_cost_modifier = 1 }",
+        ),
+        (
             "decisions/charters.txt",
             "country_decisions = {
+                leave_short = { effect = { add_treasury = -62.139 } }
+                coin = { effect = { add_treasury = 0.001 } }
+                change_prices = { effect = { add_inflation = 2.56 } }
                 spend_opening_reserves = {
                     potential = { tag = FRA }
                     effect = { add_adm_power = -999 add_dip_power = -999 add_mil_power = -999 }
@@ -121,11 +133,88 @@ fn colonial_upgrade_charges_the_parent_and_rolls_back_an_unpayable_effect() {
         )
         .unwrap();
 
+    let rows = |w: &augustus_core::World, tag: &str| {
+        let QueryResponse::SubjectUpgrades(rows) = w.execute_query(
+            &SeatSyncTarget::Country(tag.into()),
+            &w.visibility_for(Some(tag)),
+            LedgerPolicy::Standard,
+            date,
+            &QueryRequest::SubjectUpgrades,
+        ) else {
+            panic!("missing upgrade query")
+        };
+        rows
+    };
+    let preview = |w: &augustus_core::World| {
+        rows(w, "FRA")["ENG"]
+            .iter()
+            .find(|r| r.id == survey)
+            .unwrap()
+            .clone()
+    };
+    assert_eq!(preview(&world).cost, Money::new(765, 2));
+    for tag in ["ENG", "FRA"] {
+        world
+            .execute(
+                Command::EnactDecision {
+                    country: tag.into(),
+                    decision_id: "change_prices".into(),
+                },
+                date,
+            )
+            .unwrap();
+        if tag == "ENG" {
+            assert_eq!(preview(&world).cost, Money::new(765, 2));
+            assert!(rows(&world, tag).is_empty());
+        }
+    }
     let parent = world.country("FRA").unwrap();
     let treasury = parent.finances.treasury();
     let power = parent.monarch_power.clone();
     let subject_power = world.country("ENG").unwrap().monarch_power.clone();
-    let cost = Money::new(85, 1);
+    // 8.5 * (1 - 0.1 + 0.025) = 7.8625 before truncation.
+    let cost = Money::new(7862, 3);
+    assert_eq!(preview(&world).cost, cost);
+    let mut ties = world.diplomacy().clone();
+    ties.add_subject("FRA", "ENG", augustus_core::SubjectKind::Vassal);
+    assert_eq!(
+        world.clone().with_diplomacy(ties).quote_subject_upgrade(
+            "FRA",
+            "ENG",
+            "open_grant",
+            date,
+            None
+        ),
+        Ok(Money::new(85, 1))
+    );
+    let mut short = world.clone();
+    let enact = |id: &str| Command::EnactDecision {
+        country: "FRA".into(),
+        decision_id: id.into(),
+    };
+    short.execute(enact("leave_short"), date).unwrap();
+    assert_eq!(
+        short.country("FRA").unwrap().finances.treasury(),
+        cost - Money::new(1, 3)
+    );
+    let row = preview(&short);
+    assert_eq!(row.cost, cost);
+    assert_eq!(
+        row.reason.as_deref(),
+        Some(SubjectUpgradeError::InsufficientTreasury.error_code())
+    );
+    assert_eq!(
+        short.apply_subject_upgrade("FRA", "ENG", survey, date, None, None),
+        Err(SubjectUpgradeError::InsufficientTreasury)
+    );
+    short.execute(enact("coin"), date).unwrap();
+    short
+        .apply_subject_upgrade("FRA", "ENG", survey, date, None, None)
+        .unwrap();
+    assert_eq!(
+        short.country("FRA").unwrap().finances.treasury(),
+        Money::ZERO
+    );
     assert_eq!(
         world.quote_subject_upgrade("FRA", "ENG", survey, date, None),
         Ok(cost),
@@ -148,6 +237,9 @@ fn colonial_upgrade_charges_the_parent_and_rolls_back_an_unpayable_effect() {
     world
         .apply_subject_upgrade("FRA", "ENG", survey, date, None, None)
         .unwrap();
+    let active = preview(&world);
+    assert!(active.active);
+    assert_eq!(active.cost, Money::ZERO);
     let parent = world.country("FRA").unwrap();
     assert_eq!(parent.finances.treasury(), treasury - cost);
     assert_eq!(parent.monarch_power.adm, power.adm - 25);

@@ -231,10 +231,10 @@ impl World {
             && let Some(country) = self.country(tag)
         {
             let finances = &country.finances;
-            let rate = if key != ModifierKey::AdvisorCost {
-                finances.truncated_inflation_permille(coefficient)
-            } else {
+            let rate = if matches!(key, ModifierKey::AdvisorCost | ModifierKey::BuildCost) {
                 finances.inflation_permille(coefficient)
+            } else {
+                finances.truncated_inflation_permille(coefficient)
             };
             if rate != 0 {
                 modifiers.push(ModifierEntry {
