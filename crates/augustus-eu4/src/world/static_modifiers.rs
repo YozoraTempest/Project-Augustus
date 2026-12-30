@@ -37,6 +37,9 @@ pub fn resolve_binding(block: &str, field: &str, scope: ModifierScope) -> Option
             }
             ("prosperity", "local_autonomy") => Some(Modifier(MonthlyAutonomyChange)),
             ("devastation", "supply_limit_modifier") => Some(Modifier(SupplyLimitModifier)),
+            ("occupied" | "under_siege" | "devastation", "local_institution_spread") => {
+                Some(Modifier(LocalInstitutionSpread))
+            }
             ("occupied", "local_tax_modifier") => Some(Modifier(LocalTaxModifier)),
             (
                 "occupied" | "under_siege" | "devastation" | "prosperity",
@@ -57,12 +60,28 @@ pub fn resolve_binding(block: &str, field: &str, scope: ModifierScope) -> Option
         }
         (
             "inflation",
-            InfantryCost | CavalryCost | ArtilleryCost | HeavyShipCost | LightShipCost | GalleyCost
-            | TransportCost | ColonyCostModifier,
+            InfantryCost
+            | CavalryCost
+            | ArtilleryCost
+            | HeavyShipCost
+            | LightShipCost
+            | GalleyCost
+            | TransportCost
+            | ColonyCostModifier
+            | FortMaintenanceModifier
+            | EmbracementCost
+            | MercenaryCost,
         )
-        | ("war_exhaustion", GlobalUnrest | ManpowerRecoverySpeed | SailorsRecoverySpeed) => {
-            Modifier(key)
-        }
+        | (
+            "war_exhaustion",
+            GlobalUnrest
+            | ManpowerRecoverySpeed
+            | SailorsRecoverySpeed
+            | GlobalRegimentRecruitSpeed
+            | GlobalShipRecruitSpeed
+            | CoreCreationCost
+            | SiegeAbility,
+        ) => Modifier(key),
         ("war_exhaustion", GoodsProducedModifier)
             if field == "global_trade_goods_size_modifier" =>
         {

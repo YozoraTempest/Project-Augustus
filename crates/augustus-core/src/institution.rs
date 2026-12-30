@@ -6,6 +6,11 @@ use std::collections::{BTreeMap, BTreeSet};
 
 pub const FULL_PROGRESS: u32 = 100_000;
 
+/// Combined multiplier for passive spread. Keep both permille rates at full precision.
+pub fn institution_spread_factor_millionths(global: i64, local: i64) -> i128 {
+    (1000 + i128::from(global)).max(0) * (1000 + i128::from(local)).max(0)
+}
+
 #[derive(Debug, Clone, Serialize)]
 pub struct InstitutionRules {
     pub definitions: Vec<InstitutionDef>,

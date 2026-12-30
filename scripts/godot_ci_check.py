@@ -252,6 +252,9 @@ def main():
             ("common/static_modifiers/prices.txt", "inflation = { infantry_cost = 0.01 cavalry_cost = 0.02 }"),
             ("decisions/prices.txt", "country_decisions = { raise_prices = { potential = { always = yes } "
              "allow = { always = yes } effect = { add_inflation = 2.56 } } }"),
+            ("common/static_modifiers/strain.txt", "war_exhaustion = { global_regiment_recruit_speed = 0.02 }"),
+            ("decisions/strain.txt", "country_decisions = { strain = { potential = { always = yes } "
+             "allow = { always = yes } effect = { add_war_exhaustion = 5 } } }"),
             ("common/advisortypes/court.txt", "archivist = { monarch_power = ADM }"),
             ("common/defines/office.lua", "NDefines.NEconomy.ADVISOR_COST = 0"),
         ]:

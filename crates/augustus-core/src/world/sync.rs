@@ -3129,6 +3129,13 @@ impl World {
                         .filter_map(|id| self.script_catalog.policy_rules.definition(id));
                     log.country(Self::policy_change_domains(changed), tag);
                 }
+                if own
+                    .finances
+                    .as_ref()
+                    .is_some_and(|f| f.inflation != country.finances.inflation)
+                {
+                    log.country(D::MODIFIERS, tag);
+                }
                 own.write(country);
                 if own.finances.is_some() {
                     log.country(D::TREASURY | D::MILITARY, tag);

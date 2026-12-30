@@ -127,7 +127,7 @@ pub(crate) fn catalog(
             "unit" => world.display_name(unit).as_str(),
             "cost" => amount(military::overview_cost(state, tag, kind)).as_str(),
             "manpower" => rules.manpower_cost(kind) as i64,
-            "days" => rules.recruitment_days(kind),
+            "days" => state.national_recruitment_days(tag,kind),
             "available_provinces" => available,
             "in_production" => queued,
         };
@@ -156,9 +156,11 @@ pub(crate) fn catalog(
         };
         if let Some(m) = state.ship_model(tag, kind) {
             row.set("unit", world.display_name(&m.id).as_str());
-            row.set("cost", amount(m.cost).as_str());
+            row.set("cost", amount(state.ship_build_cost(tag, m)).as_str());
             row.set("sailors", m.sailors);
-            row.set("days", m.days);
+            if let Some(days) = state.ship_build_days(tag, m, None) {
+                row.set("days", days);
+            }
             row.set("speed_value", amount(m.speed).as_str());
             row.set("size_value", m.hull);
             row.set("cannons_value", m.cannons);
@@ -408,8 +410,8 @@ impl Query<'_> {
             "navy" => {
                 let kind = ShipKind::ALL.into_iter().find(|k| k.id() == subject)?;
                 if let Some(m) = state.ship_model(tag, kind) {
-                    cost = Some(m.cost);
-                    days = Some(m.days)
+                    cost = Some(state.ship_build_cost(tag, m));
+                    days = state.ship_build_days(tag, m, Some(id))
                 }
                 match state.quote_ship(tag, id, kind, date) {
                     Ok(q) => row.set("ready", q.task.completes_on.to_string().as_str()),

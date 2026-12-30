@@ -232,13 +232,13 @@ impl World {
         if rate <= 0 {
             return 0;
         }
-        let global = self.country_factor(tag, ModifierKey::GlobalInstitutionSpread);
+        let global = self.country_rate(tag, ModifierKey::GlobalInstitutionSpread);
         let local = self
             .province_modifier_breakdown(id, ModifierKey::LocalInstitutionSpread)
             .unwrap()
             .permille_total;
         // Script factors are annual. Apply both permille multipliers before rounding.
-        let delta = rate * i128::from(global) * i128::from((1000 + local).max(0)) / 12_000_000;
+        let delta = rate * institution_spread_factor_millionths(global, local) / 12_000_000;
         delta.min(FULL_PROGRESS.into()) as u32
     }
 

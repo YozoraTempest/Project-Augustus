@@ -42,7 +42,17 @@ fn policy(block: &Block, route: StaticBinding) -> Option<Policy> {
         ("base_values", Base(NumOfParliamentIssues)) => Some(Policy::LayerBlockFirst),
         ("inflation", Modifier(_))
         | ("all_nations", Settlement(GlobalTaxIncome))
-        | ("war_exhaustion", Modifier(ManpowerRecoverySpeed | SailorsRecoverySpeed))
+        | (
+            "war_exhaustion",
+            Modifier(
+                ManpowerRecoverySpeed
+                | SailorsRecoverySpeed
+                | GlobalRegimentRecruitSpeed
+                | GlobalShipRecruitSpeed
+                | CoreCreationCost
+                | SiegeAbility,
+            ),
+        )
         | ("occupied" | "devastation", Modifier(LocalManpowerModifier | LocalSailorsModifier))
         | (
             "devastation",
@@ -54,6 +64,7 @@ fn policy(block: &Block, route: StaticBinding) -> Option<Policy> {
             ),
         )
         | ("prosperity", Modifier(LocalDevelopmentCost | MonthlyAutonomyChange))
+        | ("occupied" | "under_siege" | "devastation", Modifier(LocalInstitutionSpread))
         | ("occupied", Modifier(LocalTaxModifier))
         | ("occupied" | "under_siege", Modifier(ProvinceTradePowerModifier))
         | (
@@ -282,9 +293,16 @@ fn observe(w: &World, block: &str, route: StaticBinding, field: &Field, out: &mu
             let coefficient = if colony {
                 rules.colony_cost_per_inflation
             } else {
-                rules.unit_cost_per_inflation.get(&key).copied()
+                rules
+                    .unit_cost_per_inflation
+                    .get(&key)
+                    .or_else(|| rules.fee_per_inflation.get(&key))
+                    .copied()
             };
             let path = match key {
+                FortMaintenanceModifier => "annual_fort_maintenance → country_monthly_budget",
+                EmbracementCost => "quote_embrace_institution → embrace_institution",
+                MercenaryCost => "quote_mercenary → hire_mercenary",
                 ColonyCostModifier => "colony_maintenance → country_monthly_budget",
                 InfantryCost | CavalryCost | ArtilleryCost => {
                     "recruitment_modifiers → quote_regiment"
@@ -352,11 +370,28 @@ fn observe(w: &World, block: &str, route: StaticBinding, field: &Field, out: &mu
             });
             return;
         }
-        ("war_exhaustion", Modifier(key @ (ManpowerRecoverySpeed | SailorsRecoverySpeed))) => {
-            out["consumer"] = json!(if key == ManpowerRecoverySpeed {
-                "collect_politics_country_modifiers → country_manpower → recover_monthly_manpower"
-            } else {
-                "collect_politics_country_modifiers → monthly_sailors → recover_sailors"
+        (
+            "war_exhaustion",
+            Modifier(
+                key @ (ManpowerRecoverySpeed
+                | SailorsRecoverySpeed
+                | GlobalRegimentRecruitSpeed
+                | GlobalShipRecruitSpeed
+                | CoreCreationCost
+                | SiegeAbility),
+            ),
+        ) => {
+            out["consumer"] = json!(match key {
+                ManpowerRecoverySpeed =>
+                    "collect_politics_country_modifiers → country_manpower → recover_monthly_manpower",
+                SailorsRecoverySpeed =>
+                    "collect_politics_country_modifiers → monthly_sailors → recover_sailors",
+                GlobalRegimentRecruitSpeed =>
+                    "recruitment_modifiers → quote_regiment → modified_days",
+                GlobalShipRecruitSpeed => "quote_ship → TimedTask::append",
+                CoreCreationCost => "quote_coring → paid_adm / task",
+                SiegeAbility => "siege_context → phase_days_for → tick_siege",
+                _ => unreachable!(),
             });
             out["unit"] = json!("permille/point");
             let observed = rules.war_exhaustion_permille.get(&key).copied();
@@ -386,7 +421,12 @@ fn observe(w: &World, block: &str, route: StaticBinding, field: &Field, out: &mu
                         && e.value == ModifierValue::Permille(expected)
                 })
                 .count();
-            out["sample"] = json!({"country":tag,"milli":c.war_exhaustion_milli,"matching_entries":matches,"expected":expected,"total":detail.permille_total,"monthly_manpower":w.country_manpower(tag).map(|m|m.monthly_recovery),"sailors":w.sailors(tag)});
+            out["sample"] = json!({"country":tag,"milli":c.war_exhaustion_milli,"matching_entries":matches,"expected":expected,"total":detail.permille_total});
+            if matches!(key, ManpowerRecoverySpeed | SailorsRecoverySpeed) {
+                out["sample"]["monthly_manpower"] =
+                    json!(w.country_manpower(tag).map(|m| m.monthly_recovery));
+                out["sample"]["sailors"] = json!(w.sailors(tag));
+            }
             out["status"] = json!(if entries.len() == matches
                 && matches == usize::from(expected != 0)
             {
@@ -686,10 +726,12 @@ fn observe(w: &World, block: &str, route: StaticBinding, field: &Field, out: &mu
             ),
         )
         | (
-            "occupied" | "devastation",
-            Modifier(key @ (LocalManpowerModifier | LocalSailorsModifier)),
+            "occupied" | "under_siege" | "devastation",
+            Modifier(key @ (LocalManpowerModifier | LocalSailorsModifier | LocalInstitutionSpread)),
         ) => {
             out["consumer"] = json!(match key {
+                LocalInstitutionSpread =>
+                    "add_local_modifiers → spread_delta → institution_monthly_growth / settle_institutions",
                 LocalManpowerModifier =>
                     "add_local_modifiers → province_manpower → manpower_capacity → recover_monthly_manpower",
                 LocalSailorsModifier =>
@@ -699,7 +741,15 @@ fn observe(w: &World, block: &str, route: StaticBinding, field: &Field, out: &mu
                 _ => "destination_movement_rate → leg_days",
             });
             let occupied = block == "occupied";
-            let (observed, source) = if occupied {
+            let siege = block == "under_siege";
+            let (observed, source) = if siege {
+                (
+                    rules
+                        .siege_institution_spread_permille
+                        .map(ModifierValue::Permille),
+                    ModifierSource::UnderSiege,
+                )
+            } else if occupied {
                 (
                     rules.occupied_modifiers.get(&key).copied(),
                     ModifierSource::Occupied,
@@ -714,7 +764,11 @@ fn observe(w: &World, block: &str, route: StaticBinding, field: &Field, out: &mu
                     ModifierSource::Devastation,
                 )
             };
-            out["unit"] = json!(if occupied { "permille" } else { "permille/100" });
+            out["unit"] = json!(if occupied || siege {
+                "permille"
+            } else {
+                "permille/100"
+            });
             out["observed"] = json!(observed);
             if observed != value {
                 out["status"] = json!("系数待核");
@@ -725,13 +779,27 @@ fn observe(w: &World, block: &str, route: StaticBinding, field: &Field, out: &mu
                 let Some(owner) = p.owner.as_deref() else {
                     continue;
                 };
-                if !w.is_city(id) || (key == LocalSailorsModifier && w.port_sea(id).is_none()) {
+                if key == LocalInstitutionSpread {
+                    if owner == augustus_core::REBEL_TAG
+                        || !w.is_active_land(id)
+                        || (occupied && !w.is_city(id))
+                    {
+                        continue;
+                    }
+                } else if !w.is_city(id)
+                    || (key == LocalSailorsModifier && w.port_sea(id).is_none())
+                {
                     continue;
                 }
                 let Some(ModifierValue::Permille(rate)) = value else {
                     continue;
                 };
-                let expected = if occupied {
+                let expected = if siege {
+                    if !p.under_siege() {
+                        continue;
+                    }
+                    rate
+                } else if occupied {
                     if !p.controller.as_deref().is_some_and(|t| {
                         t != owner && t != augustus_core::REBEL_TAG && w.at_war(owner, t)
                     }) {
@@ -759,6 +827,9 @@ fn observe(w: &World, block: &str, route: StaticBinding, field: &Field, out: &mu
                     })
                     .count();
                 out["sample"] = match key {
+                    LocalInstitutionSpread => {
+                        json!({"province":id,"owner":owner,"matching_entries":matches,"expected":expected,"local_permille":detail.permille_total})
+                    }
                     LocalManpowerModifier | LocalSailorsModifier => {
                         json!({"province":id,"owner":owner,"matching_entries":matches,"expected":expected,"manpower":w.province_manpower(id),"port":w.province_sailors(id),"capacity":w.country_manpower(owner).map(|m|m.capacity),"sailors":w.sailors(owner)})
                     }
@@ -767,7 +838,7 @@ fn observe(w: &World, block: &str, route: StaticBinding, field: &Field, out: &mu
                     }
                 };
                 out["status"] = json!(if entries.len() == matches
-                    && matches == usize::from(occupied || expected != 0)
+                    && matches == usize::from(occupied || siege || expected != 0)
                 {
                     "已装配"
                 } else {

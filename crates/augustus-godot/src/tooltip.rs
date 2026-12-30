@@ -315,6 +315,8 @@ pub(crate) fn modifier_key(key: ModifierKey) -> Option<&'static str> {
         Discipline => "MODIFIER_DISCIPLINE",
         InfantryPower => "MODIFIER_INFANTRY_POWER",
         InfantryCost => "INFANTRY_COST",
+        MercenaryCost => "MERCENARY_COST",
+        FortMaintenanceModifier => "FORT_MAINTENANCE_MODIFIER",
         CavalryCost => "CAVALRY_COST",
         ArtilleryCost => "ARTILLERY_COST",
         HeavyShipCost => "HEAVYSHIP_COST",

@@ -422,7 +422,12 @@ impl World {
                     self.provinces[&id].owner.as_deref(),
                 );
                 self.change_log.province(
-                    D::CELESTIAL | D::PROVINCE_ECO | D::MODIFIERS | D::TRADE | D::TREASURY,
+                    D::CELESTIAL
+                        | D::PROVINCE_ECO
+                        | D::MODIFIERS
+                        | D::TRADE
+                        | D::TREASURY
+                        | D::INSTITUTIONS,
                     id,
                     None,
                 );
@@ -537,7 +542,8 @@ impl World {
                     .ok_or(ScriptError::Unavailable)?
                     .finances;
                 finances.inflation = (finances.inflation + *amount).max(Money::ZERO);
-                self.change_log.country(D::TREASURY | D::SCRIPT, tag);
+                self.change_log
+                    .country(D::TREASURY | D::MODIFIERS | D::SCRIPT, tag);
             }
             AddRepublicanTradition(delta) | AddDevotion(delta) | AddHordeUnity(delta) => {
                 let tag = c.current.country().ok_or(ScriptError::InvalidScope)?;

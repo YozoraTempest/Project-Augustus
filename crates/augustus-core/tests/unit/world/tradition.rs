@@ -22,21 +22,33 @@ fn date() -> GameDate {
 }
 
 fn world() -> World {
+    world_with_ally(false)
+}
+fn world_with_ally(ally: bool) -> World {
     let mut rules = common::military_rules();
     rules.base_land_forcelimit = Money::from(6);
     rules.supply_base = 4;
     rules.starting_army_size = Money::ONE;
-    let countries = [("AAA", 1), ("BBB", 2)].map(|(tag, id)| {
-        let mut country = Country::new(tag);
-        country.capital = Some(id);
-        country.monarch_power.mil = 100;
-        country.dip_tech = Some(1);
-        country
-    });
+    let countries = [("AAA", 1), ("BBB", 2)]
+        .into_iter()
+        .chain(ally.then_some(("CCC", 3)))
+        .map(|(tag, id)| {
+            let mut country = Country::new(tag);
+            country.capital = Some(id);
+            country.monarch_power.mil = 100;
+            country.dip_tech = Some(1);
+            country
+        });
     let provinces = (1..=4)
         .map(|id| {
             let mut p = Province::new(ProvinceKind::Land);
-            let tag = if id % 2 == 1 { "AAA" } else { "BBB" };
+            let tag = if ally && id == 3 {
+                "CCC"
+            } else if id % 2 == 1 {
+                "AAA"
+            } else {
+                "BBB"
+            };
             p.owner = Some(tag.into());
             p.controller = p.owner.clone();
             p.cores.insert(tag.into());
@@ -671,6 +683,12 @@ fn siege_tradition_requires_a_fort_and_an_actual_change_of_control() {
     let mut economy = w.economy_rules().clone();
     economy.siege_goods_permille = Some(-317);
     economy.siege_trade_power_permille = Some(-237);
+    economy.siege_institution_spread_permille = Some(-100);
+    let spread = |w: &World| {
+        w.province_modifier_breakdown(2, ModifierKey::LocalInstitutionSpread)
+            .unwrap()
+            .permille_total
+    };
     w = w.with_economy_rules(economy);
     let rate = |w: &World| {
         w.province_modifier_breakdown(2, ModifierKey::GoodsProducedModifier)
@@ -680,16 +698,24 @@ fn siege_tradition_requires_a_fort_and_an_actual_change_of_control() {
     w.tick_sieges(date().checked_add_days(28).unwrap(), None);
     assert!(w.province(2).unwrap().siege.is_some());
     assert_eq!(rate(&w), -317);
+    assert_eq!(spread(&w), -100);
+    assert!(
+        w.change_log()
+            .domains
+            .contains(crate::DirtyDomains::INSTITUTIONS)
+    );
     assert_eq!(w.province_trade_power(2).unwrap().local_permille, -237);
     w.military.armies.get_mut(&1).unwrap().province = 4;
     w.tick_sieges(date().checked_add_days(29).unwrap(), None);
     assert_eq!(w.province_trade_power(2).unwrap().local_permille, 0);
+    assert_eq!(spread(&w), 0);
     assert_eq!(rate(&w), 0);
     w.military.armies.get_mut(&1).unwrap().province = 2;
     w.provinces.get_mut(&2).unwrap().garrison = Some(0);
     w.tick_sieges(date().checked_add_days(30).unwrap(), None);
     assert_eq!(w.province(2).unwrap().controller.as_deref(), Some("AAA"));
     assert_eq!(rate(&w), 0);
+    assert_eq!(spread(&w), 0);
     let captured = w.traditions("AAA").unwrap();
     assert!(captured.army.balance_micro > 0);
     w.tick_sieges(date().checked_add_days(31).unwrap(), None);
@@ -702,6 +728,7 @@ fn occupied_port_stock_follows_the_owner_through_rebel_control_recovery_and_peac
     use ModifierKey::*;
     let rules = EconomyRules {
         occupied_modifiers: [
+            (LocalInstitutionSpread, ModifierValue::Permille(-100)),
             (LocalSailorsModifier, ModifierValue::Permille(-500)),
             (LocalManpowerModifier, ModifierValue::Permille(-500)),
         ]
@@ -723,7 +750,13 @@ fn occupied_port_stock_follows_the_owner_through_rebel_control_recovery_and_peac
         w = w
             .with_naval_rules(ports.clone())
             .with_economy_rules(rules.clone());
+        let spread = |w: &World| {
+            w.province_modifier_breakdown(1, LocalInstitutionSpread)
+                .unwrap()
+                .permille_total
+        };
         w.set_province_controller(1, "BBB");
+        assert_eq!(spread(&w), if hostile { -100 } else { 0 });
         assert_eq!(w.sailors("BBB"), (0, 0));
         let stock = if hostile { 150 } else { 300 };
         assert_eq!(w.sailors("AAA"), (stock, stock));
@@ -751,6 +784,7 @@ fn occupied_port_stock_follows_the_owner_through_rebel_control_recovery_and_peac
             assert_eq!(treaty.sailors("AAA"), (reduced, 225));
         }
         w.set_province_controller(1, REBEL_TAG);
+        assert_eq!(spread(&w), 0);
         assert_eq!(w.sailors("AAA"), (reduced, 225));
         w.set_province_controller(1, "AAA");
         damage(&mut w, -25);
@@ -766,7 +800,8 @@ fn naval_ai_and_ship_quotes_spend_only_recovered_sailors() {
     let first = GameDate::new(1451, 1, 1).unwrap();
     for (rate, expected) in [(0, 60), (-100, 30), (-300, 0)] {
         let mut rules = EconomyRules {
-            war_exhaustion_permille: [(SailorsRecoverySpeed, rate)].into(),
+            war_exhaustion_permille: [(SailorsRecoverySpeed, rate), (GlobalShipRecruitSpeed, 20)]
+                .into(),
             ..Default::default()
         };
         rules
@@ -796,6 +831,15 @@ fn naval_ai_and_ship_quotes_spend_only_recovered_sailors() {
         );
         w.direct_naval_ai(&["BBB"], first);
         assert_eq!(w.ship_queue(1).len(), usize::from(expected >= 50));
+        if let Some(order) = w.ship_queue(1).first() {
+            assert_eq!(order.task.completes_on, first.checked_add_days(2).unwrap());
+            let sailors = w.sailors("AAA");
+            w.set_province_controller(1, "BBB");
+            w.advance_navy(first);
+            assert!(w.ship_queue(1).is_empty());
+            assert!(w.fleets().is_empty());
+            assert_eq!(w.sailors("AAA"), sailors);
+        }
         assert_eq!(
             w.sailors("AAA").0,
             if expected >= 50 {
@@ -969,4 +1013,49 @@ fn march_times_use_destination_control_for_quotes_ai_and_actual_arrivals() {
             }
         );
     }
+}
+
+#[test]
+fn exhaustion_changes_the_leading_attackers_first_phase_only() {
+    let mut w = world_with_ally(true)
+        .with_opening_wars(
+            vec![OpeningWarSpec {
+                started_on: date(),
+                casus_belli: Default::default(),
+                attackers: vec![("AAA".into(), date()), ("CCC".into(), date())],
+                defenders: vec![("BBB".into(), date())],
+            }],
+            vec![],
+        )
+        .with_economy_rules(EconomyRules {
+            war_exhaustion_permille: [(ModifierKey::SiegeAbility, -10)].into(),
+            ..Default::default()
+        });
+    w.military.armies.get_mut(&1).unwrap().province = 2;
+    w.military.armies.get_mut(&2).unwrap().province = 4;
+    w.country_mut("BBB").unwrap().war_exhaustion_milli = 20000;
+    let tick = |w: &mut World, n| w.tick_sieges(date().checked_add_days(n).unwrap(), None);
+    tick(&mut w, 0);
+    assert_eq!(w.siege_phase_days(2), 30);
+    let chance = |w: &World| w.siege_counter(2, &[&w.armies()[&1]]).unwrap().1;
+    let original = chance(&w);
+    w.country_mut("AAA").unwrap().war_exhaustion_milli = 5000;
+    assert_eq!(chance(&w), original);
+    assert_eq!(w.siege_phase_days(2), 31);
+    let mut changed = w.clone();
+    changed.military.armies.get_mut(&1).unwrap().province = 1;
+    changed.military.armies.get_mut(&3).unwrap().province = 2;
+    tick(&mut changed, 1);
+    let siege = changed.province_siege(2).unwrap();
+    assert_eq!((siege.besieger.as_str(), siege.days), ("CCC", 2));
+    assert_eq!(changed.siege_phase_days(2), 30);
+    for n in 1..30 {
+        tick(&mut w, n);
+    }
+    let siege = w.province_siege(2).unwrap();
+    assert_eq!((siege.days, siege.last_roll), (30, None));
+    tick(&mut w, 30);
+    let siege = w.province_siege(2).unwrap();
+    assert_eq!(siege.days, 0);
+    assert!(siege.last_roll.is_some());
 }

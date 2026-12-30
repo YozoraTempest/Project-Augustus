@@ -20,5 +20,14 @@ pub(super) fn load(defines: &Defines) -> Result<PoliticsRules, Error> {
     rules.focus_decrease = defines
         .i64(section, "NAT_FOCUS_DECREASE")?
         .unwrap_or(rules.focus_decrease);
+    rules.core_months = defines
+        .u32(section, "MONTHS_TO_CORE")?
+        .unwrap_or(rules.core_months);
+    rules.core_months_minimum = defines
+        .u32(section, "MONTHS_TO_CORE_MINIMUM")?
+        .unwrap_or(rules.core_months_minimum);
+    rules.core_months_maximum = defines
+        .u32(section, "MONTHS_TO_CORE_MAXIMUM")?
+        .unwrap_or(rules.core_months_maximum);
     Ok(rules)
 }

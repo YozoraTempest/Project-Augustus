@@ -29,8 +29,9 @@ cargo run --locked -p augustus-eu4 --example static_coverage -- "$EU4_GAME_DIR" 
 - `override` 只解释已跟踪的读取器。LayerKey 按层逐键扩展，LayerBlockFirst 和 LayerBlockLast 按层取末段中的首项或末个有效项，PathBlockLast 按路径取末段末个有效项，PathBlockAll 保留路径末段内全部有效项。末段缺键也会清除前段。字段以生产规范键及归属区分别名。`effective` 仅标识上述规则的胜出者。未核清的领域不猜测优先级。
 - `status` 默认只到定义可见。专用数量核对实际规则值及普通表排他性。国家年税、普通基础与和平还要求合格国家的 `country_modifier_breakdown` 中对应作用域、来源、值恰好一次。观察见 `observed`、`sample`、`consumer`。占领地方税要求交战双方的有效城市，记录省份、所有者、控制者、地方明细匹配数与省年税。单个开局最多标为已装配，未能挑出合格对象时不升级。属国年税和两项军限按当前关系与可求值的条件取样，未支持的触发条件仍须单独核查。稳定度、威望等只跟踪覆盖，专用基础的其他领域只列归属。
 - 占领、围城、荒废和繁荣四块的 `trade_goods_size_modifier` 各自按 LayerBlockLast 装配。无合格省份时只核对声明千分数。存在样本时记录地方贡献、年产量、年贸易价值和生产收入。荒废样本记录缩放后的实际贡献，公式及边界另由贸易与月结测试验证。
-- `inflation` 下三类陆军招募费、四类造船费与 `colony_cost_modifier` 从同一个生效段分别读取，单位均为每点通胀的费用千分率。无通胀时只核对系数，有通胀时按键核对乘后截位的通胀明细。`consumer` 指向对应报价，实际付款由下单测试验证。殖民费用优先采样正在殖民的国家并显示月费。月费为零可能是没有在建殖民地或折扣抵消。
-- `war_exhaustion.global_unrest` 按每点厌战的动乱平值导出。无厌战开局只能核对系数。有厌战时核对国家明细中按当前毫点缩放的贡献，系数为零时应无该来源条目。同块的 `global_trade_goods_size_modifier`、`manpower_recovery_speed` 和 `sailors_recovery_speed` 按每点厌战的千分率导出，有样本时比对即时来源合计。满池的人力实际可恢复量为零。
+- `inflation` 下三类陆军招募费、四类造船费、`colony_cost_modifier`、`fort_maintenance_modifier`、`embracement_cost` 和 `mercenary_cost` 从同一个生效段分别读取，单位均为每点通胀的费用千分率。无通胀时只核对系数，有通胀时按键核对乘后截位的通胀明细。`consumer` 指向对应报价，实际付款由订单、接纳命令和月账测试验证。殖民费用优先采样正在殖民的国家并显示月费。月费为零可能是没有在建殖民地或折扣抵消。
+- `war_exhaustion.global_unrest` 按每点厌战的动乱平值导出。无厌战开局只能核对系数。有厌战时核对国家明细中按当前毫点缩放的贡献，系数为零时应无该来源条目。同块的 `global_trade_goods_size_modifier`、`manpower_recovery_speed`、`sailors_recovery_speed`、`global_regiment_recruit_speed`、`global_ship_recruit_speed`、`core_creation` 和 `siege_ability` 按每点厌战的千分率导出，有样本时比对即时来源合计。满池的人力实际可恢复量为零。
+- `occupied`、`under_siege`、`devastation` 中的 `local_institution_spread` 各按末段覆盖。报告列出接收省、所有者、来源贡献与地方合计，月增及传满日期由传播用例核对。
 - `devastation` 的地方开发费、补给上限、友敌地方移速按满值千分数登记，样本对照当前荒废比例。`prosperity` 按省主和地区检查满繁荣，地方开发费以千分数表示，月自治以每月固定点数表示。移速样本仅表示该省的候选系数，实际行军还取决于进入方和控制方的关系。
 - `occupied` 和 `devastation` 各自的 `local_manpower_modifier`、`local_sailors_modifier` 按末段覆盖。报告区分合格城市与港口，列出地方贡献、省主容量和水手余额。没有合格省份时只核对系数，月度实收由跨月用例另验。
 - 历史序号为旧表去掉表头后从 1 开始的数据行号。按原始块键关联，再区分本体文件及行号一致、同名其他声明、新增和缺失。重复声明可对应同一历史序号。位置相同也不保证数值相同。旧主状态只作对照，#312 已修国家年税，#311 涉及的 61 个脚本组合仍需分别复测。
@@ -52,6 +53,9 @@ cargo run --locked -p augustus-eu4 --example static_coverage -- "$EU4_GAME_DIR" 
 |exhaustion_tracks_current_owner_points_and_winning_block|改变层序、路径、末块和厌战值，比较国家、三个本国省份和外国省份的动乱以及声明导出。|
 |exhaustion_is_live_for_commands_but_only_monthly_for_rebel_progress|同日脚本条件、转让后归属、读档和月初派系进度。|
 |war_exhaustion_survives_seat_updates_and_identity_changes|无宣战理由时产生的厌战在席位与改国号后各贡献一次。|
+|exhaustion_project_rates_are_independent_and_replace_the_whole_block|逐键比较末块、显式零、缺键、非法值和独立理念对报价与围城能力的影响。|
+|exhaustion_locks_paid_land_and_sea_dates_across_month_end_and_restore|同一场景验证通胀改价和厌战改期、已付队列、撤销退款、席位可见性和读档后的实际交付。|
+|real_exhaustion_project_times|本机七包开局检查四项厌战来源、步骑和四类舰船的工期。|
 |coverage_distinguishes_zero_removal_and_invalid_capacity_from_double_counting|覆盖检查自身的反例。模拟 DLC 和 Mod 反向文件名，验证有键继承和整段清除、零、非法、明确未支持，用公开规则分别丢掉专用值和恢复普通表重复，检查两种诊断。|
 
 原版对照需要在相同版本、内容与资格下记录原版实机结果。该工具只运行项目引擎。新增领域时先接生产登记，再在审计中添加对应读取器的覆盖与可观测终点，并用独立的正反例验证。

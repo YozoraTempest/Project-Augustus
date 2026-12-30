@@ -224,6 +224,7 @@ impl World {
                 .economy_rules
                 .unit_cost_per_inflation
                 .get(&key)
+                .or_else(|| self.economy_rules.fee_per_inflation.get(&key))
                 .copied(),
         };
         if let Some(coefficient) = per_point
@@ -1042,7 +1043,10 @@ impl World {
                 return;
             }
             country.finances.settle(budgets[tag], date);
-            if let Some(rate) = reductions.get(tag) {
+            if let Some(rate) = reductions.get(tag)
+                && !rate.is_zero()
+            {
+                self.change_log.country(D::MODIFIERS, tag);
                 country.finances.inflation = (country.finances.inflation - *rate).max(Money::ZERO);
             }
             self.change_log.country(D::TREASURY, tag);

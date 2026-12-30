@@ -389,3 +389,54 @@ fn m7_g7_company_reserve_only_for_controlling_seat() {
             && e.mercenary_quote_version.is_empty()
     );
 }
+
+#[test]
+fn emergency_company_reserves_upkeep_and_refunds_original_inflated_price() {
+    use crate::{ModifierKey::MercenaryCost, world::trade::test_fixtures::coast};
+    let mut w = coast::realm();
+    let mut military = w.military_rules().clone();
+    military.land_maintenance_factor = Money::new(25, 2);
+    w.military_rules = military.into();
+    let mut catalog = crate::script::ScriptCatalog::default();
+    catalog.mercenaries.rules.months = Money::from(48);
+    catalog.mercenaries.rules.floor = Money::new(1, 1);
+    catalog.mercenaries.templates.insert(
+        "company".into(),
+        Template {
+            min_size: 4,
+            max_size: 4,
+            cost_modifier: Money::ONE,
+            ..Default::default()
+        },
+    );
+    let mut rules = w.economy_rules().clone();
+    rules.fee_per_inflation.insert(MercenaryCost, 10);
+    let mut w = w
+        .with_script_catalog(catalog)
+        .with_economy_rules(rules.clone());
+    let a = &mut w.country_mut("AAA").unwrap().finances;
+    a.inflation = Money::TEN;
+    a.refund(Money::new(5399, 3));
+    let price = |w: &World| w.quote_mercenary("AAA", "company", 1, date()).unwrap().cost;
+    assert_eq!(price(&w), Money::new(44, 1));
+    rules.fee_per_inflation.insert(MercenaryCost, -120);
+    assert_eq!(
+        price(&w.clone().with_economy_rules(rules)),
+        Money::new(4, 1)
+    );
+    let choose = |w: &mut World| w.ai_company("AAA", date(), |_| Money::ZERO);
+    assert_eq!(choose(&mut w), None);
+    w.declare_war("AAA", "BBB", date()).unwrap();
+    assert_eq!(choose(&mut w), None);
+    w.country_mut("AAA")
+        .unwrap()
+        .finances
+        .refund(Money::new(1, 3));
+    assert_eq!(choose(&mut w), Some(1));
+    assert_eq!(w.countries["AAA"].finances.treasury(), Money::ONE);
+    w.country_mut("AAA").unwrap().finances.inflation = Money::ZERO;
+    w.provinces.get_mut(&1).unwrap().controller = Some("BBB".into());
+    w.settle_mercenaries(date());
+    assert_eq!(w.countries["AAA"].finances.treasury(), Money::new(54, 1));
+    assert!(w.capture_mercenaries().contracts.is_empty());
+}
