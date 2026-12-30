@@ -2688,6 +2688,10 @@ fn damaged_land_changes_development_and_supply() {
                 "devastation = { local_development_cost = 0.4 supply_limit_modifier = -1 local_hostile_movement_speed = -0.6 local_friendly_movement_speed = -0.2 }",
             ),
             (
+                "common/defines/land.lua",
+                "NDefines.NMilitary.CONTROL_DEVASTATION_IMPACT = -60",
+            ),
+            (
                 "decisions/land.txt",
                 "country_decisions = {
          damage = { effect = { add_adm_power = 200 3 = { add_devastation = 50 } } }
@@ -2721,6 +2725,23 @@ fn damaged_land_changes_development_and_supply() {
     assert_eq!(quote(&w), before + 10);
     let half = w.province_supply_limit(3).unwrap();
     assert!(half < limit);
+    let mut recovered = w.clone();
+    augustus_core::Simulation::new(date).advance_days(&mut recovered, 20, None);
+    assert_eq!(recovered.province_devastation(3), Some(Money::from(45)));
+    assert_eq!(quote(&recovered), before + 9);
+    for (key, rate) in [
+        (ModifierKey::SupplyLimitModifier, -450),
+        (ModifierKey::LocalFriendlyMovementSpeed, -90),
+        (ModifierKey::LocalHostileMovementSpeed, -270),
+    ] {
+        assert_eq!(
+            recovered
+                .province_modifier_breakdown(3, key)
+                .unwrap()
+                .permille_total,
+            rate
+        );
+    }
     let report = audit::report(&scan::scan(&content).unwrap(), Some(&w));
     let fields = report
         .iter()
