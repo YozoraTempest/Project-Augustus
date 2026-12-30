@@ -109,6 +109,7 @@ fn load_static_rules(
             }
             if let Ok(body) = value.read_object() {
                 match section.as_ref() {
+                    "inflation" => rules.maintenance_per_inflation = Money::ZERO,
                     "tolerance" => rules.tolerance_unrest = Money::ZERO,
                     "intolerance" => {
                         rules.intolerance_unrest = Money::ZERO;
