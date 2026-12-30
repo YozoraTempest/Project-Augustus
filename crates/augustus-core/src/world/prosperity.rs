@@ -395,6 +395,24 @@ impl World {
             .sum()
     }
 
+    pub(super) fn sailors_before_devastation(
+        &self,
+        ids: impl IntoIterator<Item = u32>,
+    ) -> Vec<(String, u32)> {
+        if !self
+            .economy_rules
+            .devastation_permille
+            .contains_key(&crate::ModifierKey::LocalSailorsModifier)
+        {
+            return Vec::new();
+        }
+        self.sailors_before_ports(
+            ids.into_iter()
+                .filter(|&id| self.port_sea(id).is_some())
+                .filter_map(|id| self.provinces[&id].owner.as_deref()),
+        )
+    }
+
     pub(crate) fn settle_land_conditions(&mut self, prepared: Option<LandMonth>) {
         use crate::DirtyDomains as D;
         if self.shadow_target.is_some() {
@@ -422,13 +440,13 @@ impl World {
                 }
             }
         }
-        let rules = &self.script_catalog.land_rules;
-        let LandConditions {
-            devastation,
-            states,
-            rng,
-            ..
-        } = &mut *self.land_conditions;
+        let stocks = self.sailors_before_devastation(
+            month
+                .devastation
+                .iter()
+                .filter_map(|(&id, (old, next))| (old != next).then_some(id)),
+        );
+        let devastation = &mut self.land_conditions.devastation;
         for (&id, &(opening, next)) in &month.devastation {
             let old = devastation.get(&id).copied().unwrap_or_default();
             let value = if old == opening {
@@ -437,6 +455,9 @@ impl World {
                 (old + (next - opening)).clamp(Money::ZERO, Money::from(1200))
             };
             let mut domains = D::BLOCKADES | D::PROVINCE_ECO;
+            if value != old && !self.economy_rules.devastation_permille.is_empty() {
+                domains.insert(D::MODIFIERS | D::MANPOWER | D::MILITARY);
+            }
             if value != old && self.economy_rules.devastation_goods_permille.is_some() {
                 domains.insert(D::MODIFIERS | D::TRADE | D::TREASURY);
             }
@@ -448,9 +469,17 @@ impl World {
                 devastation.insert(id, value);
             }
         }
+        self.settle_port_stocks(stocks);
         if !self.script_catalog.celestial_rules.enabled {
             return;
         }
+        let rules = &self.script_catalog.land_rules;
+        let LandConditions {
+            devastation,
+            states,
+            rng,
+            ..
+        } = &mut *self.land_conditions;
         for (tag, areas) in states {
             let country = &self.countries[tag];
             let skill = country.monarch.as_ref().map_or(0, |m| {

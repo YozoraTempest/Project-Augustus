@@ -409,11 +409,18 @@ impl World {
                     .ok_or(ScriptError::Unavailable)?
                     .clamp(Money::ZERO, Money::from(100))
                     * Money::from(12);
+                let stocks = self.sailors_before_devastation([id]);
                 if units == Money::ZERO {
                     self.land_conditions.devastation.remove(&id);
                 } else {
                     self.land_conditions.devastation.insert(id, units);
                 }
+                self.settle_port_stocks(stocks);
+                self.change_log.province(
+                    D::MANPOWER | D::MILITARY,
+                    id,
+                    self.provinces[&id].owner.as_deref(),
+                );
                 self.change_log.province(
                     D::CELESTIAL | D::PROVINCE_ECO | D::MODIFIERS | D::TRADE | D::TREASURY,
                     id,

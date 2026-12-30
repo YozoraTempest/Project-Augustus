@@ -365,6 +365,19 @@ pub(in crate::world) struct LandChangeSet {
     owners: std::collections::BTreeMap<u32, (Option<String>, Option<String>)>,
 }
 
+impl LandChangeSet {
+    pub(in crate::world) fn port_owners<'a>(
+        &'a self,
+        world: &'a World,
+    ) -> impl Iterator<Item = &'a str> {
+        self.owners
+            .iter()
+            .filter(|(id, (old, new))| old != new && world.port_sea(**id).is_some())
+            .flat_map(|(_, (old, new))| old.iter().chain(new))
+            .map(String::as_str)
+    }
+}
+
 impl World {
     // 旧索引在整个外层事务完成之前不变，包括外交吞并和整批殖民领接管。
     pub(in crate::world) fn land_changes(&self, reason: LandChangeReason) -> LandChangeSet {
