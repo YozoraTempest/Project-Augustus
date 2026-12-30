@@ -149,6 +149,25 @@ fn supply_threshold_changes_next_month_attrition_only_in_the_target_province() {
     assert_eq!(w.armies()[&2].strength(), 6000 - u64::from(before.loss));
 }
 
+#[test]
+fn devastation_stacks_with_local_supply_before_monthly_losses() {
+    let mut w = source(world(), ModifierKey::SupplyLimitModifier, ModifierValue::Permille(250))
+        .with_economy_rules(EconomyRules {
+            devastation_permille: [(ModifierKey::SupplyLimitModifier,-500)].into(),
+            ..Default::default()
+        });
+    toggle(&mut w,ScopeTarget::Province(1),true);
+    let forecast=|w:&World| w.supply_forecast(1,date()).unwrap();
+    assert_eq!((forecast(&w).supply_limit,forecast(&w).loss),(6,0));
+    w.script_change(&ScopeContext::new(ScopeTarget::Province(1)),
+        &EffectStmt::AddDevastation(Money::from(50)),date(),None).unwrap();
+    let damaged=forecast(&w);
+    assert_eq!(damaged.supply_limit,5);
+    assert!(damaged.loss>0);
+    Simulation::new(date()).advance_days(&mut w,1,None);
+    assert_eq!(w.armies()[&1].strength(),6000-u64::from(damaged.loss));
+}
+
 fn cutter() -> ShipDefinition {
     ShipDefinition {
         id: "cutter".into(),

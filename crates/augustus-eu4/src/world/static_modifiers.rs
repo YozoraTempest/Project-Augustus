@@ -34,6 +34,7 @@ pub fn resolve_binding(block: &str, field: &str, scope: ModifierScope) -> Option
             }
             ("devastation" | "prosperity", "local_development_cost") => Some(Modifier(LocalDevelopmentCost)),
             ("prosperity", "local_autonomy") => Some(Modifier(MonthlyAutonomyChange)),
+            ("devastation", "supply_limit_modifier") => Some(Modifier(SupplyLimitModifier)),
             ("occupied", "local_tax_modifier") => Some(Modifier(LocalTaxModifier)),
             (
                 "occupied" | "under_siege" | "devastation" | "prosperity",
