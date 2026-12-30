@@ -22,6 +22,7 @@ pub(super) fn war_exhaustion_domains() -> D {
         | D::PROVINCE_ECO
         | D::MANPOWER
         | D::MILITARY
+        | D::MONARCH_PWR
         | D::TREASURY
         | D::TRADE
 }
@@ -484,8 +485,14 @@ impl World {
         if self.coring_blocked_by_war(tag, province) {
             return Err(PoliticsError::CoringBlockedByWar);
         }
+        // 工期只取国家造核率。地方费用、全点数折扣及行政效率仍只参与下面的行政点报价。
+        let rules = &self.politics_rules;
+        let factor = self.country_factor(tag, ModifierKey::CoreCreationCost);
+        let months = (i128::from(rules.core_months) * i128::from(factor) / 1000)
+            .min(i128::from(rules.core_months_maximum))
+            .max(i128::from(rules.core_months_minimum.max(1))) as u32;
         let task = date
-            .checked_add_months(self.politics_rules.core_months)
+            .checked_add_months(months)
             .and_then(|end| TimedTask::new(date, end))
             .ok_or(PoliticsError::DateOutOfRange)?;
         let dev = province

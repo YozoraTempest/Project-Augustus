@@ -22,21 +22,33 @@ fn date() -> GameDate {
 }
 
 fn world() -> World {
+    world_with_ally(false)
+}
+fn world_with_ally(ally: bool) -> World {
     let mut rules = common::military_rules();
     rules.base_land_forcelimit = Money::from(6);
     rules.supply_base = 4;
     rules.starting_army_size = Money::ONE;
-    let countries = [("AAA", 1), ("BBB", 2)].map(|(tag, id)| {
-        let mut country = Country::new(tag);
-        country.capital = Some(id);
-        country.monarch_power.mil = 100;
-        country.dip_tech = Some(1);
-        country
-    });
+    let countries = [("AAA", 1), ("BBB", 2)]
+        .into_iter()
+        .chain(ally.then_some(("CCC", 3)))
+        .map(|(tag, id)| {
+            let mut country = Country::new(tag);
+            country.capital = Some(id);
+            country.monarch_power.mil = 100;
+            country.dip_tech = Some(1);
+            country
+        });
     let provinces = (1..=4)
         .map(|id| {
             let mut p = Province::new(ProvinceKind::Land);
-            let tag = if id % 2 == 1 { "AAA" } else { "BBB" };
+            let tag = if ally && id == 3 {
+                "CCC"
+            } else if id % 2 == 1 {
+                "AAA"
+            } else {
+                "BBB"
+            };
             p.owner = Some(tag.into());
             p.controller = p.owner.clone();
             p.cores.insert(tag.into());
@@ -751,7 +763,8 @@ fn naval_ai_and_ship_quotes_spend_only_recovered_sailors() {
     let first = GameDate::new(1451, 1, 1).unwrap();
     for (rate, expected) in [(0, 60), (-100, 30), (-300, 0)] {
         let mut rules = EconomyRules {
-            war_exhaustion_permille: [(SailorsRecoverySpeed, rate)].into(),
+            war_exhaustion_permille: [(SailorsRecoverySpeed, rate), (GlobalShipRecruitSpeed, 20)]
+                .into(),
             ..Default::default()
         };
         rules
@@ -781,6 +794,15 @@ fn naval_ai_and_ship_quotes_spend_only_recovered_sailors() {
         );
         w.direct_naval_ai(&["BBB"], first);
         assert_eq!(w.ship_queue(1).len(), usize::from(expected >= 50));
+        if let Some(order) = w.ship_queue(1).first() {
+            assert_eq!(order.task.completes_on, first.checked_add_days(2).unwrap());
+            let sailors = w.sailors("AAA");
+            w.set_province_controller(1, "BBB");
+            w.advance_navy(first);
+            assert!(w.ship_queue(1).is_empty());
+            assert!(w.fleets().is_empty());
+            assert_eq!(w.sailors("AAA"), sailors);
+        }
         assert_eq!(
             w.sailors("AAA").0,
             if expected >= 50 {
@@ -828,4 +850,49 @@ fn recruitment_and_ai_use_the_same_pool_after_two_months_of_exhaustion() {
             assert!(w.recruitment_queue(1).is_empty());
         }
     }
+}
+
+#[test]
+fn exhaustion_changes_the_leading_attackers_first_phase_only() {
+    let mut w = world_with_ally(true)
+        .with_opening_wars(
+            vec![OpeningWarSpec {
+                started_on: date(),
+                casus_belli: Default::default(),
+                attackers: vec![("AAA".into(), date()), ("CCC".into(), date())],
+                defenders: vec![("BBB".into(), date())],
+            }],
+            vec![],
+        )
+        .with_economy_rules(EconomyRules {
+            war_exhaustion_permille: [(ModifierKey::SiegeAbility, -10)].into(),
+            ..Default::default()
+        });
+    w.military.armies.get_mut(&1).unwrap().province = 2;
+    w.military.armies.get_mut(&2).unwrap().province = 4;
+    w.country_mut("BBB").unwrap().war_exhaustion_milli = 20000;
+    let tick = |w: &mut World, n| w.tick_sieges(date().checked_add_days(n).unwrap(), None);
+    tick(&mut w, 0);
+    assert_eq!(w.siege_phase_days(2), 30);
+    let chance = |w: &World| w.siege_counter(2, &[&w.armies()[&1]]).unwrap().1;
+    let original = chance(&w);
+    w.country_mut("AAA").unwrap().war_exhaustion_milli = 5000;
+    assert_eq!(chance(&w), original);
+    assert_eq!(w.siege_phase_days(2), 31);
+    let mut changed = w.clone();
+    changed.military.armies.get_mut(&1).unwrap().province = 1;
+    changed.military.armies.get_mut(&3).unwrap().province = 2;
+    tick(&mut changed, 1);
+    let siege = changed.province_siege(2).unwrap();
+    assert_eq!((siege.besieger.as_str(), siege.days), ("CCC", 2));
+    assert_eq!(changed.siege_phase_days(2), 30);
+    for n in 1..30 {
+        tick(&mut w, n);
+    }
+    let siege = w.province_siege(2).unwrap();
+    assert_eq!((siege.days, siege.last_roll), (30, None));
+    tick(&mut w, 30);
+    let siege = w.province_siege(2).unwrap();
+    assert_eq!(siege.days, 0);
+    assert!(siege.last_roll.is_some());
 }

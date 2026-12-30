@@ -42,7 +42,17 @@ fn policy(block: &Block, route: StaticBinding) -> Option<Policy> {
         ("base_values", Base(NumOfParliamentIssues)) => Some(Policy::LayerBlockFirst),
         ("inflation", Modifier(_))
         | ("all_nations", Settlement(GlobalTaxIncome))
-        | ("war_exhaustion", Modifier(ManpowerRecoverySpeed | SailorsRecoverySpeed))
+        | (
+            "war_exhaustion",
+            Modifier(
+                ManpowerRecoverySpeed
+                | SailorsRecoverySpeed
+                | GlobalRegimentRecruitSpeed
+                | GlobalShipRecruitSpeed
+                | CoreCreationCost
+                | SiegeAbility,
+            ),
+        )
         | ("occupied" | "devastation", Modifier(LocalManpowerModifier | LocalSailorsModifier))
         | ("occupied" | "under_siege" | "devastation", Modifier(LocalInstitutionSpread))
         | ("occupied", Modifier(LocalTaxModifier))
@@ -273,9 +283,16 @@ fn observe(w: &World, block: &str, route: StaticBinding, field: &Field, out: &mu
             let coefficient = if colony {
                 rules.colony_cost_per_inflation
             } else {
-                rules.unit_cost_per_inflation.get(&key).copied()
+                rules
+                    .unit_cost_per_inflation
+                    .get(&key)
+                    .or_else(|| rules.fee_per_inflation.get(&key))
+                    .copied()
             };
             let path = match key {
+                FortMaintenanceModifier => "annual_fort_maintenance → country_monthly_budget",
+                EmbracementCost => "quote_embrace_institution → embrace_institution",
+                MercenaryCost => "quote_mercenary → hire_mercenary",
                 ColonyCostModifier => "colony_maintenance → country_monthly_budget",
                 InfantryCost | CavalryCost | ArtilleryCost => {
                     "recruitment_modifiers → quote_regiment"
@@ -343,11 +360,28 @@ fn observe(w: &World, block: &str, route: StaticBinding, field: &Field, out: &mu
             });
             return;
         }
-        ("war_exhaustion", Modifier(key @ (ManpowerRecoverySpeed | SailorsRecoverySpeed))) => {
-            out["consumer"] = json!(if key == ManpowerRecoverySpeed {
-                "collect_politics_country_modifiers → country_manpower → recover_monthly_manpower"
-            } else {
-                "collect_politics_country_modifiers → monthly_sailors → recover_sailors"
+        (
+            "war_exhaustion",
+            Modifier(
+                key @ (ManpowerRecoverySpeed
+                | SailorsRecoverySpeed
+                | GlobalRegimentRecruitSpeed
+                | GlobalShipRecruitSpeed
+                | CoreCreationCost
+                | SiegeAbility),
+            ),
+        ) => {
+            out["consumer"] = json!(match key {
+                ManpowerRecoverySpeed =>
+                    "collect_politics_country_modifiers → country_manpower → recover_monthly_manpower",
+                SailorsRecoverySpeed =>
+                    "collect_politics_country_modifiers → monthly_sailors → recover_sailors",
+                GlobalRegimentRecruitSpeed =>
+                    "recruitment_modifiers → quote_regiment → modified_days",
+                GlobalShipRecruitSpeed => "quote_ship → TimedTask::append",
+                CoreCreationCost => "quote_coring → paid_adm / task",
+                SiegeAbility => "siege_context → phase_days_for → tick_siege",
+                _ => unreachable!(),
             });
             out["unit"] = json!("permille/point");
             let observed = rules.war_exhaustion_permille.get(&key).copied();
@@ -377,7 +411,12 @@ fn observe(w: &World, block: &str, route: StaticBinding, field: &Field, out: &mu
                         && e.value == ModifierValue::Permille(expected)
                 })
                 .count();
-            out["sample"] = json!({"country":tag,"milli":c.war_exhaustion_milli,"matching_entries":matches,"expected":expected,"total":detail.permille_total,"monthly_manpower":w.country_manpower(tag).map(|m|m.monthly_recovery),"sailors":w.sailors(tag)});
+            out["sample"] = json!({"country":tag,"milli":c.war_exhaustion_milli,"matching_entries":matches,"expected":expected,"total":detail.permille_total});
+            if matches!(key, ManpowerRecoverySpeed | SailorsRecoverySpeed) {
+                out["sample"]["monthly_manpower"] =
+                    json!(w.country_manpower(tag).map(|m| m.monthly_recovery));
+                out["sample"]["sailors"] = json!(w.sailors(tag));
+            }
             out["status"] = json!(if entries.len() == matches
                 && matches == usize::from(expected != 0)
             {

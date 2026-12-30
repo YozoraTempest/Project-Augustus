@@ -137,12 +137,19 @@ fn load_layered_modifiers(
                         Some(ModifierValue::Permille(rate)) => Some(*rate),
                         _ => None,
                     };
-                    rules.unit_cost_per_inflation = rates
+                    (rules.fee_per_inflation, rules.unit_cost_per_inflation) = rates
                         .keys()
                         .copied()
                         .filter(|key| *key != ModifierKey::ColonyCostModifier)
                         .filter_map(|key| Some((key, per_point(key)?)))
-                        .collect();
+                        .partition(|(key, _)| {
+                            matches!(
+                                key,
+                                ModifierKey::FortMaintenanceModifier
+                                    | ModifierKey::EmbracementCost
+                                    | ModifierKey::MercenaryCost
+                            )
+                        });
                     rules.colony_cost_per_inflation = per_point(ModifierKey::ColonyCostModifier);
                     continue;
                 }

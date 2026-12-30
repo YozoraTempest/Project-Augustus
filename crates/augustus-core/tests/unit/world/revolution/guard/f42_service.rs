@@ -386,3 +386,48 @@ fn inflation_changes_guard_affordability_and_preserves_paid_refunds() {
     w.cancel_recruitment(TAG, 2, 1, day(1)).unwrap();
     assert_eq!(w.country(TAG).unwrap().finances.treasury(), Money::from(27));
 }
+
+#[test]
+fn exhaustion_reprices_guard_dates_for_ai_without_spending_a_stale_quote() {
+    let w = world();
+    let mut rules = w.economy_rules().clone();
+    rules
+        .war_exhaustion_permille
+        .insert(crate::ModifierKey::GlobalRegimentRecruitSpeed, 100);
+    let mut w = w.with_economy_rules(rules);
+    let mut budget = w.country_monthly_budget(TAG).unwrap();
+    budget.tax = Money::from(5);
+    let choose = |w: &World| {
+        w.ai_regiment(TAG, 2, Infantry, day(1), || &budget, false)
+            .unwrap()
+    };
+    let old = choose(&w);
+    assert_eq!(old.class, RegimentClass::RevolutionaryGuard);
+    w.country_mut(TAG).unwrap().war_exhaustion_milli = 5000;
+    assert_eq!(
+        w.start_quoted_regiment(TAG, &old, day(1)),
+        Err(RecruitmentError::StaleQuote)
+    );
+    assert_eq!(w.guard_quota(TAG).queued, 0);
+    let fresh = choose(&w);
+    assert_eq!(fresh.class, old.class);
+    assert_eq!(fresh.cost, old.cost);
+    assert!(fresh.completes_on > old.completes_on);
+    assert_eq!(
+        fresh.completes_on,
+        w.quote_recruitment(TAG, 2, Infantry, day(1))
+            .unwrap()
+            .completes_on
+    );
+    w.start_quoted_regiment(TAG, &fresh, day(1)).unwrap();
+    w.country_mut(TAG).unwrap().war_exhaustion_milli = 0;
+    assert_eq!(w.recruitment(2).unwrap().completes_on, fresh.completes_on);
+    assert_eq!(
+        w.cancel_recruitment(TAG, 2, 1, day(1)).unwrap().cost,
+        old.cost
+    );
+    assert_eq!(
+        w.country(TAG).unwrap().finances.treasury(),
+        Money::from(500)
+    );
+}

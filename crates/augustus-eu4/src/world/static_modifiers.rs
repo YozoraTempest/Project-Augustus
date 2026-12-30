@@ -54,12 +54,28 @@ pub fn resolve_binding(block: &str, field: &str, scope: ModifierScope) -> Option
         }
         (
             "inflation",
-            InfantryCost | CavalryCost | ArtilleryCost | HeavyShipCost | LightShipCost | GalleyCost
-            | TransportCost | ColonyCostModifier,
+            InfantryCost
+            | CavalryCost
+            | ArtilleryCost
+            | HeavyShipCost
+            | LightShipCost
+            | GalleyCost
+            | TransportCost
+            | ColonyCostModifier
+            | FortMaintenanceModifier
+            | EmbracementCost
+            | MercenaryCost,
         )
-        | ("war_exhaustion", GlobalUnrest | ManpowerRecoverySpeed | SailorsRecoverySpeed) => {
-            Modifier(key)
-        }
+        | (
+            "war_exhaustion",
+            GlobalUnrest
+            | ManpowerRecoverySpeed
+            | SailorsRecoverySpeed
+            | GlobalRegimentRecruitSpeed
+            | GlobalShipRecruitSpeed
+            | CoreCreationCost
+            | SiegeAbility,
+        ) => Modifier(key),
         ("war_exhaustion", GoodsProducedModifier)
             if field == "global_trade_goods_size_modifier" =>
         {
