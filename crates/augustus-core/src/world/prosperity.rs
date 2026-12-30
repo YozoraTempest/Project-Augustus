@@ -61,7 +61,10 @@ impl World {
 
     pub(super) fn siege_domains(&self, changed: bool) -> crate::DirtyDomains {
         use crate::DirtyDomains as D;
-        if changed && self.economy_rules.siege_goods_permille.is_some() {
+        if changed
+            && (self.economy_rules.siege_goods_permille.is_some()
+                || self.economy_rules.siege_trade_power_permille.is_some())
+        {
             D::MILITARY | D::MODIFIERS | D::PROVINCE_ECO | D::TRADE | D::TREASURY
         } else {
             D::MILITARY
@@ -85,7 +88,7 @@ impl World {
             })
         };
         if let Some(rate) = rules.siege_goods_permille
-            && (province.siege.is_some() || province.occupation.is_some())
+            && province.under_siege()
         {
             add(ModifierSource::UnderSiege, rate);
         }
@@ -108,9 +111,22 @@ impl World {
         if self.shadow_target.is_some() {
             return self.shadow_forces.devastation_goods.get(&id).copied();
         }
-        let units = month
-            .and_then(|m| m.devastation.get(&id).map(|(_, next)| next))
-            .or_else(|| self.land_conditions.devastation.get(&id))?;
+        self.scaled_devastation(id, rate, month)
+    }
+
+    pub(super) fn scaled_devastation(
+        &self,
+        id: u32,
+        rate: i64,
+        month: Option<&LandMonth>,
+    ) -> Option<i64> {
+        let units = if self.shadow_target.is_some() {
+            self.shadow_forces.devastation_units.get(&id)?
+        } else {
+            month
+                .and_then(|m| m.devastation.get(&id).map(|(_, next)| next))
+                .or_else(|| self.land_conditions.devastation.get(&id))?
+        };
         if units.is_zero() {
             return None;
         }

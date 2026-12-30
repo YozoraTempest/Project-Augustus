@@ -50,6 +50,16 @@ pub(super) trait Value: Sized {
     fn get(r: &mut Reader) -> Result<Self>;
 }
 
+impl Value for Money {
+    fn put(&self, w: &mut Writer) -> Result<()> {
+        amount(w, *self);
+        Ok(())
+    }
+    fn get(r: &mut Reader) -> Result<Self> {
+        read_amount(r)
+    }
+}
+
 impl Value for PublicCourt {
     fn put(&self, w: &mut Writer) -> Result<()> {
         self.ruler.put(w)?;
@@ -671,6 +681,7 @@ registry! {
         6 => port_devastation: Rows<u32,u32>, provinces;
         7 => devastation_goods: Rows<u32,i64>, provinces;
         8 => prosperous_goods: Rows<u32,bool>, provinces;
+        9 => devastation_units: Rows<u32,Money>, provinces;
 
     }
 8 {

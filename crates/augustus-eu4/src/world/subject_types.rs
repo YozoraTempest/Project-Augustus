@@ -7,7 +7,7 @@ use std::{
 
 use augustus_core::{
     ModifierKey, ModifierValue, SubjectKind, SubjectTargetPermissions, SubjectTypeRules,
-    script::ScriptCatalog,
+    script::{ScriptCatalog, TriggerExpr},
 };
 
 use crate::{
@@ -23,7 +23,7 @@ type OverlordModifiers = BTreeMap<String, Vec<(ModifierKey, ModifierValue)>>;
 #[derive(Default)]
 pub(super) struct SubjectTypes {
     pub rules: BTreeMap<String, SubjectTypeRules>,
-    pub subject_nation_tax: BTreeMap<String, bool>,
+    pub subject_nation: BTreeMap<String, Vec<TriggerExpr>>,
     pub presentations: BTreeMap<String, super::SubjectPresentation>,
 }
 
@@ -114,7 +114,7 @@ fn resolve(
     }
     resolving.insert(id.to_owned());
     let mut rules = SubjectTypeRules::default();
-    let mut applies_subject_nation = false;
+    let mut subject_nation = Vec::new();
     let mut presentation = super::SubjectPresentation {
         diplomacy_view_class: 1,
         ..Default::default()
@@ -139,7 +139,7 @@ fn resolve(
                 .map_err(|_| Error::invalid(path, format!("{} must be an integer", field.key)))
         };
         let decimal = || super::economy::parse_money(value()?, path, &field.key);
-        let condition = |diagnostics: &mut Vec<ScriptDiagnostic>| {
+        let condition = |field: &Field, diagnostics: &mut Vec<ScriptDiagnostic>| {
             Some(
                 Compiler {
                     path: path.clone(),
@@ -173,19 +173,33 @@ fn resolve(
                 let count = rules.count;
                 let potential = rules.is_potential_overlord;
                 rules = types.rules[parent].clone();
-                applies_subject_nation = types.subject_nation_tax[parent];
+                subject_nation = types.subject_nation[parent].clone();
                 presentation = types.presentations[parent].clone();
                 rules.count = count;
                 rules.is_potential_overlord = potential;
                 rules.copy_from = Some(parent.to_owned());
             }
             "modifier_subject" => {
+                use jomini::text::Operator::Equal;
+                if field.op != Equal {
+                    continue;
+                }
                 if field.value.as_deref() == Some("clear") {
-                    applies_subject_nation = false;
-                } else if field.text("modifier") == Some("subject_nation")
-                    && field.get("trigger").is_none()
+                    subject_nation.clear();
+                } else if !field.non_object
+                    && field.text("modifier") == Some("subject_nation")
+                    && field
+                        .fields
+                        .iter()
+                        .all(|f| f.op == Equal && matches!(f.key.as_str(), "trigger" | "modifier"))
+                    && field.fields.iter().filter(|f| f.key == "modifier").count() == 1
+                    && field.fields.len() == 1 + usize::from(field.get("trigger").is_some())
                 {
-                    applies_subject_nation = true;
+                    let trigger = field
+                        .get("trigger")
+                        .and_then(|f| condition(f, diagnostics))
+                        .unwrap_or(TriggerExpr::Always(true));
+                    subject_nation.push(trigger);
                 }
             }
             "modifier_overlord" => {
@@ -310,7 +324,7 @@ fn resolve(
             "sailors_to_overlord" => rules.sailors_to_overlord = decimal()?,
             "military_focus" => rules.military_focus = decimal()?,
             "annex_cost_per_development" => rules.annex_cost_per_development = decimal()?,
-            "is_potential_overlord" => rules.is_potential_overlord = condition(diagnostics),
+            "is_potential_overlord" => rules.is_potential_overlord = condition(field, diagnostics),
             "can_fight" => rules.can_fight = target_permissions(path, field)?,
             "can_rival" => rules.can_rival = target_permissions(path, field)?,
             "can_ally" => rules.can_ally = target_permissions(path, field)?,
@@ -334,9 +348,7 @@ fn resolve(
             .unwrap_or(SubjectKind::Vassal)
     };
     types.presentations.insert(id.to_owned(), presentation);
-    types
-        .subject_nation_tax
-        .insert(id.to_owned(), applies_subject_nation);
+    types.subject_nation.insert(id.to_owned(), subject_nation);
     types.rules.insert(id.to_owned(), rules);
     resolving.remove(id);
     Ok(())

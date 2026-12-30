@@ -1130,6 +1130,27 @@ impl World {
         if sources.land_goods {
             self.collect_land_goods(id, province, &mut modifiers, context.production_month);
         }
+        if sources.devastation
+            && let Some(rate) =
+                self.scaled_devastation(id, self.economy_rules.devastation_permille[&key], None)
+            && rate != 0
+        {
+            modifiers.push(crate::ModifierEntry {
+                scope: crate::ModifierScope::Province,
+                source: crate::ModifierSource::Devastation,
+                value: crate::ModifierValue::Permille(rate),
+            });
+        }
+        if sources.siege_power
+            && province.under_siege()
+            && let Some(rate) = self.economy_rules.siege_trade_power_permille
+        {
+            modifiers.push(crate::ModifierEntry {
+                scope: crate::ModifierScope::Province,
+                source: crate::ModifierSource::UnderSiege,
+                value: crate::ModifierValue::Permille(rate),
+            });
+        }
         if sources.occupied
             && let Some(owner) = province.owner.as_deref()
             && let Some(controller) = province.controller.as_deref()

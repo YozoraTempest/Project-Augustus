@@ -72,12 +72,15 @@ pub struct EconomyRules {
     pub liberty_desire_per_development: BTreeMap<crate::SubjectKind, Money>,
     /// 固定年税，仅对拥有陆地的非叛军国家生效。
     pub all_nations_tax: Option<Money>,
+    pub siege_trade_power_permille: Option<i64>,
     pub siege_goods_permille: Option<i64>,
+    pub war_exhaustion_permille: BTreeMap<ModifierKey, i64>,
+    pub devastation_permille: BTreeMap<ModifierKey, i64>,
     pub devastation_goods_permille: Option<i64>,
     pub prosperity_goods_permille: Option<i64>,
     pub occupied_modifiers: BTreeMap<ModifierKey, crate::ModifierValue>,
     /// 由生效属国类型重建，不随存档中的外交规则冻结。
-    pub subject_nation_tax_by_type: BTreeMap<String, bool>,
+    pub subject_nation_by_type: BTreeMap<String, Vec<crate::script::TriggerExpr>>,
     pub base_modifiers: BTreeMap<ModifierKey, crate::ModifierValue>,
     /// v26 及更早版本通用基础表中额外计入的容量，仅供旧档校验。
     #[serde(skip)]
@@ -138,11 +141,14 @@ impl Default for EconomyRules {
             base_vassal_tribute_permille: 100,
             liberty_desire_per_development: BTreeMap::new(),
             all_nations_tax: None,
+            siege_trade_power_permille: None,
             siege_goods_permille: None,
+            war_exhaustion_permille: BTreeMap::new(),
+            devastation_permille: BTreeMap::new(),
             devastation_goods_permille: None,
             prosperity_goods_permille: None,
             occupied_modifiers: BTreeMap::new(),
-            subject_nation_tax_by_type: BTreeMap::new(),
+            subject_nation_by_type: BTreeMap::new(),
             legacy_capacity_modifiers: BTreeMap::new(),
             base_modifiers: BTreeMap::from([(
                 ModifierKey::PrestigeDecay,

@@ -716,7 +716,7 @@ fn war_exhaustion_survives_seat_updates_and_identity_changes() {
         &[
             (
                 "common/static_modifiers/strain.txt",
-                "war_exhaustion = { global_unrest = 1.5 }",
+                "war_exhaustion = { global_unrest = 1.5 global_trade_goods_size_modifier = -0.02 }",
             ),
             (
                 "common/country_tags/reform.txt",
@@ -761,6 +761,11 @@ fn war_exhaustion_survives_seat_updates_and_identity_changes() {
     mirror
         .apply_authoritative_patch(game.state(), &delta)
         .unwrap();
+    assert_eq!(
+        mirror.goods_output(1).unwrap().quantity,
+        w.goods_output(1).unwrap().quantity
+    );
+    assert!(w.goods_output(1).unwrap().quantity < game.state().goods_output(1).unwrap().quantity);
     let amount = Money::new(i64::from(milli) * 15, 4);
     let check = |world: &augustus_core::World| {
         let detail = world.province_unrest_breakdown(1, date).unwrap();
@@ -778,9 +783,9 @@ fn war_exhaustion_survives_seat_updates_and_identity_changes() {
     check(&w);
     check(&mirror);
     assert!(
-        w.change_log()
-            .domains
-            .contains(D::MODIFIERS | D::SCRIPT | D::REBELS | D::PROVINCE_ECO)
+        w.change_log().domains.contains(
+            D::MODIFIERS | D::SCRIPT | D::REBELS | D::PROVINCE_ECO | D::TREASURY | D::TRADE
+        )
     );
     assert!(w.change_tag_atomic("FRA", "ENG", date).is_err());
     check(&w);
@@ -1975,4 +1980,235 @@ fn cavalry_price_refreshes_for_owner_and_paid_order_survives_restore() {
         );
         assert_eq!(cash(state), start);
     }
+}
+
+#[test]
+fn war_goods_and_power_respect_independent_layer_winners() {
+    use augustus_core::Command;
+    let (low, _one) = layer(
+        "low",
+        &[
+            (
+                "common/static_modifiers/z.txt",
+                "war_exhaustion = { global_trade_goods_size_modifier = -0.02 }
+            occupied = { province_trade_power_modifier = -0.5 }
+            under_siege = { province_trade_power_modifier = -0.25 }",
+            ),
+            (
+                "history/provinces/3 - Gale.txt",
+                "owner = FRA controller = ENG add_core = FRA base_tax = 8 base_production = 6 base_manpower = 5 trade_goods = reed",
+            ),
+            (
+                "decisions/fatigue.txt",
+                "country_decisions = { fatigue = { effect = { add_war_exhaustion = 2.5 } } }",
+            ),
+        ],
+    );
+    for (name, raw, reverse, replace, expected) in [
+        ("a", "0.123", false, false, Some([123, 123, 123])),
+        ("a", "0.123", true, false, Some([-20, -500, -250])),
+        ("z", "0", false, false, Some([0, 0, 0])),
+        ("z", "bad", false, false, None),
+        ("a", "missing", false, false, None),
+        ("a", "-0.4", false, true, Some([-400, -400, -400])),
+        ("a", "removed", false, true, None),
+    ] {
+        let mut text = String::from(
+            "base_values = { global_manpower = 12 global_trade_goods_size_modifier = 0.1 } all_nations = { land_forcelimit = 6 } development = { land_forcelimit = 0.1 }",
+        );
+        if raw != "removed" {
+            for (block, key, other) in [
+                (
+                    "war_exhaustion",
+                    "global_trade_goods_size_modifier",
+                    "trade_goods_size_modifier = 1 global_unrest = 1",
+                ),
+                (
+                    "occupied",
+                    "province_trade_power_modifier",
+                    "global_prov_trade_power_modifier = 1 local_tax_modifier = -0.25",
+                ),
+                (
+                    "under_siege",
+                    "province_trade_power_modifier",
+                    "global_prov_trade_power_modifier = 1 trade_goods_size_modifier = -0.25",
+                ),
+            ] {
+                let field = if raw == "missing" {
+                    String::new()
+                } else {
+                    format!("{key} = {raw} {key} = bad")
+                };
+                text.push_str(&format!(
+                    " {block} = {{ {key} = 1 }} {block} = {{ {field} {other} }}"
+                ));
+            }
+        }
+        let (mut high, _two) = layer("high", &[(&format!("{DIR}/{name}.txt"), &text)]);
+        if replace {
+            high.replace_paths.push(DIR.into());
+        }
+        let mut layers = [low.clone(), high];
+        if reverse {
+            layers.reverse();
+        }
+        let content = stack(&layers);
+        let mut game = opening(&content).unwrap();
+        let date = game.start_date();
+        let w = game.state_mut();
+        let power = |w: &augustus_core::World| w.province_trade_power(3).unwrap().local_permille;
+        assert_eq!(power(w), 0);
+        w.execute(
+            Command::EnactDecision {
+                country: "FRA".into(),
+                decision_id: "fatigue".into(),
+            },
+            date,
+        )
+        .unwrap();
+        let [goods, occupied, siege] = expected.unwrap_or_default();
+        let rules = w.economy_rules();
+        assert_eq!(
+            rules
+                .war_exhaustion_permille
+                .get(&ModifierKey::GoodsProducedModifier)
+                .copied(),
+            expected.map(|_| goods)
+        );
+        assert_eq!(rules.siege_trade_power_permille, expected.map(|_| siege));
+        let base = 1100;
+        let quantity = |rate| Money::new(12, 1) * Money::new(rate, 3);
+        assert_eq!(
+            w.goods_output(3).unwrap().quantity,
+            quantity(base + goods * 5 / 2)
+        );
+        assert_eq!(w.goods_output(4).unwrap().quantity, quantity(base));
+        w.declare_war("ENG", "FRA", date).unwrap();
+        assert_eq!(power(w), occupied);
+        let rows = audit::report(&scan::scan(&content).unwrap(), Some(w));
+        let mut winners = 0;
+        for block in &rows {
+            if !matches!(
+                block["name"].as_str(),
+                Some("occupied" | "war_exhaustion" | "under_siege")
+            ) {
+                continue;
+            }
+            for field in block["fields"].as_array().unwrap() {
+                if field["effective"] == true
+                    && matches!(
+                        field["raw_key"].as_str(),
+                        Some("global_trade_goods_size_modifier" | "province_trade_power_modifier")
+                    )
+                {
+                    winners += 1;
+                    assert_eq!(
+                        field["status"],
+                        if block["name"] == "under_siege" {
+                            "系数已装配，当前无样本"
+                        } else {
+                            "已装配"
+                        }
+                    );
+                }
+            }
+        }
+        assert_eq!(winners, if expected.is_some() { 3 } else { 0 });
+    }
+}
+
+#[test]
+fn subject_nation_uses_layer_block_and_rebuilds_conditions_on_restore() {
+    use ModifierKey::{GlobalTaxIncome, LandForcelimitFlat, NavalForcelimitFlat};
+    use augustus_core::{SavedGame, Simulation};
+    let (low, _a) = layer(
+        "dues",
+        &[
+            (
+                "history/diplomacy/dues.txt",
+                "vassal = { first = FRA second = ENG start_date = 1444.11.11 }",
+            ),
+            (
+                "common/subject_types/shared.txt",
+                "vassal = { modifier_subject = { modifier = subject_nation } }",
+            ),
+            (
+                "common/static_modifiers/z.txt",
+                "subject_nation = { global_tax_income = -6 land_forcelimit = -3 naval_forcelimit = -6 }",
+            ),
+        ],
+    );
+    let (mut high,_b)=layer("override",&[
+        ("common/subject_types/shared.txt","vassal = { modifier_subject = { modifier = subject_nation trigger = { always = yes } } }"),
+        ("common/static_modifiers/a.txt","development = { land_forcelimit = 0.1 } base_values = { global_manpower = 12 } all_nations = { land_forcelimit = 6 global_tax_income = 12 }
+        subject_nation = { global_tax_income = -20 }
+        subject_nation = { global_tax_income = -4 land_forcelimit = -7 land_forcelimit_flat = 0 naval_forcelimit = invalid }"),
+    ]);
+    let keys = [GlobalTaxIncome, LandForcelimitFlat, NavalForcelimitFlat];
+    let dues = |w: &augustus_core::World| {
+        keys.map(|key| {
+            w.country_modifier_breakdown("ENG", key)
+                .unwrap()
+                .entries
+                .into_iter()
+                .filter(|e| matches!(e.source, ModifierSource::SubjectStatus { .. }))
+                .map(|e| e.value)
+                .collect::<Vec<_>>()
+        })
+    };
+    for (reverse, replace) in [(false, false), (true, false), (false, true)] {
+        if replace {
+            high.replace_paths.push(DIR.into());
+        }
+        let content = if reverse {
+            stack(&[high.clone(), low.clone()])
+        } else {
+            stack(&[low.clone(), high.clone()])
+        };
+        let game = opening(&content).unwrap();
+        let w = game.state();
+        let flat = |v: i32| vec![ModifierValue::Flat(v.into())];
+        assert_eq!(
+            dues(w),
+            if reverse {
+                [flat(-6), flat(-3), flat(-6)]
+            } else {
+                [flat(-4), flat(0), vec![]]
+            }
+        );
+        assert_eq!(
+            w.country_monthly_budget("ENG").unwrap().tax,
+            Money::from(if reverse { 30 } else { 32 }) / Money::from(12)
+        );
+        let rows = audit::report(&scan::scan(&content).unwrap(), Some(w));
+        let winners = rows
+            .iter()
+            .filter(|b| b["name"] == "subject_nation")
+            .flat_map(|b| b["fields"].as_array().unwrap())
+            .filter(|f| f["effective"] == true)
+            .collect::<Vec<_>>();
+        assert_eq!(winners.len(), if reverse { 3 } else { 2 });
+        assert!(
+            winners
+                .iter()
+                .all(|f| f["status"] == "已装配" && f["sample"]["country"] == "ENG"),
+            "{winners:?}"
+        );
+    }
+    let game = opening(&stack(std::slice::from_ref(&low))).unwrap();
+    let saved = SavedGame::capture(game.state(), &Simulation::new(game.start_date()), "FRA");
+    let (patch, _c) = layer(
+        "waiver",
+        &[(
+            "common/subject_types/shared.txt",
+            "vassal = { modifier_subject = { modifier = subject_nation trigger = { always = no } } }",
+        )],
+    );
+    let waived = opening(&stack(&[low, patch])).unwrap();
+    let restored = saved.restore(waived.state()).unwrap().world;
+    assert_eq!(dues(&restored), [vec![], vec![], vec![]]);
+    assert_eq!(
+        restored.country_monthly_budget("ENG").unwrap().tax,
+        Money::from(2)
+    );
 }
