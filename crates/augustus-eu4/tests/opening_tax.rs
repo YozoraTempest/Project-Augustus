@@ -1381,7 +1381,7 @@ fn joint_subject_limits_prices_and_stocks_decide_wartime_orders() {
     let (restored, _, _) = check.clone().restore(&w, 1).unwrap();
     assert_eq!(restored.country_monthly_budget("ENG").as_ref(), Some(&bill));
     assert_eq!((cash(&restored), men(&restored)), (price, 1000));
-    for protocol in 45..=49 {
+    for protocol in 45..augustus_core::lockstep::PROTOCOL_VERSION {
         use augustus_core::lockstep::{Checkpoint, FrameError};
         let mut old = serde_json::to_value(&check).unwrap();
         old["protocol"] = protocol.into();
