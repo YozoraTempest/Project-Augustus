@@ -325,7 +325,9 @@ impl QueryCache {
             || req.is_revolution()
             || matches!(
                 req,
-                QueryRequest::Rivalry { .. } | QueryRequest::MercenaryOffers { .. }
+                QueryRequest::Rivalry { .. }
+                    | QueryRequest::MercenaryOffers { .. }
+                    | QueryRequest::SubjectUpgrades
             )
             || req.is_great_powers()
             || req.is_administration()
@@ -358,7 +360,6 @@ impl QueryCache {
                                 | QueryRequest::TributaryInbox
                                 | QueryRequest::DiplomacyTarget { .. }
                                 | QueryRequest::RivalPicker { .. }
-                                | QueryRequest::SubjectUpgrades
                                 | QueryRequest::ScriptedActions { .. }
                                 | QueryRequest::MacroDiplomacy { .. }
                         ))

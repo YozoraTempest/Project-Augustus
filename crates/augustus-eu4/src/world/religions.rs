@@ -104,6 +104,9 @@ fn load_static_rules(
                 continue;
             }
             if let Ok(body) = value.read_object() {
+                if section == "inflation" {
+                    rules.maintenance_per_inflation = Money::ZERO;
+                }
                 for (key, operator, value) in body.fields() {
                     let key = key.read_str();
                     let number = || {

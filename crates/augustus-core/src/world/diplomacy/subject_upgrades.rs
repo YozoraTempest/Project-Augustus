@@ -15,6 +15,17 @@ fn context(overlord: &str, subject: &str) -> ScopeContext {
 }
 
 impl World {
+    pub(crate) fn subject_upgrade_price(&self, tie: &crate::SubjectRelation, base: Money) -> Money {
+        if tie.kind != crate::SubjectKind::Colony {
+            return base;
+        }
+        let factor = self.country_factor(
+            &tie.overlord,
+            ModifierKey::ColonialSubjectTypeUpgradeCostModifier,
+        );
+        (base * Money::new(factor, 3)).trunc_with_scale(3)
+    }
+
     /// Quotes the treasury cost after checking the direct relationship and the script at `date`.
     pub fn quote_subject_upgrade(
         &self,
@@ -57,10 +68,11 @@ impl World {
         if !unsupported.is_empty() {
             return Err(SubjectUpgradeError::Requirements);
         }
-        if rules.cost > Money::ZERO && country.finances.treasury() < rules.cost {
+        let cost = self.subject_upgrade_price(relation, rules.cost);
+        if cost > Money::ZERO && country.finances.treasury() < cost {
             return Err(SubjectUpgradeError::InsufficientTreasury);
         }
-        Ok(rules.cost)
+        Ok(cost)
     }
 
     /// Purchases an upgrade once; treasury, scripted effects and relation state commit together.

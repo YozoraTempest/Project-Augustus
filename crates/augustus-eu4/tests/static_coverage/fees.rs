@@ -485,3 +485,6 @@ fn besieged_walls_bill_the_owner_and_no_fort_costs_nothing() {
     );
     assert_eq!(w.province_monthly_fort_maintenance(2), Some(Money::ZERO));
 }
+
+#[path = "fees/infrastructure.rs"]
+mod infrastructure;

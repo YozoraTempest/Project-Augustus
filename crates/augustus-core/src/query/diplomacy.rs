@@ -66,6 +66,7 @@ impl View<'_> {
                 let active = tie.upgrades.contains(id);
                 let result = if active {
                     w.quote_revoke_subject_upgrade(actor, subject, id)
+                        .map(|_| Money::ZERO)
                 } else {
                     if rules
                         .can_upgrade_trigger
@@ -75,11 +76,17 @@ impl View<'_> {
                         continue;
                     }
                     w.quote_subject_upgrade(actor, subject, id, self.date, self.humans)
-                        .map(|_| ())
                 };
                 rows.push(SubjectUpgradeQuote {
                     id: id.clone(),
-                    cost: if active { Money::ZERO } else { rules.cost },
+                    cost: if active {
+                        Money::ZERO
+                    } else {
+                        result
+                            .as_ref()
+                            .copied()
+                            .unwrap_or_else(|_| w.subject_upgrade_price(tie, rules.cost))
+                    },
                     active,
                     reason: result.err().map(|error| error.error_code().into()),
                 });
