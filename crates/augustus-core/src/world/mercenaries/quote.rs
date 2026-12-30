@@ -153,7 +153,12 @@ impl World {
         )
         .max(Money::ZERO);
         let monthly = annual * t.cost_modifier.max(rules.floor) * maintenance / Money::from(12);
-        let cost = (monthly * rules.months).round_dp(3);
+        // 雇用折扣与通胀只影响签约价，不改变每月维护和后备补员。
+        let hire = Money::new(
+            self.country_factor(tag, crate::ModifierKey::MercenaryCost),
+            3,
+        );
+        let cost = (monthly * rules.months * hire.max(rules.floor)).round_dp(3);
         Ok(Quote {
             employer,
             template_id: id.into(),

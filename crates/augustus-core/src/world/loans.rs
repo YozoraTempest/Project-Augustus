@@ -157,7 +157,9 @@ impl World {
         self.country(tag).ok_or(EconomyError::UnknownCountry)?;
         let budget = self.country_annual_budget(tag);
         let credit = self.credit_terms(tag, budget.tax + budget.production);
-        credit.issue(&mut self.countries.get_mut(tag).unwrap().finances, date)
+        let id = credit.issue(&mut self.countries.get_mut(tag).unwrap().finances, date)?;
+        self.change_log.country(D::TREASURY | D::MODIFIERS, tag);
+        Ok(id)
     }
 
     pub fn repay_loan(&mut self, tag: &str, loan_id: u32) -> Result<(), EconomyError> {
@@ -354,6 +356,9 @@ impl World {
             tag,
             next_loan_id..finances.next_loan_id,
         );
+        if current.inflation != finances.inflation {
+            self.change_log.country(D::MODIFIERS, tag);
+        }
         self.countries.get_mut(tag).unwrap().finances = finances;
         if let Ok(Some(until)) = bankruptcy {
             self.apply_bankruptcy(tag, date, until, true, sink);
@@ -403,6 +408,9 @@ impl World {
             payer,
             next_loan_id..finances.next_loan_id,
         );
+        if self.countries[payer].finances.inflation != finances.inflation {
+            self.change_log.country(D::MODIFIERS, payer);
+        }
         self.countries.get_mut(payer).unwrap().finances = finances;
         if let Some(until) = bankruptcy {
             self.apply_bankruptcy(payer, date, until, true, sink);

@@ -3104,3 +3104,6 @@ fn exhaustion_locks_paid_land_and_sea_dates_across_month_end_and_restore() {
         }
     }
 }
+
+#[path = "static_coverage/fees.rs"]
+mod fees;

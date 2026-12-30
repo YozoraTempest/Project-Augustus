@@ -22,6 +22,7 @@ pub(crate) fn parse_modifier_key(key: &str) -> Option<ModifierKey> {
         "galley_cost" => GalleyCost,
         "transport_cost" => TransportCost,
         "infantry_cost" => InfantryCost,
+        "mercenary_cost" => MercenaryCost,
         "global_regiment_cost" => GlobalRegimentCost,
         "naval_maintenance_modifier" => NavalMaintenanceModifier,
         "global_ship_cost" => GlobalShipCost,

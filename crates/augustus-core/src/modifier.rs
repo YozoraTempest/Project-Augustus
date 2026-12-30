@@ -246,6 +246,7 @@ pub enum ModifierKey {
     LightShipCost,
     GalleyCost,
     TransportCost,
+    MercenaryCost,
     GlobalRegimentRecruitSpeed,
 }
 impl ModifierKey {
@@ -275,6 +276,7 @@ impl ModifierKey {
             self,
             LandAttrition
                 | InfantryCost
+                | MercenaryCost
                 | CavalryCost
                 | ArtilleryCost
                 | HeavyShipCost
