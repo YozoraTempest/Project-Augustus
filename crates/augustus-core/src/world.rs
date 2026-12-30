@@ -1141,9 +1141,17 @@ impl World {
                 value: crate::ModifierValue::Permille(rate),
             });
         }
-        if sources.siege_power
+        if sources.under_siege
             && province.under_siege()
-            && let Some(rate) = self.economy_rules.siege_trade_power_permille
+            && let Some(rate) = match key {
+                ModifierKey::ProvinceTradePowerModifier => {
+                    self.economy_rules.siege_trade_power_permille
+                }
+                ModifierKey::LocalInstitutionSpread => {
+                    self.economy_rules.siege_institution_spread_permille
+                }
+                _ => None,
+            }
         {
             modifiers.push(crate::ModifierEntry {
                 scope: crate::ModifierScope::Province,

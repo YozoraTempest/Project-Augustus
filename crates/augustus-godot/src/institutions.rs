@@ -186,10 +186,16 @@ pub(crate) fn province(
         .as_deref()
         .and_then(|owner| world.country_modifier_breakdown(owner, GlobalInstitutionSpread))
         .unwrap_or_default();
+    let factor = augustus_core::institution_spread_factor_millionths(
+        global.permille_total,
+        local.permille_total,
+    );
+    let bonus = Money::from_i128_with_scale(factor - 1_000_000, 4);
     let growth = format!(
         "{} {}",
         label(opening, "PW_GROWTH"),
-        panel_percent(local.permille_total + global.permille_total, false)
+        Role::compare(bonus, Money::ZERO, false, Role::Highlight)
+            .paint(format_args!("{bonus:+.1}%"))
     );
     let spread = [
         ("AUG_SPREAD_COUNTRY", global),

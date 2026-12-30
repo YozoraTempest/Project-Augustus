@@ -422,7 +422,12 @@ impl World {
                     self.provinces[&id].owner.as_deref(),
                 );
                 self.change_log.province(
-                    D::CELESTIAL | D::PROVINCE_ECO | D::MODIFIERS | D::TRADE | D::TREASURY,
+                    D::CELESTIAL
+                        | D::PROVINCE_ECO
+                        | D::MODIFIERS
+                        | D::TRADE
+                        | D::TREASURY
+                        | D::INSTITUTIONS,
                     id,
                     None,
                 );
