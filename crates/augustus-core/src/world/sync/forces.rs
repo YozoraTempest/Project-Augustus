@@ -11,6 +11,7 @@ pub(crate) struct ForceView {
     pub(in crate::world) mercenary_quote_version: Map<String, u64>,
     pub(in crate::world) assignment_version: Map<String, u64>,
     pub(in crate::world) port_devastation: Map<u32, u32>,
+    pub(in crate::world) devastation_units: Map<u32, Money>,
     pub(in crate::world) devastation_goods: Map<u32, i64>,
     pub(in crate::world) prosperous_goods: Map<u32, bool>,
 }
@@ -94,6 +95,9 @@ impl SeatForces {
                 if w.provinces[&id].owner.as_deref() != Some(tag) {
                     continue;
                 }
+                if !w.economy_rules.devastation_permille.is_empty() {
+                    next.devastation_units.insert(id, *amount);
+                }
                 if let Some(rate) = w.devastation_goods(id, None) {
                     next.devastation_goods.insert(id, rate);
                 }
@@ -157,6 +161,7 @@ impl SeatForces {
             );
             e.assignment_version = diff(&self.rows.assignment_version, &next.assignment_version);
             e.port_devastation = diff(&self.rows.port_devastation, &next.port_devastation);
+            e.devastation_units = diff(&self.rows.devastation_units, &next.devastation_units);
             e.devastation_goods = diff(&self.rows.devastation_goods, &next.devastation_goods);
             e.prosperous_goods = diff(&self.rows.prosperous_goods, &next.prosperous_goods);
             self.rows = next;
@@ -208,6 +213,15 @@ impl AuthoritativeDelta {
             .port_devastation
             .iter()
             .all(|(&id, row)| w.is_active_land(id) && row.is_none_or(|n| n <= 10000 && owned(&id)))
+            && e.devastation_units.iter().all(|(&id, row)| {
+                w.is_active_land(id)
+                    && row.is_none_or(|n| {
+                        owned(&id)
+                            && !w.economy_rules.devastation_permille.is_empty()
+                            && n > Money::ZERO
+                            && n <= Money::from(1200)
+                    })
+            })
             && e.devastation_goods.iter().all(|(&id, row)| {
                 w.is_active_land(id)
                     && row.is_none_or(|n| {
@@ -299,6 +313,12 @@ impl World {
             );
             write_rows(&mut state.assignment_version, &e.assignment_version);
             write_rows(&mut state.port_devastation, &e.port_devastation);
+            if !e.devastation_units.is_empty() {
+                write_rows(&mut state.devastation_units, &e.devastation_units);
+                self.change_log
+                    .mark(D::PROVINCE_ECO | D::MODIFIERS | D::MANPOWER | D::MILITARY | D::TRADE);
+                self.change_log.provinces.extend(e.devastation_units.keys());
+            }
             write_rows(&mut state.devastation_goods, &e.devastation_goods);
             write_rows(&mut state.prosperous_goods, &e.prosperous_goods);
             if !e.devastation_goods.is_empty() || !e.prosperous_goods.is_empty() {

@@ -487,10 +487,12 @@ fn scripted_province_power_reaches_the_node_and_monthly_forecast() {
     let mut rules = world.economy_rules().clone();
     rules.trade_power_per_dev = Some(Money::new(4, 1));
     rules.coastal_trade_power_permille = 500;
+    rules.siege_trade_power_permille = Some(-250);
     rules.mercantilism_trade_power = Money::new(8, 1);
     world = world.with_economy_rules(rules);
     open_markets(&mut world, &[2]);
 
+    assert!(world.province_trade_power(4).is_none());
     let port = world.province_trade_power(1).unwrap();
     let inland = world.province_trade_power(5).unwrap();
     assert_eq!(port.after_mercantilism, Money::new(18, 1));

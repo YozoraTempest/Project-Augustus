@@ -716,7 +716,7 @@ fn war_exhaustion_survives_seat_updates_and_identity_changes() {
         &[
             (
                 "common/static_modifiers/strain.txt",
-                "war_exhaustion = { global_unrest = 1.5 }",
+                "war_exhaustion = { global_unrest = 1.5 global_trade_goods_size_modifier = -0.02 }",
             ),
             (
                 "common/country_tags/reform.txt",
@@ -761,6 +761,11 @@ fn war_exhaustion_survives_seat_updates_and_identity_changes() {
     mirror
         .apply_authoritative_patch(game.state(), &delta)
         .unwrap();
+    assert_eq!(
+        mirror.goods_output(1).unwrap().quantity,
+        w.goods_output(1).unwrap().quantity
+    );
+    assert!(w.goods_output(1).unwrap().quantity < game.state().goods_output(1).unwrap().quantity);
     let amount = Money::new(i64::from(milli) * 15, 4);
     let check = |world: &augustus_core::World| {
         let detail = world.province_unrest_breakdown(1, date).unwrap();
@@ -778,9 +783,9 @@ fn war_exhaustion_survives_seat_updates_and_identity_changes() {
     check(&w);
     check(&mirror);
     assert!(
-        w.change_log()
-            .domains
-            .contains(D::MODIFIERS | D::SCRIPT | D::REBELS | D::PROVINCE_ECO)
+        w.change_log().domains.contains(
+            D::MODIFIERS | D::SCRIPT | D::REBELS | D::PROVINCE_ECO | D::TREASURY | D::TRADE
+        )
     );
     assert!(w.change_tag_atomic("FRA", "ENG", date).is_err());
     check(&w);
@@ -1696,6 +1701,141 @@ fn colony_ai_reserves_the_adjusted_price_before_dispatch() {
         );
         assert_eq!(w.colonies().tasks("FRA").is_empty(), expensive);
         assert_eq!(w.colony_maintenance("FRA"), Money::ZERO);
+    }
+}
+
+#[test]
+fn war_goods_and_power_respect_independent_layer_winners() {
+    use augustus_core::Command;
+    let (low, _one) = layer(
+        "low",
+        &[
+            (
+                "common/static_modifiers/z.txt",
+                "war_exhaustion = { global_trade_goods_size_modifier = -0.02 }
+            occupied = { province_trade_power_modifier = -0.5 }
+            under_siege = { province_trade_power_modifier = -0.25 }",
+            ),
+            (
+                "history/provinces/3 - Gale.txt",
+                "owner = FRA controller = ENG add_core = FRA base_tax = 8 base_production = 6 base_manpower = 5 trade_goods = reed",
+            ),
+            (
+                "decisions/fatigue.txt",
+                "country_decisions = { fatigue = { effect = { add_war_exhaustion = 2.5 } } }",
+            ),
+        ],
+    );
+    for (name, raw, reverse, replace, expected) in [
+        ("a", "0.123", false, false, Some([123, 123, 123])),
+        ("a", "0.123", true, false, Some([-20, -500, -250])),
+        ("z", "0", false, false, Some([0, 0, 0])),
+        ("z", "bad", false, false, None),
+        ("a", "missing", false, false, None),
+        ("a", "-0.4", false, true, Some([-400, -400, -400])),
+        ("a", "removed", false, true, None),
+    ] {
+        let mut text = String::from(
+            "base_values = { global_manpower = 12 global_trade_goods_size_modifier = 0.1 } all_nations = { land_forcelimit = 6 } development = { land_forcelimit = 0.1 }",
+        );
+        if raw != "removed" {
+            for (block, key, other) in [
+                (
+                    "war_exhaustion",
+                    "global_trade_goods_size_modifier",
+                    "trade_goods_size_modifier = 1 global_unrest = 1",
+                ),
+                (
+                    "occupied",
+                    "province_trade_power_modifier",
+                    "global_prov_trade_power_modifier = 1 local_tax_modifier = -0.25",
+                ),
+                (
+                    "under_siege",
+                    "province_trade_power_modifier",
+                    "global_prov_trade_power_modifier = 1 trade_goods_size_modifier = -0.25",
+                ),
+            ] {
+                let field = if raw == "missing" {
+                    String::new()
+                } else {
+                    format!("{key} = {raw} {key} = bad")
+                };
+                text.push_str(&format!(
+                    " {block} = {{ {key} = 1 }} {block} = {{ {field} {other} }}"
+                ));
+            }
+        }
+        let (mut high, _two) = layer("high", &[(&format!("{DIR}/{name}.txt"), &text)]);
+        if replace {
+            high.replace_paths.push(DIR.into());
+        }
+        let mut layers = [low.clone(), high];
+        if reverse {
+            layers.reverse();
+        }
+        let content = stack(&layers);
+        let mut game = opening(&content).unwrap();
+        let date = game.start_date();
+        let w = game.state_mut();
+        let power = |w: &augustus_core::World| w.province_trade_power(3).unwrap().local_permille;
+        assert_eq!(power(w), 0);
+        w.execute(
+            Command::EnactDecision {
+                country: "FRA".into(),
+                decision_id: "fatigue".into(),
+            },
+            date,
+        )
+        .unwrap();
+        let [goods, occupied, siege] = expected.unwrap_or_default();
+        let rules = w.economy_rules();
+        assert_eq!(
+            rules
+                .war_exhaustion_permille
+                .get(&ModifierKey::GoodsProducedModifier)
+                .copied(),
+            expected.map(|_| goods)
+        );
+        assert_eq!(rules.siege_trade_power_permille, expected.map(|_| siege));
+        let base = 1100;
+        let quantity = |rate| Money::new(12, 1) * Money::new(rate, 3);
+        assert_eq!(
+            w.goods_output(3).unwrap().quantity,
+            quantity(base + goods * 5 / 2)
+        );
+        assert_eq!(w.goods_output(4).unwrap().quantity, quantity(base));
+        w.declare_war("ENG", "FRA", date).unwrap();
+        assert_eq!(power(w), occupied);
+        let rows = audit::report(&scan::scan(&content).unwrap(), Some(w));
+        let mut winners = 0;
+        for block in &rows {
+            if !matches!(
+                block["name"].as_str(),
+                Some("occupied" | "war_exhaustion" | "under_siege")
+            ) {
+                continue;
+            }
+            for field in block["fields"].as_array().unwrap() {
+                if field["effective"] == true
+                    && matches!(
+                        field["raw_key"].as_str(),
+                        Some("global_trade_goods_size_modifier" | "province_trade_power_modifier")
+                    )
+                {
+                    winners += 1;
+                    assert_eq!(
+                        field["status"],
+                        if block["name"] == "under_siege" {
+                            "系数已装配，当前无样本"
+                        } else {
+                            "已装配"
+                        }
+                    );
+                }
+            }
+        }
+        assert_eq!(winners, if expected.is_some() { 3 } else { 0 });
     }
 }
 

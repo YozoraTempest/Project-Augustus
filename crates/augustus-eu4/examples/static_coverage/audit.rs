@@ -43,11 +43,14 @@ fn policy(block: &Block, route: StaticBinding) -> Option<Policy> {
         ("inflation", Modifier(InfantryCost | ColonyCostModifier))
         | ("all_nations", Settlement(GlobalTaxIncome))
         | ("occupied", Modifier(LocalTaxModifier))
+        | ("occupied" | "under_siege", Modifier(ProvinceTradePowerModifier))
         | (
             "occupied" | "under_siege" | "devastation" | "prosperity",
             Modifier(GoodsProducedModifier),
         )
-        | ("war_exhaustion", Modifier(GlobalUnrest)) => Some(Policy::LayerBlockLast),
+        | ("war_exhaustion", Modifier(GlobalUnrest | GoodsProducedModifier)) => {
+            Some(Policy::LayerBlockLast)
+        }
         ("subject_nation", Settlement(_)) => Some(Policy::LayerBlockLast),
         ("subject_nation", Modifier(_)) => Some(Policy::PathBlockAll),
         (
@@ -335,16 +338,24 @@ fn observe(w: &World, block: &str, route: StaticBinding, field: &Field, out: &mu
             });
             return;
         }
-        ("war_exhaustion", Modifier(GlobalUnrest)) => {
-            out["unit"] = json!("unrest/point");
-            out["consumer"] = json!(
-                "war_exhaustion_milli → collect_politics_country_modifiers → province_unrest → refresh_factions"
-            );
-            out["observed"] = json!(rules.unrest_per_war_exhaustion);
-            let Some(rate) = rules
-                .unrest_per_war_exhaustion
-                .filter(|n| Some(ModifierValue::Flat(*n)) == value)
-            else {
+        ("war_exhaustion", Modifier(key @ (GlobalUnrest | GoodsProducedModifier))) => {
+            let observed = if key == GoodsProducedModifier {
+                out["unit"] = json!("permille/point");
+                out["consumer"] = json!(
+                    "war_exhaustion_milli → collect_politics_country_modifiers → goods_with_modifiers → production / trade_projection"
+                );
+                let rate = rules.war_exhaustion_permille.get(&key).copied();
+                out["observed"] = json!(rate);
+                rate.map(ModifierValue::Permille)
+            } else {
+                out["unit"] = json!("unrest/point");
+                out["consumer"] = json!(
+                    "war_exhaustion_milli → collect_politics_country_modifiers → province_unrest → refresh_factions"
+                );
+                out["observed"] = json!(rules.unrest_per_war_exhaustion);
+                rules.unrest_per_war_exhaustion.map(ModifierValue::Flat)
+            };
+            let Some(rate) = observed.filter(|n| Some(*n) == value) else {
                 out["status"] = json!("系数待核");
                 return;
             };
@@ -356,8 +367,17 @@ fn observe(w: &World, block: &str, route: StaticBinding, field: &Field, out: &mu
                 return;
             };
             let milli = country.war_exhaustion_milli;
-            let expected = Money::new(i64::from(milli), 3) * rate;
-            let detail = w.country_modifier_breakdown(tag, GlobalUnrest).unwrap();
+            let (expected, nonzero) = match rate {
+                ModifierValue::Flat(n) => {
+                    let amount = Money::new(i64::from(milli), 3) * n;
+                    (ModifierValue::Flat(amount), !amount.is_zero())
+                }
+                ModifierValue::Permille(n) => {
+                    let amount = country.war_exhaustion_permille(n);
+                    (ModifierValue::Permille(amount), amount != 0)
+                }
+            };
+            let detail = w.country_modifier_breakdown(tag, key).unwrap();
             let entries: Vec<_> = detail
                 .entries
                 .iter()
@@ -365,19 +385,17 @@ fn observe(w: &World, block: &str, route: StaticBinding, field: &Field, out: &mu
                 .collect();
             let matches = entries
                 .iter()
-                .filter(|e| {
-                    e.scope == ModifierScope::Country && e.value == ModifierValue::Flat(expected)
-                })
+                .filter(|e| e.scope == ModifierScope::Country && e.value == expected)
                 .count();
             out["sample"] =
                 json!({"country":tag,"milli":milli,"expected":expected,"matching_entries":matches});
-            out["status"] = json!(if entries.len() == matches
-                && matches == usize::from(!expected.is_zero())
-            {
-                "已装配"
-            } else {
-                "索引或明细待核"
-            });
+            out["status"] = json!(
+                if entries.len() == matches && matches == usize::from(nonzero) {
+                    "已装配"
+                } else {
+                    "索引或明细待核"
+                }
+            );
             return;
         }
         ("all_nations", Settlement(GlobalTaxIncome)) => {
@@ -476,12 +494,18 @@ fn observe(w: &World, block: &str, route: StaticBinding, field: &Field, out: &mu
         }
         (
             "occupied" | "under_siege" | "devastation" | "prosperity",
-            Modifier(key @ GoodsProducedModifier),
+            Modifier(key @ (GoodsProducedModifier | ProvinceTradePowerModifier)),
         ) => {
             let (source, observed) = match block {
                 "occupied" => (
                     ModifierSource::Occupied,
                     rules.occupied_modifiers.get(&key).copied(),
+                ),
+                "under_siege" if key == ProvinceTradePowerModifier => (
+                    ModifierSource::UnderSiege,
+                    rules
+                        .siege_trade_power_permille
+                        .map(ModifierValue::Permille),
                 ),
                 "under_siege" => (
                     ModifierSource::UnderSiege,
@@ -498,8 +522,11 @@ fn observe(w: &World, block: &str, route: StaticBinding, field: &Field, out: &mu
                     rules.prosperity_goods_permille.map(ModifierValue::Permille),
                 ),
             };
-            out["consumer"] =
-                json!("add_local_modifiers → goods_with_modifiers → production / trade");
+            out["consumer"] = json!(if key == ProvinceTradePowerModifier {
+                "add_local_modifiers → province_power_inputs → trade_province_inputs → trade_projection"
+            } else {
+                "add_local_modifiers → goods_with_modifiers → production / trade"
+            });
             out["unit"] = json!("permille");
             out["observed"] = json!(observed);
             if observed != value {
@@ -520,7 +547,7 @@ fn observe(w: &World, block: &str, route: StaticBinding, field: &Field, out: &mu
                                     && w.at_war(o, c)
                             })
                     }
-                    "under_siege" => p.siege.is_some() || p.occupation.is_some(),
+                    "under_siege" => p.under_siege(),
                     "devastation" => w.province_devastation(id).is_some_and(|v| v > Money::ZERO),
                     _ => w.province_prosperity(id) == Some(Money::from(100)),
                 };
@@ -536,6 +563,12 @@ fn observe(w: &World, block: &str, route: StaticBinding, field: &Field, out: &mu
                     .filter(|e| e.scope == ModifierScope::Province && e.source == source)
                     .collect();
                 out["sample"] = json!({"province":id,"matching_entries":entries.len(),"entries":entries,"goods":w.province_goods_output(id),"production":w.province_annual_production(id)});
+                if key == ProvinceTradePowerModifier
+                    && let Some(power) = w.province_trade_power(id)
+                {
+                    out["sample"]["province_power"] = json!(power.after_mercantilism);
+                    out["sample"]["node"] = json!(w.trade_graph().province_node(id));
+                }
                 out["status"] = json!(if entries.len() == 1
                     && (block == "devastation" || Some(entries[0].value) == value)
                 {

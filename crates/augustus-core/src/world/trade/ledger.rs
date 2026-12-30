@@ -520,7 +520,7 @@ impl TradeLedger {
         effects: &[EffectStmt],
     ) {
         let delta = &world.change_log;
-        let local = D::SCRIPT
+        let mut local = D::SCRIPT
             | D::TREASURY
             | D::MONARCH_PWR
             | D::MODIFIERS
@@ -528,6 +528,14 @@ impl TradeLedger {
             | D::DIPLOMACY
             | D::ESTATES
             | D::MANPOWER;
+        // 厌战会重算所属省份的产量。省份本身未改写时，按所有者刷新已读节点及关联现金流。
+        if delta.domains.intersects(D::REBELS)
+            && effects
+                .iter()
+                .any(|e| matches!(e, EffectStmt::AddWarExhaustion(_)))
+        {
+            local.insert(super::super::politics::war_exhaustion_domains());
+        }
         if !delta.provinces.is_empty()
             && effects.iter().all(|effect| {
                 matches!(
