@@ -474,6 +474,50 @@ fn installation_campaign() {
         legitimacy(&normal),
         legitimacy(&historical)
     );
+    let capacity = |w: &World| w.administration_assessment("ENG").unwrap().limit;
+    assert!(capacity(&historical) > capacity(&normal));
+    let development = |w: &World| {
+        w.quote_develop_province("ENG", province, augustus_core::DevelopmentKind::Production)
+            .unwrap()
+    };
+    assert!(development(&highest) < development(&normal));
+    eprintln!(
+        "ENG capacity {} -> {}, development {} -> {}",
+        capacity(&normal),
+        capacity(&historical),
+        development(&normal),
+        development(&highest)
+    );
+    let (base_conversion, lucky_conversion) = historical
+        .owned_land_provinces("TUR")
+        .find_map(|id| {
+            let quote = |w: &World| {
+                w.quote_manual_conversion("TUR", id, o.start_date())
+                    .ok()
+                    .map(|c| c.task.completes_on)
+            };
+            let pair = (quote(&normal)?, quote(&historical)?);
+            (pair.1.year() < 1700).then_some(pair)
+        })
+        .unwrap();
+    eprintln!("TUR conversion {base_conversion} -> {lucky_conversion}");
+    assert!(lucky_conversion < base_conversion);
+    let advisors = |w: &World| {
+        use augustus_core::{QueryRequest, QueryResponse, sync::SeatSyncTarget};
+        let response = w.execute_query(
+            &SeatSyncTarget::Country("FRA".into()),
+            &[],
+            Default::default(),
+            o.start_date(),
+            &QueryRequest::Advisors,
+        );
+        let QueryResponse::Advisors(quotes) = response else {
+            panic!("advisor query unavailable")
+        };
+        quotes.len()
+    };
+    eprintln!("FRA advisors {} -> {}", advisors(&normal), advisors(&very));
+    assert!(advisors(&very) > advisors(&normal));
     let recovery = |world: &World| {
         let mut w = world.clone();
         let province = w

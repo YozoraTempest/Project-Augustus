@@ -1060,3 +1060,6 @@ fn exhaustion_changes_the_leading_attackers_first_phase_only() {
     assert_eq!(siege.days, 0);
     assert!(siege.last_roll.is_some());
 }
+
+#[path = "campaign.rs"]
+mod campaign_settlement;
