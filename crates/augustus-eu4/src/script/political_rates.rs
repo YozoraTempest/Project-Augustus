@@ -8,12 +8,62 @@ use super::{
 use crate::encoding::Eu4Tape;
 use jomini::text::Operator;
 
+use augustus_core::ModifierKey;
+use std::collections::BTreeSet;
+
+fn apply_permits(block: &Field, local: bool, permits: &mut BTreeSet<ModifierKey>) {
+    for field in &block.fields {
+        if !field
+            .key
+            .starts_with(if local { "local_has_" } else { "has_" })
+        {
+            continue;
+        }
+        let Some(key) = super::parse_modifier_key(&field.key).filter(|key| key.is_boolean()) else {
+            continue;
+        };
+        if field.op == Operator::Equal && field.value.as_deref() == Some("yes") {
+            permits.insert(key);
+        } else {
+            permits.remove(&key);
+        }
+    }
+}
+
+fn culture_permits(block: &Field, permits: &mut BTreeSet<ModifierKey>) {
+    for (scope, local) in [("country", false), ("province", true)] {
+        for body in block.named(scope) {
+            apply_permits(body, local, permits);
+        }
+    }
+}
+
 pub(super) fn compile_political_rates(
     stack: &ContentStack,
     macros: &Macros,
     diagnostics: &mut Vec<ScriptDiagnostic>,
     catalog: &mut ScriptCatalog,
 ) {
+    // 国家与省份许可分别由主流文化和驻地文化提供，不能把同组所有省份当作本国领土。
+    declarations(stack, "common/cultures", macros, diagnostics, |_, group| {
+        let mut shared = BTreeSet::new();
+        culture_permits(group, &mut shared);
+        for culture in &group.fields {
+            if matches!(culture.key.as_str(), "province" | "country")
+                || culture.key.ends_with("_names")
+                || culture.value.is_some()
+            {
+                continue;
+            }
+            let mut keys = shared.clone();
+            culture_permits(culture, &mut keys);
+            if keys.is_empty() {
+                catalog.culture_permits.remove(&culture.key);
+            } else {
+                catalog.culture_permits.insert(culture.key.clone(), keys);
+            }
+        }
+    });
     declarations(stack, "common/factions", macros, diagnostics, |c, f| {
         catalog.faction_effects.remove(&f.key);
         if !f.yes("always")
@@ -38,6 +88,10 @@ pub(super) fn compile_political_rates(
         macros,
         diagnostics,
         |c, f| {
+            if f.key == "port" {
+                catalog.port_permits.clear();
+                apply_permits(f, true, &mut catalog.port_permits);
+            }
             let rates = catalog.political_rates.entry(f.key.clone()).or_default();
             rates.clear();
             for item in &f.fields {

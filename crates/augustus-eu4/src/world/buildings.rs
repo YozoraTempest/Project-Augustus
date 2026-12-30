@@ -100,7 +100,14 @@ pub(super) fn load(
                             .fields()
                         {
                             let key = key.read_str();
-                            if let Ok(decimal) = decimal(&value, &file) {
+                            if key.starts_with("local_has_")
+                                && let Ok(text) = value.read_string()
+                                && let Some((kind, amount)) =
+                                    script::parse_modifier_value(&key, &text)
+                            {
+                                script::equal(&file, operator, &key)?;
+                                modifiers.insert(kind, amount);
+                            } else if let Ok(decimal) = decimal(&value, &file) {
                                 effects.insert(key.to_string(), decimal);
                                 if let Some((kind, amount)) =
                                     script::parse_modifier_value(&key, &decimal.to_string())

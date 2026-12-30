@@ -56,16 +56,35 @@ impl World {
         };
         *rate * scale
     }
+    fn culture_permits(&self, culture: Option<&str>, permit: crate::ModifierKey) -> bool {
+        culture
+            .and_then(|c| self.script_catalog.culture_permits.get(c))
+            .is_some_and(|keys| keys.contains(&permit))
+    }
+
+    fn country_permits(&self, tag: &str, permit: crate::ModifierKey) -> bool {
+        self.culture_permits(
+            self.country(tag).and_then(|c| c.primary_culture.as_deref()),
+            permit,
+        ) || self.country_flat(tag, permit) > Money::ZERO
+    }
+
+    fn local_permit(&self, id: u32, key: crate::ModifierKey) -> bool {
+        self.province(id).is_some_and(|p| {
+            self.culture_permits(p.culture.as_deref(), key)
+                || (self.script_catalog.port_permits.contains(&key) && self.port_sea(id).is_some())
+                || self
+                    .province_modifier_breakdown(id, key)
+                    .is_some_and(|d| d.flat_total > Money::ZERO)
+        })
+    }
+
     pub(super) fn special_province(&self, id: u32, class: RegimentClass) -> bool {
-        let group = match class {
-            RegimentClass::Samurai => "japanese_g",
-            RegimentClass::Tercio => "iberian",
-            _ => return false,
-        };
-        self.province(id)
-            .and_then(|p| p.culture.as_deref())
-            .and_then(|culture| self.script_culture_group(culture))
-            == Some(group)
+        match class {
+            RegimentClass::Samurai => self.local_permit(id, LocalHasSamurai),
+            RegimentClass::Tercio => self.local_permit(id, LocalHasTercio),
+            _ => false,
+        }
     }
     pub fn special_regiment_quota(&self, tag: &str, class: RegimentClass) -> Option<Quota> {
         if !self.special_units_enabled() || self.special_construction_terms(class.id()).is_none() {
@@ -86,7 +105,7 @@ impl World {
             ),
             _ => return None,
         };
-        if self.country_flat(tag, permit) <= Money::ZERO {
+        if !self.country_permits(tag, permit) {
             return None;
         }
         let fraction = self.country_flat(tag, ratio)
@@ -145,7 +164,7 @@ impl World {
                 "allowed_voc_indiamen_fraction",
             ),
         };
-        if self.country_flat(tag, permit) <= Money::ZERO {
+        if !self.country_permits(tag, permit) {
             return None;
         }
         let fraction = self.country_flat(tag, ratio) + self.fraction_at(tag, source, key);
@@ -194,13 +213,12 @@ impl World {
         {
             return Err(NavalError::Technology);
         }
-        if class == SpecialShip::Galleass
-            && !self.province(port).is_some_and(|p| {
-                ["dock", "drydock", "shipyard", "grand_shipyard"]
-                    .iter()
-                    .any(|&b| p.buildings.contains(b))
-            })
-        {
+        let permit = match class {
+            SpecialShip::Geobukseon => LocalHasGeobukseon,
+            SpecialShip::Galleass => LocalHasGalleass,
+            SpecialShip::VocIndiamen => LocalHasVocIndiamen,
+        };
+        if !self.local_permit(port, permit) {
             return Err(NavalError::Port);
         }
         self.quote_ship_with_terms(

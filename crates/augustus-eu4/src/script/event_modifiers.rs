@@ -9,6 +9,11 @@ use augustus_core::{
 pub(crate) fn parse_modifier_key(key: &str) -> Option<ModifierKey> {
     use ModifierKey::*;
     Some(match key {
+        "local_has_samurai" => LocalHasSamurai,
+        "local_has_tercio" => LocalHasTercio,
+        "local_has_geobukseon" => LocalHasGeobukseon,
+        "local_has_galleass" => LocalHasGalleass,
+        "local_has_voc_indiamen" => LocalHasVocIndiamen,
         "has_samurai" => HasSamurai,
         "allowed_samurai_fraction" => AllowedSamuraiFraction,
         "amount_of_samurai" => AmountOfSamurai,

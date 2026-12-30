@@ -321,6 +321,14 @@ fn special_ship_uses_one_slot_through_cancel_restore_and_delivery() {
     assert!(world.execute(order(), date).is_err());
     let mut catalog = world.script_catalog().clone();
     catalog.enabled_dlcs.insert("Domination".into());
+    assert!(
+        world
+            .clone()
+            .with_script_catalog(catalog.clone())
+            .execute(order(), date)
+            .is_err()
+    );
+    catalog.port_permits.insert(ModifierKey::LocalHasGeobukseon);
     world = world.with_script_catalog(catalog);
     let cash = |w: &World| w.country("AAA").unwrap().finances.treasury();
     use augustus_core::lockstep::{Checkpoint, Host, Proposal, Seat};

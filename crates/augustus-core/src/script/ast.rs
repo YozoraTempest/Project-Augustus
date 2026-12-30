@@ -2263,6 +2263,10 @@ pub struct ScriptCatalog {
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub modernization_advisors: BTreeMap<String, i64>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub culture_permits: BTreeMap<String, BTreeSet<crate::ModifierKey>>,
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub port_permits: BTreeSet<crate::ModifierKey>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub trade_advisors: BTreeMap<String, (String, i64)>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub trade_privileges: BTreeMap<String, (String, i64)>,

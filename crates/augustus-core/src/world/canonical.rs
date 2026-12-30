@@ -959,6 +959,7 @@ impl World {
                 &catalog.modifiers,
                 &catalog.faction_effects,
                 &catalog.political_rates,
+                (&catalog.culture_permits, &catalog.port_permits),
                 &catalog.modernization_advisors,
                 &catalog.trade_advisors,
                 &catalog.trade_privileges,
