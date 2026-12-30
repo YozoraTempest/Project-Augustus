@@ -679,7 +679,16 @@ fn observe(w: &World, block: &str, route: StaticBinding, field: &Field, out: &mu
                 let Some(owner) = p.owner.as_deref() else {
                     continue;
                 };
-                if !w.is_city(id) || (key == LocalSailorsModifier && w.port_sea(id).is_none()) {
+                if key == LocalInstitutionSpread {
+                    if owner == augustus_core::REBEL_TAG
+                        || !w.is_active_land(id)
+                        || (occupied && !w.is_city(id))
+                    {
+                        continue;
+                    }
+                } else if !w.is_city(id)
+                    || (key == LocalSailorsModifier && w.port_sea(id).is_none())
+                {
                     continue;
                 }
                 let Some(ModifierValue::Permille(rate)) = value else {
