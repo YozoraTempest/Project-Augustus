@@ -607,6 +607,68 @@ fn peace_and_disengagement_pay_recorded_battle_losses_once() {
 }
 
 #[test]
+fn subject_defense_changes_an_active_siege_without_stacking_the_upgrade() {
+    use crate::{
+        DiplomacyRules, DiplomacyState, SubjectBenefit, SubjectKind, SubjectTypeRules,
+        SubjectUpgradeRules,
+    };
+    let key = ModifierKey::Defensiveness;
+    let march = SubjectTypeRules {
+        type_id: "march".into(),
+        kind: SubjectKind::March,
+        ..Default::default()
+    };
+    let mut ties = DiplomacyState::default();
+    ties.add_subject_type_since("CCC", "BBB", &march, Some(date()));
+    let upgrade = SubjectUpgradeRules {
+        modifier_subject: [(key, ModifierValue::Permille(100))].into(),
+        ..Default::default()
+    };
+    let mut w = world_with_ally(true)
+        .with_diplomacy(ties)
+        .with_diplomacy_rules(DiplomacyRules {
+            subject_types: [("march".into(), march)].into(),
+            subject_upgrades: [("walls".into(), upgrade)].into(),
+            ..Default::default()
+        })
+        .with_opening_wars(
+            vec![OpeningWarSpec {
+                started_on: date(),
+                casus_belli: Default::default(),
+                attackers: vec![("AAA".into(), date())],
+                defenders: vec![("CCC".into(), date()), ("BBB".into(), date())],
+            }],
+            vec![],
+        );
+    w.military.armies.get_mut(&1).unwrap().province = 2;
+    w.military.armies.get_mut(&2).unwrap().province = 4;
+    w.tick_sieges(date(), None);
+    assert!(w.province_siege(2).is_some());
+    assert_eq!(w.siege_phase_days(2), 30);
+    let mut economy = EconomyRules::default();
+    economy
+        .subject_benefits
+        .entry("march".into())
+        .or_default()
+        .subject
+        .insert(
+            "guard".into(),
+            SubjectBenefit {
+                unconditional: 1,
+                values: [(key, ModifierValue::Permille(200))].into(),
+                ..Default::default()
+            },
+        );
+    w = w.with_economy_rules(economy);
+    assert_eq!(w.siege_phase_days(2), 36);
+    w.apply_subject_upgrade("CCC", "BBB", "walls", date(), None, None)
+        .unwrap();
+    assert_eq!(w.siege_phase_days(2), 39);
+    w = w.with_economy_rules(EconomyRules::default());
+    assert_eq!(w.siege_phase_days(2), 33);
+}
+
+#[test]
 fn siege_cap_and_phase_use_the_leading_attacker_and_current_node_only() {
     let mut economy = EconomyRules::default();
     let key = ModifierKey::ArtilleryLevelsAvailableVsFort;
