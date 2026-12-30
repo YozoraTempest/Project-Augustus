@@ -2676,3 +2676,431 @@ fn joint_real_subject_prices_and_wartime_income() {
         assert_eq!(finances.treasury() - cash, bill.balance());
     }
 }
+
+#[test]
+#[ignore = "requires local EU4 1.37.5 runtime"]
+fn real_exhaustion_project_times() {
+    use augustus_core::{Command, ShipKind::*, UnitKind::*, World};
+    use augustus_eu4::assets::{
+        dlc::{RulesPreset, assemble_rules},
+        mods::ModCatalog,
+    };
+    let root = std::path::PathBuf::from(std::env::var_os("EU4_GAME_DIR").unwrap());
+    let rules = assemble_rules(
+        &root,
+        &ModCatalog::default(),
+        RulesPreset::Base1375Free.selection(),
+    )
+    .unwrap();
+    let (extra,_tmp)=layer("fatigue",&[("decisions/fatigue.txt","country_decisions = {
+        fatigue = { potential = { always = yes } allow = { always = yes } effect = { add_war_exhaustion = 5 add_treasury = 500 } }
+    }")]);
+    let content = ContentStack::from_layers([rules.stack.layers(), &[extra]].concat());
+    let mut game = opening(&content).unwrap();
+    let date = game.start_date();
+    let w = game.state_mut();
+    let raise = |country: &str| Command::EnactDecision {
+        country: country.into(),
+        decision_id: "fatigue".into(),
+    };
+    let days = |w: &World| {
+        [Infantry, Cavalry].map(|k| {
+            date.days_until(
+                w.quote_recruitment("FRA", 179, k, date)
+                    .unwrap()
+                    .completes_on,
+            )
+        })
+    };
+    let sea = |w: &World| {
+        [Heavy, Light, Galley, Transport]
+            .map(|k| date.days_until(w.quote_ship("ENG", 236, k, date).unwrap().task.completes_on))
+    };
+    use ModifierKey::*;
+    let before = (days(w), sea(w));
+    let rules = w.politics_rules();
+    assert_eq!(
+        (
+            rules.core_months,
+            rules.core_months_minimum,
+            rules.core_months_maximum
+        ),
+        (36, 6, 240)
+    );
+    w.execute(raise("FRA"), date).unwrap();
+    w.execute(raise("ENG"), date).unwrap();
+    assert_eq!(before.1, [730, 365, 365, 365]);
+    assert_eq!(sea(w), [803, 402, 402, 402]);
+    assert_eq!(before.0, [56, 83]);
+    assert_eq!(days(w), [62, 92]);
+    for (key, rate) in [
+        (GlobalRegimentRecruitSpeed, 20),
+        (GlobalShipRecruitSpeed, 20),
+        (SiegeAbility, -10),
+        (CoreCreationCost, 30),
+    ] {
+        assert_eq!(w.economy_rules().war_exhaustion_permille[&key], rate);
+        let detail = w.country_modifier_breakdown("FRA", key).unwrap();
+        let entries = detail
+            .entries
+            .iter()
+            .filter(|e| e.source == ModifierSource::WarExhaustion)
+            .map(|e| e.value)
+            .collect::<Vec<_>>();
+        assert_eq!(entries, [ModifierValue::Permille(rate * 5)]);
+    }
+}
+
+#[test]
+fn exhaustion_project_rates_are_independent_and_replace_the_whole_block() {
+    use ModifierKey::*;
+    use augustus_core::{Command, World};
+    let fields = [
+        (
+            "global_regiment_recruit_speed",
+            GlobalRegimentRecruitSpeed,
+            "quote_regiment",
+        ),
+        (
+            "global_ship_recruit_speed",
+            GlobalShipRecruitSpeed,
+            "quote_ship",
+        ),
+        ("core_creation", CoreCreationCost, "quote_coring"),
+        ("siege_ability", SiegeAbility, "tick_siege"),
+    ];
+    let (low, _a) = layer(
+        "low",
+        &[
+            (
+                "common/static_modifiers/z.txt",
+                "war_exhaustion = { global_unrest = 1 siege_ability = 0.9 }",
+            ),
+            (
+                "history/provinces/3 - Gale.txt",
+                "owner = FRA controller = FRA base_tax = 8 base_production = 6 base_manpower = 6 trade_goods = reed",
+            ),
+            (
+                "common/defines/projects.lua",
+                "NDefines.NCountry.MONTHS_TO_CORE = 40
+              NDefines.NCountry.MONTHS_TO_CORE_MINIMUM = 25
+              NDefines.NCountry.MONTHS_TO_CORE_MAXIMUM = 48",
+            ),
+            (
+                "decisions/strain.txt",
+                "country_decisions = {
+          fraction = { effect = { add_war_exhaustion = 0.555 } }
+          five = { effect = { add_war_exhaustion = 4.445 } }
+          high = { effect = { add_war_exhaustion = 14.999 } }
+          clear = { effect = { add_war_exhaustion = -20 } }
+        }",
+            ),
+        ],
+    );
+    for (name, target, consumer) in fields {
+        for (file, raw, rate) in [
+            ("a", "0.0256", Some(26)),
+            ("z", "-0.021", Some(-21)),
+            ("a", "0", Some(0)),
+            ("a", "bad", None),
+        ] {
+            let text = format!(
+                "base_values = {{ global_manpower = 12 }}
+              all_nations = {{ land_forcelimit = 6 }} development = {{ land_forcelimit = 0.1 }}
+              war_exhaustion = {{ {name} = 0.8 }} war_exhaustion = {{ {name} = {raw} }}"
+            );
+            let idea = format!(
+                "civic = {{ free = yes trigger = {{ tag = FRA }} start = {{ {name} = -0.1 }} }}"
+            );
+            let (mut high, _b) = layer(
+                "high",
+                &[
+                    (&format!("{DIR}/{file}.txt"), &text),
+                    ("common/ideas/projects.txt", &idea),
+                ],
+            );
+            if raw == "0" {
+                high.replace_paths.push(DIR.into());
+            }
+            if raw == "0.0256" {
+                let reversed = opening(&stack(&[high.clone(), low.clone()])).unwrap();
+                assert_eq!(
+                    reversed.state().economy_rules().war_exhaustion_permille,
+                    [(SiegeAbility, 900)].into()
+                );
+            }
+            let content = stack(&[low.clone(), high]);
+            let mut game = opening(&content).unwrap();
+            let date = game.start_date();
+            let w = game.state_mut();
+            assert_eq!(
+                w.economy_rules().war_exhaustion_permille,
+                rate.map(|n| (target, n)).into_iter().collect()
+            );
+
+            assert_eq!(
+                w.country_modifier_breakdown("ENG", target)
+                    .unwrap()
+                    .permille_total,
+                0
+            );
+            let check = |w: &World, milli: i64| {
+                assert_eq!(
+                    i64::from(w.country("FRA").unwrap().war_exhaustion_milli),
+                    milli
+                );
+                let delta = rate.unwrap_or_default() * milli / 1000;
+                for (_, key, _) in fields {
+                    let detail = w.country_modifier_breakdown("FRA", key).unwrap();
+                    assert_eq!(
+                        detail.permille_total,
+                        if key == target { -100 + delta } else { 0 },
+                        "{name} {raw} {key:?}"
+                    );
+                    assert_eq!(
+                        detail
+                            .entries
+                            .iter()
+                            .filter(|e| e.source == ModifierSource::WarExhaustion)
+                            .count(),
+                        usize::from(key == target && delta != 0)
+                    );
+                }
+                let factor = |key| if key == target { 900 + delta } else { 1000 };
+                let project = w.quote_coring("FRA", 3, date).unwrap();
+                let months = (40 * factor(CoreCreationCost) / 1000).clamp(25, 48);
+                assert_eq!(
+                    project.task.completes_on,
+                    date.checked_add_months(months as u32).unwrap()
+                );
+                let full = (200 * factor(CoreCreationCost) / 1000) as u32;
+                assert_eq!(project.paid_adm, full);
+                assert_eq!(
+                    w.recruitment_terms(1, augustus_core::UnitKind::Infantry).1,
+                    ((24 * factor(GlobalRegimentRecruitSpeed) + 999) / 1000) as u32
+                );
+                assert_eq!(
+                    w.siege_context(Some("FRA"), 4, 0).siege_ability_permille,
+                    if target == SiegeAbility {
+                        -100 + delta
+                    } else {
+                        0
+                    }
+                );
+            };
+            check(w, 0);
+            for (id, milli) in [
+                ("fraction", 555),
+                ("five", 5000),
+                ("high", 19999),
+                ("clear", 0),
+            ] {
+                w.execute(
+                    Command::EnactDecision {
+                        country: "FRA".into(),
+                        decision_id: id.into(),
+                    },
+                    date,
+                )
+                .unwrap();
+                check(w, milli);
+                if milli == 5000 {
+                    let rows = audit::report(&scan::scan(&content).unwrap(), Some(w));
+                    let found = rows
+                        .iter()
+                        .filter(|b| b["name"] == "war_exhaustion")
+                        .flat_map(|b| b["fields"].as_array().unwrap())
+                        .find(|f| f["effective"] == true && f["raw_key"] == name);
+                    assert_eq!(found.is_some(), rate.is_some());
+                    if let Some(row) = found {
+                        assert_eq!(row["status"], "已装配");
+                        assert_eq!(row["sample"]["expected"], rate.unwrap() * 5);
+                        assert!(row["consumer"].as_str().unwrap().contains(consumer));
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn exhaustion_locks_paid_land_and_sea_dates_across_month_end_and_restore() {
+    use augustus_core::{
+        Command, NavalRules, SavedGame, ShipDefinition, ShipKind::Light, Simulation, UnitKind::*,
+        World,
+    };
+    let (orders,_root)=layer("orders",&[
+        ("common/static_modifiers/orders.txt","base_values = { war_exhaustion = -0.5 }
+        inflation = { infantry_cost = 0.01 light_ship_cost = 0.01 }
+        war_exhaustion = { global_regiment_recruit_speed = 0.051 global_ship_recruit_speed = -0.03
+        global_unrest = 1 global_trade_goods_size_modifier = -0.02 manpower_recovery_speed = -0.01 sailors_recovery_speed = -0.01 }"),
+        ("decisions/orders.txt","country_decisions = {
+          fund = { effect = { add_treasury = 100 add_inflation = 10 } }
+          fail = { effect = { add_war_exhaustion = 7 change_tag = ENG } }
+          strain = { effect = { add_war_exhaustion = 5 } }
+          relief = { effect = { add_war_exhaustion = -20 } }
+        }"),
+    ]);
+    let game = opening(&stack(&[orders])).unwrap();
+    let date = game.start_date();
+    let initial = game.into_world().with_naval_rules(NavalRules {
+        ports: [(3, 5)].into(),
+        sailors_per_development: 100,
+        recovery_months: 10,
+        ships: [(
+            "cutter".into(),
+            ShipDefinition {
+                id: "cutter".into(),
+                kind: Light,
+                dip_tech: 0,
+                cost: Money::TEN,
+                days: 41,
+                sailors: 50,
+                speed: Money::ONE,
+                annual_maintenance: Money::ZERO,
+                hull: 100,
+                cannons: 10,
+                trade_power: Money::ZERO,
+            },
+        )]
+        .into(),
+        ..Default::default()
+    });
+    let mut w = initial.clone();
+    let enact = |w: &mut World, id: &str, now| {
+        w.execute(
+            Command::EnactDecision {
+                country: "FRA".into(),
+                decision_id: id.into(),
+            },
+            now,
+        )
+    };
+    let land = |w: &World| [Infantry, Cavalry, Artillery].map(|k| w.recruitment_terms(1, k).1);
+    let sea = |w: &World, now| w.quote_ship("FRA", 3, Light, now).unwrap();
+    enact(&mut w, "fund", date).unwrap();
+    use augustus_core::sync::{SeatFrame, SeatSyncTarget};
+    let frame = || SeatFrame {
+        date,
+        humans: &["FRA", "ENG"],
+        events: &[],
+    };
+    let mut seats = ["FRA", "ENG"].map(|tag| {
+        let (base, cursor) = w.extract_seat_baseline(
+            SeatSyncTarget::Country(tag.into()),
+            &w.visibility_for(Some(tag)),
+            frame(),
+        );
+        let mut mirror = initial.clone();
+        mirror
+            .apply_authoritative_baseline(&initial, &base)
+            .unwrap();
+        (tag, cursor, mirror)
+    });
+    w.take_change_log();
+    let old = w.quote_recruitment("FRA", 1, Infantry, date).unwrap();
+    assert!(enact(&mut w, "fail", date).is_err());
+    assert_eq!(land(&w), [24, 30, 120]);
+    assert_eq!(sea(&w, date).task.progress(date).total_days, 41);
+    enact(&mut w, "strain", date).unwrap();
+    assert_eq!(land(&w), [31, 38, 151]);
+    assert_eq!(sea(&w, date).task.progress(date).total_days, 35);
+    for (key, expected) in [
+        (ModifierKey::GoodsProducedModifier, -100),
+        (ModifierKey::ManpowerRecoverySpeed, -50),
+        (ModifierKey::SailorsRecoverySpeed, -50),
+    ] {
+        assert_eq!(
+            w.country_modifier_breakdown("FRA", key)
+                .unwrap()
+                .permille_total,
+            expected
+        );
+    }
+    assert_eq!(
+        w.country_modifier_breakdown("FRA", ModifierKey::GlobalUnrest)
+            .unwrap()
+            .flat_total,
+        Money::from(5)
+    );
+    let cash = |w: &World| w.country("FRA").unwrap().finances.treasury();
+    let start = cash(&w);
+    assert!(w.start_quoted_regiment("FRA", &old, date).is_err());
+    let buy = |w: &mut World| {
+        w.start_recruitment("FRA", 1, Infantry, date).unwrap();
+        w.execute(
+            Command::BuildShip {
+                country: "FRA".into(),
+                province: 3,
+                kind: Light,
+            },
+            date,
+        )
+        .unwrap();
+    };
+    buy(&mut w);
+    assert_eq!(cash(&w), start - old.cost - Money::from(11));
+    buy(&mut w);
+    for (tag, cursor, mirror) in &mut seats {
+        let patch = w.extract_seat_delta(cursor, frame(), w.change_log(), None);
+        let own = *tag == "FRA";
+        assert_eq!(patch.tables.recruitments.contains_key(&1), own);
+        assert_eq!(patch.tables.orders.contains_key(&3), own);
+        mirror.apply_authoritative_patch(&initial, &patch).unwrap();
+        assert_eq!(mirror.recruitment_queue(1).len(), if own { 2 } else { 0 });
+        assert_eq!(mirror.ship_queue(3).len(), if own { 2 } else { 0 });
+        if own {
+            assert_eq!(land(mirror), land(&w));
+            assert_eq!(sea(mirror, date).task, sea(&w, date).task);
+        }
+    }
+    let army = w.recruitment_queue(1)[0].id();
+    let ship = w.ship_queue(3)[0].id;
+    let mut sim = Simulation::new(date);
+    sim.advance_days(&mut w, 20, Some("FRA"));
+    let now = date.checked_add_days(20).unwrap();
+    assert_eq!(w.country("FRA").unwrap().war_exhaustion_milli, 4500);
+    assert_eq!(land(&w)[0], 30);
+    assert_eq!(sea(&w, now).task.progress(now).total_days, 36);
+    enact(&mut w, "relief", now).unwrap();
+    assert_eq!(land(&w)[0], 24);
+    assert_eq!(sea(&w, now).task.progress(now).total_days, 41);
+    let restored = SavedGame::capture(&w, &sim, "FRA")
+        .restore(&initial)
+        .unwrap();
+    for (mut w, mut sim) in [(w, sim), (restored.world, restored.simulation)] {
+        assert_eq!(
+            w.recruitment_queue(1)[1].completes_on,
+            date.checked_add_days(62).unwrap()
+        );
+        assert_eq!(
+            w.ship_queue(3)[1].task.completes_on,
+            date.checked_add_days(70).unwrap()
+        );
+        let mut canceled = w.clone();
+        assert_eq!(
+            canceled
+                .cancel_recruitment("FRA", 1, army, now)
+                .unwrap()
+                .cost,
+            old.cost / Money::TWO
+        );
+        assert_eq!(
+            canceled.recruitment_queue(1)[0].completes_on,
+            now.checked_add_days(31).unwrap()
+        );
+        for (days, land_ready, sea_ready) in [
+            (10, false, false),
+            (1, true, false),
+            (3, true, false),
+            (1, true, true),
+        ] {
+            sim.advance_days(&mut w, days, Some("FRA"));
+            assert_eq!(w.armies().contains_key(&army), land_ready);
+            assert_eq!(
+                w.fleets().values().any(|f| f.ships.contains_key(&ship)),
+                sea_ready
+            );
+        }
+    }
+}
