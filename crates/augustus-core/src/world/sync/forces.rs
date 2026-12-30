@@ -81,12 +81,12 @@ impl SeatForces {
             }
         }
         if let Some(tag) = private {
-            if w.economy_rules.prosperity_goods_permille.is_some()
+            if w.economy_rules.has_prosperity_modifiers()
                 && w.script_catalog.celestial_rules.enabled
             {
                 for id in w
                     .owned_land_provinces(tag)
-                    .filter(|&id| w.prosperous_goods(id))
+                    .filter(|&id| w.province_is_prosperous(id))
                 {
                     next.prosperous_goods.insert(id, true);
                 }
@@ -237,7 +237,7 @@ impl AuthoritativeDelta {
                         active
                             && owned(&id)
                             && w.script_catalog.celestial_rules.enabled
-                            && w.economy_rules.prosperity_goods_permille.is_some()
+                            && w.economy_rules.has_prosperity_modifiers()
                     })
             })
             && e.mercenary_units.iter().all(|(&id, row)| {

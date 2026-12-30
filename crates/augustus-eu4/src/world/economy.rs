@@ -123,7 +123,11 @@ fn load_layered_modifiers(
                             .devastation_permille
                             .remove(&ModifierKey::GoodsProducedModifier);
                     }
-                    "prosperity" => rules.prosperity_goods_permille = rate,
+                    "prosperity" => {
+                        rules.prosperity_goods_permille = rate;
+                        rules.prosperity_modifiers = rates;
+                        rules.prosperity_modifiers.remove(&ModifierKey::GoodsProducedModifier);
+                    }
                     _ => unreachable!(),
                 }
                 continue;

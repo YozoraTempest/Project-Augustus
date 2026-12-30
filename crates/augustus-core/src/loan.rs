@@ -78,6 +78,8 @@ pub struct EconomyRules {
     pub devastation_permille: BTreeMap<ModifierKey, i64>,
     pub devastation_goods_permille: Option<i64>,
     pub prosperity_goods_permille: Option<i64>,
+    /// 满繁荣当期的省份修正。商品产量另按生产、贸易各自的结算时点读取。
+    pub prosperity_modifiers: BTreeMap<ModifierKey, crate::ModifierValue>,
     pub occupied_modifiers: BTreeMap<ModifierKey, crate::ModifierValue>,
     /// 由生效属国类型重建，不随存档中的外交规则冻结。
     pub subject_nation_by_type: BTreeMap<String, Vec<crate::script::TriggerExpr>>,
@@ -144,6 +146,7 @@ impl Default for EconomyRules {
             devastation_permille: BTreeMap::new(),
             devastation_goods_permille: None,
             prosperity_goods_permille: None,
+            prosperity_modifiers: BTreeMap::new(),
             occupied_modifiers: BTreeMap::new(),
             subject_nation_by_type: BTreeMap::new(),
             base_modifiers: BTreeMap::from([(
@@ -186,6 +189,10 @@ impl Default for EconomyRules {
 }
 
 impl EconomyRules {
+    pub(crate) fn has_prosperity_modifiers(&self) -> bool {
+        self.prosperity_goods_permille.is_some() || !self.prosperity_modifiers.is_empty()
+    }
+
     pub fn trade_good_price(&self, good: &str) -> Money {
         self.trade_good_prices
             .get(good)
