@@ -868,13 +868,27 @@ fn march_times_use_destination_control_for_quotes_ai_and_actual_arrivals() {
     };
     let arrival = |n| date().checked_add_days(n).unwrap();
     let quote = |w: &World| w.quote_movement("AAA", 1, 4, date()).unwrap();
+    // 检查进入条件、控制方或系数改变后，下一批重新计价。
+    let batch_days = |w: &World| {
+        let maps = w.land_travel_batch(
+            "AAA",
+            &[(1.into(), Money::ONE); 24],
+            &Default::default(),
+            Transit::Diplomatic,
+        );
+        assert!(maps.iter().all(|m| m == &maps[0]));
+        maps[0].get(&4).copied()
+    };
     let mut neutral = world().with_economy_rules(rates.clone());
     damage(&mut neutral, 4, 100);
     assert!(neutral.quote_movement("AAA", 1, 4, date()).is_err());
+    assert_eq!(batch_days(&neutral), None);
     neutral.diplomacy.grant_military_access("AAA", "BBB");
     assert_eq!(quote(&neutral).arrives_on(), arrival(20));
+    assert_eq!(batch_days(&neutral), Some(20));
     neutral.diplomacy.add_alliance("AAA", "BBB");
     assert_eq!(quote(&neutral).arrives_on(), arrival(30));
+    assert_eq!(batch_days(&neutral), Some(30));
 
     let opening = war().with_economy_rules(rates);
     let mut w = opening.clone();
@@ -890,17 +904,28 @@ fn march_times_use_destination_control_for_quotes_ai_and_actual_arrivals() {
         rules.devastation_permille.remove(&key);
         let exempt = w.clone().with_economy_rules(rules);
         assert_eq!(quote(&exempt).arrives_on(), arrival(days));
+        assert_eq!(batch_days(&exempt), Some(days));
     }
     let route = quote(&w);
     assert_eq!(route.legs()[0].arrives_on, arrival(14));
     assert_eq!(route.arrives_on(), arrival(54));
-    let travel = w.land_travel_batch(
-        "AAA",
-        &[(1.into(), Money::ONE); 24],
-        &Default::default(),
-        Transit::Diplomatic,
-    );
-    assert!(travel.iter().all(|days| days[&3] == 14 && days[&4] == 54));
+    assert_eq!(batch_days(&w), Some(54));
+    // 不同起点与速度、被封锁的起点和多个连通域。逐项对照单独请求的完整结果。
+    let routes: Vec<_> = (0..24)
+        .map(|i| ((1 + i % 4).into(), Money::new(100 + i64::from(i / 4), 2)))
+        .collect();
+    for blocked in [Default::default(), [3].into()] {
+        for transit in [Transit::Diplomatic, Transit::DomesticOnly] {
+            let batch = w.land_travel_batch("AAA", &routes, &blocked, transit);
+            let single: Vec<_> = routes
+                .iter()
+                .flat_map(|route| {
+                    w.land_travel_batch("AAA", std::slice::from_ref(route), &blocked, transit)
+                })
+                .collect();
+            assert_eq!(batch, single);
+        }
+    }
     let retreat = w
         .land_route(
             "AAA",
@@ -920,12 +945,19 @@ fn march_times_use_destination_control_for_quotes_ai_and_actual_arrivals() {
     let mut occupied = w.clone();
     occupied.set_province_controller(4, "AAA");
     assert_eq!(quote(&occupied).arrives_on(), arrival(34));
+    assert_eq!(batch_days(&occupied), Some(34));
     w.move_army("AAA", 1, 4, date()).unwrap();
     damage(&mut w, 4, -100);
+    assert_eq!(batch_days(&w), Some(24));
+    let reroute = w.quote_movement("AAA", 1, 2, arrival(1)).unwrap();
+    assert_eq!(reroute.current_leg(), route.current_leg());
+    assert_eq!(reroute.arrives_on(), arrival(34));
     let sim = Simulation::new(date());
     let mut loaded = crate::SavedGame::capture(&w, &sim, "AAA")
         .restore(&opening)
         .unwrap();
+    assert_eq!(loaded.world.armies()[&1].movement.as_ref(), Some(&route));
+    assert_eq!(batch_days(&loaded.world), Some(24));
     for day in 1..=54 {
         loaded.world.complete_movements(arrival(day), None);
         assert_eq!(
