@@ -269,6 +269,7 @@ fn special_ship_uses_one_slot_through_cancel_restore_and_delivery() {
     .unwrap()
     .with_age_rules(common::age_rules(), date)
     .with_naval_rules(NavalRules {
+        coastal_supply: Some(Default::default()),
         ports: [(1, 2)].into(),
         sea_edges: [(2, Default::default())].into(),
         ships: [(
@@ -416,4 +417,62 @@ fn special_ship_uses_one_slot_through_cancel_restore_and_delivery() {
     let q = world.special_ship_quota("AAA", class).unwrap();
     assert_eq!((q.serving, q.queued, q.free()), (1, 0, 0));
     assert!(world.execute(order(), sim.clock().date()).is_err());
+    world
+        .execute(
+            Command::BuildShip {
+                country: "AAA".into(),
+                province: 1,
+                kind: ShipKind::Galley,
+            },
+            sim.clock().date(),
+        )
+        .unwrap();
+    let regular = world.ship_queue(1)[0].id;
+    sim.advance_days(&mut world, 1, Some("AAA"));
+    world
+        .execute(
+            Command::MergeFleets {
+                country: "AAA".into(),
+                fleet: regular,
+                other: ship,
+            },
+            sim.clock().date(),
+        )
+        .unwrap();
+    assert_eq!(world.special_ship_class(regular), None);
+    world
+        .execute(
+            Command::SplitFleet {
+                country: "AAA".into(),
+                fleet: regular,
+                ships: vec![ship],
+            },
+            sim.clock().date(),
+        )
+        .unwrap();
+    let moved = *world
+        .fleets()
+        .iter()
+        .find(|(_, f)| f.ships.contains_key(&ship))
+        .unwrap()
+        .0;
+    assert_ne!(moved, ship);
+    assert_eq!(world.special_ship_class(ship), Some(class));
+    // 海上只剩一点船体，实际损耗应释放名额，不影响留港普通船。
+    let mut at_sea = serde_json::to_value(SavedGame::capture(&world, &sim, "AAA")).unwrap();
+    let fleet = &mut at_sea["naval"]["fleets"][moved.to_string()];
+    fleet["province"] = serde_json::json!(2);
+    fleet["condition"] = serde_json::json!({(ship.to_string()):{"hull":1,"morale":1000}});
+    let mut loss = serde_json::from_value::<SavedGame>(at_sea)
+        .unwrap()
+        .restore(&content)
+        .unwrap();
+    loss.simulation
+        .advance_days(&mut loss.world, 19, Some("AAA"));
+    assert_eq!(loss.world.special_ship_class(ship), None);
+    assert_eq!(
+        loss.world.special_ship_quota("AAA", class).unwrap().free(),
+        1
+    );
+    assert!(loss.world.fleets()[&regular].ships.contains_key(&regular));
 }
