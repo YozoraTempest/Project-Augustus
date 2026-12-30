@@ -2676,3 +2676,413 @@ fn joint_real_subject_prices_and_wartime_income() {
         assert_eq!(finances.treasury() - cash, bill.balance());
     }
 }
+
+#[test]
+fn damaged_land_changes_development_and_supply() {
+    use augustus_core::{Command, DevelopmentKind, World};
+    let (rates, _dir) = layer(
+        "land",
+        &[
+            (
+                "common/static_modifiers/land.txt",
+                "devastation = { local_development_cost = 0.4 supply_limit_modifier = -1 local_hostile_movement_speed = -0.6 local_friendly_movement_speed = -0.2 }",
+            ),
+            (
+                "decisions/land.txt",
+                "country_decisions = {
+         damage = { effect = { add_adm_power = 200 3 = { add_devastation = 50 } } }
+         destroy = { effect = { 3 = { add_devastation = 100 } } }
+         repair = { effect = { 3 = { add_devastation = -100 } } }
+        }",
+            ),
+        ],
+    );
+    let content = stack(&[rates]);
+    let game = opening(&content).unwrap();
+    let date = game.start_date();
+    let mut w = game.into_world();
+    let quote = |w: &World| {
+        w.quote_develop_province("FRA", 3, DevelopmentKind::Tax)
+            .unwrap()
+    };
+    let before = quote(&w);
+    let limit = w.province_supply_limit(3).unwrap();
+    let enact = |w: &mut World, id: &str| {
+        w.execute(
+            Command::EnactDecision {
+                country: "FRA".into(),
+                decision_id: id.into(),
+            },
+            date,
+        )
+        .unwrap()
+    };
+    enact(&mut w, "damage");
+    assert_eq!(quote(&w), before + 10);
+    let half = w.province_supply_limit(3).unwrap();
+    assert!(half < limit);
+    let report = audit::report(&scan::scan(&content).unwrap(), Some(&w));
+    let fields = report
+        .iter()
+        .find(|b| b["name"] == "devastation" && b["fields"].as_array().unwrap().len() == 4)
+        .unwrap()["fields"]
+        .as_array()
+        .unwrap();
+    for f in fields {
+        assert_eq!(f["status"], "已装配", "{f}");
+    }
+    let mut paid = w.clone();
+    let power = paid.country("FRA").unwrap().monarch_power.adm;
+    paid.execute(
+        Command::DevelopProvince {
+            country: "FRA".into(),
+            province: 3,
+            kind: DevelopmentKind::Tax,
+        },
+        date,
+    )
+    .unwrap();
+    assert_eq!(
+        power - paid.country("FRA").unwrap().monarch_power.adm,
+        quote(&w)
+    );
+    enact(&mut w, "destroy");
+    assert_eq!(quote(&w), before + 20);
+    assert!(w.province_supply_limit(3).unwrap() < half);
+    enact(&mut w, "repair");
+    assert_eq!(quote(&w), before);
+    assert_eq!(w.province_supply_limit(3), Some(limit));
+}
+
+#[test]
+fn local_land_fields_follow_whole_block_replacement_and_units() {
+    use ModifierKey::*;
+    let keys = [
+        (
+            "devastation",
+            "local_development_cost",
+            LocalDevelopmentCost,
+        ),
+        ("devastation", "supply_limit_modifier", SupplyLimitModifier),
+        (
+            "devastation",
+            "local_friendly_movement_speed",
+            LocalFriendlyMovementSpeed,
+        ),
+        (
+            "devastation",
+            "local_hostile_movement_speed",
+            LocalHostileMovementSpeed,
+        ),
+        ("prosperity", "local_development_cost", LocalDevelopmentCost),
+        ("prosperity", "local_autonomy", MonthlyAutonomyChange),
+    ];
+    let (low,_folder)=layer("marsh",&[("common/static_modifiers/z.txt",
+      "devastation = { local_development_cost = 0.15 supply_limit_modifier = -0.35 local_friendly_movement_speed = 0.3 local_hostile_movement_speed = -0.7 }
+       prosperity = { local_development_cost = -0.13 local_autonomy = -0.031 }")]);
+    let base = [150, -350, 300, -700, -130, -31];
+    for (i, (block, field, _)) in keys.iter().copied().enumerate() {
+        for (path, text, reverse, replace) in [
+            ("a", "-0.1236", false, false),
+            ("a", "-0.1236", true, false),
+            ("z", "0", false, false),
+            ("a", "oops", false, true),
+        ] {
+            let script=format!("base_values = {{ global_manpower = 12 }} all_nations = {{ land_forcelimit = 6 }} development = {{ land_forcelimit = 0.1 }}
+                {block} = {{ {field} = 1 }} {block} = {{ {field} = {text} }}");
+            let (mut high, _mod_dir) = layer("harbour", &[(&format!("{DIR}/{path}.txt"), &script)]);
+            if replace {
+                high.replace_paths.push(DIR.into());
+            }
+            let mut layers = [low.clone(), high];
+            if reverse {
+                layers.reverse();
+            }
+            let game = opening(&stack(&layers)).unwrap();
+            let rules = game.state().economy_rules();
+            for (j, (other, _, key)) in keys.iter().copied().enumerate() {
+                let observed = if other == "prosperity" {
+                    rules.prosperity_modifiers.get(&key).copied()
+                } else {
+                    rules
+                        .devastation_permille
+                        .get(&key)
+                        .copied()
+                        .map(ModifierValue::Permille)
+                };
+                let expected = if reverse || (other != block && path != "z" && !replace) {
+                    Some(if key == MonthlyAutonomyChange {
+                        ModifierValue::Flat(Money::new(base[j], 3))
+                    } else {
+                        ModifierValue::Permille(base[j])
+                    })
+                } else if i == j && !replace {
+                    Some(if key == MonthlyAutonomyChange {
+                        ModifierValue::Flat(text.parse().unwrap())
+                    } else {
+                        ModifierValue::Permille(if text == "0" { 0 } else { -124 })
+                    })
+                } else {
+                    None
+                };
+                assert_eq!(
+                    observed, expected,
+                    "{block}.{field} {path} {text} {reverse} {key:?}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn prosperity_stacks_until_monthly_decline_without_goods_or_extra_ticks() {
+    use ModifierKey::*;
+    use augustus_core::{
+        Command, DevelopmentKind, SavedGame, Simulation, World,
+        sync::{SeatFrame, SeatSyncTarget},
+    };
+    let (mut land, _root) = layer(
+        "Mandate of Heaven",
+        &[
+            ("map/area.txt", "delta = { 1 2 3 } coast = { 4 5 6 }"),
+            (
+                "common/static_modifiers/land.txt",
+                "prosperity = { local_development_cost = -0.16 local_autonomy = -0.0519 } devastation = { local_development_cost = 0.4 }",
+            ),
+            (
+                "common/defines/land.lua",
+                "NDefines.NCountry.PROSPERITY_MONTHLY_DECLINE = -2",
+            ),
+            ("common/event_modifiers/land.txt","levee = { min_local_autonomy = 15 }"),
+            (
+                "decisions/land.txt",
+                "country_decisions = {
+          damage = { effect = { 3 = { add_devastation = 25 add_local_autonomy = 10 add_province_modifier = { name = levee duration = -1 } } } }
+          transfer = { effect = { 3 = { cede_province = ENG } } }
+        }",
+            ),
+        ],
+    );
+    land.kind = LayerKind::Dlc;
+    let content = stack(&[land]);
+    let game = opening(&content).unwrap();
+    let start = game.start_date();
+    let mut w = game.state().clone();
+    let enact = |w: &mut World, id: &str| {
+        w.execute(
+            Command::EnactDecision {
+                country: "FRA".into(),
+                decision_id: id.into(),
+            },
+            start,
+        )
+        .unwrap()
+    };
+    enact(&mut w, "damage");
+    let sim = Simulation::new(start);
+    let load = |progress: &str| {
+        let mut save = serde_json::to_value(SavedGame::capture(&w, &sim, "FRA")).unwrap();
+        save["land_conditions"]["states"]["FRA"]["delta"] = serde_json::json!(progress);
+        serde_json::from_value::<SavedGame>(save)
+            .unwrap()
+            .restore(game.state())
+            .unwrap()
+    };
+    let mut full = load("100");
+    let mut partial = load("99.999");
+    let quote = |w: &World| {
+        w.quote_develop_province("FRA", 3, DevelopmentKind::Tax)
+            .unwrap()
+    };
+    let detail = |w: &World| {
+        w.province_modifier_breakdown(3, MonthlyAutonomyChange)
+            .unwrap()
+    };
+    assert_eq!((quote(&partial.world), quote(&full.world)), (70, 62));
+    assert_eq!(detail(&partial.world).flat_total, Money::ZERO);
+    let mut catalog = full.world.script_catalog().clone();
+    catalog.celestial_rules.enabled = false;
+    let disabled = full.world.clone().with_script_catalog(catalog);
+    assert_eq!(detail(&disabled).flat_total, Money::ZERO);
+    assert_eq!(quote(&disabled), 70);
+    let local = detail(&full.world);
+    assert_eq!(
+        (local.flat_total, local.permille_total),
+        (Money::new(-519, 4), 0)
+    );
+    assert_eq!(local.entries[0].source, ModifierSource::Prosperity);
+    let report = audit::report(&scan::scan(&content).unwrap(), Some(&full.world));
+    for f in report.iter().find(|b| b["name"] == "prosperity").unwrap()["fields"]
+        .as_array()
+        .unwrap()
+    {
+        assert_eq!(f["status"], "已装配", "{f}");
+    }
+    let mut transferred = full.world.clone();
+    enact(&mut transferred, "transfer");
+    assert_eq!(detail(&transferred).flat_total, Money::ZERO);
+    let frame = |date| SeatFrame {
+        date,
+        humans: &["FRA", "ENG"],
+        events: &[],
+    };
+    let seat = |tag: &str| {
+        full.world.extract_seat_baseline(
+            SeatSyncTarget::Country(tag.into()),
+            &full.world.visibility_for(Some(tag)),
+            frame(start),
+        )
+    };
+    let (base, mut cursor) = seat("FRA");
+    let (foreign, _) = seat("ENG");
+    assert!(foreign.initial.extensions().is_none_or(
+        |e| !e.prosperous_goods.contains_key(&3) && !e.devastation_units.contains_key(&3)
+    ));
+    let mut mirror = game.state().clone();
+    mirror
+        .apply_authoritative_baseline(game.state(), &base)
+        .unwrap();
+    assert_eq!(detail(&mirror), local);
+    assert_eq!(quote(&mirror), 62);
+    full.world.take_change_log();
+    for n in [20, 31] {
+        for branch in [&mut full, &mut partial] {
+            branch.simulation.advance_days(&mut branch.world, n, None);
+        }
+        let autonomy = |w: &World| w.province(3).unwrap().local_autonomy_milli;
+        assert_eq!(autonomy(&partial.world) - autonomy(&full.world), 51);
+        assert_eq!(
+            full.world.province_effective_autonomy_milli(3),
+            Some(15_000)
+        );
+        assert_eq!(full.world.province_effective_autonomy_milli(2), Some(0));
+        assert_eq!(detail(&full.world).flat_total, Money::ZERO);
+        assert_eq!(quote(&full.world), quote(&partial.world));
+        let patch = full.world.extract_seat_delta(
+            &mut cursor,
+            frame(full.simulation.clock().date()),
+            full.world.change_log(),
+            None,
+        );
+        mirror
+            .apply_authoritative_patch(game.state(), &patch)
+            .unwrap();
+        assert_eq!(detail(&mirror), detail(&full.world));
+        full.world.take_change_log();
+    }
+}
+
+#[test]
+#[ignore = "requires local EU4 1.37.5 runtime"]
+fn real_land_conditions_change_quotes_and_march_times() {
+    use augustus_core::{Command, DevelopmentKind, ModifierKey::*, SavedGame, Simulation, World};
+    use augustus_eu4::assets::{
+        dlc::{RulesPreset, assemble_rules},
+        mods::ModCatalog,
+    };
+    let root = std::path::PathBuf::from(std::env::var_os("EU4_GAME_DIR").unwrap());
+    let mut selection = RulesPreset::Base1375Free.selection();
+    selection
+        .dlcs
+        .push("dlc/dlc066_mandate_of_heaven/dlc066.zip".into());
+    let rules = assemble_rules(&root, &ModCatalog::default(), selection).unwrap();
+    let (extra, _tmp) = layer(
+        "flood",
+        &[(
+            "decisions/flood.txt",
+            "country_decisions = { flooded_fields = { potential = { tag = FRA } effect = { add_adm_power = 200 185 = { add_devastation = 100 } } } }",
+        )],
+    );
+    let content = ContentStack::from_layers([rules.stack.layers(), &[extra]].concat());
+    let game = opening(&content).unwrap();
+    let date = game.start_date();
+    let mut w = game.state().clone();
+    let quote = |w: &World| {
+        w.quote_develop_province("FRA", 185, DevelopmentKind::Tax)
+            .unwrap()
+    };
+    let cost = quote(&w);
+    let limit = w.province_supply_limit(185).unwrap();
+    let army = w
+        .armies()
+        .iter()
+        .find_map(|(&id, a)| {
+            (a.country == "FRA"
+                && a.province != 185
+                && w.quote_movement("FRA", id, 185, date).is_ok())
+            .then_some(id)
+        })
+        .unwrap();
+    let route = |w: &World| {
+        w.quote_movement("FRA", army, 185, date)
+            .unwrap()
+            .days_remaining(date)
+    };
+    let days = route(&w);
+    w.execute(
+        Command::EnactDecision {
+            country: "FRA".into(),
+            decision_id: "flooded_fields".into(),
+        },
+        date,
+    )
+    .unwrap();
+    for (key, expected) in [
+        (LocalDevelopmentCost, 200),
+        (SupplyLimitModifier, -500),
+        (LocalFriendlyMovementSpeed, -250),
+        (LocalHostileMovementSpeed, -250),
+    ] {
+        let detail = w.province_modifier_breakdown(185, key).unwrap();
+        assert_eq!(
+            detail
+                .entries
+                .iter()
+                .filter(|e| e.source == ModifierSource::Devastation)
+                .map(|e| e.value)
+                .collect::<Vec<_>>(),
+            [ModifierValue::Permille(expected)]
+        );
+    }
+    let damaged = quote(&w);
+    let reduced = w.province_supply_limit(185).unwrap();
+    let slower = route(&w);
+    assert_eq!(damaged, cost + 10);
+    assert!(reduced < limit);
+    assert!(slower > days);
+    let sim = Simulation::new(date);
+    let mut save = serde_json::to_value(SavedGame::capture(&w, &sim, "FRA")).unwrap();
+    save["land_conditions"]["states"]["FRA"][w.area_of(185).unwrap()] = serde_json::json!("100");
+    let mut restored = serde_json::from_value::<SavedGame>(save)
+        .unwrap()
+        .restore(game.state())
+        .unwrap()
+        .world;
+    assert_eq!(quote(&restored), damaged - 5);
+    let autonomy = restored
+        .province_modifier_breakdown(185, MonthlyAutonomyChange)
+        .unwrap();
+    assert!(
+        autonomy
+            .entries
+            .iter()
+            .any(|e| e.source == ModifierSource::Prosperity
+                && e.value == ModifierValue::Flat(Money::new(-5, 2)))
+    );
+    let power = restored.country("FRA").unwrap().monarch_power.adm;
+    restored
+        .execute(
+            Command::DevelopProvince {
+                country: "FRA".into(),
+                province: 185,
+                kind: DevelopmentKind::Tax,
+            },
+            date,
+        )
+        .unwrap();
+    let paid = power - restored.country("FRA").unwrap().monarch_power.adm;
+    assert_eq!(paid, damaged - 5);
+    println!(
+        "FRA 185 tax {cost} -> {damaged} -> {paid} paid, supply {limit} -> {reduced}, army {army} days {days} -> {slower}"
+    );
+}
