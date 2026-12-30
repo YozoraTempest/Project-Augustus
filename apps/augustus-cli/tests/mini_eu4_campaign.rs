@@ -428,6 +428,52 @@ fn installation_campaign() {
     eprintln!("ENG mercenary {} -> {}", regular.cost, lucky.cost);
     assert!(lucky.cost < regular.cost);
     assert_eq!(lucky.monthly, regular.monthly);
+    let ship = normal
+        .naval_rules()
+        .ships
+        .values()
+        .find(|s| s.cost > Money::ZERO && s.days > 0)
+        .unwrap();
+    let ship_price = |w: &World| w.ship_build_cost("ENG", ship);
+    let time = |w: &World| w.ship_build_days("ENG", ship, None).unwrap();
+    assert!(ship_price(&highest) < ship_price(&normal));
+    assert_eq!(time(&highest), time(&normal));
+    let mission = |w: &World| {
+        w.missionary_monthly_cost("ENG", province, o.start_date())
+            .unwrap()
+    };
+    assert!(mission(&highest) < mission(&hard) && mission(&hard) < mission(&normal));
+    assert!(mission(&historical) < mission(&normal));
+    let network = augustus_core::espionage::NetworkKey::new("ENG", "FRA");
+    let spy = |w: &World| w.spy_rate_breakdown(&network).growth_micro;
+    assert!(spy(&historical) > spy(&normal));
+    let production = |w: &World| w.country_monthly_budget("FRA").unwrap().production;
+    assert!(production(&very) > production(&normal));
+    let corruption = |w: &World| w.next_corruption_month("FRA").unwrap().change;
+    assert!(corruption(&easy) < corruption(&normal));
+    eprintln!(
+        "ENG ship {} -> {} in {} days, mission normal/hard/very hard/lucky {}/{}/{}/{}, espionage {} -> {}, FRA production {} -> {}, corruption {} -> {}",
+        ship_price(&normal),
+        ship_price(&highest),
+        time(&normal),
+        mission(&normal),
+        mission(&hard),
+        mission(&highest),
+        mission(&historical),
+        spy(&normal),
+        spy(&historical),
+        production(&normal),
+        production(&very),
+        corruption(&normal),
+        corruption(&easy)
+    );
+    let legitimacy = |w: &World| w.political_changes("ENG").unwrap().2;
+    assert!(legitimacy(&historical) > legitimacy(&normal));
+    eprintln!(
+        "ENG monthly legitimacy milli {} -> {}",
+        legitimacy(&normal),
+        legitimacy(&historical)
+    );
     let recovery = |world: &World| {
         let mut w = world.clone();
         let province = w
