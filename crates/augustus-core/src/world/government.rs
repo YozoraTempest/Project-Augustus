@@ -3679,12 +3679,12 @@ impl World {
         tag: &str,
         plan: &GovernmentChangePlan,
     ) -> Result<(), GovernmentError> {
+        let available = self.sailors(tag).0;
         self.ensure_government_history(tag);
         let Self {
             script_catalog,
             countries,
             government_history,
-            change_log,
             ..
         } = self;
         let rules = &script_catalog.government_rules;
@@ -3742,7 +3742,13 @@ impl World {
             }
         }
         country.government = Some(next);
-        change_log.country(D::GOVERNMENT | D::MODIFIERS | D::SCRIPT | D::CELESTIAL, tag);
+        self.preserve_sailors(tag, available);
+        self.change_log.country(
+            D::MANPOWER | D::MILITARY | D::BLOCKADES | D::PROVINCE_ECO | D::TREASURY | D::REBELS,
+            tag,
+        );
+        self.change_log
+            .country(D::GOVERNMENT | D::MODIFIERS | D::SCRIPT | D::CELESTIAL, tag);
         Ok(())
     }
 

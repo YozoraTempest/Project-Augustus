@@ -392,9 +392,7 @@ impl World {
                 .or_insert_with(|| self.country_flat(tag, key))
         });
         base + self
-            .add_province_modifiers(id, p, key, crate::ModifierAccumulator::new(key), || {
-                self.intolerance_tax(id)
-            })
+            .add_province_modifiers(id, p, key, crate::ModifierAccumulator::new(key))
             .finish()
             .flat_total
     }
