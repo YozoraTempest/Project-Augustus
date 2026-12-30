@@ -2513,7 +2513,6 @@ impl World {
             }
             Command::TakeLoan { country } => {
                 let loan_id = self.take_loan(&country, date)?;
-                self.change_log.country(D::TREASURY, &country);
                 emit(sink, date, || EventKind::LoanTaken {
                     country,
                     loan_id,

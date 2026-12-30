@@ -88,6 +88,7 @@ const EFFECTS: &[(ModifierKey, &str)] = &[
     (Discipline, "discipline"),
     (InfantryPower, "infantry_power"),
     (InfantryCost, "infantry_cost"),
+    (MercenaryCost, "mercenary_cost"),
     (CavalryCost, "cavalry_cost"),
     (ArtilleryCost, "artillery_cost"),
     (HeavyShipCost, "heavy_ship_cost"),

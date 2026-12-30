@@ -2676,3 +2676,6 @@ fn joint_real_subject_prices_and_wartime_income() {
         assert_eq!(finances.treasury() - cash, bill.balance());
     }
 }
+
+#[path = "static_coverage/fees.rs"]
+mod fees;

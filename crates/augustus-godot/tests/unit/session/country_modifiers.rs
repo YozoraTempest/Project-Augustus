@@ -40,6 +40,23 @@ fn flat_and_percentage_keep_their_units_and_benefit_colors() {
     assert_eq!(amounts(InfantryCost, &data, &|_| None), "§R+10.0%§!");
     assert_eq!(icon_key(InfantryCost), "infantry_cost");
     assert_eq!(tooltip::modifier_key(InfantryCost), Some("INFANTRY_COST"));
+    for (key, icon, label) in [
+        (MercenaryCost, "mercenary_cost", "MERCENARY_COST"),
+        (
+            FortMaintenanceModifier,
+            "fort_maintenance_modifier",
+            "FORT_MAINTENANCE_MODIFIER",
+        ),
+        (
+            EmbracementCost,
+            "embracement_cost",
+            "MODIFIER_EMBRACEMENT_COST",
+        ),
+    ] {
+        assert_eq!(amounts(key, &data, &|_| None), "§R+10.0%§!");
+        assert_eq!(icon_key(key), icon);
+        assert_eq!(tooltip::modifier_key(key), Some(label));
+    }
     data.permille_total = -100;
     data.flat_total = Money::ONE;
     let both = amounts(AdvisorCost, &data, &|_| None);
