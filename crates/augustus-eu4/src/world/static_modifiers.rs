@@ -84,13 +84,16 @@ pub fn resolve_binding(block: &str, field: &str, scope: ModifierScope) -> Option
             GlobalSpyDefence | SpyOffence | AllPowerCost | GlobalUnrest | MonthlyHeirClaimIncrease,
         ) => Modifier(key),
         ("corruption", _) if loyalty_key(field).is_some() => Modifier(key),
-        ("all_nations", GlobalTaxIncome)
+        ("inflation", StateMaintenanceModifier)
+        | ("all_nations", GlobalTaxIncome)
         | ("subject_nation", GlobalTaxIncome | LandForcelimitFlat | NavalForcelimitFlat) => {
             Settlement(key)
         }
         (
             "inflation",
-            InfantryCost
+            BuildCost
+            | AdvisorCost
+            | InfantryCost
             | CavalryCost
             | ArtilleryCost
             | HeavyShipCost
@@ -98,6 +101,7 @@ pub fn resolve_binding(block: &str, field: &str, scope: ModifierScope) -> Option
             | GalleyCost
             | TransportCost
             | ColonyCostModifier
+            | ColonialSubjectTypeUpgradeCostModifier
             | FortMaintenanceModifier
             | EmbracementCost
             | MercenaryCost,

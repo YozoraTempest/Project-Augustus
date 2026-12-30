@@ -351,6 +351,9 @@ pub(crate) fn modifier_key(key: ModifierKey) -> Option<&'static str> {
         HasMarines => "MODIFIER_HAS_MARINES",
         GlobalColonialGrowth => "MODIFIER_GLOBAL_COLONIAL_GROWTH",
         ColonyCostModifier => "MODIFIER_COLONY_COST_MODIFIER",
+        ColonialSubjectTypeUpgradeCostModifier => {
+            "MODIFIER_COLONIAL_SUBJECT_TYPE_UPGRADE_COST_MODIFIER"
+        }
         ColonialRange => "MODIFIER_COLONIAL_RANGE",
         ColonistPlacementChance => "MODIFIER_COLONIST_PLACEMENT_CHANCE",
         NativeUprisingChance => "MODIFIER_NATIVE_UPRISING_CHANCE",

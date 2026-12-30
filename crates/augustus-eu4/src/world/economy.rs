@@ -177,19 +177,40 @@ fn load_layered_modifiers(
                     static_modifiers::country(&block, name) == Some(StaticBinding::Modifier(key))
                 })?;
                 if block == "inflation" {
+                    rules.state_maintenance_per_inflation = None;
+                    for (name, op, value) in object.fields() {
+                        if static_modifiers::country(&block, &name.read_str())
+                            == Some(StaticBinding::Settlement(
+                                ModifierKey::StateMaintenanceModifier,
+                            ))
+                        {
+                            script::equal(&file, op, &name.read_str())?;
+                            rules.state_maintenance_per_inflation =
+                                value.read_str().ok().and_then(|s| s.parse().ok());
+                        }
+                    }
                     let per_point = |key| match rates.get(&key) {
                         Some(ModifierValue::Permille(rate)) => Some(*rate),
                         _ => None,
                     };
+                    rules.advisor_cost_per_inflation =
+                        per_point(ModifierKey::AdvisorCost).unwrap_or_default();
                     (rules.fee_per_inflation, rules.unit_cost_per_inflation) = rates
                         .keys()
                         .copied()
-                        .filter(|key| *key != ModifierKey::ColonyCostModifier)
+                        .filter(|key| {
+                            !matches!(
+                                key,
+                                ModifierKey::ColonyCostModifier | ModifierKey::AdvisorCost
+                            )
+                        })
                         .filter_map(|key| Some((key, per_point(key)?)))
                         .partition(|(key, _)| {
                             matches!(
                                 key,
-                                ModifierKey::FortMaintenanceModifier
+                                ModifierKey::BuildCost
+                                    | ModifierKey::ColonialSubjectTypeUpgradeCostModifier
+                                    | ModifierKey::FortMaintenanceModifier
                                     | ModifierKey::EmbracementCost
                                     | ModifierKey::MercenaryCost
                             )
@@ -357,7 +378,6 @@ pub(super) fn load(
                     rules.mercantilism_modifiers.clear();
                     "global_prov_trade_power_modifier"
                 }
-                "inflation" => "advisor_cost",
                 "peace" | "legitimacy" => "",
                 _ => continue,
             };
@@ -365,14 +385,6 @@ pub(super) fn load(
             let object = value
                 .read_object()
                 .map_err(|error| Error::invalid(&file.path, error.to_string()))?;
-            if block == "inflation" {
-                rules.advisor_cost_per_inflation =
-                    match modifier_values(&file, &object)?.get(&ModifierKey::AdvisorCost) {
-                        Some(ModifierValue::Permille(n)) => *n,
-                        _ => 0,
-                    };
-                continue;
-            }
             if field.is_empty() {
                 let rates = filtered_modifier_values(&file, &object, |name, key| {
                     static_modifiers::country(&block, name) == Some(StaticBinding::Modifier(key))

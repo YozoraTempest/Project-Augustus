@@ -250,6 +250,7 @@ pub enum ModifierKey {
     TransportCost,
     MercenaryCost,
     GlobalRegimentRecruitSpeed,
+    ColonialSubjectTypeUpgradeCostModifier,
     BrahminsHinduLoyaltyModifier,
     BrahminsMuslimLoyaltyModifier,
     BrahminsOtherLoyaltyModifier,
@@ -313,6 +314,7 @@ impl ModifierKey {
                 | WarscoreCostVsOtherReligion
                 | YearlyCorruption
                 | ColonyCostModifier
+                | ColonialSubjectTypeUpgradeCostModifier
                 | AdvisorCost
                 | SameReligionAdvisorCost
                 | SameCultureAdvisorCost
