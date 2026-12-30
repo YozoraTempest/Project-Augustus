@@ -52,7 +52,7 @@ pub fn resolve_binding(block: &str, field: &str, scope: ModifierScope) -> Option
     if scope != ModifierScope::Country {
         return None;
     }
-    let key = script::parse_modifier_key(field)?;
+    let key = loyalty_key(field).or_else(|| script::parse_modifier_key(field))?;
     Some(match (block, key) {
         ("all_nations", GlobalTaxIncome)
         | ("subject_nation", GlobalTaxIncome | LandForcelimitFlat | NavalForcelimitFlat) => {
@@ -145,7 +145,7 @@ fn movement_key(field: &str) -> Option<ModifierKey> {
 
 /// 普通修正的单位转换。专用基础仍由领域读取器校验。
 pub fn parse_value(field: &str, raw: &str) -> Option<(ModifierKey, ModifierValue)> {
-    if let Some(key) = movement_key(field) {
+    if let Some(key) = movement_key(field).or_else(|| loyalty_key(field)) {
         return script::modifier_value(key, field, raw);
     }
     script::parse_modifier_value(field, raw)
@@ -153,4 +153,29 @@ pub fn parse_value(field: &str, raw: &str) -> Option<(ModifierKey, ModifierValue
 
 pub(crate) fn country(block: &str, field: &str) -> Option<StaticBinding> {
     resolve_binding(block, field, ModifierScope::Country)
+}
+
+// 地权与特权仍使用 EstateModifierBundle 的按标识结算。
+pub(crate) fn loyalty_key(field: &str) -> Option<ModifierKey> {
+    use ModifierKey::*;
+    Some(match field {
+        "brahmins_hindu_loyalty_modifier" => BrahminsHinduLoyaltyModifier,
+        "brahmins_muslim_loyalty_modifier" => BrahminsMuslimLoyaltyModifier,
+        "brahmins_other_loyalty_modifier" => BrahminsOtherLoyaltyModifier,
+        "maratha_loyalty_modifier" => MarathaLoyaltyModifier,
+        "burghers_loyalty_modifier" => BurghersLoyaltyModifier,
+        "vaisyas_loyalty_modifier" => VaisyasLoyaltyModifier,
+        "cossacks_loyalty_modifier" => CossacksLoyaltyModifier,
+        "nomadic_tribes_loyalty_modifier" => NomadicTribesLoyaltyModifier,
+        "dhimmi_loyalty_modifier" => DhimmiLoyaltyModifier,
+        "jains_loyalty_modifier" => JainsLoyaltyModifier,
+        "rajput_loyalty_modifier" => RajputLoyaltyModifier,
+        "eunuchs_loyalty_modifier" => EunuchsLoyaltyModifier,
+        "janissaries_loyalty_modifier" => JanissariesLoyaltyModifier,
+        "qizilbash_loyalty_modifier" => QizilbashLoyaltyModifier,
+        "ghulams_loyalty_modifier" => GhulamsLoyaltyModifier,
+        "church_loyalty_modifier" => ChurchLoyaltyModifier,
+        "nobles_loyalty_modifier" => NoblesLoyaltyModifier,
+        _ => return None,
+    })
 }
