@@ -4672,6 +4672,22 @@ fn legacy_protocol_versions_are_rejected_by_room_handshake() {
             .unwrap();
         receive(&mut room, &client)
     };
+    use augustus_core::lockstep::{PROTOCOL_VERSION, RULES_VERSION};
+    // 同批独立版与组合版都要拒绝，单独更新协议号或规则号也不能进入房间。
+    for protocol in 45..=PROTOCOL_VERSION {
+        for rules in 44..=RULES_VERSION {
+            if (protocol, rules) == (PROTOCOL_VERSION, RULES_VERSION) {
+                continue;
+            }
+            let mut old = json!(Versions::default());
+            old["protocol"] = protocol.into();
+            old["rules"] = rules.into();
+            let Message::Reject(reject) = handshake(serde_json::from_value(old).unwrap()) else {
+                panic!("accepted incompatible versions {protocol}/{rules}");
+            };
+            assert_eq!(reject.code, "version_mismatch");
+        }
+    }
     let mut old_payload = json!(Versions::default());
     old_payload["protocol"] = (old_payload["protocol"].as_u64().unwrap() - 1).into();
     let mut previous = json!(Versions::default());

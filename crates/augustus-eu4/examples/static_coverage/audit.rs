@@ -42,6 +42,8 @@ fn policy(block: &Block, route: StaticBinding) -> Option<Policy> {
         ("base_values", Base(NumOfParliamentIssues)) => Some(Policy::LayerBlockFirst),
         ("inflation", Modifier(_))
         | ("all_nations", Settlement(GlobalTaxIncome))
+        | ("war_exhaustion", Modifier(ManpowerRecoverySpeed | SailorsRecoverySpeed))
+        | ("occupied" | "devastation", Modifier(LocalManpowerModifier | LocalSailorsModifier))
         | ("occupied", Modifier(LocalTaxModifier))
         | ("occupied" | "under_siege", Modifier(ProvinceTradePowerModifier))
         | (
@@ -340,6 +342,50 @@ fn observe(w: &World, block: &str, route: StaticBinding, field: &Field, out: &mu
             });
             return;
         }
+        ("war_exhaustion", Modifier(key @ (ManpowerRecoverySpeed | SailorsRecoverySpeed))) => {
+            out["consumer"] = json!(if key == ManpowerRecoverySpeed {
+                "collect_politics_country_modifiers → country_manpower → recover_monthly_manpower"
+            } else {
+                "collect_politics_country_modifiers → monthly_sailors → recover_sailors"
+            });
+            out["unit"] = json!("permille/point");
+            let observed = rules.war_exhaustion_permille.get(&key).copied();
+            out["observed"] = json!(observed);
+            let Some(rate) = observed.filter(|&r| Some(ModifierValue::Permille(r)) == value) else {
+                out["status"] = json!("系数待核");
+                return;
+            };
+            let Some((tag, c)) = w
+                .country_entries()
+                .find(|(tag, c)| c.war_exhaustion_milli > 0 && w.is_playable_country(tag))
+            else {
+                out["status"] = json!("系数已装配，当前无厌战");
+                return;
+            };
+            let expected = c.war_exhaustion_permille(rate);
+            let detail = w.country_modifier_breakdown(tag, key).unwrap();
+            let entries: Vec<_> = detail
+                .entries
+                .iter()
+                .filter(|e| e.source == ModifierSource::WarExhaustion)
+                .collect();
+            let matches = entries
+                .iter()
+                .filter(|e| {
+                    e.scope == ModifierScope::Country
+                        && e.value == ModifierValue::Permille(expected)
+                })
+                .count();
+            out["sample"] = json!({"country":tag,"milli":c.war_exhaustion_milli,"matching_entries":matches,"expected":expected,"total":detail.permille_total,"monthly_manpower":w.country_manpower(tag).map(|m|m.monthly_recovery),"sailors":w.sailors(tag)});
+            out["status"] = json!(if entries.len() == matches
+                && matches == usize::from(expected != 0)
+            {
+                "已装配"
+            } else {
+                "索引或明细待核"
+            });
+            return;
+        }
         ("war_exhaustion", Modifier(key @ (GlobalUnrest | GoodsProducedModifier))) => {
             let observed = if key == GoodsProducedModifier {
                 out["unit"] = json!("permille/point");
@@ -573,6 +619,87 @@ fn observe(w: &World, block: &str, route: StaticBinding, field: &Field, out: &mu
                 }
                 out["status"] = json!(if entries.len() == 1
                     && (block == "devastation" || Some(entries[0].value) == value)
+                {
+                    "已装配"
+                } else {
+                    "索引或明细待核"
+                });
+                break;
+            }
+            return;
+        }
+        (
+            "occupied" | "devastation",
+            Modifier(key @ (LocalManpowerModifier | LocalSailorsModifier)),
+        ) => {
+            out["consumer"] = json!(if key == LocalManpowerModifier {
+                "add_local_modifiers → province_manpower → manpower_capacity → recover_monthly_manpower"
+            } else {
+                "add_local_modifiers → province_sailors → sailors → recover_sailors"
+            });
+            let occupied = block == "occupied";
+            let (observed, source) = if occupied {
+                (
+                    rules.occupied_modifiers.get(&key).copied(),
+                    ModifierSource::Occupied,
+                )
+            } else {
+                (
+                    rules
+                        .devastation_permille
+                        .get(&key)
+                        .copied()
+                        .map(ModifierValue::Permille),
+                    ModifierSource::Devastation,
+                )
+            };
+            out["unit"] = json!(if occupied { "permille" } else { "permille/100" });
+            out["observed"] = json!(observed);
+            if observed != value {
+                out["status"] = json!("系数待核");
+                return;
+            }
+            out["status"] = json!("系数已装配，当前无样本");
+            for (&id, p) in w.province_entries() {
+                let Some(owner) = p.owner.as_deref() else {
+                    continue;
+                };
+                if !w.is_city(id) || (key == LocalSailorsModifier && w.port_sea(id).is_none()) {
+                    continue;
+                }
+                let Some(ModifierValue::Permille(rate)) = value else {
+                    continue;
+                };
+                let expected = if occupied {
+                    if !p.controller.as_deref().is_some_and(|t| {
+                        t != owner && t != augustus_core::REBEL_TAG && w.at_war(owner, t)
+                    }) {
+                        continue;
+                    }
+                    rate
+                } else {
+                    let Some(points) = w.province_devastation(id).filter(|n| *n > Money::ZERO)
+                    else {
+                        continue;
+                    };
+                    i64::try_from((Money::from(rate) * points / Money::from(100)).round()).unwrap()
+                };
+                let detail = w.province_modifier_breakdown(id, key).unwrap();
+                let entries: Vec<_> = detail
+                    .entries
+                    .iter()
+                    .filter(|e| e.source == source)
+                    .collect();
+                let matches = entries
+                    .iter()
+                    .filter(|e| {
+                        e.scope == ModifierScope::Province
+                            && e.value == ModifierValue::Permille(expected)
+                    })
+                    .count();
+                out["sample"] = json!({"province":id,"owner":owner,"matching_entries":matches,"expected":expected,"manpower":w.province_manpower(id),"port":w.province_sailors(id),"capacity":w.country_manpower(owner).map(|m|m.capacity),"sailors":w.sailors(owner)});
+                out["status"] = json!(if entries.len() == matches
+                    && matches == usize::from(occupied || expected != 0)
                 {
                     "已装配"
                 } else {
