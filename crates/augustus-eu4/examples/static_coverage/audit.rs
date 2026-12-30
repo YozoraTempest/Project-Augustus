@@ -272,9 +272,16 @@ fn observe(w: &World, block: &str, route: StaticBinding, field: &Field, out: &mu
             let coefficient = if colony {
                 rules.colony_cost_per_inflation
             } else {
-                rules.unit_cost_per_inflation.get(&key).copied()
+                rules
+                    .unit_cost_per_inflation
+                    .get(&key)
+                    .or_else(|| rules.fee_per_inflation.get(&key))
+                    .copied()
             };
             let path = match key {
+                FortMaintenanceModifier => "annual_fort_maintenance → country_monthly_budget",
+                EmbracementCost => "quote_embrace_institution → embrace_institution",
+                MercenaryCost => "quote_mercenary → hire_mercenary",
                 ColonyCostModifier => "colony_maintenance → country_monthly_budget",
                 InfantryCost | CavalryCost | ArtilleryCost => {
                     "recruitment_modifiers → quote_regiment"

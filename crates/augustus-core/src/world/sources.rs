@@ -176,7 +176,11 @@ impl World {
         for &key in rules.occupied_modifiers.keys() {
             include(key, |s| s.occupied = true);
         }
-        for &key in rules.unit_cost_per_inflation.keys() {
+        for &key in rules
+            .unit_cost_per_inflation
+            .keys()
+            .chain(rules.fee_per_inflation.keys())
+        {
             include(key, |s| s.economy = true);
         }
         if rules.all_nations_tax.is_some() {
