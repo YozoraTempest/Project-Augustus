@@ -2259,6 +2259,9 @@ pub struct ScriptCatalog {
     /// 实际来自静态目录的传统段。只声明同名事件修正不会自动激活。
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     pub tradition_modifiers: BTreeSet<String>,
+    /// 静态目录中具有国家缩放依据的资源声明，不含同名事件。
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub country_power_modifiers: BTreeSet<String>,
     // 装配报告只含路径、来源序号与诊断，不进入内容序列化或指纹。
     #[serde(skip)]
     pub government_report: crate::GovernmentAssemblyReport,

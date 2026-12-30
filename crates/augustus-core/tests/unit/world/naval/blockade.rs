@@ -259,3 +259,58 @@ fn m7_admiral_siege_prize_and_post_battle_trait() {
     w.resolve_naval_combat(date());
     assert_eq!(w.traditions("AAA").unwrap().navy.balance_micro, 500000);
 }
+
+#[test]
+fn naval_tradition_changes_live_blockade_and_daily_morale_only_once() {
+    use crate::{
+        ModifierKey, ModifierValue,
+        tradition::{Branch, MICRO_PER_POINT, TraditionSource},
+    };
+    let mut w = conflict(48);
+    let id = "navy_tradition";
+    let mut catalog = w.script_catalog().clone();
+    catalog.tradition_modifiers.insert(id.into());
+    catalog.modifiers.insert(
+        id.into(),
+        crate::script::ModifierDef {
+            id: id.into(),
+            values: [
+                (
+                    ModifierKey::BlockadeEfficiency,
+                    ModifierValue::Permille(1000),
+                ),
+                (
+                    ModifierKey::RecoverNavyMoraleSpeed,
+                    ModifierValue::Permille(100),
+                ),
+            ]
+            .into(),
+            power_values: vec![],
+            unsupported_keys: vec![],
+            invalid_keys: vec![],
+        },
+    );
+    w = w.with_script_catalog(catalog);
+    w.naval.fleets.get_mut(&10).unwrap().condition.insert(
+        11,
+        ShipCondition {
+            morale: 500,
+            ..Default::default()
+        },
+    );
+    for (change, coverage, morale) in [(0, 50, 520), (50, 75, 541), (50, 100, 563), (-100, 50, 583)]
+    {
+        w.change_tradition(
+            "BBB",
+            Branch::Navy,
+            change * MICRO_PER_POINT,
+            TraditionSource::Script,
+            date(),
+        )
+        .unwrap();
+        assert_eq!(w.blockade_coverage(1), Money::new(coverage, 2));
+        assert_eq!(w.blockade_coverage(2), Money::new(coverage, 2));
+        w.advance_navy(date());
+        assert_eq!(w.fleets()[&10].ship_condition(11).morale, morale);
+    }
+}

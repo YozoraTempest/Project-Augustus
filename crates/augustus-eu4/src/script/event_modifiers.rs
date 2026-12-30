@@ -124,6 +124,7 @@ pub(crate) fn parse_modifier_key(key: &str) -> Option<ModifierKey> {
         "naval_forcelimit" => NavalForcelimitFlat,
         "global_trade_power" => GlobalTradePower,
         "global_own_trade_power" => GlobalOwnTradePower,
+        "placed_merchant_power" => PlacedMerchantPower,
         "placed_merchant_power_modifier" => PlacedMerchantPowerModifier,
         "trade_steering" => TradeSteering,
         "caravan_power" => CaravanPower,
@@ -386,6 +387,7 @@ pub(crate) fn modifier_value(
         | PronoiaAmountCheckInfluence
         | NumOfSoyurghals
         | SoyurghalsAmountCheckInfluence
+        | PlacedMerchantPower
         | CountryAdminPower
         | CountryDiplomaticPower
         | CountryMilitaryPower

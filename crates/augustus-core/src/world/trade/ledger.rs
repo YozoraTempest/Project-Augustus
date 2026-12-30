@@ -810,6 +810,7 @@ fn trade_key(key: ModifierKey) -> bool {
             | ProvinceTradePowerModifier
             | GlobalTradePower
             | GlobalOwnTradePower
+            | PlacedMerchantPower
             | PlacedMerchantPowerModifier
             | CaravanPower
             | TradeSteering

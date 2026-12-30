@@ -235,6 +235,7 @@ pub enum ModifierKey {
     HasMarines,
     CaravanPower,
     GlobalOwnTradePower,
+    PlacedMerchantPower,
     PlacedMerchantPowerModifier,
     GlobalSailorsModifier,
     NumOfPronoiars,

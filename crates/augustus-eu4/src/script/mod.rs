@@ -221,6 +221,7 @@ pub(crate) fn compile_with_macros(
         |c, f| {
             let name = f.key.as_str();
             if !matches!(name, "non_accepted_culture" | "same_culture_group")
+                && !COUNTRY_POWER_SOURCES.contains(&name)
                 && !referenced_static.contains(name)
             {
                 return;
@@ -234,13 +235,17 @@ pub(crate) fn compile_with_macros(
                 });
                 return;
             }
-            event_modifiers::compile(c, f, &mut catalog, &government_rules);
+            if COUNTRY_POWER_SOURCES.contains(&name) && !referenced_static.contains(name) {
+                compile_power_fields(c, f, &mut catalog, &government_rules);
+            } else {
+                event_modifiers::compile(c, f, &mut catalog, &government_rules);
+            }
             static_compiled.insert(name.to_owned());
         },
     );
     catalog.uncovered_power_modifier_keys =
         scan_uncovered_power_modifier_keys(stack, &government_rules, &static_compiled);
-    link_traditions(&mut catalog, &static_compiled);
+    link_static_power_sources(&mut catalog, &static_compiled);
     let ambiguous_fixed_keys: std::collections::BTreeSet<String> = diagnostics
         .iter()
         .filter_map(|diagnostic| match diagnostic {
@@ -341,9 +346,22 @@ pub(crate) fn referenced_static_modifiers(
     names
 }
 
+use augustus_core::government::mechanics::COUNTRY_POWER_SOURCES;
+
 const TRADITIONS: [&str; 2] = ["army_tradition", "navy_tradition"];
 
-fn link_traditions(catalog: &mut ScriptCatalog, compiled: &std::collections::BTreeSet<String>) {
+fn link_static_power_sources(
+    catalog: &mut ScriptCatalog,
+    compiled: &std::collections::BTreeSet<String>,
+) {
+    catalog.country_power_modifiers = compiled
+        .iter()
+        .filter(|id| {
+            COUNTRY_POWER_SOURCES.contains(&id.as_str())
+                && !catalog.ambiguous_modifiers.contains(*id)
+        })
+        .cloned()
+        .collect();
     catalog.tradition_modifiers.clear();
     for id in TRADITIONS {
         if !compiled.contains(id) || catalog.ambiguous_modifiers.contains(id) {
@@ -360,7 +378,25 @@ fn link_traditions(catalog: &mut ScriptCatalog, compiled: &std::collections::BTr
     }
 }
 
-pub(crate) fn compile_traditions(
+// 普通数值归各领域读取，不能因载入资源而把整段变成可施加的普通修正。
+fn compile_power_fields(
+    c: &mut Compiler<'_>,
+    block: &Field,
+    catalog: &mut ScriptCatalog,
+    rules: &augustus_core::GovernmentRules,
+) {
+    let mut generated = block.without_children();
+    generated.fields.extend(
+        block
+            .fields
+            .iter()
+            .filter(|f| rules.resolve_generated_power_key(&f.key).is_some())
+            .cloned(),
+    );
+    event_modifiers::compile(c, &generated, catalog, rules);
+}
+
+pub(crate) fn compile_static_power_sources(
     stack: &ContentStack,
     macros: &Macros,
     diagnostics: &mut Vec<ScriptDiagnostic>,
@@ -374,13 +410,24 @@ pub(crate) fn compile_traditions(
         macros,
         diagnostics,
         |c, f| {
-            if TRADITIONS.contains(&f.key.as_str()) {
+            if TRADITIONS.contains(&f.key.as_str())
+                || matches!(
+                    f.key.as_str(),
+                    "over_extension" | "over_governing_capacity_modifier"
+                )
+            {
                 event_modifiers::compile(c, f, catalog, rules);
-                compiled.insert(f.key.clone());
+            } else if COUNTRY_POWER_SOURCES.contains(&f.key.as_str()) {
+                compile_power_fields(c, f, catalog, rules);
+            } else {
+                return;
             }
+            compiled.insert(f.key.clone());
         },
     );
-    link_traditions(catalog, &compiled);
+    catalog.uncovered_power_modifier_keys =
+        scan_uncovered_power_modifier_keys(stack, rules, &compiled);
+    link_static_power_sources(catalog, &compiled);
 }
 
 fn collect_generated_key_values(
@@ -662,10 +709,13 @@ impl Compiler<'_> {
                 }
                 continue;
             }
-            let value = f
-                .value
-                .as_deref()
-                .and_then(|raw| parse_modifier_value(&f.key, raw));
+            let value = f.value.as_deref().and_then(|raw| {
+                if TRADITIONS.contains(&block.key.as_str()) {
+                    crate::world::static_modifiers::parse_value(&f.key, raw)
+                } else {
+                    parse_modifier_value(&f.key, raw)
+                }
+            });
             if let Some(value) = value {
                 parsed.push(value);
             } else if event_modifiers::parse_modifier_key(&f.key).is_some() {

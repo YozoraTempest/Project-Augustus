@@ -54,6 +54,30 @@ pub fn resolve_binding(block: &str, field: &str, scope: ModifierScope) -> Option
     }
     let key = loyalty_key(field).or_else(|| script::parse_modifier_key(field))?;
     Some(match (block, key) {
+        (
+            "army_tradition",
+            LandMoraleModifier
+            | ManpowerRecoverySpeed
+            | RecoverArmyMoraleSpeed
+            | SiegeAbility
+            | NoblesLoyaltyModifier
+            | MarathaLoyaltyModifier
+            | RajputLoyaltyModifier
+            | JanissariesLoyaltyModifier
+            | QizilbashLoyaltyModifier
+            | GhulamsLoyaltyModifier,
+        )
+        | (
+            "navy_tradition",
+            NavalMoraleModifier
+            | RecoverNavyMoraleSpeed
+            | BlockadeEfficiency
+            | TradeSteering
+            | SailorsRecoverySpeed
+            | BurghersLoyaltyModifier
+            | VaisyasLoyaltyModifier,
+        ) => Modifier(key),
+        ("navy_tradition", PrivateerEfficiency) => Unsupported,
         ("all_nations", GlobalTaxIncome)
         | ("subject_nation", GlobalTaxIncome | LandForcelimitFlat | NavalForcelimitFlat) => {
             Settlement(key)
