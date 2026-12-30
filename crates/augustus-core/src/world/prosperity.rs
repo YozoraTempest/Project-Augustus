@@ -104,7 +104,7 @@ impl World {
             add(ModifierSource::Devastation, rate);
         }
         if let Some(rate) = rules.prosperity_goods_permille
-            && self.prosperous_goods(id)
+            && self.province_is_prosperous(id)
             && month
                 .and_then(|m| m.progress(province.owner.as_deref()?, self.area_of(id)?))
                 .is_none_or(|v| v == Money::from(100))
@@ -128,6 +128,16 @@ impl World {
         rate: i64,
         month: Option<&LandMonth>,
     ) -> Option<i64> {
+        self.scaled_devastation_by(id, month, || Some(rate))
+    }
+
+    // 寻路只需在确有荒废时查询军队与控制方的关系。
+    pub(super) fn scaled_devastation_by(
+        &self,
+        id: u32,
+        month: Option<&LandMonth>,
+        rate: impl FnOnce() -> Option<i64>,
+    ) -> Option<i64> {
         let units = if self.shadow_target.is_some() {
             self.shadow_forces.devastation_units.get(&id)?
         } else {
@@ -138,11 +148,11 @@ impl World {
         if units.is_zero() {
             return None;
         }
-        let scaled = (Money::from(rate) * *units / Money::from(1200)).round();
+        let scaled = (Money::from(rate()?) * *units / Money::from(1200)).round();
         Some(i64::try_from(scaled).expect("bounded devastation"))
     }
 
-    pub(super) fn prosperous_goods(&self, id: u32) -> bool {
+    pub(super) fn province_is_prosperous(&self, id: u32) -> bool {
         if self.shadow_target.is_some() {
             return self.shadow_forces.prosperous_goods.contains_key(&id);
         }
@@ -528,7 +538,7 @@ impl World {
                     (*progress + (change.unwrap_or_default() + bonus)).clamp(Money::ZERO, full)
                 });
                 if next != *progress {
-                    if self.economy_rules.prosperity_goods_permille.is_some()
+                    if self.economy_rules.has_prosperity_modifiers()
                         && (*progress == full) != (next == full)
                     {
                         for &id in &self.script_regions[area].1 {

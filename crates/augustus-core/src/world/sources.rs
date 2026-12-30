@@ -15,6 +15,7 @@ pub(super) struct Sources {
     pub economy: bool,
     pub under_siege: bool,
     pub occupied: bool,
+    pub prosperity: bool,
     pub devastation: bool,
     pub land_goods: bool,
     pub religion: bool,
@@ -166,6 +167,9 @@ impl World {
         }
         for &key in rules.war_exhaustion_permille.keys() {
             include(key, |s| s.politics = true);
+        }
+        for &key in rules.prosperity_modifiers.keys() {
+            include(key, |s| s.prosperity = true);
         }
         for &key in rules.devastation_permille.keys() {
             include(key, |s| s.devastation = true);

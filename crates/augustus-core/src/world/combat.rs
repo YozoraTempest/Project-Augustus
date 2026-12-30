@@ -182,7 +182,7 @@ impl World {
         let mut updated = movement;
         for leg in &mut updated.legs[updated.leg_index..] {
             let distance = self.land_routes[&leg.from][&leg.to];
-            let days = crate::MilitaryRules::travel_days(distance, speed);
+            let days = self.land_leg_days(&army.country, leg.to, distance, speed);
             let arrives_on = started.checked_add_days(days).expect("core_text");
             leg.started_on = started;
             leg.arrives_on = arrives_on;

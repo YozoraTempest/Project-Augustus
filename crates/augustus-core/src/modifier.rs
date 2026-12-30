@@ -198,6 +198,8 @@ pub enum ModifierKey {
     MinLocalAutonomy,
     TradeCompanyInvestmentCost,
     MovementSpeed,
+    LocalFriendlyMovementSpeed,
+    LocalHostileMovementSpeed,
     LandAttrition,
     ReinforceSpeed,
     FireDamage,

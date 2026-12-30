@@ -1141,6 +1141,13 @@ impl World {
                 value: crate::ModifierValue::Permille(rate),
             });
         }
+        if sources.prosperity && self.province_is_prosperous(id) {
+            modifiers.push(crate::ModifierEntry {
+                scope: crate::ModifierScope::Province,
+                source: crate::ModifierSource::Prosperity,
+                value: self.economy_rules.prosperity_modifiers[&key],
+            });
+        }
         if sources.under_siege
             && province.under_siege()
             && let Some(rate) = match key {

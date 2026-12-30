@@ -50,7 +50,7 @@ use augustus_core::script::ScriptCatalog;
 pub(crate) use compiler::{Compiler, Field, Macros};
 pub use compiler::{ScriptDiagnostic, UnknownContext};
 pub(crate) use event_modifiers::{
-    is_fixed_faith_income_key, parse_modifier_key, parse_modifier_value,
+    is_fixed_faith_income_key, modifier_value, parse_modifier_key, parse_modifier_value,
 };
 use jomini::{
     TextTape,

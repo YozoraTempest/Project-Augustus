@@ -54,6 +54,16 @@ fn policy(block: &Block, route: StaticBinding) -> Option<Policy> {
             ),
         )
         | ("occupied" | "devastation", Modifier(LocalManpowerModifier | LocalSailorsModifier))
+        | (
+            "devastation",
+            Modifier(
+                LocalDevelopmentCost
+                | SupplyLimitModifier
+                | LocalFriendlyMovementSpeed
+                | LocalHostileMovementSpeed,
+            ),
+        )
+        | ("prosperity", Modifier(LocalDevelopmentCost | MonthlyAutonomyChange))
         | ("occupied" | "under_siege" | "devastation", Modifier(LocalInstitutionSpread))
         | ("occupied", Modifier(LocalTaxModifier))
         | ("occupied" | "under_siege", Modifier(ProvinceTradePowerModifier))
@@ -668,16 +678,67 @@ fn observe(w: &World, block: &str, route: StaticBinding, field: &Field, out: &mu
             }
             return;
         }
+        ("prosperity", Modifier(key @ (LocalDevelopmentCost | MonthlyAutonomyChange))) => {
+            let observed = rules.prosperity_modifiers.get(&key).copied();
+            out["observed"] = json!(observed);
+            let (unit, consumer) = if key == MonthlyAutonomyChange {
+                ("points/month", "settle_monthly_politics")
+            } else {
+                ("permille", "quote_develop_province")
+            };
+            out["consumer"] = json!(consumer);
+            out["unit"] = json!(unit);
+            if observed != value {
+                out["status"] = json!("系数待核");
+                return;
+            }
+            out["status"] = json!("系数已装配，当前无样本");
+            for (&id, p) in w.province_entries() {
+                if w.province_prosperity(id) != Some(Money::from(100)) {
+                    continue;
+                }
+                let detail = w.province_modifier_breakdown(id, key).unwrap();
+                let rows: Vec<_> = detail
+                    .entries
+                    .iter()
+                    .filter(|e| e.source == ModifierSource::Prosperity)
+                    .collect();
+                out["sample"] = json!({"province":id,"owner":p.owner,"entries":rows.len(),"flat":detail.flat_total,"permille":detail.permille_total});
+                out["status"] = json!(if rows.len() == 1
+                    && rows[0].scope == ModifierScope::Province
+                    && Some(rows[0].value) == value
+                {
+                    "已装配"
+                } else {
+                    "索引或明细待核"
+                });
+                break;
+            }
+            return;
+        }
         (
+            "devastation",
+            Modifier(
+                key @ (LocalDevelopmentCost
+                | SupplyLimitModifier
+                | LocalFriendlyMovementSpeed
+                | LocalHostileMovementSpeed),
+            ),
+        )
+        | (
             "occupied" | "under_siege" | "devastation",
             Modifier(key @ (LocalManpowerModifier | LocalSailorsModifier | LocalInstitutionSpread)),
         ) => {
-            out["consumer"] = json!(if key == LocalInstitutionSpread {
-                "add_local_modifiers → spread_delta → institution_monthly_growth / settle_institutions"
-            } else if key == LocalManpowerModifier {
-                "add_local_modifiers → province_manpower → manpower_capacity → recover_monthly_manpower"
-            } else {
-                "add_local_modifiers → province_sailors → sailors → recover_sailors"
+            out["consumer"] = json!(match key {
+                LocalInstitutionSpread =>
+                    "add_local_modifiers → spread_delta → institution_monthly_growth / settle_institutions",
+                LocalManpowerModifier =>
+                    "add_local_modifiers → province_manpower → manpower_capacity → recover_monthly_manpower",
+                LocalSailorsModifier =>
+                    "add_local_modifiers → province_sailors → sailors → recover_sailors",
+                LocalDevelopmentCost => "quote_develop_province",
+                SupplyLimitModifier => "land_supply_limit → supply_forecast",
+                _ => "destination_movement_rate → leg_days",
             });
             let occupied = block == "occupied";
             let siege = block == "under_siege";
@@ -765,10 +826,16 @@ fn observe(w: &World, block: &str, route: StaticBinding, field: &Field, out: &mu
                             && e.value == ModifierValue::Permille(expected)
                     })
                     .count();
-                out["sample"] = if key == LocalInstitutionSpread {
-                    json!({"province":id,"owner":owner,"matching_entries":matches,"expected":expected,"local_permille":detail.permille_total})
-                } else {
-                    json!({"province":id,"owner":owner,"matching_entries":matches,"expected":expected,"manpower":w.province_manpower(id),"port":w.province_sailors(id),"capacity":w.country_manpower(owner).map(|m|m.capacity),"sailors":w.sailors(owner)})
+                out["sample"] = match key {
+                    LocalInstitutionSpread => {
+                        json!({"province":id,"owner":owner,"matching_entries":matches,"expected":expected,"local_permille":detail.permille_total})
+                    }
+                    LocalManpowerModifier | LocalSailorsModifier => {
+                        json!({"province":id,"owner":owner,"matching_entries":matches,"expected":expected,"manpower":w.province_manpower(id),"port":w.province_sailors(id),"capacity":w.country_manpower(owner).map(|m|m.capacity),"sailors":w.sailors(owner)})
+                    }
+                    _ => {
+                        json!({"province":id,"owner":owner,"controller":p.controller,"matching_entries":matches,"expected":expected,"permille":detail.permille_total,"supply":w.province_supply_limit(id),"tax_cost":w.quote_develop_province(owner,id,augustus_core::DevelopmentKind::Tax).ok()})
+                    }
                 };
                 out["status"] = json!(if entries.len() == matches
                     && matches == usize::from(occupied || siege || expected != 0)

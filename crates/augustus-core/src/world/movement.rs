@@ -5,7 +5,7 @@ use crate::DirtyDomains as D;
 use std::{
     cell::RefCell,
     cmp::{Ordering, Reverse},
-    collections::{BTreeMap, BTreeSet, BinaryHeap, HashMap, HashSet, hash_map::Entry},
+    collections::{BTreeMap, BTreeSet, BinaryHeap, HashMap, hash_map::Entry},
 };
 
 use crate::{
@@ -101,10 +101,14 @@ struct TravelCandidate {
 }
 
 /// 一省的进入规则与当前最短天数。进入无控制区省份后，各来路合为同一状态。
+#[derive(Clone, Copy)]
 struct TravelEntry {
     zone: FortZone,
     best_days: Option<u32>,
+    movement_rate: i64,
 }
+
+type TravelEntries = HashMap<u32, Option<TravelEntry>>;
 
 impl PartialEq for TravelCandidate {
     fn eq(&self, other: &Self) -> bool {
@@ -159,6 +163,15 @@ fn find_land_goal<S: Copy + Ord + std::hash::Hash, I: IntoIterator<Item = (S, u6
     None
 }
 
+fn leg_days(distance: u32, speed: Money, rate: i64) -> u32 {
+    let adjusted = if rate == 0 {
+        speed
+    } else {
+        speed * Money::new(rate.saturating_add(1000).max(1), 3)
+    };
+    MilitaryRules::travel_days(distance, adjusted)
+}
+
 impl World {
     fn hostile_control(&self, country: &str, controller: &str) -> bool {
         if country == crate::REBEL_TAG || controller == crate::REBEL_TAG {
@@ -167,6 +180,31 @@ impl World {
             self.at_war(country, controller)
         }
     }
+    // 通行资格由调用方判断。中立借道不构成同盟，占领后以目的省控制方为准。
+    fn destination_movement_rate(&self, country: &str, to: u32) -> i64 {
+        use crate::ModifierKey::{LocalFriendlyMovementSpeed, LocalHostileMovementSpeed};
+        self.scaled_devastation_by(to, None, || {
+            let controller = self.provinces[&to].controller.as_deref()?;
+            let key = if self.hostile_control(country, controller) {
+                LocalHostileMovementSpeed
+            } else if self.same_war_side(country, controller)
+                || self.diplomacy.allied(country, controller)
+                || self.diplomacy.subject_pair(country, controller)
+            {
+                LocalFriendlyMovementSpeed
+            } else {
+                return None;
+            };
+            self.economy_rules.devastation_permille.get(&key).copied()
+        })
+        .unwrap_or_default()
+    }
+
+    /// 已知相邻距离及部队速度时的单段天数。完整路线、通行与改道使用 quote_movement。
+    pub fn land_leg_days(&self, country: &str, to: u32, distance: u32, speed: Money) -> u32 {
+        leg_days(distance, speed, self.destination_movement_rate(country, to))
+    }
+
     fn zone_forts<'a>(&'a self, country: &'a str, province: u32) -> impl Iterator<Item = u32> + 'a {
         let hostile_controller = self.provinces[&province]
             .controller
@@ -466,7 +504,15 @@ impl World {
                                 straits.is_some_and(|ends| ends.contains_key(&next));
                             self.route_step(country, at, next, bypass, check_blockade, zone_at)
                                 .map(|next| {
-                                    (next, u64::from(MilitaryRules::travel_days(distance, speed)))
+                                    (
+                                        next,
+                                        u64::from(self.land_leg_days(
+                                            country,
+                                            next.province,
+                                            distance,
+                                            speed,
+                                        )),
+                                    )
                                 })
                         })
                 },
@@ -483,10 +529,10 @@ impl World {
                 MovementError::NoRoute
             });
         };
-        let mut path = vec![target.province];
+        let mut path = vec![target];
         while target != request.position {
             target = predecessors[&target].1;
-            path.push(target.province);
+            path.push(target);
         }
         path.reverse();
         let mut legs = request.kept.map_or_else(Vec::new, |movement| {
@@ -495,12 +541,11 @@ impl World {
         let leg_index = request.kept.map_or(0, ArmyMovement::leg_index);
         legs.reserve(path.len() - 1);
         for pair in path.windows(2) {
-            let (from, to) = (pair[0], pair[1]);
+            let (from, to) = (pair[0].province, pair[1].province);
+            // 直接沿用寻路的逐段耗时，避免二次计价。
+            let days = predecessors[&pair[1]].0 - predecessors[&pair[0]].0;
             let arrives_on = started_on
-                .checked_add_days(MilitaryRules::travel_days(
-                    self.land_routes[&from][&to],
-                    speed,
-                ))
+                .checked_add_days(days.try_into().map_err(|_| MovementError::DateOutOfRange)?)
                 .ok_or(MovementError::DateOutOfRange)?;
             legs.push(MovementLeg {
                 from,
@@ -919,41 +964,59 @@ impl World {
             return Vec::new();
         }
         let heavy_batch = routes.len() >= 20;
-        let components = RefCell::new(HashMap::new());
         let reachable =
             |id| !blocked.contains(&id) && self.may_transit_on_land(country, id, transit);
+        let mut components = HashMap::new();
+        let mut regions = Vec::new();
+        if heavy_batch {
+            // 沿用分包估算的连通域遍历。只准备本批起点所在的区域，边界不可通行的省份也只判定一次。
+            let local_speed = self.has_local_movement_rates();
+            for &(position, speed) in routes {
+                let from = position.province;
+                if speed <= Money::ZERO
+                    || components.contains_key(&from)
+                    || !self.is_active_land(from)
+                    || !reachable(from)
+                {
+                    continue;
+                }
+                let mut entries = TravelEntries::new();
+                let mut pending = vec![from];
+                entries.insert(from, Some(self.travel_entry(country, from, local_speed)));
+                let mut cost = 0;
+                while let Some(id) = pending.pop() {
+                    components.insert(id, regions.len());
+                    cost += 1;
+                    if let Some(neighbors) = self.land_neighbors(id) {
+                        cost += neighbors.len();
+                        for &next in neighbors.keys() {
+                            entries.entry(next).or_insert_with(|| {
+                                reachable(next).then(|| {
+                                    pending.push(next);
+                                    self.travel_entry(country, next, local_speed)
+                                })
+                            });
+                        }
+                    }
+                }
+                regions.push((cost, entries));
+            }
+        }
         let estimate = |&(position, speed): &(LandPosition, Money)| {
             let from = position.province;
             if speed <= Money::ZERO || !self.is_active_land(from) {
                 return 1;
             }
-            if heavy_batch && reachable(from) {
-                let mut components = components.borrow_mut();
-                if let Some(&cost) = components.get(&from) {
-                    return cost;
-                }
-                let mut seen = HashSet::from([from]);
-                let mut pending = vec![from];
-                let mut edges = 0;
-                while let Some(id) = pending.pop() {
-                    if let Some(neighbors) = self.land_neighbors(id) {
-                        edges += neighbors.len();
-                        pending.extend(neighbors.keys().copied().filter(|&next| {
-                            !seen.contains(&next) && reachable(next) && seen.insert(next)
-                        }));
-                    }
-                }
-                // 每个连通区域只遍历一次，估算单次寻路的检查量。
-                let cost = seen.len() + edges;
-                components.extend(seen.into_iter().map(|id| (id, cost)));
-                return cost;
+            if let Some(&index) = components.get(&from) {
+                return regions[index].0;
             }
             self.land_neighbors(from)
                 .filter(|neighbors| neighbors.keys().copied().any(reachable))
                 .map_or(1, |_| 32)
         };
         let travel = |&(from, speed): &(LandPosition, Money)| {
-            self.land_travel_days(country, from, speed, transit, blocked)
+            let prepared = components.get(&from.province).map(|&idx| &regions[idx].1);
+            self.land_travel_days(country, from, speed, transit, blocked, prepared)
         };
         if heavy_batch {
             ROUTE_CALIBRATION.with_borrow_mut(|calibration| {
@@ -1001,9 +1064,39 @@ impl World {
                     .map_or(1, |_| 32)
             },
             |&(tag, from, speed, transit)| {
-                self.land_travel_days(tag, from, speed, transit, &blocked)
+                self.land_travel_days(tag, from, speed, transit, &blocked, None)
             },
         )
+    }
+
+    fn has_local_movement_rates(&self) -> bool {
+        use crate::ModifierKey::{LocalFriendlyMovementSpeed, LocalHostileMovementSpeed};
+        let damaged = if self.shadow_target.is_some() {
+            !self.shadow_forces.devastation_units.is_empty()
+        } else {
+            !self.land_conditions.devastation.is_empty()
+        };
+        damaged
+            && [LocalFriendlyMovementSpeed, LocalHostileMovementSpeed]
+                .into_iter()
+                .any(|key| {
+                    self.economy_rules
+                        .devastation_permille
+                        .get(&key)
+                        .is_some_and(|&rate| rate != 0)
+                })
+    }
+
+    fn travel_entry(&self, country: &str, province: u32, local_speed: bool) -> TravelEntry {
+        TravelEntry {
+            zone: self.fort_zone(country, province),
+            best_days: None,
+            movement_rate: if local_speed {
+                self.destination_movement_rate(country, province)
+            } else {
+                0
+            },
+        }
     }
 
     fn land_travel_days(
@@ -1013,6 +1106,7 @@ impl World {
         speed: Money,
         transit: Transit,
         blocked: &BTreeSet<u32>,
+        prepared: Option<&TravelEntries>,
     ) -> BTreeMap<u32, u32> {
         if !self.is_active_land(from.province) || speed <= Money::ZERO {
             return BTreeMap::new();
@@ -1021,15 +1115,19 @@ impl World {
         let Some(mut edges) = self.land_neighbors(from.province) else {
             return days;
         };
-        // 每个省只算一次进入资格和堡垒状态；同一速度下，相同边长只换算一次天数。
-        let mut entries = HashMap::new();
+        // 每个省只算一次进入资格和堡垒状态；同一速度下，相同边长及目的省修正只换算一次天数。
+        let local_speed = prepared.is_none() && self.has_local_movement_rates();
+        let mut entries = prepared.cloned().unwrap_or_default();
         let mut edge_days = HashMap::new();
         let mut zone_best = HashMap::new();
         let mut queue = BinaryHeap::<TravelCandidate>::new();
         let mut current = TravelCandidate {
             days: 0,
             position: from,
-            zone: self.fort_zone(country, from.province),
+            zone: entries.get(&from.province).copied().flatten().map_or_else(
+                || self.fort_zone(country, from.province),
+                |entry| entry.zone,
+            ),
         };
         loop {
             let TravelCandidate {
@@ -1044,10 +1142,7 @@ impl World {
                     .or_insert_with(|| {
                         (!blocked.contains(&province)
                             && self.may_transit_on_land(country, province, transit))
-                        .then(|| TravelEntry {
-                            zone: self.fort_zone(country, province),
-                            best_days: None,
-                        })
+                        .then(|| self.travel_entry(country, province, local_speed))
                     })
                     .as_mut()
                 else {
@@ -1068,8 +1163,8 @@ impl World {
                 };
                 let cost = elapsed
                     + *edge_days
-                        .entry(distance)
-                        .or_insert_with(|| MilitaryRules::travel_days(distance, speed));
+                        .entry((distance, entry.movement_rate))
+                        .or_insert_with(|| leg_days(distance, speed, entry.movement_rate));
                 // 起始状态的成本固定为零；同省带不同来路的状态仍独立扩展。
                 if next == from {
                     continue;

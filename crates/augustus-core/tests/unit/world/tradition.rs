@@ -161,6 +161,43 @@ fn supply_threshold_changes_next_month_attrition_only_in_the_target_province() {
     assert_eq!(w.armies()[&2].strength(), 6000 - u64::from(before.loss));
 }
 
+#[test]
+fn devastation_stacks_with_local_supply_before_monthly_losses() {
+    let mut w = source(
+        world(),
+        ModifierKey::SupplyLimitModifier,
+        ModifierValue::Permille(250),
+    )
+    .with_economy_rules(EconomyRules {
+        devastation_permille: [(ModifierKey::SupplyLimitModifier, -500)].into(),
+        ..Default::default()
+    });
+    toggle(&mut w, ScopeTarget::Province(1), true);
+    let forecast = |w: &World| w.supply_forecast(1, date()).unwrap();
+    assert_eq!((forecast(&w).supply_limit, forecast(&w).loss), (6, 0));
+    w.script_change(
+        &ScopeContext::new(ScopeTarget::Province(1)),
+        &EffectStmt::AddDevastation(Money::from(50)),
+        date(),
+        None,
+    )
+    .unwrap();
+    let damaged = forecast(&w);
+    assert_eq!(damaged.supply_limit, 5);
+    assert!(damaged.loss > 0);
+    let mut rules = w.economy_rules().clone();
+    rules
+        .devastation_permille
+        .remove(&ModifierKey::SupplyLimitModifier);
+    let exempt = w.clone().with_economy_rules(rules);
+    assert_eq!(
+        (forecast(&exempt).supply_limit, forecast(&exempt).loss),
+        (6, 0)
+    );
+    Simulation::new(date()).advance_days(&mut w, 1, None);
+    assert_eq!(w.armies()[&1].strength(), 6000 - u64::from(damaged.loss));
+}
+
 fn cutter() -> ShipDefinition {
     ShipDefinition {
         id: "cutter".into(),
@@ -849,6 +886,132 @@ fn recruitment_and_ai_use_the_same_pool_after_two_months_of_exhaustion() {
             assert_eq!(w.country("AAA").unwrap().finances.treasury(), cash);
             assert!(w.recruitment_queue(1).is_empty());
         }
+    }
+}
+
+#[test]
+fn march_times_use_destination_control_for_quotes_ai_and_actual_arrivals() {
+    use crate::world::movement::{RouteRequest, Transit};
+    use ModifierKey::*;
+    let rates = EconomyRules {
+        devastation_permille: [
+            (LocalFriendlyMovementSpeed, -500),
+            (LocalHostileMovementSpeed, -750),
+        ]
+        .into(),
+        ..Default::default()
+    };
+    let damage = |w: &mut World, id, n: i32| {
+        w.script_change(
+            &ScopeContext::new(ScopeTarget::Province(id)),
+            &EffectStmt::AddDevastation(Money::from(n)),
+            date(),
+            None,
+        )
+        .unwrap()
+    };
+    let arrival = |n| date().checked_add_days(n).unwrap();
+    let quote = |w: &World| w.quote_movement("AAA", 1, 4, date()).unwrap();
+    // 检查进入条件、控制方或系数改变后，下一批重新计价。
+    let batch_days = |w: &World| {
+        let maps = w.land_travel_batch(
+            "AAA",
+            &[(1.into(), Money::ONE); 24],
+            &Default::default(),
+            Transit::Diplomatic,
+        );
+        assert!(maps.iter().all(|m| m == &maps[0]));
+        maps[0].get(&4).copied()
+    };
+    let mut neutral = world().with_economy_rules(rates.clone());
+    damage(&mut neutral, 4, 100);
+    assert!(neutral.quote_movement("AAA", 1, 4, date()).is_err());
+    assert_eq!(batch_days(&neutral), None);
+    neutral.diplomacy.grant_military_access("AAA", "BBB");
+    assert_eq!(quote(&neutral).arrives_on(), arrival(20));
+    assert_eq!(batch_days(&neutral), Some(20));
+    neutral.diplomacy.add_alliance("AAA", "BBB");
+    assert_eq!(quote(&neutral).arrives_on(), arrival(30));
+    assert_eq!(batch_days(&neutral), Some(30));
+
+    let opening = war().with_economy_rules(rates);
+    let mut w = opening.clone();
+    damage(&mut w, 1, 100);
+    assert_eq!(quote(&w).arrives_on(), arrival(20));
+    damage(&mut w, 3, 50);
+    damage(&mut w, 4, 100);
+    for (key, days) in [
+        (LocalFriendlyMovementSpeed, 50),
+        (LocalHostileMovementSpeed, 24),
+    ] {
+        let mut rules = w.economy_rules().clone();
+        rules.devastation_permille.remove(&key);
+        let exempt = w.clone().with_economy_rules(rules);
+        assert_eq!(quote(&exempt).arrives_on(), arrival(days));
+        assert_eq!(batch_days(&exempt), Some(days));
+    }
+    let route = quote(&w);
+    assert_eq!(route.legs()[0].arrives_on, arrival(14));
+    assert_eq!(route.arrives_on(), arrival(54));
+    assert_eq!(batch_days(&w), Some(54));
+    // 不同起点与速度、被封锁的起点和多个连通域。逐项对照单独请求的完整结果。
+    let routes: Vec<_> = (0..24)
+        .map(|i| ((1 + i % 4).into(), Money::new(100 + i64::from(i / 4), 2)))
+        .collect();
+    for blocked in [Default::default(), [3].into()] {
+        for transit in [Transit::Diplomatic, Transit::DomesticOnly] {
+            let batch = w.land_travel_batch("AAA", &routes, &blocked, transit);
+            let single: Vec<_> = routes
+                .iter()
+                .flat_map(|route| {
+                    w.land_travel_batch("AAA", std::slice::from_ref(route), &blocked, transit)
+                })
+                .collect();
+            assert_eq!(batch, single);
+        }
+    }
+    let retreat = w
+        .land_route(
+            "AAA",
+            4,
+            Money::from(2),
+            date(),
+            RouteRequest {
+                kept: None,
+                exiled: false,
+                retreating: true,
+                position: 1.into(),
+                blocked: &Default::default(),
+            },
+        )
+        .unwrap();
+    assert_eq!(retreat.arrives_on(), arrival(27));
+    let mut occupied = w.clone();
+    occupied.set_province_controller(4, "AAA");
+    assert_eq!(quote(&occupied).arrives_on(), arrival(34));
+    assert_eq!(batch_days(&occupied), Some(34));
+    w.move_army("AAA", 1, 4, date()).unwrap();
+    damage(&mut w, 4, -100);
+    assert_eq!(batch_days(&w), Some(24));
+    let reroute = w.quote_movement("AAA", 1, 2, arrival(1)).unwrap();
+    assert_eq!(reroute.current_leg(), route.current_leg());
+    assert_eq!(reroute.arrives_on(), arrival(34));
+    let sim = Simulation::new(date());
+    let mut loaded = crate::SavedGame::capture(&w, &sim, "AAA")
+        .restore(&opening)
+        .unwrap();
+    assert_eq!(loaded.world.armies()[&1].movement.as_ref(), Some(&route));
+    assert_eq!(batch_days(&loaded.world), Some(24));
+    for day in 1..=54 {
+        loaded.world.complete_movements(arrival(day), None);
+        assert_eq!(
+            loaded.world.armies()[&1].province,
+            match day {
+                1..=13 => 1,
+                14..=53 => 3,
+                _ => 4,
+            }
+        );
     }
 }
 

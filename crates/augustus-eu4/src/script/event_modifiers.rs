@@ -303,7 +303,11 @@ pub(super) fn parse_personality_modifier(
     modifier_value(kind, key, raw)
 }
 
-fn modifier_value(kind: ModifierKey, key: &str, raw: &str) -> Option<(ModifierKey, ModifierValue)> {
+pub(crate) fn modifier_value(
+    kind: ModifierKey,
+    key: &str,
+    raw: &str,
+) -> Option<(ModifierKey, ModifierValue)> {
     use ModifierKey::*;
     if kind.is_boolean() {
         let value = match raw {
