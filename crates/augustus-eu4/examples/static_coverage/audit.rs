@@ -51,7 +51,8 @@ fn policy(block: &Block, route: StaticBinding) -> Option<Policy> {
         | ("war_exhaustion", Modifier(GlobalUnrest | GoodsProducedModifier)) => {
             Some(Policy::LayerBlockLast)
         }
-        ("subject_nation", Modifier(_) | Settlement(_)) => Some(Policy::PathBlockAll),
+        ("subject_nation", Settlement(_)) => Some(Policy::LayerBlockLast),
+        ("subject_nation", Modifier(_)) => Some(Policy::PathBlockAll),
         (
             "peace" | "stability" | "positive_stability" | "negative_stability" | "prestige"
             | "legitimacy",
@@ -412,12 +413,76 @@ fn observe(w: &World, block: &str, route: StaticBinding, field: &Field, out: &mu
                 ModifierScope::Country,
             )
         }
-        ("subject_nation", Settlement(key) | Modifier(key)) => {
-            if key == GlobalTaxIncome {
-                out["unit"] = json!("money/year");
+        ("subject_nation", Settlement(key)) => {
+            let (unit, consumer) = match key {
+                GlobalTaxIncome => (
+                    "money/year",
+                    "country_flat → country_budget / annual_tax_only → vassal_fee / recruit_finances",
+                ),
+                LandForcelimitFlat => (
+                    "regiments",
+                    "domestic_force_limit → country_land_force_limit → projected_army_maintenance",
+                ),
+                NavalForcelimitFlat => (
+                    "ships",
+                    "domestic_force_limit → country_naval_force_limit → annual_naval_maintenance_from",
+                ),
+                _ => unreachable!(),
+            };
+            out["unit"] = json!(unit);
+            out["consumer"] = json!(format!("subject_nation_kind → SubjectStatus → {consumer}"));
+            let actual = w
+                .colony_rules()
+                .subject_nation_modifiers
+                .iter()
+                .find(|(k, _)| *k == key)
+                .map(|(_, v)| *v);
+            out["observed"] = json!(actual);
+            if actual != value {
+                out["status"] = json!("属国段待核");
+                return;
             }
-            out["consumer"] =
-                json!("subject_nation_kind → collect_colony_modifiers；条件属国未全覆盖");
+            let mut by_type = std::collections::BTreeMap::new();
+            for (tag, _) in w.country_entries() {
+                let Some(rules) = w.subject_rules(tag) else {
+                    continue;
+                };
+                let matches = w
+                    .country_modifier_breakdown(tag, key)
+                    .unwrap()
+                    .entries
+                    .iter()
+                    .filter(|e| {
+                        e.scope == ModifierScope::Country
+                            && e.source == ModifierSource::SubjectStatus { kind: rules.kind }
+                            && Some(e.value) == actual
+                    })
+                    .count();
+                let counts = by_type.entry(&rules.type_id).or_insert([0usize; 3]);
+                counts[matches.min(2)] += 1;
+                if matches == 1 && out["sample"].is_null() {
+                    let result = match key {
+                        GlobalTaxIncome => json!(w.country_monthly_budget(tag).map(|b| b.tax)),
+                        LandForcelimitFlat => json!(w.country_land_force_limit(tag)),
+                        NavalForcelimitFlat => json!(w.country_naval_force_limit(tag)),
+                        _ => unreachable!(),
+                    };
+                    out["sample"] =
+                        json!({"country":tag,"type":rules.type_id,"monthly_tax_or_limit":result});
+                }
+            }
+            out["status"] = json!(if by_type.values().any(|v| v[2] > 0) {
+                "同值来源待核"
+            } else if out["sample"].is_null() {
+                "已装配，当前无匹配明细"
+            } else {
+                "已装配"
+            });
+            out["matching_entries_0_1_many"] = json!(by_type);
+            return;
+        }
+        ("subject_nation", Modifier(key)) => {
+            out["consumer"] = json!("普通关系既有修正，不按类型条件扩展");
             out["observed"] = json!(
                 w.colony_rules()
                     .subject_nation_modifiers

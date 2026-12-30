@@ -448,6 +448,7 @@ pub struct CountryHistoryFacts<'a> {
 pub struct Evaluator<'a> {
     pub world: &'a World,
     pub(crate) history: Option<CountryHistoryFacts<'a>>,
+    pub(super) subject_modifier: bool,
     pub date: GameDate,
     pub humans: Option<&'a [&'a str]>,
     pub(crate) discovery: Option<&'a std::cell::OnceCell<(String, Vec<u8>)>>,
@@ -461,6 +462,7 @@ impl<'a> Evaluator<'a> {
         Self {
             world,
             history: None,
+            subject_modifier: false,
             date,
             humans,
             income: None,
@@ -603,6 +605,14 @@ impl<'a> Evaluator<'a> {
         }
     }
 
+    pub(crate) fn eval_subject_modifier(self, scope: &ScopeContext, expr: &TriggerExpr) -> TriBool {
+        Self {
+            subject_modifier: true,
+            ..self
+        }
+        .eval_tri(scope, expr)
+    }
+
     pub fn eval_tri(&self, c: &ScopeContext, e: &TriggerExpr) -> TriBool {
         // A single region condition may visit hundreds of provinces for one country.
         let cache = std::cell::OnceCell::new();
@@ -626,6 +636,10 @@ impl<'a> Evaluator<'a> {
     ) -> TriBool {
         use TriggerExpr::*;
         if depth > MAX_SCOPE_DEPTH {
+            return TriBool::Unknown;
+        }
+        // 修正条件只能读直接事实。收入、军限及间接查询修正的脚本不能重入本次归集。
+        if self.subject_modifier && !subject_modifier_fact(e) {
             return TriBool::Unknown;
         }
         // Keep missing domains unknown inside recursion so a known sibling can still decide.
@@ -2470,5 +2484,88 @@ impl CompareOp {
             Self::Lt => a < b,
             Self::Le => a <= b,
         }
+    }
+}
+
+fn subject_modifier_fact(expr: &TriggerExpr) -> bool {
+    use TriggerExpr::*;
+    match expr {
+        Compare(metric, ..) | CompareCountry(metric, ..) => matches!(
+            metric,
+            Metric::Year
+                | Metric::Month
+                | Metric::Treasury
+                | Metric::Stability
+                | Metric::Prestige
+                | Metric::Legitimacy
+                | Metric::Inflation
+                | Metric::WarExhaustion
+                | Metric::AdmTech
+                | Metric::DipTech
+                | Metric::MilTech
+                | Metric::NumOfCities
+                | Metric::TotalDevelopment
+                | Metric::NumOfSubjects
+                | Metric::NumOfNonTributarySubjects
+                | Metric::ArmySize
+                | Metric::NavySize
+                | Metric::AdmPower
+                | Metric::DipPower
+                | Metric::MilPower
+                | Metric::BaseTax
+                | Metric::BaseProduction
+                | Metric::BaseManpower
+                | Metric::Development
+        ),
+        And(_)
+        | Or(_)
+        | Not(_)
+        | FirstMatch(_)
+        | TriggerIf { .. }
+        | ScriptDescription(..)
+        | HiddenTrigger(_)
+        | CalcTrueIf { .. }
+        | Scope(..)
+        | AnyOwnedProvince(_)
+        | AllOwnedProvince(_)
+        | AnySubjectCountry(_)
+        | AllSubjectCountry(_)
+        | CountOwned { .. }
+        | NumOfOwnedProvincesWith { .. }
+        | Always(_)
+        | Tag(_)
+        | TagScope(_)
+        | Exists(_)
+        | HasCountryFlag(_)
+        | HadCountryFlag(..)
+        | HasProvinceFlag(_)
+        | HasGlobalFlag(_)
+        | HasCountryModifier(_)
+        | HasProvinceModifier(_)
+        | HasDlc(_)
+        | HasEstatePrivilege(_)
+        | HasReform(_)
+        | Government(_)
+        | Religion(_)
+        | ReligionGroup(_)
+        | PrimaryCulture(_)
+        | CultureGroup(_)
+        | TechnologyGroup(_)
+        | IsSubject
+        | IsSubjectOfType(_)
+        | IsSubjectOfTypeWithOverlord(..)
+        | HasSubjectOfType(_)
+        | SameOverlord(_)
+        | IsColonialNation
+        | IsColonialNationOf(_)
+        | HasColonialParent
+        | SubjectType(_)
+        | SubjectOf(..)
+        | OverlordOf(_)
+        | IsAtWar
+        | WarWith(_)
+        | OwnedBy(_)
+        | CheckVariable(..) => true,
+        _ => false,
     }
 }
