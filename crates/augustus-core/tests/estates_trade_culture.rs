@@ -271,9 +271,8 @@ fn culture_promotion_respects_slot_cap_and_removes_tax_penalty() {
             invalid_keys: vec![],
         },
     );
-    let mut w = coast::cultures(realm())
-        .with_script_catalog(catalog)
-        .with_naval_rules(NavalRules {
+    let mut w =
+        coast::cultures(realm().with_script_catalog(catalog)).with_naval_rules(NavalRules {
             ports: [(1, 4)].into(),
             sailors_per_development: 100,
             ..Default::default()
