@@ -198,6 +198,7 @@ impl World {
         }
         for key in [AdvisorCost]
             .into_iter()
+            .chain(rules.bankruptcy_modifiers.keys().copied())
             .chain(rules.base_modifiers.keys().copied())
             .chain(
                 rules

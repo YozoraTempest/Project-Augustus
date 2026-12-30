@@ -52,8 +52,38 @@ pub fn resolve_binding(block: &str, field: &str, scope: ModifierScope) -> Option
     if scope != ModifierScope::Country {
         return None;
     }
+    if block == "corruption" && field == "min_autonomy" {
+        return Some(Modifier(MinLocalAutonomy));
+    }
+    if field == "monthly_heir_claim_increase"
+        && matches!(block, "prestige" | "corruption" | "base_values")
+    {
+        return Some(Modifier(MonthlyHeirClaimIncrease));
+    }
     let key = loyalty_key(field).or_else(|| script::parse_modifier_key(field))?;
     Some(match (block, key) {
+        ("bankruptcy" | "corruption", MonthlyMandate)
+        | ("bankruptcy", GreatProjectUpgradeCost | MonthlyFervorIncrease) => Settlement(key),
+        (
+            "bankruptcy",
+            InterestRate
+            | LandMoraleModifier
+            | NavalMoraleModifier
+            | ReinforceSpeed
+            | ManpowerRecoverySpeed
+            | SailorsRecoverySpeed
+            | AdvisorCost
+            | GlobalAutonomy
+            | GlobalInstitutionSpread
+            | YearlyAbsolutism
+            | TechnologyCost
+            | IdeaCost,
+        ) => Modifier(key),
+        (
+            "corruption",
+            GlobalSpyDefence | SpyOffence | AllPowerCost | GlobalUnrest | MonthlyHeirClaimIncrease,
+        ) => Modifier(key),
+        ("corruption", _) if loyalty_key(field).is_some() => Modifier(key),
         ("all_nations", GlobalTaxIncome)
         | ("subject_nation", GlobalTaxIncome | LandForcelimitFlat | NavalForcelimitFlat) => {
             Settlement(key)
@@ -145,6 +175,15 @@ fn movement_key(field: &str) -> Option<ModifierKey> {
 
 /// 普通修正的单位转换。专用基础仍由领域读取器校验。
 pub fn parse_value(field: &str, raw: &str) -> Option<(ModifierKey, ModifierValue)> {
+    if field == "monthly_heir_claim_increase" {
+        return Some((
+            ModifierKey::MonthlyHeirClaimIncrease,
+            ModifierValue::Flat(raw.parse().ok()?),
+        ));
+    }
+    if field == "min_autonomy" {
+        return script::modifier_value(ModifierKey::MinLocalAutonomy, field, raw);
+    }
     if let Some(key) = movement_key(field).or_else(|| loyalty_key(field)) {
         return script::modifier_value(key, field, raw);
     }

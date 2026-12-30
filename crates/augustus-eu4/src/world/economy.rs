@@ -78,7 +78,12 @@ fn load_layered_modifiers(
             let block = key.read_str();
             if !matches!(
                 block.as_ref(),
-                "all_nations"
+                "bankruptcy"
+                    | "prestige"
+                    | "stability"
+                    | "positive_stability"
+                    | "negative_stability"
+                    | "all_nations"
                     | "subject_nation"
                     | "base_values"
                     | "war_exhaustion"
@@ -94,6 +99,25 @@ fn load_layered_modifiers(
             let object = value
                 .read_object()
                 .map_err(|e| Error::invalid(&file.path, e.to_string()))?;
+            if let Some(target) = match block.as_ref() {
+                "bankruptcy" => Some(&mut rules.bankruptcy_modifiers),
+                "prestige" => Some(&mut rules.prestige_modifiers),
+                "stability" => Some(&mut rules.stability_modifiers),
+                "positive_stability" => Some(&mut rules.positive_stability_modifiers),
+                "negative_stability" => Some(&mut rules.negative_stability_modifiers),
+                _ => None,
+            } {
+                *target = read_modifier_values(
+                    &file,
+                    &object,
+                    static_modifiers::parse_value,
+                    |name, key| {
+                        static_modifiers::country(&block, name)
+                            == Some(StaticBinding::Modifier(key))
+                    },
+                )?;
+                continue;
+            }
             if block == "subject_nation" {
                 subject = filtered_modifier_values(&file, &object, |name, key| {
                     static_modifiers::country(&block, name) == Some(StaticBinding::Settlement(key))
@@ -334,35 +358,26 @@ pub(super) fn load(
                     "global_prov_trade_power_modifier"
                 }
                 "inflation" => "advisor_cost",
-                "bankruptcy" => "land_morale",
-                "peace" | "stability" | "positive_stability" | "negative_stability"
-                | "prestige" | "legitimacy" => "",
+                "peace" | "legitimacy" => "",
                 _ => continue,
             };
             script::equal(&file, operator, &block)?;
             let object = value
                 .read_object()
                 .map_err(|error| Error::invalid(&file.path, error.to_string()))?;
-            if matches!(block.as_ref(), "inflation" | "bankruptcy") {
-                let cost = match modifier_values(&file, &object)?.get(&ModifierKey::AdvisorCost) {
-                    Some(ModifierValue::Permille(n)) => *n,
-                    _ => 0,
-                };
-                if block == "inflation" {
-                    rules.advisor_cost_per_inflation = cost;
-                    continue;
-                }
-                rules.bankruptcy_advisor_cost = cost;
+            if block == "inflation" {
+                rules.advisor_cost_per_inflation =
+                    match modifier_values(&file, &object)?.get(&ModifierKey::AdvisorCost) {
+                        Some(ModifierValue::Permille(n)) => *n,
+                        _ => 0,
+                    };
+                continue;
             }
             if field.is_empty() {
                 let rates = filtered_modifier_values(&file, &object, |name, key| {
                     static_modifiers::country(&block, name) == Some(StaticBinding::Modifier(key))
                 })?;
                 match block.as_ref() {
-                    "stability" => rules.stability_modifiers = rates,
-                    "positive_stability" => rules.positive_stability_modifiers = rates,
-                    "negative_stability" => rules.negative_stability_modifiers = rates,
-                    "prestige" => rules.prestige_modifiers = rates,
                     "legitimacy" => rules.legitimacy_modifiers = rates,
                     "peace" => rules.peace_modifiers = rates,
                     _ => unreachable!(),
@@ -406,11 +421,6 @@ pub(super) fn load(
                     "global_prov_trade_power_modifier" => rules.mercantilism_trade_power = amount,
                     "trade_goods_size" if amount >= Money::ZERO => {
                         rules.goods_produced_per_dev = amount
-                    }
-                    "land_morale" if (Money::NEGATIVE_ONE..=Money::ZERO).contains(&amount) => {
-                        rules.bankruptcy_morale_penalty_permille =
-                            i64::try_from((amount * Money::from(1_000)).round())
-                                .expect("morale modifier is in range");
                     }
                     _ => {
                         return Err(Error::invalid(

@@ -280,6 +280,34 @@ impl World {
         }
     }
 
+    fn accrue_heir_claim(&mut self, tag: &str, id: PersonId) {
+        use crate::Money;
+        let office = &self.court.people[&id].office;
+        let Some(claim) = office.claim else { return };
+        let rate = self.country_flat(tag, ModifierKey::MonthlyHeirClaimIncrease);
+        if rate.is_zero() {
+            return;
+        }
+        let change = rate.clamp(-Money::from(101), Money::from(101))
+            + Money::new(i64::from(office.claim_remainder_micro), 6);
+        let delta = i32::try_from((change * Money::from(1_000_000)).round()).unwrap();
+        let next = claim.saturating_add_signed(delta / 1_000_000).min(100);
+        let remainder = if (next == 0 && delta < 0) || (next == 100 && delta > 0) {
+            0
+        } else {
+            delta % 1_000_000
+        };
+        if (next, remainder) != (claim, office.claim_remainder_micro) {
+            let office = &mut self.court.people.get_mut(&id).unwrap().office;
+            office.claim = Some(next);
+            office.claim_remainder_micro = remainder;
+            if (claim < 33) != (next < 33) {
+                self.set_weak_heir_claim(tag, next < 33);
+            }
+            self.mark_court(tag);
+        }
+    }
+
     pub(crate) fn monthly_court(
         &mut self,
         humans: &[&str],
@@ -311,6 +339,9 @@ impl World {
         for (tag, role, id) in rolls {
             if self.person_id(tag, role) != Some(id) {
                 continue;
+            }
+            if role == Role::Heir && self.script_catalog.enabled_dlcs.contains("Leviathan") {
+                self.accrue_heir_claim(tag, id);
             }
             self.mature(tag, role, id, date);
             let age = self.court.people[&id].profile.age_at(date);

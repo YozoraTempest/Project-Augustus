@@ -335,6 +335,54 @@ impl World {
             false,
         )
     }
+    /// 按槽位读取国家修正，月结、AI 和可见明细共用同一个系数。
+    pub(crate) fn estate_loyalty_bonus(&self, tag: &str, id: &str) -> Option<(&'static str, i64)> {
+        let (key, name) = match id {
+            "estate_brahmins" => {
+                let faith = self.countries[tag].religion.as_deref().unwrap_or_default();
+                if faith == "hinduism" {
+                    (
+                        K::BrahminsHinduLoyaltyModifier,
+                        "brahmins_hindu_loyalty_modifier",
+                    )
+                } else if self.script_faith_group(faith) == Some("muslim") {
+                    (
+                        K::BrahminsMuslimLoyaltyModifier,
+                        "brahmins_muslim_loyalty_modifier",
+                    )
+                } else {
+                    (
+                        K::BrahminsOtherLoyaltyModifier,
+                        "brahmins_other_loyalty_modifier",
+                    )
+                }
+            }
+            "estate_maratha" => (K::MarathaLoyaltyModifier, "maratha_loyalty_modifier"),
+            "estate_burghers" => (K::BurghersLoyaltyModifier, "burghers_loyalty_modifier"),
+            "estate_vaisyas" => (K::VaisyasLoyaltyModifier, "vaisyas_loyalty_modifier"),
+            "estate_cossacks" => (K::CossacksLoyaltyModifier, "cossacks_loyalty_modifier"),
+            "estate_nomadic_tribes" => (
+                K::NomadicTribesLoyaltyModifier,
+                "nomadic_tribes_loyalty_modifier",
+            ),
+            "estate_dhimmi" => (K::DhimmiLoyaltyModifier, "dhimmi_loyalty_modifier"),
+            "estate_jains" => (K::JainsLoyaltyModifier, "jains_loyalty_modifier"),
+            "estate_rajput" => (K::RajputLoyaltyModifier, "rajput_loyalty_modifier"),
+            "estate_eunuchs" => (K::EunuchsLoyaltyModifier, "eunuchs_loyalty_modifier"),
+            "estate_janissaries" => (
+                K::JanissariesLoyaltyModifier,
+                "janissaries_loyalty_modifier",
+            ),
+            "estate_qizilbash" => (K::QizilbashLoyaltyModifier, "qizilbash_loyalty_modifier"),
+            "estate_ghulams" => (K::GhulamsLoyaltyModifier, "ghulams_loyalty_modifier"),
+            "estate_church" => (K::ChurchLoyaltyModifier, "church_loyalty_modifier"),
+            "estate_nobles" => (K::NoblesLoyaltyModifier, "nobles_loyalty_modifier"),
+            _ => return None,
+        };
+        let bonus = 100 * self.country_rate(tag, key);
+        (bonus != 0).then_some((name, bonus))
+    }
+
     fn estate_metric(
         &self,
         id: &str,
@@ -369,38 +417,8 @@ impl World {
             )
         };
         value += 100 * self.country_rate(tag, key);
-        if !influence {
-            value += 100
-                * match id {
-                    "estate_brahmins" => {
-                        let faith = self.countries[tag].religion.as_deref().unwrap_or_default();
-                        let key = if faith == "hinduism" {
-                            K::BrahminsHinduLoyaltyModifier
-                        } else if self.script_faith_group(faith) == Some("muslim") {
-                            K::BrahminsMuslimLoyaltyModifier
-                        } else {
-                            K::BrahminsOtherLoyaltyModifier
-                        };
-                        self.country_rate(tag, key)
-                    }
-                    "estate_maratha" => self.country_rate(tag, K::MarathaLoyaltyModifier),
-                    "estate_burghers" => self.country_rate(tag, K::BurghersLoyaltyModifier),
-                    "estate_vaisyas" => self.country_rate(tag, K::VaisyasLoyaltyModifier),
-                    "estate_cossacks" => self.country_rate(tag, K::CossacksLoyaltyModifier),
-                    "estate_nomadic_tribes" => {
-                        self.country_rate(tag, K::NomadicTribesLoyaltyModifier)
-                    }
-                    "estate_dhimmi" => self.country_rate(tag, K::DhimmiLoyaltyModifier),
-                    "estate_jains" => self.country_rate(tag, K::JainsLoyaltyModifier),
-                    "estate_rajput" => self.country_rate(tag, K::RajputLoyaltyModifier),
-                    "estate_eunuchs" => self.country_rate(tag, K::EunuchsLoyaltyModifier),
-                    "estate_janissaries" => self.country_rate(tag, K::JanissariesLoyaltyModifier),
-                    "estate_qizilbash" => self.country_rate(tag, K::QizilbashLoyaltyModifier),
-                    "estate_ghulams" => self.country_rate(tag, K::GhulamsLoyaltyModifier),
-                    "estate_church" => self.country_rate(tag, K::ChurchLoyaltyModifier),
-                    "estate_nobles" => self.country_rate(tag, K::NoblesLoyaltyModifier),
-                    _ => 0,
-                };
+        if !influence && let Some((_, bonus)) = self.estate_loyalty_bonus(tag, id) {
+            value += bonus;
         }
         for m in static_rules {
             if eval.eval_bool(scope, &m.trigger) {

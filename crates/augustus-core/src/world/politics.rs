@@ -15,6 +15,19 @@ use super::World;
 use crate::politics::{CoreGrade, CoreOrder, CoreQuote, CoreTarget, CoreTransition};
 use crate::script::LandStatus;
 
+pub(super) fn prestige_domains() -> D {
+    D::MODIFIERS
+        | D::DIPLOMACY
+        | D::MILITARY
+        | D::TREASURY
+        | D::ESTATES
+        | D::TRADE
+        | D::GOVERNMENT_MECHANICS
+        | D::FAITH
+        | D::COURT
+        | D::INSTITUTIONS
+}
+
 pub(super) fn war_exhaustion_domains() -> D {
     D::MODIFIERS
         | D::SCRIPT
@@ -230,10 +243,7 @@ impl World {
                 reduced_morale.push(tag.clone());
             }
             if old != (country.prestige_milli, country.legitimacy_milli) {
-                self.change_log.country(
-                    D::MODIFIERS | D::SCRIPT | D::DIPLOMACY | D::MILITARY | D::TREASURY,
-                    tag,
-                );
+                self.change_log.country(prestige_domains() | D::SCRIPT, tag);
             }
             let exhaustion = (i32::from(country.war_exhaustion_milli) + monthly[tag].0)
                 .clamp(0, i32::from(crate::country::MAX_WAR_EXHAUSTION_MILLI))
@@ -445,6 +455,16 @@ impl World {
         let country = self.countries.get_mut(tag).expect("known country");
         country.monarch_power.spend(MonarchPowerKind::Adm, cost)?;
         country.stability += 1;
+        self.change_log.country(
+            D::MODIFIERS
+                | D::GOVERNMENT_MECHANICS
+                | D::FAITH
+                | D::INSTITUTIONS
+                | D::REBELS
+                | D::TREASURY
+                | D::MONARCH_PWR,
+            tag,
+        );
         self.absolutism_action(tag, crate::AbsolutismAction::Stability);
         Ok(())
     }
