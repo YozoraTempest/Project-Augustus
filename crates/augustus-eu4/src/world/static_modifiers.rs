@@ -45,6 +45,9 @@ pub fn resolve_binding(block: &str, field: &str, scope: ModifierScope) -> Option
             ("devastation" | "prosperity", "local_development_cost") => {
                 Some(Modifier(LocalDevelopmentCost))
             }
+            ("autonomy_increased" | "autonomy_decreased", "local_unrest") => {
+                Some(Modifier(LocalUnrest))
+            }
             ("prosperity", "local_autonomy") => Some(Modifier(MonthlyAutonomyChange)),
             ("devastation", "supply_limit_modifier") => Some(Modifier(SupplyLimitModifier)),
             ("occupied" | "under_siege" | "devastation", "local_institution_spread") => {
@@ -168,8 +171,6 @@ pub fn resolve_binding(block: &str, field: &str, scope: ModifierScope) -> Option
         ("base_values", GlobalMissionaryStrength) if field == "local_missionary_strength" => {
             Unsupported
         }
-        // TraditionAccount 使用固定基础衰减，不读取该声明。独立来源仍可调整衰减率。
-        ("base_values", NavyTraditionDecay) => Unsupported,
         ("base_values", MonthlyMandate | YearlyMeritocracy | VassalIncome) => Settlement(key),
         (
             "base_values",

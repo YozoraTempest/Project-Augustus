@@ -28,7 +28,7 @@ pub(super) struct Batch {
 struct Account {
     goods_flat: OnceLock<ModifierAccumulator>,
     goods_rate: OnceLock<ModifierAccumulator>,
-    tolerance: [OnceLock<ModifierAccumulator>; 3],
+    tolerance: [OnceLock<ModifierAccumulator>; 5],
     power_flat: OnceLock<ModifierAccumulator>,
     power_rate: OnceLock<ModifierAccumulator>,
     autonomy_floor: OnceLock<ModifierAccumulator>,
@@ -112,6 +112,8 @@ impl Batch {
             ModifierKey::ToleranceOwn => &account.tolerance[0],
             ModifierKey::ToleranceHeretic => &account.tolerance[1],
             ModifierKey::ToleranceHeathen => &account.tolerance[2],
+            ModifierKey::ToleranceOfHereticsCapacity => &account.tolerance[3],
+            ModifierKey::ToleranceOfHeathensCapacity => &account.tolerance[4],
             ModifierKey::ProvinceTradePowerValue => &account.power_flat,
             ModifierKey::ProvinceTradePowerModifier => &account.power_rate,
             ModifierKey::MinLocalAutonomy => &account.autonomy_floor,

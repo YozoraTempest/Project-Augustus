@@ -364,6 +364,7 @@ impl ModifierKey {
                 | CenterOfTradeUpgradeCost
                 | LocalCenterOfTradeUpgradeCost
                 | MoveCapitalCostModifier
+                | ArmyTraditionDecay
                 | NavyTraditionDecay
                 | AeImpact
                 | LocalGoverningCost
