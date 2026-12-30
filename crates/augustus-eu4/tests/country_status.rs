@@ -68,8 +68,12 @@ fn status_crosses_zero_and_reloads_without_stale_autonomy() {
             .unwrap()
             .permille_total
     };
-    let heir=|w:&World|w.country_modifier_breakdown("FRA",MonthlyHeirClaimIncrease).unwrap().flat_total;
-    assert_eq!(heir(&w),Money::new(208,3));
+    let heir = |w: &World| {
+        w.country_modifier_breakdown("FRA", MonthlyHeirClaimIncrease)
+            .unwrap()
+            .flat_total
+    };
+    assert_eq!(heir(&w), Money::new(208, 3));
     let initial = w.province_effective_autonomy_milli(3).unwrap();
     let interest = rate(&w, InterestRate);
     let tax = rate(&w, GlobalTaxModifier);
@@ -82,7 +86,7 @@ fn status_crosses_zero_and_reloads_without_stale_autonomy() {
         w.province_effective_autonomy_milli(3),
         Some(initial + 25_000)
     );
-    assert_eq!(heir(&w),Money::new(1955,4));
+    assert_eq!(heir(&w), Money::new(1955, 4));
     assert_eq!(rate(&w, GlobalTradePower), -75);
     assert_eq!(rate(&w, AllPowerCost), 500);
     assert_eq!(rate(&w, BurghersLoyaltyModifier), 25);
@@ -94,7 +98,7 @@ fn status_crosses_zero_and_reloads_without_stale_autonomy() {
     for w in [&mut w, &mut restored.world] {
         enact(w, "rise").unwrap();
         assert_eq!(w.province_effective_autonomy_milli(3), Some(initial));
-        assert_eq!(heir(w),Money::new(233,3));
+        assert_eq!(heir(w), Money::new(233, 3));
         assert_eq!(rate(w, GlobalTradePower), 75);
         assert_eq!(rate(w, NavalMoraleModifier), 50);
         assert_eq!(rate(w, InterestRate), interest);
