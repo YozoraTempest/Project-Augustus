@@ -12,7 +12,15 @@ fn binding(block: &Block, field: &Field) -> Option<StaticBinding> {
 fn scope(block: &Block) -> ModifierScope {
     if matches!(
         block.name.as_str(),
-        "occupied" | "under_siege" | "devastation" | "prosperity" | "non_accepted_culture"
+        "occupied"
+            | "under_siege"
+            | "devastation"
+            | "prosperity"
+            | "non_accepted_culture"
+            | "same_culture_group"
+            | "non_accepted_culture_republic"
+            | "tolerance"
+            | "intolerance"
     ) {
         ModifierScope::Province
     } else {
@@ -40,7 +48,23 @@ fn policy(block: &Block, route: StaticBinding) -> Option<Policy> {
     match (block.name.as_str(), route) {
         ("base_values", Modifier(_) | Base(Missionaries)) => Some(Policy::LayerKey),
         ("base_values", Base(NumOfParliamentIssues)) => Some(Policy::LayerBlockFirst),
-        ("inflation", Modifier(_))
+        ("inflation", Modifier(_) | Settlement(StateMaintenanceModifier))
+        | (
+            "stability"
+            | "positive_stability"
+            | "negative_stability"
+            | "prestige"
+            | "bankruptcy"
+            | "over_extension"
+            | "army_tradition"
+            | "navy_tradition"
+            | "same_culture_group"
+            | "non_accepted_culture"
+            | "non_accepted_culture_republic"
+            | "tolerance"
+            | "intolerance",
+            Modifier(_),
+        )
         | ("all_nations", Settlement(GlobalTaxIncome))
         | (
             "war_exhaustion",
@@ -76,11 +100,7 @@ fn policy(block: &Block, route: StaticBinding) -> Option<Policy> {
         }
         ("subject_nation", Settlement(_)) => Some(Policy::LayerBlockLast),
         ("subject_nation", Modifier(_)) => Some(Policy::PathBlockAll),
-        (
-            "peace" | "stability" | "positive_stability" | "negative_stability" | "prestige"
-            | "legitimacy",
-            Modifier(_),
-        ) => Some(Policy::PathBlockLast),
+        ("peace" | "legitimacy", Modifier(_)) => Some(Policy::PathBlockLast),
         _ => None,
     }
 }
@@ -253,6 +273,11 @@ fn generated(w: &World, blocks: &[Block], i: usize, field: &Field, out: &mut Val
             "全局月增受抑制"
         } else if catalog.tradition_modifiers.contains(id) && key.kind == Monthly {
             "按传统期初值"
+        } else if catalog.country_power_modifiers.contains(id) {
+            match key.kind {
+                Monthly => "按国家状态月增",
+                Gain => "按国家状态主动正增",
+            }
         } else if id == "over_extension" {
             "按过度扩张比例"
         } else if w.administration_rules().penalty_id.as_deref() == Some(id) && key.kind == Monthly
@@ -304,7 +329,9 @@ fn observe(w: &World, block: &str, route: StaticBinding, field: &Field, out: &mu
         }
         ("inflation", Modifier(key)) => {
             let colony = key == ColonyCostModifier;
-            let coefficient = if colony {
+            let coefficient = if key == AdvisorCost {
+                Some(rules.advisor_cost_per_inflation)
+            } else if colony {
                 rules.colony_cost_per_inflation
             } else {
                 rules
@@ -314,6 +341,9 @@ fn observe(w: &World, block: &str, route: StaticBinding, field: &Field, out: &mu
                     .copied()
             };
             let path = match key {
+                BuildCost => "quote_construction → start_construction",
+                AdvisorCost => "顾问雇用与月费",
+                ColonialSubjectTypeUpgradeCostModifier => "殖民属国付费升级（非切换）",
                 FortMaintenanceModifier => "annual_fort_maintenance → country_monthly_budget",
                 EmbracementCost => "quote_embrace_institution → embrace_institution",
                 MercenaryCost => "quote_mercenary → hire_mercenary",
@@ -321,7 +351,10 @@ fn observe(w: &World, block: &str, route: StaticBinding, field: &Field, out: &mu
                 InfantryCost | CavalryCost | ArtilleryCost => {
                     "recruitment_modifiers → quote_regiment"
                 }
-                _ => "ship_build_cost → quote_ship → start_ship",
+                HeavyShipCost | LightShipCost | GalleyCost | TransportCost => {
+                    "ship_build_cost → quote_ship → start_ship"
+                }
+                _ => return,
             };
             let consumer = format!("finances.inflation → {key:?} → {path}");
             out["unit"] = json!("permille/percentage_point");
@@ -350,12 +383,10 @@ fn observe(w: &World, block: &str, route: StaticBinding, field: &Field, out: &mu
                 return;
             };
             let points = country.finances.inflation;
-            let Some(expected) = points
-                .checked_mul(rate.into())
-                .and_then(|v| i64::try_from(v.trunc()).ok())
-            else {
-                out["status"] = json!("费率超出范围");
-                return;
+            let expected = if matches!(key, AdvisorCost | BuildCost) {
+                country.finances.inflation_permille(rate)
+            } else {
+                country.finances.truncated_inflation_permille(rate)
             };
             let detail = w.country_modifier_breakdown(tag, key).unwrap();
             let entries: Vec<_> = detail

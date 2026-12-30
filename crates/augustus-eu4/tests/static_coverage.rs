@@ -97,7 +97,7 @@ fn tradition_powers_follow_the_active_reform_and_current_country() {
         "charter_patch",
         &[(
             "common/static_modifiers/a.txt",
-            "base_values = { global_manpower = 12 } all_nations = { land_forcelimit = 6 } development = { land_forcelimit = 0.1 } army_tradition = { monthly_credit = 0.3 monthly_reserve = 0.1 } navy_tradition = { monthly_credit = -0.1 } war_exhaustion = { monthly_credit = -0.005 monthly_reserve = 0.01 } war = { monthly_credit = 0.1 } inflation = { monthly_credit = -0.01 }",
+            "base_values = { global_manpower = 12 } all_nations = { land_forcelimit = 6 } development = { land_forcelimit = 0.1 } army_tradition = { monthly_credit = 0.3 monthly_reserve = 0.1 } navy_tradition = { monthly_credit = -0.1 } war_exhaustion = { monthly_credit = -0.005 monthly_reserve = 0.01 } war = { monthly_credit = 0.1 } inflation = { monthly_credit = -0.01 credit_gain_modifier = 0.2 }",
         )],
     );
     for replace in [false, true] {
@@ -152,6 +152,33 @@ fn tradition_powers_follow_the_active_reform_and_current_country() {
                 )
                 .unwrap();
             assert_eq!(preview(&notes, "FRA").unwrap().monthly_micro, -12_500);
+            let blocks = scan::scan(&stack).unwrap();
+            let inflation = |world: &augustus_core::World| {
+                let rows = audit::report_at(&blocks, Some(world), Some(date));
+                rows.iter().find(|r| r["name"] == "inflation").unwrap()["fields"].clone()
+            };
+            let fields = inflation(&notes);
+            assert_eq!(
+                fields[0]["trace"]["sample"]["source"]["amount_micro"],
+                -12500
+            );
+            assert_eq!(fields[1]["trace"]["sample"]["gain_total"], 250000);
+            assert!(
+                fields[1]["trace"]["sample"]
+                    .get("projected_delta")
+                    .is_none()
+            );
+            let mut active = notes.clone();
+            let add = |w: &mut augustus_core::World, op| {
+                w.change_government_power("FRA", "guild", "credit", op, date, None, None)
+                    .unwrap()
+            };
+            add(&mut active, PowerChange::AddMilli(100));
+            assert_eq!(preview(&active, "FRA").unwrap().balance.value_milli, 625);
+            add(&mut active, PowerChange::Freeze);
+            let frozen = inflation(&active);
+            assert_eq!(frozen[0]["trace"]["sample"]["frozen"], true);
+            assert_eq!(frozen[0]["trace"]["sample"]["projected_delta"], 0);
             let mut sim = Simulation::new(date);
             sim.advance_days(&mut notes, 20, Some("FRA"));
             let restored = augustus_core::SavedGame::capture(&notes, &sim, "FRA")
@@ -2730,41 +2757,55 @@ fn joint_real_subject_prices_and_wartime_income() {
         date,
     )
     .unwrap();
-    let mut sim = Simulation::new(date);
-    for (days, eve_trade, opening_trade, production, sailors) in
-        [(20, 3236, 3236, 3714, 23), (31, 3223, 3224, 3724, 46)]
+    // 其他省份的负容忍会通过贸易网络影响法国。保留旧系数为零时的独立对照。
+    let mut religion = w.religion_rules().clone();
+    let goods = religion.intolerance_goods_permille;
+    assert_eq!(goods, 100);
+    for (rate, december, january_eve, january) in [(0, 3236, 3223, 3224), (goods, 3234, 3222, 3222)]
     {
-        sim.advance_days(&mut w, days - 1, None);
-        let mp = w.country_manpower("FRA").unwrap();
-        let sea = w.sailors("FRA").0;
-        let forecast = w
-            .forecast_country_monthly_budget("FRA", sim.clock().date())
-            .unwrap();
-        let cash = w.country("FRA").unwrap().finances.treasury();
-        sim.advance_days(&mut w, 1, None);
-        let next = w.country_manpower("FRA").unwrap();
-        let finances = &w.country("FRA").unwrap().finances;
-        let bill = finances.last_settlement().unwrap();
-        eprintln!(
-            "{} men {} -> {}, sailors {} -> {}, production {}, trade {}, treasury {} -> {}",
-            sim.clock().date(),
-            mp.available,
-            next.available,
-            sea,
-            w.sailors("FRA").0,
-            bill.production,
-            bill.trade,
-            cash,
-            finances.treasury()
-        );
-        assert_eq!(next.available, mp.available + mp.monthly_recovery);
-        assert_eq!(w.sailors("FRA").0, sailors);
-        assert_eq!(forecast.production, Money::new(production, 3));
-        assert_eq!(forecast.trade, Money::new(eve_trade, 3));
-        assert_eq!(bill.production, forecast.production);
-        // 1 月 1 日先执行 TimedModifiers，再计算月账贸易，故分别核对前夜和结算时的收入。
-        assert_eq!(bill.trade, Money::new(opening_trade, 3));
-        assert_eq!(finances.treasury() - cash, bill.balance());
+        religion.intolerance_goods_permille = rate;
+        let mut w = w.clone().with_religion_rules(religion.clone());
+        let mut sim = Simulation::new(date);
+        for (days, eve_trade, opening_trade, production, sailors) in [
+            (20, december, december, 3714, 23),
+            (31, january_eve, january, 3724, 46),
+        ] {
+            sim.advance_days(&mut w, days - 1, None);
+            let mp = w.country_manpower("FRA").unwrap();
+            let sea = w.sailors("FRA").0;
+            let forecast = w
+                .forecast_country_monthly_budget("FRA", sim.clock().date())
+                .unwrap();
+            let cash = w.country("FRA").unwrap().finances.treasury();
+            sim.advance_days(&mut w, 1, None);
+            let next = w.country_manpower("FRA").unwrap();
+            let finances = &w.country("FRA").unwrap().finances;
+            let bill = finances.last_settlement().unwrap();
+            eprintln!(
+                "{} men {} -> {}, sailors {} -> {}, production {}, trade {}, treasury {} -> {}",
+                sim.clock().date(),
+                mp.available,
+                next.available,
+                sea,
+                w.sailors("FRA").0,
+                bill.production,
+                bill.trade,
+                cash,
+                finances.treasury()
+            );
+            assert_eq!(next.available, mp.available + mp.monthly_recovery);
+            assert_eq!(w.sailors("FRA").0, sailors);
+            assert_eq!(forecast.production, Money::new(production, 3));
+            eprintln!(
+                "goods_rate={rate} eve={} settlement={}",
+                forecast.trade, bill.trade
+            );
+            assert_eq!(forecast.trade, Money::new(eve_trade, 3));
+            assert_eq!(bill.production, forecast.production);
+            // 1 月 1 日先执行 TimedModifiers，再计算月账贸易，故分别核对前夜和结算时的收入。
+            assert_eq!(bill.trade, Money::new(opening_trade, 3));
+            assert_eq!(finances.treasury() - cash, bill.balance());
+        }
     }
 }
 
@@ -4075,3 +4116,6 @@ fn real_land_conditions_change_quotes_and_march_times() {
 
 #[path = "static_coverage/readers.rs"]
 mod readers;
+
+#[path = "static_coverage/power_accounts.rs"]
+mod power_accounts;

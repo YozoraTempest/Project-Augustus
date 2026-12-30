@@ -1,0 +1,125 @@
+// SPDX-License-Identifier: GPL-3.0-only
+
+use super::*;
+use ModifierSource as S;
+use augustus_core::PowerModifierValueKind::{Gain, Monthly};
+
+pub(super) fn observe(w: &World, b: &Block, out: &Value, date: Option<GameDate>, t: &mut Value) {
+    if b.event_collision {
+        t["assembly"] = json!("待核");
+        t["blocker"] = json!("事件与静态同名");
+        return;
+    }
+    let catalog = w.script_catalog();
+    let id = b.name.as_str();
+    let mid = out["mechanic_id"].as_str().unwrap();
+    let power = out["power_id"].as_str().unwrap();
+    let kind = w
+        .government_rules()
+        .resolve_generated_power_key(out["raw_key"].as_str().unwrap())
+        .unwrap()
+        .kind;
+    let country = catalog.country_power_modifiers.contains(id);
+    let tradition = catalog.tradition_modifiers.contains(id)
+        && w.indexed_tradition_power(id, power)
+        && kind == Monthly;
+    let capacity = w.governing_penalty_source() == Some(id) && kind == Monthly;
+    let automatic = country || tradition || capacity || id == "over_extension";
+    t["provider"] = json!("script_catalog.power_values");
+    t["country_power"] = json!(country);
+    t["kind"] = json!(kind);
+    t["assembly"] = json!("一致");
+    t["actual"] = out["amount_micro"].clone();
+    t["reason"] = out["status"].clone();
+    t["suppressed"] = out["suppressed"].clone();
+    if country {
+        t["precision"] = json!("国家实时比例乘后舍入到微点");
+    } else if tradition {
+        t["precision"] = json!("预览读当前余额，月结读同日期初，向零截至毫点");
+    }
+    if out["power_supported"] == false {
+        t["blocker"] = out["first_block"].clone();
+        return;
+    }
+    if out["suppressed"] == true {
+        t["blocker"] = json!("全局月增受抑制");
+    }
+    let receiver = match kind {
+        Monthly => "power_monthly_breakdown",
+        Gain => "PowerChange::AddMilli（主动正增）",
+    };
+    if automatic {
+        t["consumer"] = json!(receiver);
+    }
+    let Some(date) = date else { return };
+    t["eligibility"] = json!("无合格资源");
+    t["observation"] = json!("无样本");
+    for tag in w.countries().keys() {
+        let Ok(q) = w.power_monthly_breakdown(tag, mid, power, date, None) else {
+            continue;
+        };
+        t["eligibility"] = json!("资源合格，来源未确认");
+        // 不从公共的 Stability 枚举反推具体段。取生产索引和当前资格，
+        // 同一资源存在相同来源时不能把汇总分量归到其中某一条声明。
+        let input = country
+            .then(|| w.country_power_inputs(tag, power, date).find(|x| x.0 == id))
+            .flatten();
+        let source_matches = |s: &S| {
+            if let Some((_, _, source)) = &input {
+                return source == s;
+            }
+            match s {
+                S::Tradition { id: name, .. } => tradition && name == id,
+                S::TimedModifier { id: name } => !automatic && name == id,
+                S::Overextension { .. } => id == "over_extension",
+                S::OverGoverningCapacity => capacity,
+                _ => false,
+            }
+        };
+        let mut matches = q
+            .sources
+            .iter()
+            .filter(|s| s.kind == kind && source_matches(&s.source));
+        let Some(row) = matches.next() else { continue };
+        if matches.next().is_some()
+            || catalog.modifiers[id]
+                .power_values
+                .iter()
+                .filter(|v| v.kind == kind && v.power_id == power)
+                .count()
+                != 1
+            || (country
+                && w.country_power_inputs(tag, power, date)
+                    .any(|(other, _, source)| {
+                        other != id
+                            && source == row.source
+                            && catalog.modifiers[other]
+                                .power_values
+                                .iter()
+                                .any(|v| v.power_id == power && v.kind == kind)
+                    }))
+        {
+            t["observation"] = json!("同源分量无法区分");
+            continue;
+        }
+        t["consumer"] = json!(receiver);
+        let mut sample =
+            json!({"country":tag,"source":row,"frozen":q.held_frozen,"ratio":input.map(|x|x.1)});
+        match kind {
+            Monthly => {
+                sample["capped"] = json!(q.capped);
+                sample["projected_delta"] = json!(q.monthly_micro);
+                sample["suppressed_total"] = json!(q.suppressed_monthly_sources_micro);
+            }
+            Gain => {
+                sample["gain_total"] = json!(q.gain_micro);
+            }
+        }
+        samples::record(t, sample);
+        t["observation"] = json!(match kind {
+            Monthly => "月度预览",
+            Gain => "主动增益系数",
+        });
+        break;
+    }
+}

@@ -25,6 +25,25 @@ impl World {
             })
     }
 
+    /// 已装入指定资源索引、且当前国家与日期有非零基数的来源。
+    /// 资源本身的资格与冻结状态仍由月度分解判断。
+    pub fn country_power_inputs<'a>(
+        &'a self,
+        tag: &'a str,
+        power: &str,
+        date: crate::GameDate,
+    ) -> impl Iterator<Item = (&'a str, crate::Money, crate::ModifierSource)> + 'a {
+        self.script_index
+            .country_powers
+            .get(power)
+            .into_iter()
+            .flatten()
+            .filter_map(move |id| {
+                let (ratio, source) = self.country_power_basis(tag, id, date)?;
+                Some((id.as_str(), ratio, source))
+            })
+    }
+
     pub fn indexed_tradition_power(&self, id: &str, power: &str) -> bool {
         self.script_index
             .tradition_powers

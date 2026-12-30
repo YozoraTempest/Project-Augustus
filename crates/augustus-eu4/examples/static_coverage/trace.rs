@@ -5,6 +5,10 @@ use super::{
     parse_value,
 };
 use augustus_core::GameDate;
+#[path = "conditions.rs"]
+mod conditions;
+#[path = "powers.rs"]
+mod powers;
 #[path = "quotes.rs"]
 mod quotes;
 #[path = "samples.rs"]
@@ -101,11 +105,14 @@ pub(super) fn annotate(
                             "未能把此键归到当前段的提供者"
                         });
                     }
+                    if b.name == "base_values" && t["assembly"] == "一致" {
+                        conditions::observe(w, b, f, date, &mut t);
+                    }
                     if b.name == "subject_nation" && t["assembly"] == "一致" {
                         samples::subject(w, b, f, &mut t);
                     }
                     if out["power_id"].is_string() && out["effective"] == true {
-                        samples::power(w, b, out, date, &mut t);
+                        powers::observe(w, b, out, date, &mut t);
                     }
                 }
                 if i == last {
@@ -249,6 +256,23 @@ fn legacy(b: &Block, f: &Field, out: &Value, t: &mut Value) {
         {
             t["consumer"] = out["consumer"].clone();
             t["reason"] = json!("已定位读取，未验证最终结算");
+        }
+        if b.name == "inflation"
+            && let Some(super::StaticBinding::Modifier(key)) = super::binding(b, f)
+        {
+            use augustus_core::ModifierKey::*;
+            t["provider"] = json!(match key {
+                AdvisorCost => "economy_rules.advisor_cost_per_inflation",
+                ColonyCostModifier => "economy_rules.colony_cost_per_inflation",
+                InfantryCost | CavalryCost | ArtilleryCost | HeavyShipCost | LightShipCost
+                | GalleyCost | TransportCost => "economy_rules.unit_cost_per_inflation",
+                _ => "economy_rules.fee_per_inflation",
+            });
+            t["precision"] = json!(match key {
+                AdvisorCost | BuildCost => "每点费率乘通胀后就近取整，中点取偶",
+                ColonialSubjectTypeUpgradeCostModifier => "千分率向零截断，再把升级价截至毫点",
+                _ => "每点费率乘通胀后向零截至千分率",
+            });
         }
         if !out["sample"].is_null() {
             t["eligibility"] = json!("有样本");

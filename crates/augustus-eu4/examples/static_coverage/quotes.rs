@@ -12,6 +12,24 @@ pub(super) fn observe(w: &World, id: &str, key: &str, date: GameDate, t: &mut Va
             _ => Some(finances.inflation),
         }
     };
+    if (id, key) == ("inflation", "state_maintenance_modifier") {
+        t["precision"] = json!("精确倍率，州费月账保留余量");
+        for tag in w.countries().keys() {
+            let Some(points) = applies(tag) else { continue };
+            let Some(bill) = w.state_maintenance_breakdown(tag) else {
+                continue;
+            };
+            if !bill.areas.is_empty() {
+                t["sample"] = json!({"country":tag,"points":points,"monthly":bill.monthly,
+                "inflation_amount":bill.inflation,"annual_remainder":bill.annual_remainder,"next_payment":bill.next_payment});
+                t["eligibility"] = json!("有样本");
+                t["observation"] = json!("州费预算");
+                return;
+            }
+        }
+        t["eligibility"] = json!("无样本");
+        return;
+    }
     let sample = match (id, key) {
         ("inflation", "center_of_trade_upgrade_cost") => {
             w.province_entries().find_map(|(&p, province)| {

@@ -91,7 +91,7 @@ pub(super) fn read(w: &World, b: &str, f: &Field) -> Option<Reader> {
             .endpoint("investment_price"),
         ),
         ("inflation", "missionary_maintenance_cost") => scalar(
-            LayerKey,
+            LayerBlockLast,
             "religion_rules.maintenance_per_inflation",
             country,
             "ratio/point",
@@ -122,30 +122,14 @@ pub(super) fn read(w: &World, b: &str, f: &Field) -> Option<Reader> {
             Some(c.great_project_time_per_tax),
         )
         .endpoint("巨型工程工期"),
-        ("inflation", "advisor_cost") => scalar(
-            PathBlockLast,
-            "economy_rules.advisor_cost_per_inflation",
+        ("inflation", "state_maintenance_modifier") => scalar(
+            LayerBlockLast,
+            "economy_rules.state_maintenance_per_inflation",
             country,
             "ratio/point",
-            rate(e.advisor_cost_per_inflation),
+            e.state_maintenance_per_inflation,
         )
-        .endpoint("顾问费用"),
-        ("bankruptcy", "advisor_cost") => scalar(
-            PathBlockLast,
-            "economy_rules.bankruptcy_advisor_cost",
-            country,
-            "ratio",
-            rate(e.bankruptcy_advisor_cost),
-        )
-        .endpoint("顾问费用"),
-        ("bankruptcy", "land_morale") => scalar(
-            PathKey,
-            "economy_rules.bankruptcy_morale_penalty_permille",
-            country,
-            "ratio",
-            rate(e.bankruptcy_morale_penalty_permille),
-        )
-        .endpoint("陆军士气"),
+        .endpoint("state_maintenance_breakdown"),
         ("mercantilism", "global_prov_trade_power_modifier") => scalar(
             PathBlockLast,
             "economy_rules.mercantilism_trade_power",
@@ -345,11 +329,31 @@ pub(super) fn read(w: &World, b: &str, f: &Field) -> Option<Reader> {
             rate(-i64::from(r.strength_penalty_per_dev)),
         )
         .endpoint("传教强度"),
+        ("tolerance" | "intolerance", "local_unrest") => scalar(
+            LayerBlockLast,
+            "religion_rules",
+            province,
+            "points/tolerance",
+            Some(if b == "tolerance" {
+                r.tolerance_unrest
+            } else {
+                r.intolerance_unrest
+            }),
+        )
+        .endpoint("province_unrest_breakdown"),
+        ("intolerance", "trade_goods_size_modifier") => scalar(
+            LayerBlockLast,
+            "religion_rules.intolerance_goods_permille",
+            province,
+            "ratio/tolerance",
+            rate(r.intolerance_goods_permille),
+        )
+        .endpoint("province_goods_output"),
         ("intolerance", "local_tax_modifier") => scalar(
-            LayerKey,
+            LayerBlockLast,
             "religion_rules.intolerance_tax_permille",
             province,
-            "ratio",
+            "ratio/tolerance",
             rate(r.intolerance_tax_permille),
         )
         .endpoint("省税"),

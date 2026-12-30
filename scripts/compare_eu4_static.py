@@ -14,6 +14,10 @@ TRACE = {
     "blocker": "阻断", "reason": "判定边界", "timed": "动态实例",
     "timed_blocker": "动态归因限制", "order": "覆盖策略", "actual": "规则值",
     "eligible_count": "合格关系数", "sample": "样本",
+    "precision": "精度", "target": "下游", "kind": "资源分量",
+    "country_power": "国家资源段", "suppressed": "月增抑制",
+    "mechanic_id": "机制", "power_id": "资源", "power_supported": "资源支持",
+    "first_block": "首个阻断",
 }
 
 
@@ -50,7 +54,7 @@ def observation(block, field, previous=""):
     trace = field.get("trace", {})
 
     def value(key):
-        item = trace.get(key, field.get("sample") if key == "sample" else None)
+        item = trace.get(key, field.get(key))
         return json.dumps(item, ensure_ascii=False) if isinstance(item, (list, dict)) else item
 
     return (source, field["binding"], field["status"], previous,

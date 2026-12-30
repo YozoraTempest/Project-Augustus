@@ -41,7 +41,8 @@ fn dedicated_readers_keep_layer_path_and_key_precedence_separate() {
     assert_eq!(path("high", "occupied", 1)["selection"], "被覆盖");
     assert_eq!(path("low", "occupied", 0)["selection"], "被覆盖");
     assert_eq!(path("high", "under_siege", 0)["assembly"], "值非法");
-    assert_eq!(path("low", "inflation", 0)["assembly"], "一致");
+    assert_eq!(path("low", "inflation", 0)["selection"], "被覆盖");
+    assert_eq!(path("high", "inflation", 0)["assembly"], "一致");
     assert_eq!(path("low", "inflation", 1)["selection"], "被覆盖");
     assert_eq!(path("high", "inflation", 1)["assembly"], "一致");
     assert_eq!(path("high", "impostor", 0)["assembly"], "未知");
@@ -52,9 +53,9 @@ fn dedicated_readers_keep_layer_path_and_key_precedence_separate() {
     let rows = audit::report(&blocks, Some(&changed));
     let row = rows
         .iter()
-        .find(|b| b["layer_id"] == "low" && b["name"] == "inflation")
+        .find(|b| b["layer_id"] == "high" && b["name"] == "inflation")
         .unwrap();
-    assert_eq!(row["fields"][0]["trace"]["assembly"], "不一致");
+    assert_eq!(row["fields"][0]["trace"]["assembly"], "待核");
 }
 
 #[test]
@@ -154,5 +155,139 @@ fn occupied_monthly_input_does_not_depend_on_tax_eligibility() {
             .iter()
             .flat_map(|r| r["fields"].as_array().unwrap())
             .all(|f| f["trace"]["assembly"] == "未知")
+    );
+}
+
+#[test]
+fn inflation_uses_distinct_rounding_and_clears_missing_fields() {
+    let (low, _a) = layer(
+        "rates",
+        &[(
+            "common/static_modifiers/z.txt",
+            "inflation = { advisor_cost = 0.2 missionary_maintenance_cost = 0.03 }",
+        )],
+    );
+    let (high, _b) = layer(
+        "top",
+        &[
+            (
+                "common/static_modifiers/a.txt",
+                "inflation = { advisor_cost = 0.01 build_cost = 0.01 colonial_subject_type_upgrade_cost_modifier = 0.01 state_maintenance_modifier = 0.01025 }",
+            ),
+            (
+                "decisions/fees.txt",
+                "country_decisions = { rise = { effect = { add_inflation = 2.55 } } }",
+            ),
+        ],
+    );
+    let content = stack(&[low, high]);
+    let game = opening(&content).unwrap();
+    let date = game.start_date();
+    let mut w = game.state().clone();
+    w.execute(
+        augustus_core::Command::EnactDecision {
+            country: "FRA".into(),
+            decision_id: "rise".into(),
+        },
+        date,
+    )
+    .unwrap();
+    let rows = audit::report_at(&scan::scan(&content).unwrap(), Some(&w), Some(date));
+    let fields = |layer: &str| {
+        &rows
+            .iter()
+            .find(|r| r["layer_id"] == layer && r["name"] == "inflation")
+            .unwrap()["fields"]
+    };
+    for f in fields("rates").as_array().unwrap() {
+        assert_eq!(f["trace"]["selection"], "被覆盖");
+    }
+    let active = fields("top");
+    for (i, amount) in [26, 26, 25].into_iter().enumerate() {
+        assert_eq!(active[i]["sample"]["expected"], amount);
+        assert_eq!(active[i]["sample"]["matching_entries"], 1);
+        assert!(
+            !active[i]["consumer"]
+                .as_str()
+                .unwrap()
+                .contains("ship_build")
+        );
+    }
+    assert_eq!(
+        active[3]["trace"]["actual"],
+        serde_json::json!(Money::new(1025, 5))
+    );
+    assert_eq!(active[3]["trace"]["assembly"], "一致");
+}
+
+#[test]
+fn status_trace_keeps_signed_sources_and_the_combined_estate_target_separate() {
+    use augustus_core::{Command, EstateDef, EstateRules, script::TriggerExpr};
+    let (extra,_dir)=layer("status",&[
+        ("common/static_modifiers/account.txt","
+            prestige = { nobles_loyalty_modifier = 0.015 monthly_heir_claim_increase = 0.01 }
+            corruption = { nobles_loyalty_modifier = 0.015 monthly_heir_claim_increase = -0.01 }
+            army_tradition = { nobles_loyalty_modifier = 0.015 }
+            navy_tradition = { privateer_efficiency = 0.5 }
+            stability = { global_unrest = -1 }
+            positive_stability = { global_unrest = -1 monthly_fervor_increase = 1 }
+            negative_stability = { interest = -1 }
+            bankruptcy = { naval_morale = -0.2 }
+        "),
+        ("decisions/account.txt","country_decisions = {
+            rise = { effect = { add_corruption = 50 add_prestige = -50 add_stability = 1 add_army_tradition = 50 } }
+        }"),
+    ]);
+    let content = stack(&[extra]);
+    let game = opening(&content).unwrap();
+    let date = game.start_date();
+    let rules = EstateRules {
+        definitions: vec![EstateDef {
+            id: "estate_nobles".into(),
+            trigger: TriggerExpr::Always(true),
+            ..Default::default()
+        }],
+        default_loyalty_milli: 50_000,
+        ..Default::default()
+    };
+    let mut w = game.into_world().with_estates(rules, Default::default());
+    w.execute(
+        Command::EnactDecision {
+            country: "FRA".into(),
+            decision_id: "rise".into(),
+        },
+        date,
+    )
+    .unwrap();
+    let blocks = scan::scan(&content).unwrap();
+    let rows = audit::report_at(&blocks, Some(&w), Some(date));
+    let trace =
+        |id: &str, i: usize| &rows.iter().find(|r| r["name"] == id).unwrap()["fields"][i]["trace"];
+    for (id, rate) in [("prestige", -7), ("corruption", 8), ("army_tradition", 7)] {
+        let sample = &trace(id, 0)["sample"];
+        assert_eq!(sample["value"]["permille"], rate, "{id} {sample}");
+        assert_eq!(sample["estate"]["bonus_milli"], 800);
+        assert_eq!(sample["estate"]["equilibrium_milli"], 50800);
+    }
+    assert_eq!(trace("prestige", 1)["target"], "accrue_heir_claim");
+    assert_eq!(trace("navy_tradition", 0)["blocker"], "明确未支持");
+    assert!(trace("navy_tradition", 0)["consumer"].is_null());
+    assert_eq!(
+        trace("positive_stability", 0)["observation"],
+        "同源分量无法区分"
+    );
+    assert_eq!(
+        trace("positive_stability", 1)["provider"],
+        "faith_rules.static_income"
+    );
+    assert_eq!(trace("negative_stability", 0)["observation"], "无样本");
+    assert_eq!(trace("bankruptcy", 0)["observation"], "无样本");
+    w.take_loan("FRA", date).unwrap();
+    w.declare_bankruptcy("FRA", date).unwrap();
+    let after = audit::report_at(&blocks, Some(&w), Some(date));
+    let bankrupt = after.iter().find(|r| r["name"] == "bankruptcy").unwrap();
+    assert_eq!(
+        bankrupt["fields"][0]["trace"]["sample"]["value"]["permille"],
+        -200
     );
 }

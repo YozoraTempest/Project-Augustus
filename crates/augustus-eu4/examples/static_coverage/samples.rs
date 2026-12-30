@@ -2,14 +2,14 @@
 use super::*;
 use ModifierSource as S;
 
-fn record(t: &mut Value, sample: Value) {
+pub(super) fn record(t: &mut Value, sample: Value) {
     t["eligibility"] = json!("有样本");
     t["observation"] = json!("来源明细");
     t["sample"] = sample;
 }
 
 // 动乱由专用查询组合文化、宗教和临时修正，不经过普通省级汇总。
-fn local(
+pub(super) fn local(
     w: &World,
     p: u32,
     key: augustus_core::ModifierKey,
@@ -98,6 +98,9 @@ pub(super) fn observe(w: &World, b: &Block, f: &Field, date: Option<GameDate>, t
         }
         return;
     }
+    if super::conditions::observe(w, b, f, date, t) {
+        return;
+    }
     if t["consumer"].is_string() {
         if let Some(date) = date {
             super::quotes::observe(w, id, &f.raw_key, date, t);
@@ -107,55 +110,6 @@ pub(super) fn observe(w: &World, b: &Block, f: &Field, date: Option<GameDate>, t
     let Some((key, _)) = f.raw.as_deref().and_then(|v| parse_value(&f.raw_key, v)) else {
         return;
     };
-    if matches!(id, "non_accepted_culture" | "same_culture_group") {
-        // 地方税的同名来源是独立的固定平值，不能拿它证明静态系数。
-        if key == augustus_core::ModifierKey::LocalTaxModifier {
-            return;
-        }
-        let target = if id == "non_accepted_culture" {
-            augustus_core::CultureStatus::OtherGroup
-        } else {
-            augustus_core::CultureStatus::SameGroup
-        };
-        if key == augustus_core::ModifierKey::LocalUnrest {
-            t["consumer"] = json!("province_unrest_breakdown");
-            t["reason"] = json!("文化动乱由专用明细读取");
-            if date.is_none() {
-                return;
-            }
-        }
-        let mut eligible = false;
-        for (&p, _) in w
-            .province_entries()
-            .filter(|(p, _)| w.culture_status(**p) == Some(target))
-        {
-            eligible = true;
-            if let Some(d) = local(w, p, key, date)
-                && let Some(entry) = d.entries.iter().find(|e| {
-                    e.scope == ModifierScope::Province
-                        && e.source == S::CulturalDifference
-                        && Some(e.value) == super::super::parsed(f)
-                })
-            {
-                record(
-                    t,
-                    json!({"province":p,"source":entry.source,"value":entry.value}),
-                );
-                return;
-            }
-        }
-        t["eligibility"] = json!(if eligible {
-            "符合文化条件"
-        } else {
-            "无样本"
-        });
-        t["observation"] = json!(if eligible {
-            "未见对应明细"
-        } else {
-            "无样本"
-        });
-        return;
-    }
     let matches_source = |s: &S| match s {
         S::FaithResource { section, .. } => section == id && t["provider"] == "faith_rules.passive",
         S::HreStatus { role } => role == id && t["provider"] == "hre_rules.static_modifiers",
@@ -172,7 +126,7 @@ pub(super) fn observe(w: &World, b: &Block, f: &Field, date: Option<GameDate>, t
         S::Mercantilism => id == "mercantilism",
         S::GoldenEra => id == "in_golden_era",
         S::Absolutism { .. } => id == "absolutism",
-        S::Prestige => id == "prestige",
+
         S::Legitimacy => id == "legitimacy",
         S::OverGoverningCapacity => w.administration_rules().penalty_id.as_deref() == Some(id),
         S::TradeCompany { .. } => id == "in_trade_company",
@@ -222,65 +176,6 @@ pub(super) fn observe(w: &World, b: &Block, f: &Field, date: Option<GameDate>, t
         record(t, sample);
     } else {
         t["observation"] = json!("无样本");
-    }
-}
-
-pub(super) fn power(w: &World, b: &Block, out: &Value, date: Option<GameDate>, t: &mut Value) {
-    if b.event_collision {
-        t["assembly"] = json!("待核");
-        t["blocker"] = json!("事件与静态同名");
-        return;
-    }
-    t["provider"] = json!("script_catalog.power_values");
-    t["assembly"] = json!("一致");
-    t["actual"] = out["amount_micro"].clone();
-    t["reason"] = out["status"].clone();
-    if out["power_supported"] == false {
-        t["blocker"] = out["first_block"].clone();
-        return;
-    }
-    if out["suppressed"] == true {
-        t["blocker"] = json!("全局月增受抑制");
-    }
-    let Some(date) = date else { return };
-    let mid = out["mechanic_id"].as_str().unwrap();
-    let power = out["power_id"].as_str().unwrap();
-    let id = b.name.as_str();
-    let kind = w
-        .government_rules()
-        .resolve_generated_power_key(out["raw_key"].as_str().unwrap())
-        .unwrap()
-        .kind;
-    let capacity = w.governing_penalty_source() == Some(id);
-    let automatic = id == "over_extension"
-        || ((capacity || w.indexed_tradition_power(id, power))
-            && kind == augustus_core::PowerModifierValueKind::Monthly);
-    if automatic {
-        t["consumer"] = json!("power_monthly_breakdown");
-    }
-    t["eligibility"] = json!("无合格资源");
-    t["observation"] = json!("无样本");
-    for tag in w.countries().keys() {
-        let Ok(q) = w.power_monthly_breakdown(tag, mid, power, date, None) else {
-            continue;
-        };
-        t["eligibility"] = json!("资源合格，来源未确认");
-        if let Some(row) = q.sources.iter().find(|row| {
-            row.kind == kind
-                && match &row.source {
-                    S::Tradition { id: name, .. } | S::TimedModifier { id: name } => name == id,
-                    S::Overextension { .. } => id == "over_extension",
-                    S::OverGoverningCapacity => capacity,
-                    _ => false,
-                }
-        }) {
-            t["consumer"] = json!("power_monthly_breakdown");
-            record(
-                t,
-                json!({"country":tag,"source":row,"frozen":q.held_frozen,"capped":q.capped,"projected_delta":q.monthly_micro}),
-            );
-            break;
-        }
     }
 }
 

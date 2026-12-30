@@ -198,10 +198,13 @@ pub(super) fn read(w: &World, b: &Block, f: &Field) -> Option<Reader> {
             country,
             economy.mercantilism_modifiers.get(&key),
         ),
-        "prestige" | "legitimacy" | "stability" | "positive_stability" | "negative_stability"
+        "bankruptcy" | "over_extension" | "prestige" | "legitimacy" | "stability"
+        | "positive_stability" | "negative_stability"
             if super::super::binding(b, f) == Some(super::super::StaticBinding::Modifier(key)) =>
         {
             let table = match id {
+                "bankruptcy" => &economy.bankruptcy_modifiers,
+                "over_extension" => &economy.overextension_modifiers,
                 "prestige" => &economy.prestige_modifiers,
                 "legitimacy" => &economy.legitimacy_modifiers,
                 "positive_stability" => &economy.positive_stability_modifiers,
@@ -209,7 +212,11 @@ pub(super) fn read(w: &World, b: &Block, f: &Field) -> Option<Reader> {
                 _ => &economy.stability_modifiers,
             };
             map(
-                PathBlockLastMapped,
+                if id == "legitimacy" {
+                    PathBlockLastMapped
+                } else {
+                    LayerBlockLastMapped
+                },
                 "economy_rules",
                 "Country",
                 table.get(&key),
@@ -220,9 +227,15 @@ pub(super) fn read(w: &World, b: &Block, f: &Field) -> Option<Reader> {
         }
         _ if !b.event_collision
             && !catalog.ambiguous_modifiers.contains(id)
-            && let Some(def) = catalog.modifiers.get(id) =>
+            && let Some(def) = catalog.modifiers.get(id)
+            // 只含生成资源的段不能抢占普通登记的读取器。
+            && def.values.contains_key(&key)
+            && (!catalog.country_power_modifiers.contains(id) || super::super::binding(b,f).is_none()) =>
         {
-            let scope = if matches!(id, "non_accepted_culture" | "same_culture_group") {
+            let scope = if matches!(
+                id,
+                "non_accepted_culture" | "same_culture_group" | "non_accepted_culture_republic"
+            ) {
                 "Province"
             } else if catalog.tradition_modifiers.contains(id)
                 || w.administration_rules().penalty_id.as_deref() == Some(id)

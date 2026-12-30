@@ -89,6 +89,31 @@ fn counts(rows: &[serde_json::Value]) -> serde_json::Value {
             let pair = (b["name"].as_str().unwrap(), f["raw_key"].as_str().unwrap());
             for (key, include) in [
                 ("visible", true),
+                ("power_defined", f["power_id"].is_string()),
+                (
+                    "power_assembled",
+                    t["kind"].is_string() && t["assembly"] == "一致",
+                ),
+                ("country_power", t["country_power"] == true),
+                (
+                    "country_power_blocked",
+                    t["country_power"] == true && f["power_supported"] == false,
+                ),
+                (
+                    "country_power_suppressed",
+                    t["country_power"] == true
+                        && f["power_supported"] == true
+                        && t["suppressed"] == true,
+                ),
+                (
+                    "country_power_available",
+                    t["country_power"] == true
+                        && f["power_supported"] == true
+                        && t["suppressed"] == false,
+                ),
+                ("power_preview", t["observation"] == "月度预览"),
+                ("power_gain", t["observation"] == "主动增益系数"),
+                ("power_frozen", t["sample"]["frozen"] == true),
                 ("last_layer_block", b["last_layer_block"] == true),
                 ("legacy_effective", f["effective"] == true),
                 ("selected", t["selection"] == "保留"),

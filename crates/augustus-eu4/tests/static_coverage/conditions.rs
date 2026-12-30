@@ -24,7 +24,8 @@ fn overextension_reprices_unsigned_companies_and_only_the_current_owner() {
             transfer = { effect = { 3 = { cede_province = ENG } } }
         }"),
     ]);
-    let game = opening(&stack(&[rules])).unwrap();
+    let content = stack(&[rules]);
+    let game = opening(&content).unwrap();
     let date = game.start_date();
     let mut w = game.state().clone();
     let quote = |w: &World| w.quote_mercenary("FRA", "reed", 2, date).unwrap();
@@ -48,6 +49,17 @@ fn overextension_reprices_unsigned_companies_and_only_the_current_owner() {
         .unwrap();
     w.take_change_log();
     w.execute(decision("lose"), date).unwrap();
+    let rows = audit::report_at(&scan::scan(&content).unwrap(), Some(&w), Some(date));
+    let oe = rows.iter().find(|r| r["name"] == "over_extension").unwrap();
+    let sample = &oe["fields"][0]["trace"]["sample"];
+    assert_eq!(sample["country"], "FRA");
+    assert_eq!(sample["inflation_entries"].as_array().unwrap().len(), 1);
+    assert!(
+        sample["source"]["overextension"]["permille"]
+            .as_u64()
+            .unwrap()
+            > 0
+    );
     let delta = w.extract_seat_delta(&mut cursor, frame(), w.change_log(), None);
     assert!(
         delta
@@ -205,8 +217,20 @@ fn signed_tolerance_uses_distinct_unrest_and_negative_only_income_rates() {
              tolerance = {{ local_unrest = -0.5 }}
              intolerance = {{ local_unrest = {rate} local_tax_modifier = 0.125 trade_goods_size_modifier = 0.2 }}")),
         ]);
-        let game = opening(&stack(&[rules])).unwrap();
+        let content = stack(&[rules]);
+        let game = opening(&content).unwrap();
         let w = game.state();
+        let rows = audit::report_at(
+            &scan::scan(&content).unwrap(),
+            Some(w),
+            Some(game.start_date()),
+        );
+        for (name, province) in [("tolerance", 2), ("intolerance", 3)] {
+            let fields = &rows.iter().find(|b| b["name"] == name).unwrap()["fields"];
+            for field in fields.as_array().unwrap() {
+                assert_eq!(field["trace"]["sample"]["province"], province, "{field}");
+            }
+        }
         for (id, points, unrest) in [
             (1, 0, Money::ZERO),
             (2, 2, -Money::ONE),
@@ -263,7 +287,8 @@ fn occupied_republic_port_uses_owners_culture_and_republic_relief() {
             non_accepted_culture = { local_tax_modifier = -0.33 local_manpower_modifier = -0.33 local_sailors_modifier = -0.2 local_unrest = 2 }
             non_accepted_culture_republic = { local_tax_modifier = 0.1 local_manpower_modifier = 0.1 local_sailors_modifier = 0.05 local_unrest = -0.5 }"),
     ]);
-    let game = opening(&stack(&[rules])).unwrap();
+    let content = stack(&[rules]);
+    let game = opening(&content).unwrap();
     let date = game.start_date();
     let mut w = game.into_world().with_naval_rules(NavalRules {
         ports: [(1, 5), (3, 5)].into(),
@@ -274,6 +299,13 @@ fn occupied_republic_port_uses_owners_culture_and_republic_relief() {
     w.declare_war("FRA", "ENG", date).unwrap();
     assert_eq!(w.province_sailors(1), Some(1235));
     assert_eq!(w.province_sailors(3), Some(1140));
+    let rows = audit::report_at(&scan::scan(&content).unwrap(), Some(&w), Some(date));
+    for id in ["non_accepted_culture", "non_accepted_culture_republic"] {
+        let record = rows.iter().find(|r| r["name"] == id).unwrap();
+        let sample = &record["fields"][2]["trace"]["sample"];
+        assert_eq!(sample["owner"], "FRA");
+        assert_eq!(sample["capacity"], 1140);
+    }
     assert_eq!(w.sailors("ENG"), (0, 0));
     assert_eq!(
         w.province_modifier_breakdown(3, ModifierKey::LocalTaxModifier)
