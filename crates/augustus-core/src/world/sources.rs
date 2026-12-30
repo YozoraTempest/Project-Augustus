@@ -146,6 +146,7 @@ impl World {
         }
         for key in [GlobalAutonomy, GlobalUnrest].into_iter().chain(
             [
+                &rules.overextension_modifiers,
                 &rules.prestige_modifiers,
                 &rules.legitimacy_modifiers,
                 &rules.stability_modifiers,

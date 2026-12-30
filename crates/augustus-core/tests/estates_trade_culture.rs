@@ -255,17 +255,35 @@ fn light_ship_protect_trade_boosts_node_power_and_clears_on_loss() {
 }
 #[test]
 fn culture_promotion_respects_slot_cap_and_removes_tax_penalty() {
-    let mut w = coast::cultures(realm());
+    let mut catalog = script::ScriptCatalog::default();
+    let id = "non_accepted_culture".to_owned();
+    catalog.modifiers.insert(
+        id.clone(),
+        script::ModifierDef {
+            id,
+            values: [
+                (K::LocalTaxModifier, ModifierValue::Permille(-270)),
+                (K::LocalSailorsModifier, ModifierValue::Permille(-200)),
+            ]
+            .into(),
+            power_values: vec![],
+            unsupported_keys: vec![],
+            invalid_keys: vec![],
+        },
+    );
+    let mut w =
+        coast::cultures(realm().with_script_catalog(catalog)).with_naval_rules(NavalRules {
+            ports: [(1, 4)].into(),
+            sailors_per_development: 100,
+            ..Default::default()
+        });
     let promote = |id: &str| Command::PromoteCulture {
         country: "AAA".into(),
         culture: id.into(),
     };
-    let tax = |w: &World| {
-        w.province_modifier_breakdown(1, K::LocalTaxModifier)
-            .unwrap()
-            .flat_total
-    };
+    let tax = |w: &World| w.province_annual_tax(1).unwrap();
     let before = tax(&w);
+    assert_eq!(w.sailors("AAA"), (1840, 1840));
     let unrest = w.province_unrest(1, date()).unwrap();
     assert!(matches!(
         w.execute(promote("hill"), date()),
@@ -274,6 +292,7 @@ fn culture_promotion_respects_slot_cap_and_removes_tax_penalty() {
     w.execute(promote("coast"), date()).unwrap();
     assert_eq!(w.culture_status(1), Some(CultureStatus::Accepted));
     assert!(tax(&w) > before);
+    assert_eq!(w.sailors("AAA"), (1840, 2300));
     assert_eq!(w.country("AAA").unwrap().monarch_power.dip, 400);
     assert!(matches!(
         w.execute(promote("hill"), date()),
@@ -288,6 +307,7 @@ fn culture_promotion_respects_slot_cap_and_removes_tax_penalty() {
     )
     .unwrap();
     assert_eq!(tax(&w), before);
+    assert_eq!(w.sailors("AAA"), (1840, 1840));
     assert!(w.province_unrest(1, date()).unwrap() > unrest);
 }
 

@@ -1096,7 +1096,7 @@ impl World {
         if let Some(tag) = country {
             self.collect_country_modifiers(tag, key, &mut modifiers);
         }
-        self.add_province_modifiers(id, province, key, modifiers, || self.intolerance_tax(id))
+        self.add_province_modifiers(id, province, key, modifiers)
     }
 
     fn add_province_modifiers(
@@ -1105,14 +1105,13 @@ impl World {
         province: &Province,
         key: ModifierKey,
         modifiers: ModifierAccumulator,
-        intolerance: impl FnOnce() -> i64,
     ) -> ModifierAccumulator {
         self.add_local_modifiers(
             id,
             province,
             key,
             modifiers,
-            intolerance,
+            || self.province_tolerance(id),
             LocalContext::default(),
         )
     }
@@ -1123,7 +1122,7 @@ impl World {
         province: &Province,
         key: ModifierKey,
         mut modifiers: ModifierAccumulator,
-        intolerance: impl FnOnce() -> i64,
+        tolerance: impl FnOnce() -> Option<Money>,
         context: LocalContext<'_>,
     ) -> ModifierAccumulator {
         let sources = self.modifier_sources(key);
@@ -1212,7 +1211,13 @@ impl World {
                 value: crate::ModifierValue::Flat(Money::from(-site.growth_penalty())),
             });
         }
-        if key == ModifierKey::LocalManpowerModifier {
+        if matches!(
+            key,
+            ModifierKey::LocalManpowerModifier
+                | ModifierKey::LocalSailorsModifier
+                | ModifierKey::LocalTaxModifier
+                | ModifierKey::GlobalMissionaryStrength
+        ) {
             self.collect_culture_modifier(id, key, &mut modifiers);
         }
         if matches!(
@@ -1231,23 +1236,16 @@ impl World {
             };
             self.collect_timed_country_modifiers(tag, conditional, &mut modifiers);
         }
-        if key == ModifierKey::LocalTaxModifier {
-            let culture = self.culture_tax(id);
-            if culture != 0 {
-                modifiers.push(crate::ModifierEntry {
-                    scope: crate::ModifierScope::Province,
-                    source: crate::ModifierSource::CulturalDifference,
-                    value: crate::ModifierValue::Flat(Money::new(culture, 3)),
-                });
-            }
-            let rate = intolerance();
-            if rate != 0 {
-                modifiers.push(crate::ModifierEntry {
-                    scope: crate::ModifierScope::Province,
-                    source: crate::ModifierSource::ReligiousIntolerance,
-                    value: crate::ModifierValue::Flat(Money::new(rate, 3)),
-                });
-            }
+        if matches!(
+            key,
+            ModifierKey::LocalTaxModifier | ModifierKey::GoodsProducedModifier
+        ) && let Some(rate) = self.intolerance_rate(key, tolerance)
+        {
+            modifiers.push(crate::ModifierEntry {
+                scope: crate::ModifierScope::Province,
+                source: crate::ModifierSource::ReligiousIntolerance,
+                value: crate::ModifierValue::Permille(rate),
+            });
         }
         if !key.is_political_rate() {
             self.collect_building_modifiers(province, key, &mut modifiers);

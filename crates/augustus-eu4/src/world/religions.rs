@@ -86,6 +86,9 @@ fn load_static_rules(
     stack: &ContentStack,
     rules: &mut augustus_core::ReligionRules,
 ) -> Result<(), Error> {
+    rules.tolerance_unrest = Money::ZERO;
+    rules.intolerance_unrest = Money::ZERO;
+    rules.intolerance_tax_permille = 0;
     // These are the ordinary country/province modifiers, not religious mechanics
     // such as councils, secondary faith, monuments or religious schools.
     for file in ordered_files(stack, "common/static_modifiers", "txt", false) {
@@ -97,6 +100,7 @@ fn load_static_rules(
                 section.as_ref(),
                 "base_values"
                     | "development"
+                    | "tolerance"
                     | "intolerance"
                     | "inverse_religious_unity"
                     | "inflation"
@@ -104,8 +108,15 @@ fn load_static_rules(
                 continue;
             }
             if let Ok(body) = value.read_object() {
-                if section == "inflation" {
-                    rules.maintenance_per_inflation = Money::ZERO;
+                match section.as_ref() {
+                    "inflation" => rules.maintenance_per_inflation = Money::ZERO,
+                    "tolerance" => rules.tolerance_unrest = Money::ZERO,
+                    "intolerance" => {
+                        rules.intolerance_unrest = Money::ZERO;
+                        rules.intolerance_tax_permille = 0;
+                        rules.intolerance_goods_permille = 0;
+                    }
+                    _ => {}
                 }
                 for (key, operator, value) in body.fields() {
                     let key = key.read_str();
@@ -148,6 +159,12 @@ fn load_static_rules(
                         }
                         ("development", "local_missionary_strength") => {
                             rules.strength_penalty_per_dev = scaled_rate(&file, number()?, -1_000)?
+                        }
+                        ("tolerance", "local_unrest") => rules.tolerance_unrest = number()?,
+                        ("intolerance", "local_unrest") => rules.intolerance_unrest = number()?,
+                        ("intolerance", "trade_goods_size_modifier") => {
+                            rules.intolerance_goods_permille =
+                                i64::from(scaled_rate(&file, number()?, 1_000)?)
                         }
                         ("intolerance", "local_tax_modifier") => {
                             rules.intolerance_tax_permille =

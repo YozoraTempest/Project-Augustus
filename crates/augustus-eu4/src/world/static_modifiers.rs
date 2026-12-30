@@ -23,6 +23,16 @@ pub fn resolve_binding(block: &str, field: &str, scope: ModifierScope) -> Option
     use StaticBinding::*;
     if scope == ModifierScope::Province {
         return match (block, field) {
+            (
+                "same_culture_group" | "non_accepted_culture" | "non_accepted_culture_republic",
+                "local_manpower_modifier" | "local_sailors_modifier" | "local_tax_modifier",
+            )
+            | ("non_accepted_culture" | "non_accepted_culture_republic", "local_unrest")
+            | ("non_accepted_culture", "local_missionary_strength")
+            | ("intolerance", "local_tax_modifier" | "trade_goods_size_modifier")
+            | ("tolerance" | "intolerance", "local_unrest") => {
+                Some(Modifier(script::parse_modifier_key(field)?))
+            }
             ("occupied" | "devastation", "local_manpower_modifier") => {
                 Some(Modifier(LocalManpowerModifier))
             }
@@ -115,6 +125,14 @@ pub fn resolve_binding(block: &str, field: &str, scope: ModifierScope) -> Option
             | GlobalShipRecruitSpeed
             | CoreCreationCost
             | SiegeAbility,
+        ) => Modifier(key),
+        (
+            "over_extension",
+            MercenaryCost
+            | StabilityCostModifier
+            | GlobalUnrest
+            | DiplomaticReputation
+            | ImproveRelationModifier,
         ) => Modifier(key),
         ("war_exhaustion", GoodsProducedModifier)
             if field == "global_trade_goods_size_modifier" =>

@@ -86,6 +86,7 @@ fn load_layered_modifiers(
                     | "all_nations"
                     | "subject_nation"
                     | "base_values"
+                    | "over_extension"
                     | "war_exhaustion"
                     | "inflation"
                     | "occupied"
@@ -116,6 +117,14 @@ fn load_layered_modifiers(
                             == Some(StaticBinding::Modifier(key))
                     },
                 )?;
+                continue;
+            }
+            if block == "over_extension" {
+                rules.overextension_modifiers =
+                    filtered_modifier_values(&file, &object, |name, key| {
+                        static_modifiers::country(&block, name)
+                            == Some(StaticBinding::Modifier(key))
+                    })?;
                 continue;
             }
             if block == "subject_nation" {
@@ -284,6 +293,7 @@ pub(super) fn load(
     };
     let threshold = defines.money("NEconomy", "TRADE_PROPAGATE_THRESHOLD")?;
     let mut rules = EconomyRules {
+        overextension_modifiers: BTreeMap::new(),
         war_taxes_monthly_mil: defines.u32("NCountry", "PS_RAISE_WAR_TAXES")?.unwrap_or(2),
         war_taxes_min_mil: defines
             .u32("NCountry", "PS_WAR_TAXES_LIMIT_MIN")?

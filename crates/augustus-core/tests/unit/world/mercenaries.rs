@@ -411,6 +411,9 @@ fn emergency_company_reserves_upkeep_and_refunds_original_inflated_price() {
     );
     let mut rules = w.economy_rules().clone();
     rules.fee_per_inflation.insert(MercenaryCost, 10);
+    rules
+        .overextension_modifiers
+        .insert(MercenaryCost, crate::ModifierValue::Permille(500));
     let mut w = w
         .with_script_catalog(catalog)
         .with_economy_rules(rules.clone());
@@ -432,6 +435,10 @@ fn emergency_company_reserves_upkeep_and_refunds_original_inflated_price() {
         .unwrap()
         .finances
         .refund(Money::new(1, 3));
+    w.set_province_core(2, "AAA", false);
+    assert_eq!(price(&w), Money::new(512, 2));
+    assert_eq!(choose(&mut w), None);
+    w.set_province_core(2, "AAA", true);
     assert_eq!(choose(&mut w), Some(1));
     assert_eq!(w.countries["AAA"].finances.treasury(), Money::ONE);
     w.country_mut("AAA").unwrap().finances.inflation = Money::ZERO;

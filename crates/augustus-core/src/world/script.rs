@@ -1672,13 +1672,15 @@ impl World {
                 D::MANPOWER
             }
             ChangePrimaryCulture(x) | AddAcceptedCulture(x) => {
-                match e {
-                    ChangePrimaryCulture(_) => a.primary_culture = Some(x.clone()),
-                    _ => {
-                        a.accepted_cultures.insert(x.clone());
+                self.change_sailor_capacity(t, |w| {
+                    let country = w.countries.get_mut(t).unwrap();
+                    if matches!(e, ChangePrimaryCulture(_)) {
+                        country.primary_culture = Some(x.clone());
+                    } else {
+                        country.accepted_cultures.insert(x.clone());
                     }
-                }
-                D::MODIFIERS | D::PROVINCE_ECO | D::TREASURY
+                });
+                D::MODIFIERS | D::PROVINCE_ECO | D::TREASURY | D::MANPOWER | D::REBELS
             }
             _ => return Err(ScriptError::InvalidScope),
         };
@@ -1746,8 +1748,17 @@ impl World {
                 }
             }
             ChangeCulture(x) => {
-                p.culture = Some(x.clone());
-                p.culture_conversion = None;
+                let change = |w: &mut Self| {
+                    let p = w.provinces.get_mut(&id).unwrap();
+                    p.culture = Some(x.clone());
+                    p.culture_conversion = None;
+                };
+                if let Some(owner) = p.owner.clone() {
+                    self.change_sailor_capacity(&owner, change);
+                } else {
+                    change(self);
+                }
+                domains.insert(D::REBELS);
                 self.culture_conversions.remove(&id);
             }
             AddBuilding(x) | RemoveBuilding(x) => {

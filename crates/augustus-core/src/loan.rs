@@ -80,6 +80,8 @@ pub struct EconomyRules {
     pub siege_institution_spread_permille: Option<i64>,
     pub siege_trade_power_permille: Option<i64>,
     pub siege_goods_permille: Option<i64>,
+    /// 每 100% 过度扩张的国家效果。腐败与政体资源沿用各自的结算。
+    pub overextension_modifiers: BTreeMap<ModifierKey, crate::ModifierValue>,
     pub war_exhaustion_permille: BTreeMap<ModifierKey, i64>,
     pub devastation_permille: BTreeMap<ModifierKey, i64>,
     pub devastation_goods_permille: Option<i64>,
@@ -153,6 +155,16 @@ impl Default for EconomyRules {
             siege_institution_spread_permille: None,
             siege_trade_power_permille: None,
             siege_goods_permille: None,
+            overextension_modifiers: BTreeMap::from([
+                (
+                    ModifierKey::GlobalUnrest,
+                    crate::ModifierValue::Flat(Money::from(5)),
+                ),
+                (
+                    ModifierKey::StabilityCostModifier,
+                    crate::ModifierValue::Permille(500),
+                ),
+            ]),
             war_exhaustion_permille: BTreeMap::new(),
             devastation_permille: BTreeMap::new(),
             devastation_goods_permille: None,

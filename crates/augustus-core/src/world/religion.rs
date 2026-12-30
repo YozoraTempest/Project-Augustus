@@ -291,16 +291,25 @@ impl super::World {
         })
     }
 
-    pub(super) fn intolerance_tax(&self, id: u32) -> i64 {
-        self.tax_from_tolerance(self.province_tolerance(id))
-    }
-
-    pub(super) fn tax_from_tolerance(&self, tolerance: Option<Money>) -> i64 {
-        let tolerance = tolerance.unwrap_or_default().min(Money::ZERO);
-        i64::try_from(
-            (tolerance * Money::from(self.religion_rules.intolerance_tax_permille)).round(),
-        )
-        .unwrap_or_default()
+    pub(super) fn intolerance_rate(
+        &self,
+        key: crate::ModifierKey,
+        tolerance: impl FnOnce() -> Option<Money>,
+    ) -> Option<i64> {
+        let rate = match key {
+            crate::ModifierKey::LocalTaxModifier => self.religion_rules.intolerance_tax_permille,
+            crate::ModifierKey::GoodsProducedModifier => {
+                self.religion_rules.intolerance_goods_permille
+            }
+            _ => return None,
+        };
+        if rate == 0 {
+            return None;
+        }
+        let points = tolerance()?.min(Money::ZERO);
+        i64::try_from((points * Money::from(rate)).round())
+            .ok()
+            .filter(|v| *v != 0)
     }
 
     /// 返回本国省份的宗教统一度权重，千分之一为单位。同信仰与无记录时为满值。
@@ -569,9 +578,7 @@ impl super::World {
             });
         }
         let mut result = self
-            .add_province_modifiers(id, province, GlobalMissionaryStrength, modifiers, || {
-                self.intolerance_tax(id)
-            })
+            .add_province_modifiers(id, province, GlobalMissionaryStrength, modifiers)
             .finish();
         let development = -(province.development.total()? as i64)
             * i64::from(self.religion_rules.strength_penalty_per_dev);
@@ -813,7 +820,13 @@ impl super::World {
         self.owned_land_provinces(tag)
             .filter_map(|id| {
                 let weight = 1_000 - self.unity_weight(id, tag);
-                if weight == 0 && self.intolerance_tax(id) == 0 {
+                if weight == 0
+                    && self
+                        .intolerance_rate(crate::ModifierKey::LocalTaxModifier, || {
+                            self.province_tolerance(id)
+                        })
+                        .is_none()
+                {
                     return None;
                 }
                 let quote = self.quote_conversion(tag, id, date).ok()?;
