@@ -768,7 +768,8 @@ func _fleet_name() -> String:
 
 
 func _ship_name(ship: Dictionary) -> String:
-	return ship.name if _ship_names.is_empty() else _ship_names[(int(ship.id) - 1) % _ship_names.size()]
+	var title: String = ship.name if _ship_names.is_empty() else _ship_names[(int(ship.id) - 1) % _ship_names.size()]
+	return tr("AUG_FLAGSHIP_NAME").format({"name": title}) if ship.get("flagship", false) else title
 
 
 func _ship_strength(ship: Dictionary) -> String:
@@ -882,7 +883,8 @@ func _land() -> void:
 	if _landing > 0:
 		_landing = 0
 	elif _fleet.cargo.size() == 1:
-		_landing = _fleet.cargo[0].id
+		_choose_cargo(0)
+		return
 	elif _fleet.cargo.size() > 1:
 		_cargo_menu.clear()
 		for army: Dictionary in _fleet.cargo:
@@ -895,16 +897,23 @@ func _land() -> void:
 
 func _choose_cargo(index: int) -> void:
 	if index < _fleet.get("cargo", []).size():
-		_landing = _fleet.cargo[index].id
+		var army: Dictionary = _fleet.cargo[index]
+		if army.has("landing"):
+			var result := await GameSession.dispatch_command("cancel_landing", {"fleet_id": _fleet.id, "army_id": army.id, "destination": army.landing})
+			if not result.ok: command_failed.emit(result.message)
+			return
+		_landing = army.id
 		_present_latest()
 
 
 func _cargo_label(army: Dictionary) -> String:
-	return tr("AUG_FLEET_CARGO").format({
+	var label := tr("AUG_FLEET_CARGO").format({
 		"army": army.get("name", tr("AUG_ARMY_ID").format({"id": army.id})),
 		"regiments": army.regiments, "soldiers": army.strength,
 	})
-
+	if army.has("landing"):
+		label += " · " + tr("AUG_LANDING_CANCEL").format({"port": army.destination_name, "date": army.ready})
+	return label
 
 func _present_latest() -> void:
 	if _fleet.is_empty(): return

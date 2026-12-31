@@ -52,6 +52,11 @@ pub(crate) fn shipyard(
                 row.set("code", error.error_code());
             }
         }
+        if let Ok(q) = state.quote_flagship(player, port, kind, date) {
+            row.set("flagship_cost", q.cost.normalize().to_string().as_str());
+            row.set("flagship_sailors", i64::from(q.sailors));
+            row.set("flagship_ready", q.task.completes_on.to_string().as_str());
+        }
         offers.push(&row);
     }
     let mut queue = Array::<VarDictionary>::new();
@@ -62,6 +67,7 @@ pub(crate) fn shipyard(
     {
         let mut row = VarDictionary::new();
         row.set("id", i64::from(order.id));
+        row.set("flagship", order.flagship_payment.is_some());
         row.set("name", world.display_name(&order.model).as_str());
         row.set(
             "kind",
@@ -158,6 +164,14 @@ pub(crate) fn fleets(world: &OpeningWorld, player: &str, date: GameDate) -> Arra
             item.set("name", crate::military::army_name(world, army).as_str());
             item.set("regiments", army.regiments.len() as i64);
             item.set("strength", army.strength() as i64);
+            if let Some(l) = army.landing {
+                item.set("landing", i64::from(l.destination));
+                item.set(
+                    "destination_name",
+                    world.province_name(l.destination).as_str(),
+                );
+                item.set("ready", l.task.completes_on.to_string().as_str());
+            }
             cargo.push(&item);
         }
         row.set("cargo", &cargo);
@@ -175,6 +189,7 @@ pub(crate) fn fleets(world: &OpeningWorld, player: &str, date: GameDate) -> Arra
         for (&ship_id, model) in &fleet.ships {
             let mut ship = VarDictionary::new();
             ship.set("id", i64::from(ship_id));
+            ship.set("flagship", fleet.flagships.contains_key(&ship_id));
             ship.set("name", world.display_name(model).as_str());
             let kind = state.ship_definition(model).unwrap().kind;
             ship.set("kind", kind.id());
