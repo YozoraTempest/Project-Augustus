@@ -548,6 +548,14 @@ fn special_orders_bind_historical_prices_to_delivery_and_one_refund() {
             .special_construction
             .insert(key.into(), terms);
     }
+    let selection = RulesSelection {
+        dlcs: vec!["dlc/dlc119_domination/dlc119.zip".into()],
+        mods: vec!["mod/harbor.mod".into()],
+        scripts: true,
+    };
+    let options = campaign::CampaignOptions::parse("hard", "historical", None).unwrap();
+    world.configure_campaign(options).unwrap();
+    world.set_rules_selection(selection.clone());
     let mut sim = Simulation::new(date);
     let content = world.clone();
     let balances = |w: &World| {
@@ -625,6 +633,28 @@ fn special_orders_bind_historical_prices_to_delivery_and_one_refund() {
     let bytes = SaveCodec::encode_json(&envelope(&world, &sim)).unwrap();
     let saved: Value = serde_json::from_slice(&bytes).unwrap();
     // 各自修改原始载荷，保留检查点的观察者身份和外层内容选择。
+    assert_eq!(saved["schema_version"], 28);
+    assert_eq!(checkpoint["schema_version"], 28);
+    assert_eq!(checkpoint["rules_selection"], json!(selection));
+    assert!(checkpoint["game"].get("rules_selection").is_none());
+    let mut mismatch = checkpoint.clone();
+    mismatch["rules_selection"] = json!(RulesSelection::default());
+    assert!(matches!(
+        serde_json::from_value::<Checkpoint>(mismatch)
+            .unwrap()
+            .restore(&content, 8),
+        Err(lockstep::FrameError::Save(SaveError::IncompatibleContent))
+    ));
+    for field in ["campaign", "revolutionary_guard", "naval"] {
+        let mut missing = saved.clone();
+        missing["game"].as_object_mut().unwrap().remove(field);
+        assert!(SaveCodec::decode_current_json(&serde_json::to_vec(&missing).unwrap()).is_err());
+    }
+    for path in ["/game", "/game/naval"] {
+        let mut unknown = saved.clone();
+        unknown.pointer_mut(path).unwrap()["future_account"] = json!(1);
+        assert!(SaveCodec::decode_current_json(&serde_json::to_vec(&unknown).unwrap()).is_err());
+    }
     let reject = |save: &Value, check: &Value, change: &dyn Fn(&mut Value)| {
         let mut bad = save.clone();
         change(&mut bad["game"]);
@@ -692,6 +722,8 @@ fn special_orders_bind_historical_prices_to_delivery_and_one_refund() {
         (from_save.world, from_save.simulation),
         (from_check, check_sim),
     ] {
+        assert_eq!(delivered.rules_selection(), &selection);
+        assert_eq!(delivered.campaign_options(), options);
         assert_eq!(balances(&delivered), paid);
         assert_eq!(
             delivered.special_regiment_quota(tag, class).unwrap().queued,

@@ -8724,7 +8724,7 @@ fn government_factions_settle_opening_tradition_and_apply_only_the_leader() {
         1,
         vec![],
         vec![
-            (1, owned_province("AAA", (3, 3, 3), 0)),
+            (1, owned_province("AAA", (12, 15, 3), 0)),
             (2, owned_province("BBB", (2, 2, 2), 0)),
         ],
         |catalog, rules| {
@@ -8734,7 +8734,10 @@ fn government_factions_settle_opening_tradition_and_apply_only_the_leader() {
                 catalog.faction_effects.insert(
                     id.clone(),
                     if id == "temples" {
-                        vec![(K::GlobalTaxModifier, ModifierValue::Permille(125))]
+                        vec![
+                            (K::GlobalTaxModifier, ModifierValue::Permille(125)),
+                            (K::ProductionEfficiency, ModifierValue::Permille(200)),
+                        ]
                     } else {
                         vec![]
                     },
@@ -8829,9 +8832,28 @@ fn government_factions_settle_opening_tradition_and_apply_only_the_leader() {
         .unwrap()
         .conditionals
         .push(clear);
-    let inactive = world.with_government_rules(rules);
+    let mut inactive = world.with_government_rules(rules);
     assert!(inactive.government_factions("AAA").is_none());
     assert_eq!(rate(&inactive), before);
+
+    // 月初先结财政，后结派系。读档后下月的实收才体现本次执政效果。
+    let receipts = |w: &World| {
+        let bill = w
+            .country("AAA")
+            .unwrap()
+            .finances
+            .last_settlement()
+            .unwrap();
+        (bill.tax, bill.production)
+    };
+    let base = (Money::ONE, Money::new(5, 1));
+    assert_eq!(receipts(&restored.world), base);
+    let mut active = restored.world;
+    let mut next = restored.simulation;
+    next.advance_days(&mut active, 28, Some("AAA"));
+    sim.advance_days(&mut inactive, 28, Some("AAA"));
+    assert_eq!(receipts(&inactive), base);
+    assert_eq!(receipts(&active), (Money::new(1125, 3), Money::new(6, 1)));
 }
 
 #[test]
