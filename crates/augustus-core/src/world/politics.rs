@@ -70,7 +70,7 @@ impl World {
         Some([
             i64::from(adm),
             i64::from(dip) - i64::from(self.relation_slot_penalty(tag)) - i64::from(navy),
-            i64::from(mil) - i64::from(land),
+            i64::from(mil) - i64::from(land) - self.war_taxes_due(tag),
         ])
     }
 

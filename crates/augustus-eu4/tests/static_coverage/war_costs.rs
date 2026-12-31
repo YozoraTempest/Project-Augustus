@@ -1,0 +1,398 @@
+// SPDX-License-Identifier: GPL-3.0-only
+use super::*;
+
+#[test]
+#[ignore = "EU4_GAME_DIR"]
+fn capital_level_on_real_paris() {
+    let base = ContentStack::single_base(std::path::PathBuf::from(
+        std::env::var_os("EU4_GAME_DIR").unwrap(),
+    ));
+    let results = [0, 1, 4].map(|level| {
+        let (extra, _dir) = layer(
+            "fort",
+            &[(
+                "common/static_modifiers/zz_forts.txt",
+                &format!("capital_city = {{ fort_level = {level} }}"),
+            )],
+        );
+        let game = if level == 1 {
+            opening(&base).unwrap()
+        } else {
+            opening(&ContentStack::from_layers(
+                [base.layers(), &[extra]].concat(),
+            ))
+            .unwrap()
+        };
+        let w = game.state();
+        if level == 1 {
+            let date = game.start_date();
+            let mut actual = w.clone().with_opening_wars(
+                vec![OpeningWarSpec {
+                    started_on: date,
+                    casus_belli: Default::default(),
+                    attackers: vec![("ENG".into(), date)],
+                    defenders: vec![("FRA".into(), date)],
+                }],
+                vec![],
+            );
+            let rules = &actual.military_rules().war_costs;
+            assert_eq!(rules.city_growth, Some(Money::new(5, 2)));
+            assert_eq!(rules.manpower_growth, Some(Money::new(1, 2)));
+            assert_eq!(
+                rules.blockaded[&ModifierKey::ShipRecruitSpeed],
+                ModifierValue::Permille(200)
+            );
+            assert_eq!(
+                rules.blockaded[&ModifierKey::RegimentRecruitSpeed],
+                ModifierValue::Permille(200)
+            );
+            assert_eq!(
+                rules.blockaded[&ModifierKey::ProvinceTradePowerModifier],
+                ModifierValue::Permille(-1000)
+            );
+            assert_eq!(
+                rules.blockaded[&ModifierKey::LocalMonthlyDevastation],
+                ModifierValue::Flat(Money::new(25, 2))
+            );
+            assert_eq!(
+                rules.total_blockaded[&ModifierKey::WarExhaustion],
+                ModifierValue::Flat(Money::new(1, 1))
+            );
+            for key in [ModifierKey::GlobalTradePower, ModifierKey::TradeSteering] {
+                assert_eq!(rules.total_blockaded[&key], ModifierValue::Permille(-750));
+            }
+            let quote = |w: &World| {
+                w.quote_mercenary("FRA", "merc__local_free_company", 183, date)
+                    .unwrap()
+            };
+            let normal = quote(&actual);
+            actual.execute(taxes(true), date).unwrap();
+            assert!(actual.war_taxes_active("FRA"));
+            let discounted = quote(&actual);
+            assert!(discounted.monthly < normal.monthly);
+            actual.execute(taxes(false), date).unwrap();
+            assert_eq!(quote(&actual), normal);
+        }
+        (
+            w.province_fort_level(183),
+            w.province_garrison_cap(183),
+            w.siege_required_men(183),
+        )
+    });
+    assert_eq!(
+        results,
+        [(0, 0, None), (1, 1000, Some(3000)), (4, 4000, Some(12000))]
+    );
+}
+
+use augustus_core::{
+    Command, SavedGame, Simulation, World,
+    sync::{SeatFrame, SeatSyncTarget},
+};
+
+#[test]
+fn additive_fort_survives_relocation_and_reinforces_only_at_month_start() {
+    let (low, _a) = layer(
+        "low",
+        &[(
+            "common/static_modifiers/z.txt",
+            "capital_city = { fort_level = 4 } city = { garrison_growth = 0.5 } manpower = { garrison_growth = 0.7 }",
+        )],
+    );
+    let (high, _b) = layer(
+        "high",
+        &[
+            (
+                "common/static_modifiers/a.txt",
+                "capital_city = { fort_level = 1 } city = { garrison_growth = 0.0502 } manpower = { garrison_growth = 0.0101 }",
+            ),
+            (
+                "common/buildings/watch.txt",
+                "watch = { cost = 10 time = 1 modifier = { fort_level = 2 } }",
+            ),
+            (
+                "history/provinces/2 - Lark.txt",
+                "owner = FRA controller = FRA add_core = FRA base_tax = 8 base_production = 6 base_manpower = 5 watch = yes",
+            ),
+        ],
+    );
+    let game = opening(&stack(&[low, high])).unwrap();
+    let mut w = game.state().clone();
+    let mut sim = Simulation::new(game.start_date());
+    let fort = |w: &World, id| {
+        (
+            w.province_fort_level(id),
+            w.province_garrison_cap(id),
+            w.siege_required_men(id),
+        )
+    };
+    assert_eq!(fort(&w, 2), (3, 3000, Some(9000)));
+    w.set_capital("FRA", 1).unwrap();
+    assert_eq!(fort(&w, 2), (2, 2000, Some(6000)));
+    assert_eq!(fort(&w, 1), (1, 1000, Some(3000)));
+    w.set_capital("FRA", 2).unwrap();
+    assert_eq!(fort(&w, 1), (0, 0, None));
+    assert_eq!(w.province_garrison(2), Some(2000));
+    w.set_fort_mothballed(2, true).unwrap();
+    assert_eq!(w.siege_required_men(2), Some(1000));
+    w.set_fort_mothballed(2, false).unwrap();
+    sim.advance_days(&mut w, 19, Some("FRA"));
+    assert_eq!(w.province_garrison(2), Some(0));
+    let mut restored = SavedGame::capture(&w, &sim, "FRA")
+        .restore(game.state())
+        .unwrap();
+    restored
+        .simulation
+        .advance_days(&mut restored.world, 1, Some("FRA"));
+    assert_eq!(restored.world.province_garrison(2), Some(302));
+}
+
+fn taxes(active: bool) -> Command {
+    Command::SetWarTaxes {
+        country: "FRA".into(),
+        active,
+        monthly_mil: 2,
+    }
+}
+
+#[test]
+fn war_taxes_follow_private_switch_and_reprice_active_companies_once() {
+    let (rules, _dir) = layer(
+        "war",
+        &[
+            (
+                "common/mercenary_companies/reed.txt",
+                "reed = { min_size = 4 cost_modifier = 0.75 }",
+            ),
+            (
+                "common/static_modifiers/war.txt",
+                "war_taxes = { land_maintenance_modifier = -0.15 naval_maintenance_modifier = -0.15 merc_maintenance_modifier = -0.05 }",
+            ),
+            (
+                "decisions/credit.txt",
+                "country_decisions = { credit = { effect = { add_mil_power = 30 } ai_will_do = { factor = 0 } } }",
+            ),
+        ],
+    );
+    let game = opening(&stack(&[rules])).unwrap();
+    let date = game.start_date();
+    let mut w = game.state().clone();
+    w.execute(
+        Command::EnactDecision {
+            country: "FRA".into(),
+            decision_id: "credit".into(),
+        },
+        date,
+    )
+    .unwrap();
+    w.execute(taxes(true), date).unwrap();
+    assert!(w.war_taxes_enabled("FRA"));
+    assert!(!w.war_taxes_active("FRA"));
+    assert_eq!(w.war_taxes_due("FRA"), 0);
+    w.execute(taxes(false), date).unwrap();
+    w.declare_war("ENG", "FRA", date).unwrap();
+    let frame = || SeatFrame {
+        date,
+        humans: &["FRA", "ENG"],
+        events: &[],
+    };
+    let seat = |tag: &str| {
+        w.extract_seat_baseline(
+            SeatSyncTarget::Country(tag.into()),
+            &w.visibility_for(Some(tag)),
+            frame(),
+        )
+    };
+    let (base, mut own) = seat("FRA");
+    let (_, mut other) = seat("ENG");
+    let mut mirror = game.state().clone();
+    mirror
+        .apply_authoritative_baseline(game.state(), &base)
+        .unwrap();
+    let quote = |w: &World| w.quote_mercenary("FRA", "reed", 2, date).unwrap();
+    let full = quote(&w);
+    w.take_change_log();
+    w.execute(taxes(true), date).unwrap();
+    let update = w.extract_seat_delta(&mut own, frame(), w.change_log(), None);
+    let hidden = w.extract_seat_delta(&mut other, frame(), w.change_log(), None);
+    assert!(
+        !serde_json::to_string(&hidden)
+            .unwrap()
+            .contains("war_taxes")
+    );
+    mirror
+        .apply_authoritative_patch(game.state(), &update)
+        .unwrap();
+    assert!(mirror.war_taxes_active("FRA"));
+    let taxed = quote(&w);
+    assert_eq!(quote(&mirror), taxed);
+    assert_eq!(
+        taxed.monthly,
+        full.monthly * Money::new(85, 2) * Money::new(95, 2)
+    );
+    assert!(w.hire_mercenary("FRA", &full, date).is_err());
+    let id = w.hire_mercenary("FRA", &taxed, date).unwrap();
+    let mut sim = Simulation::new(date);
+    sim.advance_days(
+        &mut w,
+        date.days_until(taxed.task.completes_on).try_into().unwrap(),
+        Some("FRA"),
+    );
+    assert!(w.capture_mercenaries().contracts[&id].arrived);
+    let bytes = serde_json::to_vec(&SavedGame::capture(&w, &sim, "FRA")).unwrap();
+    let mut restored = serde_json::from_slice::<SavedGame>(&bytes)
+        .unwrap()
+        .restore(game.state())
+        .unwrap();
+    let broken = String::from_utf8(bytes)
+        .unwrap()
+        .replace("\"war_taxes\":true", "\"war_taxes\":1");
+    assert!(serde_json::from_str::<SavedGame>(&broken).is_err());
+    assert!(restored.world.war_taxes_enabled("FRA"));
+    restored
+        .world
+        .execute(taxes(false), sim.clock().date())
+        .unwrap();
+    assert_eq!(
+        restored.world.capture_mercenaries().contracts[&id].quote,
+        taxed
+    );
+    let bill = |w: &World| {
+        w.country_monthly_budget("FRA")
+            .unwrap()
+            .base_army_maintenance
+    };
+    assert_eq!(
+        bill(&w),
+        (bill(&restored.world) - full.monthly) * Money::new(85, 2) + taxed.monthly
+    );
+    let mil = |w: &World| w.country("FRA").unwrap().monarch_power.mil;
+    let expected = mil(&restored.world);
+    assert_eq!(mil(&w), expected);
+    let expected_bill = |world: &World| {
+        world
+            .forecast_country_monthly_budget("FRA", sim.clock().date())
+            .unwrap()
+            .army_maintenance
+    };
+    let billed = [expected_bill(&w), expected_bill(&restored.world)];
+    let days = 31;
+    sim.advance_days(&mut w, days, Some("FRA"));
+    restored
+        .simulation
+        .advance_days(&mut restored.world, days, Some("FRA"));
+    assert_eq!(mil(&w) + 2, mil(&restored.world));
+    let paid = |w: &World| {
+        w.country("FRA")
+            .unwrap()
+            .finances
+            .last_settlement()
+            .unwrap()
+            .army_maintenance
+    };
+    assert_eq!([paid(&w), paid(&restored.world)], billed);
+    assert!(paid(&w) < paid(&restored.world));
+}
+
+#[test]
+fn missing_and_explicit_zero_replace_whole_war_sections() {
+    let (first, _a) = layer(
+        "first",
+        &[(
+            "common/static_modifiers/z.txt",
+            "capital_city = { fort_level = 4 } city = { garrison_growth = 0.09 } manpower = { garrison_growth = 0.06 } blockaded = { regiment_recruit_speed = 0.3 } total_blockaded = { global_trade_power = -0.3 } war_taxes = { land_maintenance_modifier = -0.3 }",
+        )],
+    );
+    let (last, _b) = layer(
+        "last",
+        &[(
+            "common/static_modifiers/a.txt",
+            "capital_city = { } city = { garrison_growth = 0 } manpower = { } blockaded = { ship_recruit_speed = 0 } total_blockaded = { trade_steering = 0 } war_taxes = { merc_maintenance_modifier = -0.2 }",
+        )],
+    );
+    let game = opening(&stack(&[first, last])).unwrap();
+    let mut w = game.state().clone();
+    assert_eq!(w.province_fort_level(2), 0);
+    assert_eq!(w.garrison_growth_rate(2), Some(Money::ZERO));
+    let rules = &w.military_rules().war_costs;
+    assert_eq!(rules.city_growth, Some(Money::ZERO));
+    assert_eq!(rules.manpower_growth, None);
+    assert_eq!(
+        rules.blockaded,
+        [(ModifierKey::ShipRecruitSpeed, ModifierValue::Permille(0))].into()
+    );
+    assert_eq!(
+        rules.total_blockaded,
+        [(ModifierKey::TradeSteering, ModifierValue::Permille(0))].into()
+    );
+    let date = game.start_date();
+    w.declare_war("ENG", "FRA", date).unwrap();
+    let before = w.country_monthly_budget("FRA").unwrap().army_maintenance;
+    assert!(before > Money::ZERO);
+    w.execute(taxes(true), date).unwrap();
+    assert_eq!(
+        w.country_monthly_budget("FRA").unwrap().army_maintenance,
+        before
+    );
+    assert_eq!(
+        w.country_modifier_breakdown("FRA", ModifierKey::MercMaintenanceModifier)
+            .unwrap()
+            .permille_total,
+        -200
+    );
+}
+
+#[test]
+fn war_taxes_replay_after_checkpoint_and_reject_another_country() {
+    use augustus_core::{
+        EventSink,
+        lockstep::{FrameError, Host, Proposal, Seat},
+    };
+    let game = opening(&stack(&[])).unwrap();
+    let mut w = game.state().clone();
+    let mut sim = Simulation::new(game.start_date());
+    let seats = [(1, "FRA"), (2, "ENG")].map(|(id, tag)| {
+        (
+            id,
+            Seat {
+                country: tag.into(),
+                peer: Some(id),
+            },
+        )
+    });
+    let mut host = Host::new(&mut w, 1, seats.into(), false, 0).unwrap();
+    let proposal = |seat, sequence, active| Proposal {
+        generation: 1,
+        seat,
+        sequence,
+        command: taxes(active),
+    };
+    assert!(matches!(
+        host.submit(2, proposal(2, 1, true)),
+        Err(FrameError::Actor(2))
+    ));
+    host.submit(1, proposal(1, 1, true)).unwrap();
+    let mut sink = EventSink::for_commit();
+    host.seal(&mut w, &mut sim, vec![], false, &mut sink)
+        .unwrap();
+    let (mut replica_world, mut replica_sim, mut replica) = host
+        .checkpoint(&w, &sim)
+        .unwrap()
+        .restore(game.state(), 4)
+        .unwrap();
+    assert!(replica_world.war_taxes_enabled("FRA"));
+    host.submit(1, proposal(1, 2, false)).unwrap();
+    let (frame, _) = host
+        .seal(&mut w, &mut sim, vec![], false, &mut sink)
+        .unwrap();
+    replica.insert(frame).unwrap();
+    replica
+        .apply_next(&mut replica_world, &mut replica_sim, &mut sink)
+        .unwrap()
+        .unwrap();
+    assert!(!w.war_taxes_enabled("FRA"));
+    assert_eq!(
+        replica_world.country("FRA").unwrap().finances,
+        w.country("FRA").unwrap().finances
+    );
+}

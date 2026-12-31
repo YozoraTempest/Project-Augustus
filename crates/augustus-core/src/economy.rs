@@ -163,6 +163,8 @@ const fn first_loan_id() -> u32 {
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct CountryFinances {
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub(crate) war_taxes: bool,
     #[serde(default, skip_serializing_if = "Money::is_zero")]
     pub inflation: Money,
     treasury: Money,
@@ -197,6 +199,7 @@ pub struct CountryFinances {
 impl Default for CountryFinances {
     fn default() -> Self {
         Self {
+            war_taxes: false,
             inflation: Money::ZERO,
             treasury: Money::ZERO,
             naval_remainder: Money::ZERO,

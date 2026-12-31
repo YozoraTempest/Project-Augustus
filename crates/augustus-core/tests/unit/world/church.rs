@@ -466,6 +466,27 @@ fn m7c_mcp_church_war_modifiers() {
             .unwrap();
     }
     assert_eq!(w.war_taxes_monthly_cost("AAA"), Some(0));
+    w = w.with_opening_wars(
+        vec![crate::OpeningWarSpec {
+            started_on: date(),
+            casus_belli: Default::default(),
+            attackers: vec![("AAA".into(), date())],
+            defenders: vec![("CCC".into(), date())],
+        }],
+        vec![],
+    );
+    w.countries.get_mut("AAA").unwrap().monarch_power.mil = 5;
+    session
+        .execute(
+            &mut w,
+            &sim,
+            Some("AAA"),
+            "set_war_taxes",
+            json!({"active":true,"monthly_mil":0}).as_object().unwrap(),
+        )
+        .unwrap();
+    w.settle_war_taxes();
+    assert_eq!(w.countries["AAA"].monarch_power.mil, 5);
     assert_eq!(w.religious_warscore_factor("AAA", "CCC"), 900);
     assert_eq!(w.religious_warscore_factor("AAA", "AAA"), 1000);
     apply(&mut w, AspectChange::Remove("a".into()));
@@ -474,6 +495,8 @@ fn m7c_mcp_church_war_modifiers() {
     w.expire_script_modifiers(date().checked_add_days(3650).unwrap(), None);
     assert_eq!(w.religious_warscore_factor("AAA", "CCC"), 1000);
     assert_eq!(w.war_taxes_monthly_cost("AAA"), Some(2));
+    w.settle_war_taxes();
+    assert_eq!(w.countries["AAA"].monarch_power.mil, 3);
 }
 
 #[test]

@@ -417,6 +417,7 @@ pub(super) fn run_day(
                 if monthly {
                     world.settle_monthly_policies(date, humans, sink.as_deref_mut());
                     world.settle_traditions(date);
+                    world.settle_war_taxes();
                 }
             }
             CompanyExpiry => world.expire_trade_companies(date),

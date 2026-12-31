@@ -190,7 +190,7 @@ impl World {
 
     fn recruitment_modifiers(&self, tag: &str, kind: UnitKind, province: u32) -> (Money, Money) {
         let mut cost = self.national_regiment_modifier(tag, kind);
-        let delay = self.blockade_recruit_time(province);
+        let delay = self.local_recruit_time(province, crate::ModifierKey::RegimentRecruitSpeed);
         let Some(province) = self.province(province) else {
             return (cost, Money::ZERO);
         };

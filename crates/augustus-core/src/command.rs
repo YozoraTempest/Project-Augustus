@@ -827,6 +827,11 @@ pub enum Command {
         province: u32,
         order_id: u32,
     },
+    SetWarTaxes {
+        country: String,
+        active: bool,
+        monthly_mil: i64,
+    },
 }
 
 /// 交互报价锁定的支付快照；无付费动作必须显式声明 `None`。
@@ -953,6 +958,7 @@ impl Command {
             | Self::UpgradeGreatProject { country, .. }
             | Self::StartConstruction { country, .. }
             | Self::BuildSpecialShip { country, .. }
+            | Self::SetWarTaxes { country, .. }
             | Self::CancelSpecialShip { country, .. }
             | Self::BuildShip { country, .. }
             | Self::CastImperialVote { country, .. }
@@ -1201,6 +1207,8 @@ pub enum CommandError {
     Policy(#[from] crate::PolicyBlock),
     #[error(transparent)]
     Celestial(#[from] crate::CelestialBlock),
+    #[error("war taxes unavailable or quote changed")]
+    WarTaxes,
 }
 
 impl From<crate::peace::TreatyError> for CommandError {
@@ -1227,6 +1235,7 @@ impl CommandError {
         match self {
             Self::Colony(e) => e.error_code(),
             Self::RebelAction => "rebels.unavailable",
+            Self::WarTaxes => "war_taxes.unavailable",
             Self::Script(error) => error.error_code(),
             Self::Idea(error) => error.error_code(),
             Self::Technology(error) => error.error_code(),
@@ -1675,6 +1684,14 @@ impl World {
             }
             Command::CancelConversion { country, province } => {
                 self.cancel_conversion(&country, province, date)?;
+                Ok(CommandOutcome::Applied)
+            }
+            Command::SetWarTaxes {
+                country,
+                active,
+                monthly_mil,
+            } => {
+                self.set_war_taxes(&country, active, monthly_mil)?;
                 Ok(CommandOutcome::Applied)
             }
             Command::SetAutomaticMissionaries { country, count } => {

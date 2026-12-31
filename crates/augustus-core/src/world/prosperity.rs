@@ -295,7 +295,6 @@ impl World {
             return month;
         }
         let rules = &self.script_catalog.land_rules;
-        let coverage = self.recompute_blockades(|id| self.fleet_siege(id));
         let mut national = BTreeMap::new();
         let mut damaged = BTreeSet::new();
         let full = Money::from(100);
@@ -307,14 +306,13 @@ impl World {
             let local = self.land_flat(id, LocalMonthlyDevastation, &mut national);
             let occupied = p.owner.is_some() && p.controller.is_some() && p.owner != p.controller;
             let siege = p.siege.is_some() || p.occupation.is_some();
-            let blockade = coverage.get(&id).copied().unwrap_or_default();
             let old = self
                 .land_conditions
                 .devastation
                 .get(&id)
                 .copied()
                 .unwrap_or_default();
-            if local.is_zero() && !occupied && !siege && blockade.is_zero() && old.is_zero() {
+            if local.is_zero() && !occupied && !siege && old.is_zero() {
                 return;
             }
             let mut delta = match (&p.owner, &p.controller) {
@@ -329,9 +327,8 @@ impl World {
                 delta += rules.siege_monthly.unwrap_or_default() * Money::from(12);
             }
             delta += local * Money::from(12);
-            delta += blockade * Money::from(3);
             let value = (old + delta).clamp(Money::ZERO, Money::from(1200));
-            if value != old || !blockade.is_zero() || !local.is_zero() || !old.is_zero() {
+            if value != old || !local.is_zero() || !old.is_zero() {
                 month.devastation.insert(id, (old, value));
             }
             if value > Money::ZERO

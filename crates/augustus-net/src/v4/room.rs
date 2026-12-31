@@ -1055,7 +1055,9 @@ impl AuthorityRoom {
             | Command::DiplomaticMission {
                 actor: a, target, ..
             } => a == actor && self.world.owned_land_provinces(target).any(explored),
-            Command::ChangeChurchAspect { country, .. } => country == actor,
+            Command::SetWarTaxes { country, .. } | Command::ChangeChurchAspect { country, .. } => {
+                country == actor
+            }
             Command::HireMercenary { country, expected } => {
                 country == actor
                     && expected.employer == self.world.country_instance(actor)

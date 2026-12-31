@@ -163,6 +163,7 @@ impl World {
             self.war_state.insert(war);
         }
         self.war_state.reindex();
+        self.blockade_cache = Default::default();
         let mut latest = BTreeMap::new();
         for (a, b, until) in truces {
             if a == b
@@ -298,15 +299,6 @@ impl World {
             for (tag, score) in contributions {
                 *totals.entry(tag).or_default() += score;
             }
-        }
-        for (tag, delta) in blockades.exhaustion {
-            let country = self.countries.get_mut(&tag).unwrap();
-            country.war_exhaustion_milli =
-                (country.war_exhaustion_milli + delta).min(MAX_WAR_EXHAUSTION_MILLI);
-            self.change_log.country(
-                super::politics::war_exhaustion_domains() | D::BLOCKADES,
-                &tag,
-            );
         }
         let cap = i64::from(self.diplomacy_rules.goal_cap_milli);
         let tick = i64::from(self.diplomacy_rules.goal_tick_milli);

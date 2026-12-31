@@ -632,7 +632,7 @@ impl SessionRead<'_> {
                     return Err(args.invalid("province_id"));
                 }
                 Ok(
-                    json!({"province_id":id,"coverage":world.blockade_coverage(id),"devastation":own.then(||world.province_devastation(id))}),
+                    json!({"province_id":id,"coverage":world.blockade_coverage(id),"total_blockaded":own.then(||world.total_blockaded(tag)),"devastation":own.then(||world.province_devastation(id))}),
                 )
             }
             "capital_actions" => {
@@ -808,7 +808,12 @@ impl SessionRead<'_> {
                 );
                 serde_json::to_value(view).map_err(|error| Failure::new("query.serialize", error))
             }
-            "war_taxes" => Ok(json!({"monthly_mil":world.war_taxes_monthly_cost(self.player()?)})),
+            "war_taxes" => {
+                let tag = self.player()?;
+                Ok(
+                    json!({"monthly_mil":world.war_taxes_monthly_cost(tag),"enabled":world.war_taxes_enabled(tag),"active":world.war_taxes_active(tag),"due":world.war_taxes_due(tag)}),
+                )
+            }
             "faith_resources" => {
                 if let Some(key) = values.keys().next() {
                     return Err(Failure::new(
@@ -984,6 +989,9 @@ fn modifier_breakdown_value(
             if !matches!(
                 entry.source,
                 crate::ModifierSource::Campaign { .. }
+                    | crate::ModifierSource::WarTaxes
+                    | crate::ModifierSource::TotalBlockaded
+                    | crate::ModifierSource::Blockaded
                     | crate::ModifierSource::Inflation
                     | crate::ModifierSource::FaithResource { .. }
                     | crate::ModifierSource::FervorFocus { .. }

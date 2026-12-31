@@ -1207,3 +1207,48 @@ fn slow_peer_coalesces_until_it_catches_up_then_recovers_both_send_slots() {
     send(&mut q, 7);
     assert_eq!(q.in_flight(), 2);
 }
+
+#[test]
+fn war_taxes_round_trip_inside_the_existing_private_finances_row() {
+    use augustus_core::{Command, sync::SeatFrame};
+    let stack = ContentStack::single_base(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../tests/fixtures/mini_eu4"
+    ));
+    let (game, _) = OpeningWorld::load_requested(&stack, Some("1444.11.11"), None, None).unwrap();
+    let mut w = game.state().clone();
+    let date = game.start_date();
+    let frame = || SeatFrame {
+        date,
+        humans: &["FRA"],
+        events: &[],
+    };
+    let (base, mut cursor) = w.extract_seat_baseline(
+        SeatSyncTarget::Country("FRA".into()),
+        &w.visibility_for(Some("FRA")),
+        frame(),
+    );
+    let mut mirror = game.state().clone();
+    mirror
+        .apply_authoritative_baseline(game.state(), &base)
+        .unwrap();
+    let dict = dictionary();
+    for active in [true, false] {
+        w.take_change_log();
+        w.execute(
+            Command::SetWarTaxes {
+                country: "FRA".into(),
+                active,
+                monthly_mil: 2,
+            },
+            date,
+        )
+        .unwrap();
+        let d = w.extract_seat_delta(&mut cursor, frame(), w.change_log(), None);
+        let received = decode_delta(&dict, &encode_delta(&dict, &d).unwrap()).unwrap();
+        mirror
+            .apply_authoritative_patch(game.state(), &received)
+            .unwrap();
+        assert_eq!(mirror.war_taxes_enabled("FRA"), active);
+    }
+}

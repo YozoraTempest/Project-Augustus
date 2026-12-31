@@ -31,6 +31,23 @@ fn conflict(speed: u32) -> World {
         }],
         vec![],
     );
+    use ModifierKey::*;
+    w.military_rules.war_costs.blockaded = [
+        (
+            LocalMonthlyDevastation,
+            ModifierValue::Flat(Money::new(25, 2)),
+        ),
+        (RegimentRecruitSpeed, ModifierValue::Permille(200)),
+        (ShipRecruitSpeed, ModifierValue::Permille(200)),
+        (ProvinceTradePowerModifier, ModifierValue::Permille(-1000)),
+    ]
+    .into();
+    w.military_rules.war_costs.total_blockaded = [
+        (WarExhaustion, ModifierValue::Flat(Money::new(1, 1))),
+        (GlobalTradePower, ModifierValue::Permille(-750)),
+        (TradeSteering, ModifierValue::Permille(-750)),
+    ]
+    .into();
     w.naval_rules.ports.insert(2, 4);
     let light = w.naval_rules.ships.get_mut("light").unwrap();
     light.speed = Money::from(speed);
@@ -50,6 +67,7 @@ fn shared_capacity_weights_both_ports_and_scores_only_the_goal() {
     assert_eq!(w.recompute_blockades(|_| 1)[&1], Money::new(55, 2));
     assert_eq!(w.province_trade_power(2).unwrap().local_permille, -500);
     w.tick_capital_goals();
+    w.settle_monthly_politics();
     assert_eq!(w.capture_blockades()[&1]["BBB"], Money::new(16, 3));
     assert_eq!(w.countries["AAA"].war_exhaustion_milli, 50);
     assert_eq!(
@@ -63,6 +81,7 @@ fn full_month_and_return_to_port() {
     let mut w = conflict(96);
     w.settle_land_conditions(None);
     w.tick_capital_goals();
+    w.settle_monthly_politics();
     assert_eq!(w.province_devastation(1), Some(Money::new(25, 2)));
     assert_eq!(w.province_trade_power(1).unwrap().weight, 0);
     assert_eq!(w.countries["AAA"].war_exhaustion_milli, 100);
@@ -76,9 +95,16 @@ fn full_month_and_return_to_port() {
         ),
         12
     );
-    w.naval.fleets.get_mut(&10).unwrap().province = 3;
+    w.naval_rules.ports.insert(3, 4);
+    w.naval_rules.port_distances.insert(3, 10);
+    w.move_fleet("BBB", 10, 3, date()).unwrap();
+    assert_eq!(w.blockade_coverage(1), Money::ONE);
+    let arrival = w.fleets()[&10].movement.as_ref().unwrap().leg.completes_on;
+    w.advance_navy(arrival);
+    assert_eq!(w.fleets()[&10].province, 3);
     w.settle_land_conditions(None);
     w.tick_capital_goals();
+    w.settle_monthly_politics();
     assert_eq!(w.province_devastation(1), Some(Money::new(25, 2)));
     assert!(w.province_trade_power(1).unwrap().weight > 0);
     assert_eq!(w.countries["AAA"].war_exhaustion_milli, 100);
@@ -92,9 +118,11 @@ fn peace_or_transfer_invalidates_coverage() {
     assert_eq!(w.blockade_coverage(1), Money::ONE);
     let p = w.provinces.get_mut(&1).unwrap();
     p.owner = Some("BBB".into());
+    w.change_log.mark(D::MAP_CONTROL);
     assert_eq!(w.blockade_coverage(1), Money::ZERO);
     let p = w.provinces.get_mut(&1).unwrap();
     p.controller = p.owner.clone();
+    w.change_log.mark(D::MAP_CONTROL);
     assert_eq!(w.blockade_coverage(1), Money::ZERO);
     assert_eq!(w.blockade_coverage(2), Money::ONE);
     w.war_state.remove(1);
@@ -312,5 +340,150 @@ fn naval_tradition_changes_live_blockade_and_daily_morale_only_once() {
         assert_eq!(w.blockade_coverage(2), Money::new(coverage, 2));
         w.advance_navy(date());
         assert_eq!(w.fleets()[&10].ship_condition(11).morale, morale);
+    }
+}
+
+#[test]
+fn ai_arrival_changes_new_quotes_only_and_control_reweights_the_coast() {
+    let mut w = conflict(48);
+    w.naval_rules.ports.insert(3, 4);
+    w.naval.fleets.get_mut(&10).unwrap().province = 3;
+    w.military_rules.infantry_days = 10;
+    w.start_ship("AAA", 1, ShipKind::Light, date()).unwrap();
+    let initial = w.ship_queue(1)[0].clone();
+    assert_eq!(date().days_until(initial.task.completes_on), 10);
+    assert_eq!(w.total_blockaded("AAA"), Money::ZERO);
+    w.direct_naval_ai(&["AAA"], date());
+    let arrival = w.fleets()[&10].movement.as_ref().unwrap().leg.completes_on;
+    assert_eq!(w.blockade_coverage(1), Money::ZERO);
+    w.advance_navy(arrival);
+    assert_eq!(w.blockade_coverage(1), Money::new(5, 1));
+    assert_eq!(w.country_rate("AAA", ModifierKey::GlobalTradePower), -375);
+    assert_eq!(w.steering_for("AAA", "bay"), 625);
+    assert_eq!(w.recruitment_terms(1, UnitKind::Infantry).1, 11);
+    assert_eq!(w.ship_queue(1)[0], initial);
+    w.start_ship("AAA", 1, ShipKind::Light, arrival).unwrap();
+    let later = w.ship_queue(1)[1].clone();
+    assert_eq!(
+        initial
+            .task
+            .completes_on
+            .days_until(later.task.completes_on),
+        11
+    );
+    w.set_province_controller(2, "BBB");
+    assert_eq!(w.blockade_coverage(2), Money::ZERO);
+    assert_eq!(w.total_blockaded("AAA").round_dp(6), Money::new(5, 1));
+    w.set_province_controller(2, "AAA");
+    w.force_white_peace("BBB", "AAA", arrival).unwrap();
+    assert_eq!(w.country_rate("AAA", ModifierKey::GlobalTradePower), 0);
+    assert_eq!(w.steering_for("AAA", "bay"), 1000);
+    assert_eq!(w.recruitment_terms(1, UnitKind::Infantry).1, 10);
+    w.advance_navy(initial.task.completes_on);
+    assert_eq!(w.ship_queue(1), std::slice::from_ref(&later));
+    w.advance_navy(later.task.completes_on);
+    assert!(w.ship_queue(1).is_empty());
+    assert_eq!(
+        w.fleets()
+            .values()
+            .filter(|f| f.country == "AAA")
+            .map(|f| f.ships.len())
+            .sum::<usize>(),
+        2
+    );
+}
+
+#[test]
+fn individual_blockade_sources_do_not_recreate_the_fixed_penalties() {
+    use ModifierKey::*;
+    let mut w = conflict(96);
+    w.military_rules.infantry_days = 10;
+    w.military_rules
+        .war_costs
+        .blockaded
+        .remove(&RegimentRecruitSpeed);
+    w.military_rules
+        .war_costs
+        .blockaded
+        .remove(&ProvinceTradePowerModifier);
+    w.military_rules
+        .war_costs
+        .total_blockaded
+        .remove(&WarExhaustion);
+    w.military_rules
+        .war_costs
+        .total_blockaded
+        .remove(&TradeSteering);
+    w.settle_monthly_politics();
+    w.tick_capital_goals();
+    assert_eq!(w.countries["AAA"].war_exhaustion_milli, 0);
+    assert_eq!(w.country_rate("AAA", GlobalTradePower), -750);
+    let reduced = w.trade_projection().nodes["bay"].powers["AAA"];
+    assert!(reduced > Money::ZERO);
+    w.military_rules
+        .war_costs
+        .total_blockaded
+        .remove(&GlobalTradePower);
+    assert_eq!(
+        w.trade_projection().nodes["bay"].powers["AAA"],
+        reduced * Money::from(4)
+    );
+    assert_eq!(w.steering_for("AAA", "bay"), 1000);
+    assert_eq!(w.province_trade_power(1).unwrap().local_permille, 0);
+    assert_eq!(w.recruitment_terms(1, UnitKind::Infantry).1, 10);
+    assert_eq!(
+        date().days_until(
+            w.quote_ship("AAA", 1, ShipKind::Light, date())
+                .unwrap()
+                .task
+                .completes_on
+        ),
+        12
+    );
+    w.military_rules.war_costs.blockaded.clear();
+    w.settle_land_conditions(None);
+    assert_eq!(w.province_devastation(1), Some(Money::ZERO));
+    assert_eq!(
+        date().days_until(
+            w.quote_ship("AAA", 1, ShipKind::Light, date())
+                .unwrap()
+                .task
+                .completes_on
+        ),
+        10
+    );
+}
+
+#[test]
+fn naval_bill_and_military_points_are_independent_when_taxes_lapse() {
+    let mut w = conflict(96);
+    w.naval_rules
+        .ships
+        .get_mut("light")
+        .unwrap()
+        .annual_maintenance = Money::from(12);
+    w.military_rules.war_costs.war_taxes.insert(
+        ModifierKey::NavalMaintenanceModifier,
+        ModifierValue::Permille(-150),
+    );
+    w.countries.get_mut("BBB").unwrap().monarch_power.mil = 3;
+    assert!(w.set_war_taxes("BBB", true, 0).is_err());
+    w.set_war_taxes("BBB", true, 2).unwrap();
+    assert!(w.set_war_taxes("BBB", true, 2).is_err());
+    for (days, bill, enabled) in [(30, Money::new(85, 2), true), (58, Money::ONE, false)] {
+        w.settle_war_taxes();
+        let (budgets, _) = w.prepare_monthly_budgets();
+        w.settle_prepared_monthly_finances(
+            date().checked_add_days(days).unwrap(),
+            &budgets,
+            vec![],
+        );
+        let c = w.country("BBB").unwrap();
+        assert_eq!(
+            c.finances.last_settlement().unwrap().naval_maintenance,
+            bill
+        );
+        assert_eq!(c.monarch_power.mil, 1);
+        assert_eq!(w.war_taxes_enabled("BBB"), enabled);
     }
 }

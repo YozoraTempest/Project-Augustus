@@ -24,7 +24,7 @@ const SCROLLBAR := preload("res://ui/runtime/ui_horizontal_scrollbar.gd")
 const LINECHART := preload("res://scenes/game/binders/eu4_linechart.gd")
 const UNSUPPORTED := {
 	"repay_all_loans": "CV_ECONOMY_LOAN_REPAY_ALL_TITLE", "debase_currency": "CV_DEBASE_CURRENCY",
-	"raise_wartaxes": "CV_RAISE_WARTAX_DIALOG_TITLE", "combat_inflation": "CV_COMBAT_INFLATION",
+	"combat_inflation": "CV_COMBAT_INFLATION",
 }
 
 

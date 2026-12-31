@@ -788,8 +788,6 @@ impl World {
                 .permille_total
                 .saturating_add(rules.coastal_trade_power_permille);
         }
-        rate.permille_total -=
-            i64::try_from((self.blockade_coverage(id) * Money::from(1000)).round()).unwrap();
         // 明细和权重共用同一次自治下限计算，国家修正也沿用本批次的省权缓存。
         let effective_autonomy_milli = if self.countries[owner].capital == Some(id) {
             0

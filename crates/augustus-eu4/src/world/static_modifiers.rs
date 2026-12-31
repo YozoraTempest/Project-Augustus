@@ -41,6 +41,14 @@ pub fn resolve_binding(block: &str, field: &str, scope: ModifierScope) -> Option
     use StaticBinding::*;
     if scope == ModifierScope::Province {
         return match (block, field) {
+            ("capital_city", "fort_level") => Some(Settlement(FortLevel)),
+            ("city" | "manpower", "garrison_growth") => Some(Settlement(GarrisonGrowth)),
+            ("blockaded", "regiment_recruit_speed") => Some(Modifier(RegimentRecruitSpeed)),
+            ("blockaded", "ship_recruit_speed") => Some(Modifier(ShipRecruitSpeed)),
+            ("blockaded", "local_monthly_devastation") => Some(Modifier(LocalMonthlyDevastation)),
+            ("blockaded", "province_trade_power_modifier") => {
+                Some(Modifier(ProvinceTradePowerModifier))
+            }
             (
                 "same_culture_group" | "non_accepted_culture" | "non_accepted_culture_republic",
                 "local_manpower_modifier" | "local_sailors_modifier" | "local_tax_modifier",
@@ -82,6 +90,20 @@ pub fn resolve_binding(block: &str, field: &str, scope: ModifierScope) -> Option
     }
     if scope != ModifierScope::Country {
         return None;
+    }
+    if matches!(
+        (block, field),
+        (
+            "total_blockaded",
+            "war_exhaustion" | "global_trade_power" | "trade_steering"
+        ) | (
+            "war_taxes",
+            "land_maintenance_modifier"
+                | "naval_maintenance_modifier"
+                | "merc_maintenance_modifier"
+        )
+    ) {
+        return Some(Modifier(script::parse_modifier_key(field)?));
     }
     if block == "corruption" && field == "min_autonomy" {
         return Some(Modifier(MinLocalAutonomy));
@@ -245,6 +267,27 @@ fn movement_key(field: &str) -> Option<ModifierKey> {
 
 /// 普通修正的单位转换。专用基础仍由领域读取器校验。
 pub fn parse_value(field: &str, raw: &str) -> Option<(ModifierKey, ModifierValue)> {
+    match field {
+        "fort_level" => {
+            return Some((
+                ModifierKey::FortLevel,
+                ModifierValue::Flat(raw.parse().ok()?),
+            ));
+        }
+        "garrison_growth" => {
+            return Some((
+                ModifierKey::GarrisonGrowth,
+                ModifierValue::Flat(raw.parse().ok()?),
+            ));
+        }
+        "regiment_recruit_speed" => {
+            return script::modifier_value(ModifierKey::RegimentRecruitSpeed, field, raw);
+        }
+        "ship_recruit_speed" => {
+            return script::modifier_value(ModifierKey::ShipRecruitSpeed, field, raw);
+        }
+        _ => {}
+    }
     if field == "monthly_heir_claim_increase" {
         return Some((
             ModifierKey::MonthlyHeirClaimIncrease,

@@ -4191,3 +4191,6 @@ mod readers;
 
 #[path = "static_coverage/power_accounts.rs"]
 mod power_accounts;
+
+#[path = "static_coverage/war_costs.rs"]
+mod war_costs;
