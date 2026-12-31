@@ -83,6 +83,7 @@ impl World {
         let mut forces = BTreeMap::<u32, BTreeMap<&str, (Money, usize)>>::new();
         for (&id, fleet) in self.fleets() {
             if sea.is_some_and(|s| s != fleet.province)
+                || matches!(fleet.mission, Some(crate::FleetMission::Privateer { .. }))
                 || fleet.retreating
                 || !self.naval_rules.sea_edges.contains_key(&fleet.province)
                 || !self.war_state.by_country.contains_key(&fleet.country)

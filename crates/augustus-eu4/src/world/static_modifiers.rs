@@ -124,7 +124,7 @@ pub fn resolve_binding(block: &str, field: &str, scope: ModifierScope) -> Option
         ("land_forcelimit", NumOfPronoiars) | ("diplomatic_reputation", NumOfSoyurghals) => {
             Settlement(key)
         }
-        ("navy_tradition", PrivateerEfficiency) => Unsupported,
+        ("navy_tradition", PrivateerEfficiency) => Modifier(key),
         ("bankruptcy" | "corruption", MonthlyMandate)
         | ("bankruptcy", GreatProjectUpgradeCost | MonthlyFervorIncrease) => Settlement(key),
         (

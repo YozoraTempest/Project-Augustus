@@ -314,3 +314,32 @@ fn naval_tradition_changes_live_blockade_and_daily_morale_only_once() {
         assert_eq!(w.fleets()[&10].ship_condition(11).morale, morale);
     }
 }
+
+#[test]
+fn privateering_stops_blockading_and_lost_light_ships_end_the_order() {
+    use crate::{Command, PrivateeringRules};
+    let mut w = conflict(48);
+    w.economy_rules.privateering = Some(PrivateeringRules {
+        power: Money::ONE,
+        monopoly: Money::ZERO,
+        collection: Money::ONE,
+        truce_threshold: Money::ONE,
+    });
+    assert!(w.blockade_coverage(1) > Money::ZERO);
+    w.execute(
+        Command::AssignFleetPrivateer {
+            country: "BBB".into(),
+            fleet_id: 10,
+            node_id: "bay".into(),
+        },
+        date(),
+    )
+    .unwrap();
+    assert_eq!(w.blockade_coverage(1), Money::ZERO);
+    assert!(w.trade_projection().nodes["bay"].privateer_power["BBB"] > Money::ZERO);
+    w.naval_rules.sailor_shortage_attrition = Money::from(100);
+    w.settle_naval_attrition(&[("BBB".into(), Money::ONE)].into());
+    assert!(w.trade_projection().nodes["bay"].privateer_power.is_empty());
+    assert!(!w.fleets().contains_key(&10));
+    assert_eq!(w.blockade_coverage(1), Money::ZERO);
+}

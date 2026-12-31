@@ -89,7 +89,8 @@ impl World {
                 if !self.has_light(id) {
                     self.clear_protection(id);
                 }
-                self.change_log.country(D::TREASURY, &country);
+                self.change_log
+                    .country(D::TREASURY | D::TRADE | D::BLOCKADES, &country);
             }
             if sunk {
                 self.naval.fleets.remove(&id);

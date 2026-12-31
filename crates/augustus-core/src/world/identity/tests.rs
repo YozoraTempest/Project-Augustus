@@ -578,3 +578,18 @@ fn formation_moves_campaign_control_and_luck_once() {
     assert_eq!(w.diplomat_capacity("ZZZ"), base + 3);
     assert_eq!(w.diplomat_capacity("AAA"), base);
 }
+
+#[test]
+fn privateering_truce_victor_follows_the_country_after_a_tag_change() {
+    let mut w = world();
+    let mut truce = crate::Truce::new(
+        ["AAA".into(), "CCC".into()],
+        date().checked_add_days(30).unwrap(),
+    );
+    truce.victor = Some("AAA".into());
+    w.war_state.truces.push(truce);
+    w.change_tag_atomic("AAA", "ZZZ", date()).unwrap();
+    let t = w.truce_between("CCC", "ZZZ").unwrap();
+    assert!(t.valid_terms());
+    assert_eq!(t.victor.as_deref(), Some("ZZZ"));
+}

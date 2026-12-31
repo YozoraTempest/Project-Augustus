@@ -36,6 +36,7 @@ var _mission_list: ScrollContainer
 var _trade_lists: Control
 var _trade_list: ScrollContainer
 var _privateer_list: ScrollContainer
+var _privateering := false
 var _showing_nodes := false
 var _quotes: Dictionary = {}
 var _sort_key := 0
@@ -173,6 +174,7 @@ func _refresh_fleet() -> void:
 
 
 func open(fleet: Dictionary) -> void:
+	_privateering = false
 	_fleet_id = int(fleet.get("id", 0))
 	_quotes = {}
 	_present_nodes()
@@ -258,6 +260,15 @@ func _mission_entries() -> Array:
 		"action": "protect",
 		"enabled": fleet_can_start(_fleet),
 	}]
+	if _privateer_list != null and bool(_fleet.get("privateering_enabled", false)):
+		entries.append({
+			"id": "privateer",
+			"name": _loc("START_PRIVATEER_MISSION"),
+			"tooltip": _loc("START_PRIVATEER_MISSION_DESC") if has_light and not embarked else protect_tip,
+			"frame": 2,
+			"action": "privateer",
+			"enabled": fleet_can_start(_fleet),
+		})
 	var mission: Variant = _fleet.get("mission")
 	if mission is Dictionary and not mission.is_empty():
 		entries.append({
@@ -312,6 +323,10 @@ func _on_mission_action(action: String) -> void:
 	if not fleet_can_start(_fleet):
 		_refresh_mission_entries()
 		return
+	_privateering = action == "privateer"
+	_trade_list.visible = not _privateering
+	if _privateer_list != null:
+		_privateer_list.visible = _privateering
 	_showing_nodes = true
 	if _mission_list != null:
 		_mission_list.visible = false
@@ -336,7 +351,8 @@ func _load_quotes() -> void:
 
 
 func _sorted_nodes() -> Array:
-	var nodes: Array = _quotes.get("nodes", []) if _quotes.get("nodes") is Array else []
+	var field := "privateers" if _privateering else "nodes"
+	var nodes: Array = _quotes.get(field, []) if _quotes.get(field) is Array else []
 	var result: Array = nodes.duplicate()
 	var key := _sort_key
 	var descending := _sort_desc
@@ -368,7 +384,7 @@ func _present_nodes() -> void:
 		return
 	if _trade_list == null:
 		return
-	_view.bind_keyed_list("tradenodelist", NODE_TEMPLATE, _sorted_nodes(), "node_id", _bind_node)
+	_view.bind_keyed_list("privateernodelist" if _privateering else "tradenodelist", NODE_TEMPLATE, _sorted_nodes(), "node_id", _bind_node)
 
 
 func _bind_node(row: Control, item: Dictionary) -> void:
@@ -440,7 +456,7 @@ func _on_sort(key: int) -> void:
 func _assign_node(node_id: String) -> void:
 	if _pending or node_id.is_empty() or not fleet_can_start(_fleet):
 		return
-	await _dispatch("assign_fleet_protect_trade", {"fleet_id": _fleet_id, "node_id": node_id}, true)
+	await _dispatch("assign_fleet_privateer" if _privateering else "assign_fleet_protect_trade", {"fleet_id": _fleet_id, "node_id": node_id}, true)
 
 
 func _dispatch(kind: String, args: Dictionary, close_on_success: bool) -> void:

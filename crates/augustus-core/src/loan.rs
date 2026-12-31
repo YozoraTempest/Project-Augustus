@@ -42,7 +42,17 @@ pub struct SubjectBenefit {
 }
 
 #[derive(Debug, Clone, Serialize)]
+pub struct PrivateeringRules {
+    pub power: Money,
+    pub monopoly: Money,
+    pub collection: Money,
+    pub truce_threshold: Money,
+}
+
+#[derive(Debug, Clone, Serialize)]
 pub struct EconomyRules {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub privateering: Option<PrivateeringRules>,
     pub war_taxes_monthly_mil: u32,
     pub war_taxes_min_mil: u32,
     pub goods_produced_per_dev: Money,
@@ -135,6 +145,7 @@ impl Default for EconomyRules {
             base_merchants: 2,
             merchant_speed_milli: None,
             trade_power_per_dev: None,
+            privateering: None,
             pronoiars_per_hundred: Money::ZERO,
             soyurghals_per_reputation: Money::ZERO,
             coastal_trade_power_permille: 0,

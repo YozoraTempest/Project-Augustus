@@ -17,7 +17,7 @@ pub(crate) struct TradeLedger {
 
 pub(super) struct Batch {
     revision: u64,
-    patrols: TradePatrols,
+    pub(super) patrols: TradePatrols,
     nodes: Vec<Node>,
     accounts: Vec<Account>,
     pub(super) regions: crate::world::trade_companies::RegionCache,
@@ -66,6 +66,7 @@ pub(super) struct Price {
 
 pub(super) struct Flow {
     pub(super) available: i128,
+    pub(super) spoils: Vec<(usize, i128)>,
     pub(super) shares: Vec<(Option<usize>, i128)>,
     pub(super) outgoing: Vec<(usize, i128)>,
 }
@@ -166,7 +167,16 @@ impl Batch {
             (1_000 + self.steering(world, tag) + world.investment_steering(tag, id)).max(0)
         });
         let offset = |tag: &str| world.countries.offset(tag).expect("trade participant");
+        let raiders = world
+            .trade_patrol_fleets(&self.patrols, id)
+            .filter_map(|(i, f)| world.active_privateer(i, f, id).then_some(f));
         TradeWeights {
+            total_power: weights.total_power,
+            pirates: world
+                .privateer_weights(powers, raiders)
+                .into_iter()
+                .map(|(t, p)| (offset(t), p))
+                .collect(),
             collection: weights
                 .collection
                 .into_iter()
@@ -298,6 +308,11 @@ impl Batch {
             }
             let powers = world.with_trade_merchants(id, input.power.clone(), Some(&merchants));
             participants.extend(powers.keys().map(|t| offset(t)));
+            participants.extend(
+                world
+                    .trade_patrol_fleets(&self.patrols, id)
+                    .map(|(_, f)| offset(&f.country)),
+            );
             participants.sort_unstable();
             participants.dedup();
             let dynamic = participants
@@ -333,8 +348,13 @@ impl Batch {
                     available += *n;
                 }
             }
-            let (shares, outgoing) = price.weights.clone().distribute(available);
+            let super::Distribution {
+                shares,
+                outgoing,
+                spoils,
+            } = price.weights.clone().distribute(available);
             Flow {
+                spoils,
                 available,
                 shares,
                 outgoing,
@@ -715,6 +735,7 @@ impl TradeLedger {
         for id in nodes {
             let i = world.trade_graph().position[id];
             let flow = batch.settle(world, i);
+            total += world.privateer_receipt(&flow.spoils, actor);
             if let Some(&(_, amount)) = flow.shares.iter().find(|(t, _)| *t == Some(actor))
                 && amount != 0
             {
@@ -825,6 +846,7 @@ fn trade_key(key: ModifierKey) -> bool {
             | PlacedMerchantPowerModifier
             | CaravanPower
             | TradeSteering
+            | PrivateerEfficiency
             | GlobalShipTradePower
     )
 }

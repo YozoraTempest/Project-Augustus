@@ -392,7 +392,14 @@ fn confluence() -> World {
     world.advance_navy(next);
     let fleet = *world.fleets().keys().next().unwrap();
     world
-        .set_protection("CCC", fleet, Some("west"), next)
+        .execute(
+            crate::Command::AssignFleetProtectTrade {
+                country: "CCC".into(),
+                fleet_id: fleet,
+                node_id: "west".into(),
+            },
+            next,
+        )
         .unwrap();
     world.advance_navy(next.checked_add_days(30).unwrap());
     for id in ["home", "west"] {

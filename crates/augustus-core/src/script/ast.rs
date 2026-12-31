@@ -2277,6 +2277,9 @@ pub struct ScriptCatalog {
     pub faction_effects: BTreeMap<String, Vec<(crate::ModifierKey, crate::ModifierValue)>>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub political_rates: BTreeMap<String, BTreeMap<String, crate::Money>>,
+    /// Key of the political rate block whose basis is the active privateering fleet.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub privateering_source: Option<String>,
     /// 实际来自静态目录的传统段。只声明同名事件修正不会自动激活。
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     pub tradition_modifiers: BTreeSet<String>,

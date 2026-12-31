@@ -415,6 +415,15 @@ pub fn decode(kind: &str, values: &Map<String, Value>, country: &str) -> Result<
             province: province()?,
             order_id: id("order_id")?,
         },
+        "assign_fleet_privateer" => Command::AssignFleetPrivateer {
+            country,
+            fleet_id: id("fleet_id")?,
+            node_id: text("node_id")?,
+        },
+        "cancel_fleet_mission" => Command::CancelFleetMission {
+            country,
+            fleet_id: id("fleet_id")?,
+        },
         "build_ship" => Command::BuildShip {
             country,
             province: province()?,

@@ -1976,6 +1976,14 @@ impl AuthoritativeDelta {
             baseline_states.map_or_else(|| w.player_visibility().to_vec(), <[u8]>::to_vec);
         let observer = self.target.observer();
         let own = self.target.own();
+        if self
+            .lists
+            .truces
+            .as_ref()
+            .is_some_and(|rows| rows.iter().any(|t| !t.valid_terms()))
+        {
+            return Err(InvalidPatch);
+        }
         let dynamic = self.lists.dynamic_countries.as_ref();
         if let Some(entries) = dynamic {
             for (tag, meta) in entries {
@@ -2681,6 +2689,7 @@ impl AuthoritativeDelta {
         }
         for (id, f) in projected_rows(baseline, w.fleets().iter(), &t.fleets) {
             if id == 0
+                || !w.valid_fleet_mission(f)
                 || !w.provinces.contains_key(&f.province)
                 || f.movement.as_ref().is_some_and(|m| m.path.is_empty())
                 || !visible(&f.country, f.province)

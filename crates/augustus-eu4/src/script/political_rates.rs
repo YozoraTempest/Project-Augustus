@@ -95,6 +95,15 @@ pub(super) fn compile_political_rates(
             let rates = catalog.political_rates.entry(f.key.clone()).or_default();
             rates.clear();
             for item in &f.fields {
+                if matches!(
+                    super::parse_modifier_key(&item.key),
+                    Some(
+                        ModifierKey::PronoiaAmountCheckInfluence
+                            | ModifierKey::SoyurghalsAmountCheckInfluence
+                    )
+                ) {
+                    continue;
+                }
                 if !(item
                     .key
                     .strip_suffix("_influence")
@@ -119,6 +128,10 @@ pub(super) fn compile_political_rates(
         },
     );
     catalog.political_rates.retain(|_, rates| !rates.is_empty());
+    catalog.privateering_source = catalog
+        .political_rates
+        .get_key_value("privateering")
+        .map(|(id, _)| id.clone());
 }
 
 fn collect_generated_key_values(

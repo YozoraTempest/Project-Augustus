@@ -21,22 +21,41 @@ type TradeTransfers<K> = Vec<(K, i128)>;
 
 #[derive(Clone)]
 struct TradeWeights<K> {
+    total_power: i128,
+    pirates: TradeTransfers<K>,
     collection: TradeShares<K>,
     steering: TradeTransfers<K>,
 }
 
 impl<K> TradeWeights<K> {
-    fn distribute(self, available: i128) -> (TradeShares<K>, TradeTransfers<K>) {
-        let shares = split(available, self.collection);
+    fn distribute(self, available: i128) -> Distribution<K> {
+        // The pirate pool competes once, before the ordinary collection/steering split.
+        let stolen = if self.pirates.is_empty() {
+            0
+        } else {
+            let pirate: i128 = self.pirates.iter().map(|(_, w)| *w).sum();
+            available * pirate / (pirate + self.total_power)
+        };
+        let shares = split(available - stolen, self.collection);
         let outgoing = match (shares.first(), self.steering.is_empty()) {
             (Some(&(None, amount)), false) => split(amount, self.steering),
             _ => Vec::new(),
         };
-        (shares, outgoing)
+        Distribution {
+            shares,
+            outgoing,
+            spoils: split(stolen, self.pirates),
+        }
     }
+}
+struct Distribution<K> {
+    shares: TradeShares<K>,
+    outgoing: TradeTransfers<K>,
+    spoils: TradeTransfers<K>,
 }
 
 struct TradeInput<'a> {
+    raiders: Vec<&'a Fleet>,
     local: i128,
     power: BTreeMap<&'a str, i128>,
 }
@@ -60,6 +79,7 @@ pub struct ProvincePowerInputs {
 mod journeys;
 mod ledger;
 mod policies;
+mod privateering;
 pub(crate) use ledger::TradeLedger;
 
 #[derive(Default)]
@@ -445,6 +465,12 @@ impl World {
             &self.trade_graph,
             collectors
                 .chain(self.main_trade_node(tag))
+                .chain(self.fleets().values().filter_map(|f| match &f.mission {
+                    Some(FleetMission::Privateer { node_id }) if f.country == tag => {
+                        Some(node_id.as_str())
+                    }
+                    _ => None,
+                }))
                 .chain(extra_collectors)
                 .collect(),
         )
@@ -614,8 +640,8 @@ impl World {
 
     fn trade_patrols(&self) -> impl Iterator<Item = (&str, u32, &Fleet)> {
         self.fleets().iter().filter_map(|(&id, fleet)| {
-            let FleetMission::ProtectTrade { node_id } = fleet.mission.as_ref()?;
-            (!fleet.retreating).then_some((node_id.as_str(), id, fleet))
+            let node_id = fleet.mission.as_ref()?.node_id();
+            (!fleet.retreating).then_some((node_id, id, fleet))
         })
     }
 
@@ -713,7 +739,18 @@ impl World {
         batch: Option<&ledger::Batch>,
         (local, mut power): (Money, BTreeMap<&'a str, i128>),
     ) -> TradeInput<'a> {
-        self.add_trade_patrol_power(id, fleets, None, &mut power);
+        let mut raiders = Vec::new();
+        let escorts = fleets.filter(|&(fleet_id, f)| {
+            if matches!(f.mission, Some(FleetMission::Privateer { .. })) {
+                if batch.is_none() && self.active_privateer(fleet_id, f, id) {
+                    raiders.push(f);
+                }
+                false
+            } else {
+                true
+            }
+        });
+        self.add_trade_patrol_power(id, escorts, None, &mut power);
         self.apply_node_trade_power_factors_with(id, &mut power, |tag| {
             *modifiers
                 .global_power
@@ -724,6 +761,7 @@ impl World {
                 })
         });
         TradeInput {
+            raiders,
             local: units(local / Money::from(12)),
             power,
         }
@@ -738,7 +776,8 @@ impl World {
     ) {
         let mut seas = None;
         for (fleet_id, f) in fleets {
-            if Some(fleet_id) != candidate.map(|(fleet_id, _)| fleet_id)
+            if matches!(f.mission, Some(FleetMission::ProtectTrade { .. }))
+                && Some(fleet_id) != candidate.map(|(fleet_id, _)| fleet_id)
                 && !self.fleet_engaged(fleet_id)
                 && seas
                     .get_or_insert_with(|| self.trade_seas(id))
@@ -1163,6 +1202,8 @@ impl World {
             collection.remove(0);
         }
         TradeWeights {
+            total_power: power.values().sum(),
+            pirates: vec![],
             collection,
             steering: if transfer == 0 {
                 Vec::new()
@@ -1209,14 +1250,36 @@ impl World {
                         .map(|(&tag, &power)| (tag.to_owned(), money(power) / Money::TWO)),
                 );
             }
-            let (shares, outgoing) = self
-                .trade_weights(
-                    id,
-                    &powers,
-                    |tag| self.countries[tag].merchants.get(id),
-                    |tag| self.steering_for(tag, id),
-                )
-                .distribute(available);
+            let mut weights = self.trade_weights(
+                id,
+                &powers,
+                |tag| self.countries[tag].merchants.get(id),
+                |tag| self.steering_for(tag, id),
+            );
+            weights.pirates = self.privateer_weights(&powers, input.raiders);
+            if let Some(flow) = &mut flow {
+                flow.privateer_power.extend(
+                    weights
+                        .pirates
+                        .iter()
+                        .map(|&(tag, p)| (tag.to_owned(), money(p) / Money::TWO)),
+                );
+            }
+            let Distribution {
+                shares,
+                outgoing,
+                spoils,
+            } = weights.distribute(available);
+            for (tag, gross) in spoils {
+                let paid = self.privateer_payment(gross);
+                if let Some(flow) = &mut flow {
+                    flow.privateer_income.insert(tag.to_owned(), paid);
+                    flow.unclaimed += money(gross) - paid;
+                }
+                if !paid.is_zero() && income_for.is_none_or(|country| tag == country) {
+                    *incomes.entry(tag).or_default() += paid;
+                }
+            }
             for (tag, amount) in shares {
                 if let Some(tag) = tag {
                     if let Some(flow) = &mut flow {
@@ -1308,6 +1371,30 @@ fn split<K>(amount: i128, mut shares: Vec<(K, i128)>) -> Vec<(K, i128)> {
 }
 
 impl World {
+    pub(super) fn best_privateering(&self, id: u32) -> Option<String> {
+        let tag = &self.fleets()[&id].country;
+        if !self.rewards_privateering(tag) {
+            return None;
+        }
+        let nodes = self
+            .merchant_reach(tag)
+            .into_iter()
+            .filter(|id| !self.trade_graph.is_inland(id))
+            .collect::<Vec<_>>();
+        let quotes = TradeLedger::default().protection_quotes(self, tag, id, &nodes);
+        let best_escort = quotes
+            .iter()
+            .map(|q| q.projected_monthly_income_delta)
+            .max()?
+            .max(Money::ZERO);
+        quotes
+            .into_iter()
+            .filter_map(|q| Some((q.privateer?.income_delta, q.node_id)))
+            .max()
+            .filter(|(delta, _)| *delta > best_escort)
+            .map(|(_, node)| node)
+    }
+
     pub(super) fn best_protection(&self, id: u32) -> Option<String> {
         let f = &self.fleets()[&id];
         let tag = f.country.as_str();

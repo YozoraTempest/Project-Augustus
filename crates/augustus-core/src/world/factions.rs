@@ -90,6 +90,57 @@ impl World {
         }
     }
 
+    pub(in crate::world) fn rewards_privateering(&self, tag: &str) -> bool {
+        let Some(rates) = self
+            .script_catalog
+            .privateering_source
+            .as_ref()
+            .and_then(|id| self.script_catalog.political_rates.get(id))
+        else {
+            return false;
+        };
+        self.economy_rules.privateering.is_some()
+            && self
+                .active_factions(tag, self.government_eval_date())
+                .is_some_and(|ids| {
+                    ids.iter().any(|id| {
+                        rates
+                            .get(&format!("{id}_influence"))
+                            .is_some_and(|r| *r > Money::ZERO)
+                    })
+                })
+    }
+
+    fn privateering_basis(&self, tag: &str) -> Money {
+        let count = self
+            .fleets()
+            .iter()
+            .filter_map(|(&id, f)| {
+                if f.country != tag || !self.active_privateer(id, f, f.mission.as_ref()?.node_id())
+                {
+                    return None;
+                }
+                Some(
+                    f.ships
+                        .values()
+                        .filter(|m| {
+                            self.ship_definition(m)
+                                .is_some_and(|s| s.kind == crate::ShipKind::Light)
+                        })
+                        .count(),
+                )
+            })
+            .sum::<usize>();
+        if count == 0 {
+            return Money::ZERO;
+        }
+        let limit = self
+            .country_naval_force_limit(tag)
+            .unwrap_or_default()
+            .max(1);
+        (Money::from(count) / Money::from(limit)).min(Money::ONE)
+    }
+
     fn next_factions(&self, tag: &str, date: GameDate) -> Option<Shares> {
         let ids = self.active_factions(tag, date)?;
         let initial = ids.iter().map(|id| (id.clone(), 1)).collect::<Shares>();
@@ -100,6 +151,7 @@ impl World {
             .government_factions(tag)
             .cloned()
             .unwrap_or_else(|| normalize(initial));
+        let mut patrolling = None;
         for (id, amount) in &mut rows {
             let key = format!("{id}_influence");
             let mut delta = Money::ZERO;
@@ -108,6 +160,9 @@ impl World {
                     continue;
                 };
                 let basis = match source.as_str() {
+                    _ if self.script_catalog.privateering_source.as_ref() == Some(source) => {
+                        Some(*patrolling.get_or_insert_with(|| self.privateering_basis(tag)))
+                    }
                     "army_tradition" | "navy_tradition" => self
                         .traditions(tag)
                         .and_then(|t| t.power_basis(source, Some(date)))

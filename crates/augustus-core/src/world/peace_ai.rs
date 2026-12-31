@@ -2439,7 +2439,18 @@ impl World {
             })
             .collect();
         for fleet_id in idle {
-            if let Some(node_id) = self.best_protection(fleet_id) {
+            if let Some(node_id) = self.best_privateering(fleet_id) {
+                let _ = self.execute_with_seats(
+                    Command::AssignFleetPrivateer {
+                        country: tag.into(),
+                        fleet_id,
+                        node_id,
+                    },
+                    date,
+                    sink.as_deref_mut(),
+                    Some(humans),
+                );
+            } else if let Some(node_id) = self.best_protection(fleet_id) {
                 let _ = self.execute_with_seats(
                     Command::AssignFleetProtectTrade {
                         country: tag.into(),
