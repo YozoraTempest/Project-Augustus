@@ -618,7 +618,22 @@ fn power_modifier(
         match key {
             "trigger" => {
                 let is_object = object_block(child);
-                modifier.trigger = normalize_trigger(c.conditions(child, &[], false));
+                // 仅在政府资源窗口中求本月贸易收入占比，避免把预算依赖引入普通触发器。
+                modifier.trigger = if let [not] = child.fields.as_slice()
+                    && not.key == "NOT"
+                    && let [income] = not.fields.as_slice()
+                    && income.key == "trade_income_percentage"
+                    && income.op == Operator::Equal
+                    && let Some(limit) = income.number::<i64>(1000)
+                {
+                    TriggerExpr::Compare(
+                        augustus_core::script::Metric::TradeIncomePercentage,
+                        augustus_core::script::CompareOp::Lt,
+                        limit,
+                    )
+                } else {
+                    normalize_trigger(c.conditions(child, &[], false))
+                };
                 if !is_object {
                     issue!(MechanicIssueReason::InvalidShape);
                 }
@@ -722,7 +737,16 @@ fn parse_modifier_payload(
         let value = entry
             .value
             .as_deref()
-            .and_then(|raw| parse_modifier_value(&entry.key, raw));
+            .and_then(|raw| match entry.key.as_str() {
+                // 政体窗口中的国家下限由省份既有的国家 + 本地合计消费。
+                "min_autonomy" => parse_modifier_value("min_local_autonomy", raw),
+                "can_not_declare_war" => super::event_modifiers::modifier_value(
+                    augustus_core::ModifierKey::CannotDeclareWar,
+                    &entry.key,
+                    raw,
+                ),
+                _ => parse_modifier_value(&entry.key, raw),
+            });
         if let Some(value) = value {
             modifier.values.push(value);
         } else if super::event_modifiers::parse_modifier_key(&entry.key).is_some() {

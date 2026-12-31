@@ -90,9 +90,15 @@ impl World {
     /// Load static effects into the normal timed-modifier directory before restoring a game.
     pub fn with_covert_modifiers(self, modifiers: BTreeMap<String, ModifierDef>) -> Self {
         let mut catalog = self.script_catalog.clone();
-        std::sync::Arc::make_mut(&mut catalog)
-            .modifiers
-            .extend(modifiers);
+        let defs = &mut std::sync::Arc::make_mut(&mut catalog).modifiers;
+        for (id, mut def) in modifiers {
+            if id == "merchants_slandered"
+                && let Some(linked) = defs.get(&id)
+            {
+                def.power_values.clone_from(&linked.power_values);
+            }
+            defs.insert(id, def);
+        }
         self.with_script_catalog(catalog)
     }
 

@@ -452,6 +452,7 @@ pub(super) fn run_day(
                 world.settle_court_accounts(date);
                 world.settle_land_conditions(land_month.take());
                 world.settle_monthly_government(date);
+                world.settle_factions(date);
                 world.settle_monthly_mechanics(date, humans, sink.as_deref_mut());
                 world.settle_monthly_faith(date, humans, sink.as_deref_mut());
                 world.settle_monthly_parliament_seats(date, humans, sink.as_deref_mut());

@@ -36,6 +36,13 @@ pub const COUNTRY_POWER_SOURCES: &[&str] = &[
     "war",
     "peace",
     "legitimacy",
+    "ruler_adm",
+    "ruler_dip",
+    "ruler_mil",
+    "republican_tradition",
+    "inverse_republican_tradition",
+    "devotion",
+    "power_projection",
 ];
 
 fn always_true() -> TriggerExpr {
@@ -432,6 +439,7 @@ struct SupportAnalyzer<'a> {
     events: Option<&'a BTreeMap<String, EventDef>>,
     modifiers: Option<&'a BTreeMap<String, ModifierDef>>,
     ambiguous_modifiers: Option<&'a BTreeSet<String>>,
+    partial_monthly_keys: Option<&'a BTreeSet<String>>,
     uncovered_power_keys: Option<&'a BTreeSet<String>>,
     faith_rules: Option<&'a FaithResourceRules>,
     policy_rules: Option<&'a PolicyRules>,
@@ -449,6 +457,7 @@ impl<'a> SupportAnalyzer<'a> {
             events,
             modifiers: None,
             ambiguous_modifiers: None,
+            partial_monthly_keys: None,
             uncovered_power_keys: None,
             faith_rules: None,
             policy_rules: None,
@@ -1123,7 +1132,11 @@ fn analyze_power(a: &mut SupportAnalyzer<'_>, index: usize, power: &MechanicPowe
             if uncovered.contains(&key) {
                 a.gap(
                     SupportGapCode::UnverifiedSource,
-                    if suppressed || linked_decay {
+                    if suppressed
+                        || linked_decay
+                        || a.partial_monthly_keys
+                            .is_some_and(|keys| keys.contains(&key))
+                    {
                         SupportCategory::Coverage
                     } else {
                         SupportCategory::Declaration
@@ -1444,6 +1457,7 @@ struct SupportCatalog<'a> {
     runtime: bool,
     modifiers: &'a BTreeMap<String, ModifierDef>,
     ambiguous_modifiers: &'a BTreeSet<String>,
+    partial_monthly_keys: &'a BTreeSet<String>,
     uncovered_power_keys: &'a BTreeSet<String>,
     faith_rules: &'a FaithResourceRules,
     policy_rules: &'a PolicyRules,
@@ -1465,6 +1479,7 @@ fn analyzer_for<'a>(
                 catalog.faith_rules,
                 catalog.policy_rules,
             );
+            analyzer.partial_monthly_keys = Some(catalog.partial_monthly_keys);
             analyzer.runtime = catalog.runtime;
             analyzer
         }
@@ -1646,6 +1661,7 @@ impl ScriptCatalog {
             runtime,
             modifiers: &self.modifiers,
             ambiguous_modifiers: &self.ambiguous_modifiers,
+            partial_monthly_keys: &self.partial_monthly_keys,
             uncovered_power_keys: &self.uncovered_power_modifier_keys,
             faith_rules: &self.faith_rules,
             policy_rules: &self.policy_rules,

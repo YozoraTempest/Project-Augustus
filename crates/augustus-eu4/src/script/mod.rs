@@ -30,6 +30,8 @@ pub(crate) mod missions;
 pub(crate) mod papacy;
 pub(crate) mod parliament;
 mod peace_treaties;
+mod political_rates;
+use political_rates::{compile_political_rates, scan_uncovered_power_modifier_keys};
 pub(crate) mod personalities;
 pub(crate) mod policies;
 pub mod revolution;
@@ -164,6 +166,7 @@ pub(crate) fn compile_with_macros(
         faith_resources::compile(stack, macros, defines, diagnostics);
     let mut referenced_static = referenced_static_modifiers(&government_rules);
     referenced_static.extend(TRADITIONS.map(str::to_owned));
+    referenced_static.insert("trade_company_strong".into());
     referenced_static.insert("over_extension".into());
     referenced_static.insert("over_governing_capacity_modifier".into());
     declarations(
@@ -223,7 +226,10 @@ pub(crate) fn compile_with_macros(
             let name = f.key.as_str();
             if !matches!(
                 name,
-                "non_accepted_culture" | "same_culture_group" | "non_accepted_culture_republic"
+                "non_accepted_culture"
+                    | "same_culture_group"
+                    | "non_accepted_culture_republic"
+                    | "merchants_slandered"
             ) && !COUNTRY_POWER_SOURCES.contains(&name)
                 && !referenced_static.contains(name)
             {
@@ -246,8 +252,14 @@ pub(crate) fn compile_with_macros(
             static_compiled.insert(name.to_owned());
         },
     );
-    catalog.uncovered_power_modifier_keys =
-        scan_uncovered_power_modifier_keys(stack, &government_rules, &static_compiled);
+    catalog.enabled_dlcs.clone_from(&dlcs);
+    compile_political_rates(stack, macros, diagnostics, &mut catalog);
+    catalog.uncovered_power_modifier_keys = scan_uncovered_power_modifier_keys(
+        stack,
+        &government_rules,
+        &static_compiled,
+        &mut catalog,
+    );
     link_static_power_sources(&mut catalog, &static_compiled);
     let ambiguous_fixed_keys: std::collections::BTreeSet<String> = diagnostics
         .iter()
@@ -416,7 +428,10 @@ pub(crate) fn compile_static_power_sources(
             if TRADITIONS.contains(&f.key.as_str())
                 || matches!(
                     f.key.as_str(),
-                    "over_extension" | "over_governing_capacity_modifier"
+                    "over_extension"
+                        | "over_governing_capacity_modifier"
+                        | "merchants_slandered"
+                        | "trade_company_strong"
                 )
             {
                 event_modifiers::compile(c, f, catalog, rules);
@@ -428,99 +443,10 @@ pub(crate) fn compile_static_power_sources(
             compiled.insert(f.key.clone());
         },
     );
+    compile_political_rates(stack, macros, diagnostics, catalog);
     catalog.uncovered_power_modifier_keys =
-        scan_uncovered_power_modifier_keys(stack, rules, &compiled);
+        scan_uncovered_power_modifier_keys(stack, rules, &compiled, catalog);
     link_static_power_sources(catalog, &compiled);
-}
-
-fn collect_generated_key_values(
-    fields: &[Field],
-    generated: &std::collections::BTreeMap<String, ()>,
-    found: &mut std::collections::BTreeSet<String>,
-) {
-    for field in fields {
-        if generated.contains_key(&field.key) {
-            let nonzero = match field.value.as_deref() {
-                Some(raw) => raw
-                    .parse::<augustus_core::Money>()
-                    .map_or(true, |value| !value.is_zero()),
-                None => true,
-            };
-            if nonzero {
-                found.insert(field.key.clone());
-            }
-        }
-        collect_generated_key_values(&field.fields, generated, found);
-    }
-}
-
-fn scan_uncovered_power_modifier_keys(
-    stack: &ContentStack,
-    rules: &augustus_core::GovernmentRules,
-    static_compiled: &std::collections::BTreeSet<String>,
-) -> std::collections::BTreeSet<String> {
-    let mut generated = std::collections::BTreeMap::new();
-    for (power_id, occurrences) in rules.power_occurrences() {
-        if occurrences.len() != 1 {
-            continue;
-        }
-        generated.insert(format!("monthly_{power_id}"), ());
-        generated.insert(format!("{power_id}_gain_modifier"), ());
-    }
-    let mut uncovered = std::collections::BTreeSet::new();
-    if generated.is_empty() {
-        return uncovered;
-    }
-    let Ok(paths) = stack.list_files("common", "txt", true) else {
-        return uncovered;
-    };
-    const MODELED: [&str; 4] = [
-        "common/event_modifiers/",
-        "common/government_mechanics/",
-        "common/government_reforms/",
-        "common/government_ranks/",
-    ];
-    for path in paths {
-        let virtual_path = path.to_string_lossy().replace('\\', "/");
-        if MODELED
-            .iter()
-            .any(|prefix| virtual_path.starts_with(prefix))
-        {
-            continue;
-        }
-        let Ok(file) = stack.read(&path) else {
-            continue;
-        };
-        let has_monthly = file
-            .bytes
-            .windows(b"monthly_".len())
-            .any(|window| window == b"monthly_");
-        let has_gain = file
-            .bytes
-            .windows(b"_gain_modifier".len())
-            .any(|window| window == b"_gain_modifier");
-        if !has_monthly && !has_gain {
-            continue;
-        }
-        let Ok(tape) = parse(&file) else {
-            continue;
-        };
-        let Ok(fields) = Field::read(tape.eu4_reader(), 0) else {
-            continue;
-        };
-        if virtual_path.starts_with("common/static_modifiers/") {
-            for field in &fields {
-                let mut found = std::collections::BTreeSet::new();
-                collect_generated_key_values(&field.fields, &generated, &mut found);
-                if !static_compiled.contains(&field.key) {
-                    uncovered.extend(found);
-                }
-            }
-        } else {
-            collect_generated_key_values(&fields, &generated, &mut uncovered);
-        }
-    }
-    uncovered
 }
 
 pub(crate) fn enabled_dlcs(

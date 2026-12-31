@@ -195,6 +195,8 @@ pub struct ReformConditional {
     pub states_general_mechanic: bool,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub factions: Vec<String>,
+    #[serde(default)]
+    pub declares_factions: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub duration: Option<u32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -248,6 +250,8 @@ pub struct ReformDef {
     pub states_general_mechanic: bool,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub factions: Vec<String>,
+    #[serde(default)]
+    pub declares_factions: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub factions_frame: Option<u32>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]

@@ -405,6 +405,16 @@ pub fn decode(kind: &str, values: &Map<String, Value>, country: &str) -> Result<
                 money: text("refund")?.parse().map_err(|_| invalid("refund"))?,
             },
         },
+        "build_special_ship" => Command::BuildSpecialShip {
+            country,
+            province: province()?,
+            class: args.required("class")?,
+        },
+        "cancel_special_ship" => Command::CancelSpecialShip {
+            country,
+            province: province()?,
+            order_id: id("order_id")?,
+        },
         "build_ship" => Command::BuildShip {
             country,
             province: province()?,

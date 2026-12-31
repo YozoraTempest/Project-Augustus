@@ -637,6 +637,8 @@ impl WarError {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 pub enum WarActionError {
+    #[error("The government prohibits declaring war")]
+    GovernmentRestricted,
     #[error(transparent)]
     Declaration(#[from] WarError),
     #[error("countries are allied or on the same side of a war")]
@@ -664,6 +666,7 @@ impl WarActionError {
         match self {
             Self::Declaration(error) => error.error_code(),
             Self::FriendlyTarget => "war.friendly_target",
+            Self::GovernmentRestricted => "war.government_restricted",
             Self::SubjectRestricted => "war.subject_restricted",
             Self::UnavailableCasusBelli => "war.unavailable_casus_belli",
             Self::DeclarationCostChanged => "war.declaration_cost_changed",

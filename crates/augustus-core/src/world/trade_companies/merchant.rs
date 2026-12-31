@@ -12,21 +12,31 @@ impl World {
         tag: &str,
         out: &mut ModifierAccumulator,
     ) {
-        for (region, owners) in &self.companies.members {
-            if owners.contains_key(tag)
-                && self
-                    .trade_company_share(region, tag)
-                    .is_some_and(|s| s.strong)
-            {
-                out.push(ModifierEntry {
-                    scope: ModifierScope::Country,
-                    source: ModifierSource::TradeCompanyStrong {
-                        region: region.clone(),
-                    },
-                    value: ModifierValue::Flat(self.trade_company_rules().strong_merchants),
-                });
-            }
+        for region in self.strong_company_regions(tag) {
+            out.push(ModifierEntry {
+                scope: ModifierScope::Country,
+                source: ModifierSource::TradeCompanyStrong {
+                    region: region.clone(),
+                },
+                value: ModifierValue::Flat(self.trade_company_rules().strong_merchants),
+            });
         }
+    }
+
+    pub(in crate::world) fn strong_company_regions<'a>(
+        &'a self,
+        tag: &'a str,
+    ) -> impl Iterator<Item = &'a String> + 'a {
+        self.companies
+            .members
+            .iter()
+            .filter_map(move |(region, owners)| {
+                (owners.contains_key(tag)
+                    && self
+                        .trade_company_share(region, tag)
+                        .is_some_and(|s| s.strong))
+                .then_some(region)
+            })
     }
 
     /// Evaluate the final capacity once per owner, after *all* regions are settled.

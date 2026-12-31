@@ -242,3 +242,577 @@ fn ordinary_fleets_see_known_seas_and_only_equipped_explorers_chart_unknown_seas
         }
     }
 }
+
+fn harbor_world(date: GameDate, days: u32, sailors: u32) -> World {
+    let mut country = Country::new("AAA");
+    country.capital = Some(1);
+    country.dip_tech = Some(1);
+
+    let mut port = Province::new(ProvinceKind::Land);
+    port.owner = Some("AAA".into());
+    port.controller = port.owner.clone();
+    port.development = Development {
+        tax: Some(4),
+        production: Some(4),
+        manpower: Some(2),
+    };
+    let mut rules = common::military_rules();
+    rules.infantry_days = days;
+    let mut world = World::new(
+        [country],
+        [(1, port), (2, Province::new(ProvinceKind::Sea))].into(),
+        [1, 2],
+        [],
+        rules,
+        [],
+    )
+    .unwrap()
+    .with_age_rules(common::age_rules(), date)
+    .with_naval_rules(NavalRules {
+        sailors_per_development: 100,
+        recovery_months: 12,
+        coastal_supply: Some(Default::default()),
+        ports: [(1, 2)].into(),
+        sea_edges: [(2, Default::default())].into(),
+        ships: [(
+            "oars".into(),
+            ShipDefinition {
+                id: "oars".into(),
+                kind: ShipKind::Galley,
+                dip_tech: 1,
+                cost: Money::from(12),
+                days,
+                sailors,
+                speed: Money::ONE,
+                annual_maintenance: Money::ZERO,
+                hull: 10,
+                cannons: 1,
+                trade_power: Money::ZERO,
+            },
+        )]
+        .into(),
+        ..Default::default()
+    })
+    .with_economy_rules(EconomyRules {
+        min_loan_size: Money::from(100),
+        base_modifiers: [
+            (ModifierKey::HasSamurai, ModifierValue::Flat(Money::ONE)),
+            (
+                ModifierKey::AmountOfSamurai,
+                ModifierValue::Flat(Money::ONE),
+            ),
+            (ModifierKey::HasGeobukseon, ModifierValue::Flat(Money::ONE)),
+            (
+                ModifierKey::AmountOfGeobukseon,
+                ModifierValue::Flat(Money::ONE),
+            ),
+        ]
+        .into(),
+        ..Default::default()
+    });
+    world.take_loan("AAA", date).unwrap();
+    world.guard_rules_mut().special_construction.insert(
+        "geobukseon".into(),
+        augustus_core::revolution::guard::ConstructionTerms {
+            cost: Money::ONE,
+            personnel: Money::ONE,
+            strength: Money::ONE,
+            morale: Money::ONE,
+        },
+    );
+    world
+}
+
+#[test]
+fn special_ship_uses_one_slot_through_cancel_restore_and_delivery() {
+    let date = GameDate::new(1444, 11, 11).unwrap();
+    let mut world = harbor_world(date, 1, 0);
+    let class = SpecialShip::Geobukseon;
+    let order = || Command::BuildSpecialShip {
+        country: "AAA".into(),
+        province: 1,
+        class,
+    };
+    assert!(world.execute(order(), date).is_err());
+    let mut catalog = world.script_catalog().clone();
+    catalog.enabled_dlcs.insert("Domination".into());
+    assert!(
+        world
+            .clone()
+            .with_script_catalog(catalog.clone())
+            .execute(order(), date)
+            .is_err()
+    );
+    catalog.port_permits.insert(ModifierKey::LocalHasGeobukseon);
+    world = world.with_script_catalog(catalog);
+    let cash = |w: &World| w.country("AAA").unwrap().finances.treasury();
+    use augustus_core::lockstep::{Checkpoint, Host, Proposal, Seat};
+    let before = cash(&world);
+    let content = world.clone();
+    let mut sim = Simulation::new(date);
+    let mut host = Host::new(
+        &mut world,
+        3,
+        [(
+            1,
+            Seat {
+                country: "AAA".into(),
+                peer: Some(7),
+            },
+        )]
+        .into(),
+        false,
+        8,
+    )
+    .unwrap();
+    let proposal = |sequence, command| Proposal {
+        generation: 3,
+        seat: 1,
+        sequence,
+        command,
+    };
+    assert!(host.submit(8, proposal(1, order())).is_err());
+    for n in 1..=2 {
+        host.submit(7, proposal(n, order())).unwrap();
+    }
+    let mut sink = EventSink::for_commit();
+    let (_, outcome) = host
+        .seal(&mut world, &mut sim, vec![], false, &mut sink)
+        .unwrap();
+    assert!(outcome.receipts[0].result.is_ok());
+    assert!(outcome.receipts[1].result.is_err());
+    assert_eq!(world.ship_queue(1).len(), 1);
+    let paid = cash(&world);
+    assert!(paid < before);
+    let encoded = serde_json::to_vec(&host.checkpoint(&world, &sim).unwrap()).unwrap();
+    let check: Checkpoint = serde_json::from_slice(&encoded).unwrap();
+    let (mut copy, mut copy_sim, mut replica) = check.restore(&content, 8).unwrap();
+    let id = world.ship_queue(1)[0].id;
+    assert_eq!(copy.special_ship_class(id), Some(class));
+    assert_eq!(copy.special_ship_quota("AAA", class).unwrap().free(), 0);
+    assert_eq!(cash(&copy), paid);
+    let mut bad: serde_json::Value = serde_json::from_slice(&encoded).unwrap();
+    bad["game"]["naval"]["special_ships"]["999"] = serde_json::json!("geobukseon");
+    assert!(
+        serde_json::from_value::<Checkpoint>(bad)
+            .unwrap()
+            .restore(&content, 8)
+            .is_err()
+    );
+    host.submit(
+        7,
+        proposal(
+            3,
+            Command::CancelSpecialShip {
+                country: "AAA".into(),
+                province: 1,
+                order_id: id,
+            },
+        ),
+    )
+    .unwrap();
+    let (frame, outcome) = host
+        .seal(&mut world, &mut sim, vec![], false, &mut sink)
+        .unwrap();
+    replica.insert(frame).unwrap();
+    let replay = replica
+        .apply_next(&mut copy, &mut copy_sim, &mut sink)
+        .unwrap()
+        .unwrap();
+    assert_eq!(replay, outcome);
+    assert_eq!(cash(&copy), before);
+    assert!(copy.ship_queue(1).is_empty());
+    assert_eq!(cash(&world), before);
+    assert_eq!(world.special_ship_class(id), None);
+    world.execute(order(), date).unwrap();
+    let ship = world.ship_queue(1)[0].id;
+    sim.advance_days(&mut world, 1, Some("AAA"));
+    assert_eq!(world.special_ship_class(ship), Some(class));
+    let q = world.special_ship_quota("AAA", class).unwrap();
+    assert_eq!((q.serving, q.queued, q.free()), (1, 0, 0));
+    assert!(world.execute(order(), sim.clock().date()).is_err());
+    world
+        .execute(
+            Command::BuildShip {
+                country: "AAA".into(),
+                province: 1,
+                kind: ShipKind::Galley,
+            },
+            sim.clock().date(),
+        )
+        .unwrap();
+    let regular = world.ship_queue(1)[0].id;
+    sim.advance_days(&mut world, 1, Some("AAA"));
+    world
+        .execute(
+            Command::MergeFleets {
+                country: "AAA".into(),
+                fleet: regular,
+                other: ship,
+            },
+            sim.clock().date(),
+        )
+        .unwrap();
+    assert_eq!(world.special_ship_class(regular), None);
+    world
+        .execute(
+            Command::SplitFleet {
+                country: "AAA".into(),
+                fleet: regular,
+                ships: vec![ship],
+            },
+            sim.clock().date(),
+        )
+        .unwrap();
+    let moved = *world
+        .fleets()
+        .iter()
+        .find(|(_, f)| f.ships.contains_key(&ship))
+        .unwrap()
+        .0;
+    assert_ne!(moved, ship);
+    assert_eq!(world.special_ship_class(ship), Some(class));
+    // 海上只剩一点船体，实际损耗应释放名额，不影响留港普通船。
+    let mut at_sea = serde_json::to_value(SavedGame::capture(&world, &sim, "AAA")).unwrap();
+    let fleet = &mut at_sea["naval"]["fleets"][moved.to_string()];
+    fleet["province"] = serde_json::json!(2);
+    fleet["condition"] = serde_json::json!({(ship.to_string()):{"hull":1,"morale":1000}});
+    let mut loss = serde_json::from_value::<SavedGame>(at_sea)
+        .unwrap()
+        .restore(&content)
+        .unwrap();
+    loss.simulation
+        .advance_days(&mut loss.world, 19, Some("AAA"));
+    assert_eq!(loss.world.special_ship_class(ship), None);
+    assert_eq!(
+        loss.world.special_ship_quota("AAA", class).unwrap().free(),
+        1
+    );
+    assert!(loss.world.fleets()[&regular].ships.contains_key(&regular));
+}
+
+#[test]
+fn special_orders_bind_historical_prices_to_delivery_and_one_refund() {
+    use augustus_core::{
+        lockstep::{Checkpoint, Host, Seat},
+        revolution::guard::{ConstructionTerms, RegimentClass},
+    };
+    use serde_json::{Value, json};
+    let date = GameDate::new(1444, 11, 11).unwrap();
+    let tag = "AAA";
+    let class = RegimentClass::Samurai;
+    let vessel = SpecialShip::Geobukseon;
+    let mut world = harbor_world(date, 3, 50);
+    let mut catalog = world.script_catalog().clone();
+    catalog.enabled_dlcs.insert("Domination".into());
+    catalog.port_permits.extend([
+        ModifierKey::LocalHasGeobukseon,
+        ModifierKey::LocalHasSamurai,
+    ]);
+    let values = [
+        (ModifierKey::GlobalShipCost, ModifierValue::Permille(-250)),
+        (
+            ModifierKey::GlobalRegimentCost,
+            ModifierValue::Permille(-250),
+        ),
+    ]
+    .into();
+    catalog.modifiers.insert(
+        "contract".into(),
+        script::ModifierDef {
+            id: "contract".into(),
+            values,
+            power_values: vec![],
+            invalid_keys: vec![],
+            unsupported_keys: vec![],
+        },
+    );
+    world = world
+        .with_script_catalog(catalog)
+        .with_initial_country_modifiers(
+            [(
+                tag.into(),
+                vec![("contract".into(), date.checked_add_days(1))],
+            )]
+            .into(),
+        );
+    let terms = ConstructionTerms {
+        cost: Money::TWO,
+        personnel: Money::new(5, 1),
+        strength: Money::ONE,
+        morale: Money::ONE,
+    };
+    for key in [class.id(), vessel.id()] {
+        world
+            .guard_rules_mut()
+            .special_construction
+            .insert(key.into(), terms);
+    }
+    let selection = RulesSelection {
+        dlcs: vec!["dlc/dlc119_domination/dlc119.zip".into()],
+        mods: vec!["mod/harbor.mod".into()],
+        scripts: true,
+    };
+    let options = campaign::CampaignOptions::parse("hard", "historical", None).unwrap();
+    world.configure_campaign(options).unwrap();
+    world.set_rules_selection(selection.clone());
+    let mut sim = Simulation::new(date);
+    let content = world.clone();
+    let balances = |w: &World| {
+        (
+            w.country(tag).unwrap().finances.treasury(),
+            w.country_manpower(tag).unwrap().available,
+            w.sailors(tag).0,
+        )
+    };
+    let opening = balances(&world);
+    let land = world
+        .quote_regiment(tag, 1, UnitKind::Infantry, class, date)
+        .unwrap();
+    let sea = world.quote_special_ship(tag, 1, vessel, date).unwrap();
+    assert_eq!((land.cost, land.manpower), (Money::new(15, 1), 500));
+    assert_eq!((sea.cost, sea.sailors), (Money::from(18), 25));
+    world
+        .execute(
+            Command::StartRecruitment {
+                country: tag.into(),
+                province: 1,
+                kind: land.kind,
+                class,
+                expected: Some(Box::new(land)),
+            },
+            date,
+        )
+        .unwrap();
+    world
+        .execute(
+            Command::BuildSpecialShip {
+                country: tag.into(),
+                province: 1,
+                class: vessel,
+            },
+            date,
+        )
+        .unwrap();
+    let army = world.recruitment_queue(1)[0].id();
+    let ship = world.ship_queue(1)[0].id;
+    let paid = (
+        opening.0 - Money::new(195, 1),
+        opening.1 - 500,
+        opening.2 - 25,
+    );
+    assert_eq!(balances(&world), paid);
+    sim.advance_days(&mut world, 1, Some(tag));
+    let now = sim.clock().date();
+    // 折扣已失效，撤单和交付都不以今天的报价重算。
+    let host = Host::new(
+        &mut world,
+        3,
+        [(
+            1,
+            Seat {
+                country: tag.into(),
+                peer: Some(7),
+            },
+        )]
+        .into(),
+        true,
+        8,
+    )
+    .unwrap();
+    let checkpoint = serde_json::to_value(host.checkpoint(&world, &sim).unwrap()).unwrap();
+    let envelope = |w: &World, s: &Simulation| SaveEnvelope {
+        schema_version: SAVE_SCHEMA_VERSION,
+        module_id: "test".into(),
+        content_root: "test".into(),
+        opening_date: date,
+        rules_selection: w.rules_selection().clone(),
+        debug_tainted: false,
+        game: SavedGame::capture(w, s, tag),
+    };
+    let bytes = SaveCodec::encode_json(&envelope(&world, &sim)).unwrap();
+    let saved: Value = serde_json::from_slice(&bytes).unwrap();
+    // 各自修改原始载荷，保留检查点的观察者身份和外层内容选择。
+    assert_eq!(saved["schema_version"], 28);
+    assert_eq!(checkpoint["schema_version"], 28);
+    assert_eq!(checkpoint["rules_selection"], json!(selection));
+    assert!(checkpoint["game"].get("rules_selection").is_none());
+    let mut mismatch = checkpoint.clone();
+    mismatch["rules_selection"] = json!(RulesSelection::default());
+    assert!(matches!(
+        serde_json::from_value::<Checkpoint>(mismatch)
+            .unwrap()
+            .restore(&content, 8),
+        Err(lockstep::FrameError::Save(SaveError::IncompatibleContent))
+    ));
+    for field in ["campaign", "revolutionary_guard", "naval"] {
+        let mut missing = saved.clone();
+        missing["game"].as_object_mut().unwrap().remove(field);
+        assert!(SaveCodec::decode_current_json(&serde_json::to_vec(&missing).unwrap()).is_err());
+    }
+    for path in ["/game", "/game/naval"] {
+        let mut unknown = saved.clone();
+        unknown.pointer_mut(path).unwrap()["future_account"] = json!(1);
+        assert!(SaveCodec::decode_current_json(&serde_json::to_vec(&unknown).unwrap()).is_err());
+    }
+    let reject = |save: &Value, check: &Value, change: &dyn Fn(&mut Value)| {
+        let mut bad = save.clone();
+        change(&mut bad["game"]);
+        let saved_error = SaveCodec::decode_current_json(&serde_json::to_vec(&bad).unwrap())
+            .unwrap()
+            .game
+            .restore(&content)
+            .err()
+            .unwrap();
+        let mut bad = check.clone();
+        change(&mut bad["game"]);
+        let Err(lockstep::FrameError::Save(check_error)) =
+            serde_json::from_value::<Checkpoint>(bad)
+                .unwrap()
+                .restore(&content, 8)
+        else {
+            panic!("checkpoint must reject the damaged game")
+        };
+        assert_eq!(saved_error.error_code(), check_error.error_code());
+    };
+    reject(&saved, &checkpoint, &|game| {
+        let rows = game["special_bindings"].as_array_mut().unwrap();
+        assert_eq!(rows.len(), 2);
+        rows.push(rows[0].clone());
+    });
+    reject(&saved, &checkpoint, &|game| {
+        game.as_object_mut().unwrap().remove("special_bindings");
+    });
+    reject(&saved, &checkpoint, &|game| {
+        game["special_bindings"].as_array_mut().unwrap().pop();
+    });
+    for (path, value) in [
+        ("/naval/ship_payments/1/0", json!("999")),
+        ("/naval/ship_payments/1/1", json!(26)),
+        ("/military/recruitments/1/0/paid_manpower", json!(750)),
+        ("/military/recruitments/1/0/paid_cost", json!("4.5")),
+        ("/military/recruitments/1/0/site_order", json!(15)),
+        ("/revolutionary_guard/orders/1", json!("tercio")),
+        ("/naval/orders/1/0/country", json!("missing")),
+        ("/naval/orders", json!({})),
+        ("/naval/special_ships", json!({})),
+        ("/naval/ship_payments", json!({})),
+        ("/special_bindings", json!([])),
+    ] {
+        reject(&saved, &checkpoint, &|game| {
+            *game.pointer_mut(path).unwrap() = value.clone()
+        });
+    }
+    reject(&saved, &checkpoint, &|game| {
+        let naval = game["naval"].as_object_mut().unwrap();
+        naval.remove("ship_payments");
+        naval.remove("special_ships");
+    });
+
+    let from_save = SaveCodec::decode_current_json(&bytes)
+        .unwrap()
+        .game
+        .restore(&content)
+        .unwrap();
+    let (from_check, check_sim, _) = serde_json::from_value::<Checkpoint>(checkpoint.clone())
+        .unwrap()
+        .restore(&content, 8)
+        .unwrap();
+    for (mut delivered, mut clock) in [
+        (from_save.world, from_save.simulation),
+        (from_check, check_sim),
+    ] {
+        assert_eq!(delivered.rules_selection(), &selection);
+        assert_eq!(delivered.campaign_options(), options);
+        assert_eq!(balances(&delivered), paid);
+        assert_eq!(
+            delivered.special_regiment_quota(tag, class).unwrap().queued,
+            1
+        );
+        assert_eq!(delivered.special_ship_quota(tag, vessel).unwrap().queued, 1);
+        let cancel_army = Command::CancelRecruitment {
+            country: tag.into(),
+            province: 1,
+            order_id: army.into(),
+            class,
+        };
+        let cancel_ship = Command::CancelSpecialShip {
+            country: tag.into(),
+            province: 1,
+            order_id: ship,
+        };
+        let mut canceled = delivered.clone();
+        for cmd in [cancel_army.clone(), cancel_ship.clone()] {
+            canceled.execute(cmd.clone(), now).unwrap();
+            assert!(canceled.execute(cmd, now).is_err());
+        }
+        assert_eq!(balances(&canceled), opening);
+        assert_eq!(canceled.special_ship_quota(tag, vessel).unwrap().free(), 1);
+        assert_eq!(
+            canceled.special_regiment_quota(tag, class).unwrap().free(),
+            1
+        );
+        assert_eq!(
+            canceled
+                .quote_regiment(tag, 1, UnitKind::Infantry, class, now)
+                .unwrap()
+                .cost,
+            Money::TWO
+        );
+        assert_eq!(
+            canceled
+                .quote_special_ship(tag, 1, vessel, now)
+                .unwrap()
+                .cost,
+            Money::from(24)
+        );
+        clock.advance_days(&mut delivered, 2, Some(tag));
+        assert_eq!(balances(&delivered), paid);
+        assert!(delivered.ship_queue(1).is_empty());
+        assert!(delivered.recruitment_queue(1).is_empty());
+        assert_eq!(delivered.armies()[&army].regiments[0].class, class);
+        assert_eq!(delivered.special_ship_class(ship), Some(vessel));
+        for q in [
+            delivered.special_ship_quota(tag, vessel).unwrap(),
+            delivered.special_regiment_quota(tag, class).unwrap(),
+        ] {
+            assert_eq!((q.serving, q.queued, q.free()), (1, 0, 0));
+        }
+        assert!(
+            delivered
+                .execute(cancel_army, clock.clock().date())
+                .is_err()
+        );
+        assert!(
+            delivered
+                .execute(cancel_ship, clock.clock().date())
+                .is_err()
+        );
+        let bytes = SaveCodec::encode_json(&envelope(&delivered, &clock)).unwrap();
+        let reloaded = SaveCodec::decode_current_json(&bytes)
+            .unwrap()
+            .game
+            .restore(&content)
+            .unwrap()
+            .world;
+        assert_eq!(reloaded.special_ship_class(ship), Some(vessel));
+        assert_eq!(reloaded.armies()[&army].regiments[0].class, class);
+        let saved: Value = serde_json::from_slice(&bytes).unwrap();
+        let check = serde_json::to_value(host.checkpoint(&delivered, &clock).unwrap()).unwrap();
+        serde_json::from_value::<Checkpoint>(check.clone())
+            .unwrap()
+            .restore(&content, 8)
+            .unwrap();
+        assert!(saved["game"]["naval"].get("ship_payments").is_none());
+        reject(&saved, &check, &|game| {
+            game["naval"]
+                .as_object_mut()
+                .unwrap()
+                .remove("special_ships");
+        });
+        reject(&saved, &check, &|game| {
+            game["revolutionary_guard"]["regiments"][army.to_string()][0]["class"] =
+                json!("regular");
+        });
+    }
+}

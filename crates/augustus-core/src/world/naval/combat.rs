@@ -313,6 +313,7 @@ impl World {
                     {
                         captured[index][kind as usize] += 1;
                     } else {
+                        self.naval.special_ships.remove(&ship);
                         side.sunk.insert(ship);
                     }
                 }

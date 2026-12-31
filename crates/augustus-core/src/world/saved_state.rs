@@ -744,6 +744,7 @@ impl World {
             wars,
             rebels,
             exploration,
+            faction_accounts,
             traditions,
             government,
             script,
@@ -1064,6 +1065,7 @@ impl World {
             .map_err(SaveError::InvalidDomain)?;
         // Government state must exist before estates, absolutism and derived checks read it.
         restored.validate_government_state(government)?;
+        restored.restore_factions(faction_accounts)?;
         restored.restore_government_mechanics(date)?;
         restored.restore_faith_resources(date)?;
         restored.restore_estates(script.estates)?;

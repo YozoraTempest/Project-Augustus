@@ -16,7 +16,7 @@ impl World {
         class: super::revolution::guard::RegimentClass,
     ) -> u64 {
         let base = self.military_rules.manpower_cost(kind);
-        if class == super::revolution::guard::RegimentClass::Regular {
+        if class != super::revolution::guard::RegimentClass::RevolutionaryGuard {
             return base;
         }
         let factor = (Money::ONE + self.guard_country(tag).manpower).max(Money::ZERO);

@@ -23,6 +23,7 @@ mod estates;
 mod faith;
 pub use church::*;
 pub mod abandon_ideas;
+mod factions;
 mod government;
 pub mod great_powers;
 mod hre;
@@ -33,6 +34,7 @@ mod modifier_consumption;
 mod papacy;
 mod reformation;
 pub mod rivalry;
+pub(crate) mod special_units;
 mod trade;
 pub(crate) use trade::TradeLedger;
 mod trade_companies;
@@ -255,6 +257,7 @@ pub struct World {
     buildings: Shared<BuildingCatalog>,
     military_rules: Shared<MilitaryRules>,
     land_supply_rules: Shared<LandSupplyRules>,
+    faction_accounts: Shared<BTreeMap<String, BTreeMap<String, i64>>>,
     traditions: Shared<BTreeMap<String, crate::tradition::TraditionState>>,
     politics_rules: PoliticsRules,
     religion_rules: Shared<crate::ReligionRules>,
@@ -599,6 +602,7 @@ impl World {
             campaign: Default::default(),
             campaign_rules: Default::default(),
             rules_selection: Default::default(),
+            faction_accounts: Default::default(),
             traditions: Default::default(),
             politics_rules: PoliticsRules::default(),
             religion_rules: Shared::default(),
@@ -1274,6 +1278,7 @@ impl World {
             self.collect_company_merchants(tag, modifiers);
         }
         self.collect_center_global(tag, key, modifiers);
+        self.collect_faction_modifiers(tag, key, modifiers);
         self.collect_tradition_modifiers(tag, key, modifiers);
         self.collect_professionalism_modifiers(tag, key, modifiers);
         self.collect_capacity_penalty(tag, key, modifiers);

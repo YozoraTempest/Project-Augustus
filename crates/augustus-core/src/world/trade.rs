@@ -487,7 +487,7 @@ impl World {
             .income
     }
 
-    pub(super) fn trade_income(&self, tag: &str) -> Money {
+    pub(crate) fn trade_income(&self, tag: &str) -> Money {
         let inputs = self.prepare_trade_inputs(
             &self.trade_income_nodes(tag, None),
             &self.province_sources(),

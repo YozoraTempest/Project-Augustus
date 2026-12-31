@@ -431,3 +431,98 @@ fn exhaustion_reprices_guard_dates_for_ai_without_spending_a_stale_quote() {
         Money::from(500)
     );
 }
+
+#[test]
+fn special_regiment_quota_reserves_once_refunds_and_never_inherits_guard_costs() {
+    use crate::{EconomyRules, ModifierKey::*, ModifierValue};
+    let mut w = world().with_culture_groups([("island".into(), "japanese_g".into())].into());
+    for id in [1, 2] {
+        w.provinces.get_mut(&id).unwrap().culture = Some("island".into());
+    }
+    let mut catalog = w.script_catalog().clone();
+    catalog.enabled_dlcs.insert("Domination".into());
+    catalog
+        .culture_permits
+        .insert("island".into(), [LocalHasSamurai].into());
+    catalog.political_rates.insert(
+        "army_tradition".into(),
+        [("allowed_samurai_fraction".into(), Money::ONE)].into(),
+    );
+    catalog.political_rates.insert(
+        "high_army_professionalism".into(),
+        [("allowed_samurai_fraction".into(), Money::ONE)].into(),
+    );
+    w = w.with_script_catalog(catalog);
+    w.guard_rules_mut().special_construction.insert(
+        "samurai".into(),
+        ConstructionTerms {
+            cost: Money::ONE,
+            personnel: Money::ONE,
+            strength: Money::ONE,
+            morale: Money::new(1, 1),
+        },
+    );
+    let class = RegimentClass::Samurai;
+    assert!(w.special_regiment_quota(TAG, class).is_none());
+    w = w.with_economy_rules(EconomyRules {
+        base_modifiers: [(HasSamurai, ModifierValue::Flat(Money::ONE))].into(),
+        ..Default::default()
+    });
+    assert_eq!(w.special_regiment_quota(TAG, class).unwrap().free(), 0);
+    w.change_tradition(
+        TAG,
+        crate::tradition::Branch::Army,
+        50_000_000,
+        crate::tradition::TraditionSource::Script,
+        day(1),
+    )
+    .unwrap();
+    let mut ai = w.clone();
+    ai.guard_rules_mut().emperor = false;
+    let mut budget = ai.country_monthly_budget(TAG).unwrap();
+    budget.tax = Money::from(5);
+    let choice = |w: &World| {
+        w.ai_regiment(TAG, 2, Infantry, day(1), || &budget, false)
+            .unwrap()
+    };
+    let first = choice(&ai);
+    assert_eq!(first.class, class);
+    ai.start_quoted_regiment(TAG, &first, day(1)).unwrap();
+    assert_eq!(choice(&ai).class, RegimentClass::Regular);
+    assert!(ai.change_army_professionalism(TAG, Money::new(5, 1)));
+    assert_eq!(ai.special_regiment_quota(TAG, class).unwrap().free(), 1);
+    assert_eq!(choice(&ai).class, class);
+    ai.change_tradition(
+        TAG,
+        crate::tradition::Branch::Army,
+        -50_000_000,
+        crate::tradition::TraditionSource::Script,
+        day(1),
+    )
+    .unwrap();
+    ai.change_army_professionalism(TAG, -Money::ONE);
+    ai.complete_recruitments(day(2), None);
+    let excess = ai.special_regiment_quota(TAG, class).unwrap();
+    assert_eq!((excess.cap, excess.serving, excess.free()), (0, 1, 0));
+    let a = w.quote_regiment(TAG, 1, Infantry, class, day(1)).unwrap();
+    let b = w.quote_regiment(TAG, 2, Infantry, class, day(1)).unwrap();
+    assert_eq!(a.cost, Money::from(12));
+    w.start_quoted_regiment(TAG, &a, day(1)).unwrap();
+    let cash = w.country(TAG).unwrap().finances.treasury();
+    assert_eq!(
+        w.start_quoted_regiment(TAG, &b, day(1)),
+        Err(RecruitmentError::GuardFull)
+    );
+    assert_eq!(w.country(TAG).unwrap().finances.treasury(), cash);
+    let saved = w.capture_guard();
+    w.restore_guard(saved, day(1)).unwrap();
+    assert_eq!(w.special_regiment_quota(TAG, class).unwrap().queued, 1);
+    let refund = w.cancel_recruitment(TAG, 1, 1, day(1)).unwrap();
+    assert_eq!(refund.cost, a.cost);
+    assert_eq!(w.country(TAG).unwrap().finances.treasury(), cash + a.cost);
+    assert_eq!(w.special_regiment_quota(TAG, class).unwrap().free(), 1);
+    w.start_quoted_regiment(TAG, &b, day(1)).unwrap();
+    w.complete_recruitments(day(2), None);
+    assert_eq!(w.special_regiment_quota(TAG, class).unwrap().serving, 1);
+    assert_eq!(w.guard_quota(TAG).serving, 0);
+}

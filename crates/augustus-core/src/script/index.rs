@@ -169,6 +169,7 @@ pub(crate) struct ScriptIndex {
     pub(crate) rank_keys: BTreeSet<crate::ModifierKey>,
     pub(crate) country_powers: BTreeMap<String, BTreeSet<String>>,
     pub(crate) tradition_powers: BTreeMap<String, BTreeSet<String>>,
+    pub(crate) faction_keys: BTreeSet<crate::ModifierKey>,
     pub(crate) mechanic_keys: BTreeSet<crate::ModifierKey>,
     pub(crate) celestial_modifiers:
         BTreeMap<crate::ModifierKey, Vec<(usize, crate::ModifierValue)>>,
@@ -177,6 +178,13 @@ pub(crate) struct ScriptIndex {
 impl ScriptIndex {
     pub(crate) fn new(catalog: &ScriptCatalog) -> Self {
         let mut index = Self::default();
+        index.faction_keys.extend(
+            catalog
+                .faction_effects
+                .values()
+                .flatten()
+                .map(|(key, _)| *key),
+        );
         let dlcs = &catalog.enabled_dlcs;
         // 规则决定可产出的键，国家和日期决定具体值。只索引前者。
         let rules = &catalog.government_rules;

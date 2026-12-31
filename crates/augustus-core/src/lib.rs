@@ -55,6 +55,7 @@ mod modifier;
 mod movement;
 mod naval;
 pub mod script;
+pub use naval::SpecialShip;
 pub use naval::{
     Fleet, FleetMission, NavalError, NavalRules, ShipCondition, ShipDefinition, ShipKind,
     ShipOrder, ShipQuote, TransportLoad, Voyage,

@@ -146,6 +146,7 @@ impl<'a> Text<'a> {
                 } => (upgrade_id, subject_tag),
                 ModifierSource::Prestige => ("prestige".into(), String::new()),
                 ModifierSource::Mercantilism => ("mercantilism".into(), String::new()),
+                ModifierSource::GovernmentBasis { id } => (id.clone(), String::new()),
                 ModifierSource::Legitimacy => ("legitimacy".into(), String::new()),
                 ModifierSource::BaseRule => ("base_values".into(), String::new()),
                 ModifierSource::GoldenEra => ("in_golden_era".into(), String::new()),

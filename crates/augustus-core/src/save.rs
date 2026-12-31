@@ -78,6 +78,7 @@ pub(crate) struct WorldRestore {
 
     pub administration: Administration,
     pub companies: crate::TradeCompanyState,
+    pub faction_accounts: Vec<(String, String, i64)>,
     pub traditions: Option<crate::tradition::SavedTraditions>,
     pub government: BTreeMap<String, GovernmentHistory>,
     pub script: ScriptRestore,
@@ -108,6 +109,8 @@ pub struct SavedGame {
     espionage: crate::espionage::EspionageSnapshot,
     defender_of_faith: crate::religion::resources::DefenderOfFaithState,
 
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    faction_accounts: Vec<(String, String, i64)>,
     traditions: Option<crate::tradition::SavedTraditions>,
     celestial: crate::CelestialState,
     land_conditions: crate::world::prosperity::LandConditions,
@@ -147,6 +150,8 @@ pub struct SavedGame {
     diplomacy_rules: Option<crate::DiplomacyRules>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     exploration: BTreeMap<String, BTreeSet<u32>>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    special_bindings: Vec<crate::world::special_units::SpecialBinding>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -214,6 +219,7 @@ impl SavedGame {
             rules_selection: world.rules_selection().clone(),
             administration: world.capture_administration(),
             trade_companies: world.capture_trade_companies(),
+            faction_accounts: world.capture_factions(),
             traditions: world.capture_traditions(),
             company_investments: world.capture_company_investments(),
             trading_policies: world.capture_trading_policies(),
@@ -273,6 +279,7 @@ impl SavedGame {
             diplomacy: world.diplomacy().clone(),
             diplomacy_rules: Some(world.diplomacy_rules().clone()),
             exploration: world.exploration_memory().clone(),
+            special_bindings: world.special_bindings(),
         }
     }
 
@@ -345,6 +352,7 @@ impl SavedGame {
                 rebels: self.rebels,
                 exploration: self.exploration,
 
+                faction_accounts: self.faction_accounts,
                 traditions: self.traditions,
                 government: self.government_history,
                 script: ScriptRestore {
@@ -376,6 +384,10 @@ impl SavedGame {
         world.restore_military(self.military, self.clock.date)?;
         world.restore_force_bindings()?;
         world.restore_guard(self.revolutionary_guard, self.clock.date)?;
+        // 订单、陆军身份和船号都恢复后再双向比对，不能用读档当日价格重算历史付款。
+        if self.special_bindings != world.special_bindings() {
+            return Err(SaveError::InvalidDomain("game.special_bindings".into()));
+        }
         if !(allow_observer && self.player_country.is_empty())
             && world.country(&self.player_country).is_none()
         {

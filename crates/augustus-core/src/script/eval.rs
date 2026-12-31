@@ -2113,6 +2113,16 @@ impl<'a> Evaluator<'a> {
                     .filter(|g| g.country == tag && !g.is_naval())
                     .count() as i64
             }
+            TradeIncomePercentage => {
+                let tag = t?;
+                let budget = w.estimated_monthly_budget::<false>(tag, || w.trade_income(tag))?;
+                let total = budget.total_income();
+                if total.is_zero() {
+                    0
+                } else {
+                    milli(budget.trade.checked_div(total)?)?
+                }
+            }
             TradeShare(r) => {
                 let actor = c.resolve(w, r)?.country()?;
                 match target {

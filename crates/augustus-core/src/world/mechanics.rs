@@ -978,6 +978,32 @@ impl World {
                     S::Legitimacy,
                 )
             }
+            "ruler_adm" | "ruler_dip" | "ruler_mil" => {
+                let monarch = c.monarch.as_ref()?;
+                let skill = match id {
+                    "ruler_adm" => monarch.adm,
+                    "ruler_dip" => monarch.dip,
+                    _ => monarch.mil,
+                };
+                (Money::from(skill), S::GovernmentBasis { id: id.into() })
+            }
+            "power_projection" => (
+                Money::new(self.power_projection(tag).into(), 2),
+                S::PowerProjection,
+            ),
+            "republican_tradition" | "inverse_republican_tradition" | "devotion" => {
+                let (key, milli) = self.active_government_balance(tag)?;
+                let ratio = Money::new(milli.into(), 5);
+                let weight = match (id, key) {
+                    ("republican_tradition", ModifierKey::YearlyRepublicanTradition)
+                    | ("devotion", ModifierKey::YearlyDevotion) => ratio,
+                    ("inverse_republican_tradition", ModifierKey::YearlyRepublicanTradition) => {
+                        Money::ONE - ratio
+                    }
+                    _ => return None,
+                };
+                (weight, S::GovernmentBasis { id: id.into() })
+            }
             "inflation" => (c.finances.inflation, S::Inflation),
             "corruption" => (
                 self.corruption(tag)? / Money::from(100),
@@ -1054,6 +1080,103 @@ impl World {
                 for value in &def.power_values {
                     add_value(value, source.clone(), &mut monthly, &mut gain, &mut sources)?;
                 }
+            }
+        }
+        if let Some(def) = catalog.modifiers.get("trade_company_strong")
+            && !catalog.ambiguous_modifiers.contains("trade_company_strong")
+            && def.power_values.iter().any(|v| v.power_id == power_id)
+        {
+            for region in self.strong_company_regions(tag) {
+                for value in &def.power_values {
+                    add_value(
+                        value,
+                        ModifierSource::TradeCompanyStrong {
+                            region: region.clone(),
+                        },
+                        &mut monthly,
+                        &mut gain,
+                        &mut sources,
+                    )?;
+                }
+            }
+        }
+        if power_id == "arabic_trade_influence_power"
+            && let Some(flags) = self.script_state.country_flags.get(tag)
+        {
+            let mut apply = |source, amount| {
+                add_value(
+                    &crate::PowerModifierValue {
+                        power_id: power_id.into(),
+                        kind: PowerModifierValueKind::Monthly,
+                        amount,
+                    },
+                    source,
+                    &mut monthly,
+                    &mut gain,
+                    &mut sources,
+                )
+            };
+            for (kind, skill) in self.employed_advisor_levels(tag, date) {
+                if let Some((flag, amount)) = catalog.trade_advisors.get(kind)
+                    && flags.contains(flag)
+                {
+                    apply(
+                        ModifierSource::Advisor { id: kind.into() },
+                        amount
+                            .checked_mul(skill.into())
+                            .ok_or(MechanicError::Overflow)?,
+                    )?;
+                }
+            }
+            if let Some(state) = self.estates.countries.get(tag) {
+                for privilege in state.slots.values().flat_map(|slot| &slot.privileges) {
+                    if let Some((flag, amount)) = catalog.trade_privileges.get(&privilege.id)
+                        && flags.contains(flag)
+                    {
+                        apply(
+                            ModifierSource::EstatePrivilege {
+                                privilege_id: privilege.id.clone(),
+                            },
+                            *amount,
+                        )?;
+                    }
+                }
+            }
+        }
+        if power_id == "russian_modernization"
+            && self.has_government_mechanic_at(tag, "russian_modernization_mechanic", date, humans)
+                == Some(true)
+        {
+            if let Some(state) = self.estates.countries.get(tag) {
+                for privilege in state.slots.values().flat_map(|slot| &slot.privileges) {
+                    if let Some(values) = catalog.modernization_privileges.get(&privilege.id) {
+                        for value in values {
+                            add_value(
+                                value,
+                                ModifierSource::EstatePrivilege {
+                                    privilege_id: privilege.id.clone(),
+                                },
+                                &mut monthly,
+                                &mut gain,
+                                &mut sources,
+                            )?;
+                        }
+                    }
+                }
+            }
+            for (kind, amount) in self.foreign_advisor_growth(tag, date) {
+                let value = crate::government::PowerModifierValue {
+                    power_id: power_id.into(),
+                    kind: PowerModifierValueKind::Monthly,
+                    amount: amount.ok_or(MechanicError::Overflow)?,
+                };
+                add_value(
+                    &value,
+                    ModifierSource::Advisor { id: kind.into() },
+                    &mut monthly,
+                    &mut gain,
+                    &mut sources,
+                )?;
             }
         }
         if let Some(ids) = self.script_index.country_powers.get(power_id) {
