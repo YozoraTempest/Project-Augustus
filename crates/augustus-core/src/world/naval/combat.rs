@@ -185,8 +185,67 @@ impl World {
         groups
     }
 
-    fn open_naval_battle_records(&mut self, groups: &BattleGroups, date: GameDate) {
+    /// 每日按当前海区和本方最高外交科技重新部署，不保留跨日队列。
+    fn naval_line(&self, sea: u32, fleets: &BTreeSet<u32>) -> BTreeMap<u32, u32> {
+        let rules = &self.naval_rules;
+        let tech = fleets
+            .iter()
+            .filter_map(|id| self.country(&self.fleets()[id].country)?.dip_tech)
+            .max()
+            .unwrap_or_default();
+        let mut width = rules.engagement_by_tech.range(..=tech).fold(
+            rules.engagement_base.unwrap_or_default(),
+            |sum, (_, value)| sum.saturating_add(*value),
+        );
+        let coastal = rules.coastal_supply.as_ref().map_or_else(
+            || {
+                rules
+                    .landing_coasts
+                    .values()
+                    .any(|waters| waters.contains(&sea))
+            },
+            |waters| waters.contains_key(&sea),
+        );
+        if coastal {
+            let factor = Money::ONE
+                .saturating_add(rules.coastal_engagement_modifier)
+                .max(Money::ZERO);
+            width = u32::try_from(Money::from(width).saturating_mul(factor).floor())
+                .unwrap_or(u32::MAX);
+        }
+        let mut candidates = Vec::new();
+        for id in fleets {
+            let fleet = &self.fleets()[id];
+            for (&ship, model) in &fleet.ships {
+                if fleet.ship_condition(ship).morale > 0 {
+                    let kind = rules.ships[model].kind;
+                    candidates.push((ship, *id, rules.engagement_cost[&kind]));
+                }
+            }
+        }
+        candidates.sort_unstable();
+        let mut line = BTreeMap::new();
+        for (ship, fleet, cost) in candidates {
+            if let Some(left) = width.checked_sub(cost) {
+                width = left;
+                line.insert(ship, fleet);
+            }
+        }
+        line
+    }
+
+    /// 双方只向前列开火。同舰同时涉及多场战争时仍然每日只开火一次。
+    fn open_naval_battle_records(
+        &mut self,
+        groups: &BattleGroups,
+        date: GameDate,
+    ) -> BTreeMap<u32, (u32, u32)> {
+        let mut targets = BTreeMap::new();
         for (&(sea, war), sides) in groups {
+            let lines = self
+                .naval_rules
+                .engagement_base
+                .map(|_| sides.each_ref().map(|side| self.naval_line(sea, side)));
             let naval = &mut *self.naval;
             let index = naval
                 .battles
@@ -207,16 +266,30 @@ impl World {
                 let summary = &mut battle.sides[side];
                 for id in fleets {
                     let fleet = &naval.fleets[id];
+                    let deployed =
+                        |ship: &u32| lines.as_ref().is_none_or(|l| l[side].contains_key(ship));
+                    if let Some(lines) = &lines {
+                        for (&ship, (&target, &enemy)) in fleet
+                            .ships
+                            .keys()
+                            .filter(|s| deployed(s))
+                            .zip(lines[1 - side].iter().cycle())
+                        {
+                            targets.entry(ship).or_insert((target, enemy));
+                        }
+                    }
                     summary.countries.insert(fleet.country.clone());
                     summary.ships.extend(
                         fleet
                             .ships
                             .iter()
+                            .filter(|(ship, _)| deployed(ship))
                             .map(|(&ship, model)| (ship, self.naval_rules.ships[model].kind)),
                     );
                 }
             }
         }
+        targets
     }
 
     /// One roll per lost ship, after the winner is known. The battle date and
@@ -394,7 +467,7 @@ impl World {
     ) {
         let engagements = self.naval_engagements();
         let groups = self.naval_battle_groups(&engagements);
-        self.open_naval_battle_records(&groups, date);
+        let mut targets = self.open_naval_battle_records(&groups, date);
         let commanders: BTreeMap<_, _> = groups
             .iter()
             .map(|(&key, sides)| {
@@ -420,19 +493,29 @@ impl World {
         for (&id, enemies) in &opponents {
             self.clear_protection(id);
             let fleet = &self.fleets()[&id];
-            let targets: BTreeMap<_, _> = enemies
-                .iter()
-                .flat_map(|&enemy| {
-                    self.fleets()[&enemy]
+            if self.naval_rules.engagement_base.is_none() {
+                let all: BTreeMap<_, _> = enemies
+                    .iter()
+                    .flat_map(|&enemy| {
+                        self.fleets()[&enemy]
+                            .ships
+                            .keys()
+                            .map(move |&ship| (ship, enemy))
+                    })
+                    .collect();
+                targets.extend(
+                    fleet
                         .ships
                         .keys()
-                        .map(move |&ship| (ship, enemy))
-                })
-                .collect();
+                        .copied()
+                        .zip(all.iter().map(|(&ship, &fleet)| (ship, fleet)).cycle()),
+                );
+            }
             let inland = self.inland_sea(fleet.province);
-            for ((&ship, model), (&target, &enemy)) in
-                fleet.ships.iter().zip(targets.iter().cycle())
-            {
+            for (&ship, model) in &fleet.ships {
+                let Some(&(target, enemy)) = targets.get(&ship) else {
+                    continue;
+                };
                 let health = fleet.ship_condition(ship);
                 if health.morale == 0 {
                     continue;
