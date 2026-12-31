@@ -605,3 +605,52 @@ fn a_defeat_cancels_an_existing_raid_at_or_above_the_truce_threshold() {
         assert_eq!(w.execute(raid, date()).is_ok(), allowed);
     }
 }
+
+#[test]
+fn infrastructure_offsets_partial_blockade_once_for_both_queues() {
+    use crate::{Command, InfrastructureRules};
+    let mut w = conflict(48);
+    w.military_rules.infantry_days = 10;
+    w.economy_rules.infrastructure = Some(InfrastructureRules {
+        development_per_level: 15u32.try_into().unwrap(),
+        adm_cost: 0,
+        effects: [
+            ModifierKey::RegimentRecruitSpeed,
+            ModifierKey::ShipRecruitSpeed,
+        ]
+        .map(|key| (key, ModifierValue::Permille(-200)))
+        .into(),
+    });
+    let days = |w: &World| {
+        (
+            w.recruitment_terms(1, UnitKind::Infantry).1,
+            date().days_until(
+                w.quote_ship("AAA", 1, ShipKind::Light, date())
+                    .unwrap()
+                    .task
+                    .completes_on,
+            ),
+        )
+    };
+    let change = |w: &mut World, expand| {
+        w.execute(
+            Command::ChangeInfrastructure {
+                country: "AAA".into(),
+                expected: w.quote_infrastructure("AAA", 1, expand).unwrap(),
+            },
+            date(),
+        )
+        .unwrap();
+    };
+    assert_eq!(w.blockade_coverage(1), Money::new(5, 1));
+    assert_eq!(days(&w), (11, 11));
+    change(&mut w, true);
+    assert_eq!(days(&w), (9, 9));
+    let mut rollback = w.clone();
+    change(&mut rollback, false);
+    assert_eq!(days(&rollback), (11, 11));
+    w.force_white_peace("AAA", "BBB", date()).unwrap();
+    assert_eq!(days(&w), (8, 8));
+    change(&mut w, false);
+    assert_eq!(days(&w), (10, 10));
+}
