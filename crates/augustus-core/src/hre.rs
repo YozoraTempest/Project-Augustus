@@ -388,7 +388,7 @@ pub fn monthly_imperial_authority_milli(w: &World) -> ScoreBreakdown {
         ),
         (
             "free_cities",
-            h.free_cities.len() as i32 * r.ia_free_city_milli,
+            w.active_free_cities().count() as i32 * r.ia_free_city_milli,
         ),
         (
             "missing_electors",

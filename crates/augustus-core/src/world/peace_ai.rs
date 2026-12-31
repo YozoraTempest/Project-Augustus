@@ -2530,7 +2530,7 @@ impl World {
         }
         for city in [false, true] {
             let n = if city {
-                self.hre.free_cities.len()
+                self.active_free_cities().count()
             } else {
                 self.hre.electors.len()
             };

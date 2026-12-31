@@ -118,6 +118,21 @@ impl World {
             .clamp(0, 100_000);
         self.change_log.mark(D::HRE);
     }
+    fn eligible_free_city(&self, tag: &str) -> bool {
+        self.hre.emperor.as_deref() != Some(tag)
+            && !self.hre.electors.contains(tag)
+            && self.is_hre_member(tag)
+            && self.owned_land[tag].len() <= self.hre_rules.max_provinces_free_city
+            && self.diplomacy.subject(tag).is_none()
+    }
+
+    pub(crate) fn active_free_cities(&self) -> impl Iterator<Item = &String> {
+        self.hre
+            .free_cities
+            .iter()
+            .filter(|tag| self.eligible_free_city(tag))
+    }
+
     fn prune_offices(&mut self) {
         let members: BTreeSet<_> = self.hre_members().into_iter().map(str::to_owned).collect();
         let office_counts = |h: &crate::HreState| {
@@ -136,11 +151,9 @@ impl World {
         self.hre
             .vote_cooldowns
             .retain(|t, _| self.hre.electors.contains(t));
-        self.hre.free_cities.retain(|t| {
-            members.contains(t)
-                && self.owned_land[t].len() <= self.hre_rules.max_provinces_free_city
-                && self.diplomacy.subject(t).is_none()
-        });
+        let mut cities = std::mem::take(&mut self.hre.free_cities);
+        cities.retain(|tag| self.eligible_free_city(tag));
+        self.hre.free_cities = cities;
         if office_counts(&self.hre) != before {
             self.change_log.mark(D::HRE | D::MODIFIERS | D::DIPLOMACY);
         }
@@ -297,13 +310,10 @@ impl World {
                 }
                 if city {
                     if grant {
-                        if self.hre.free_cities.len() >= self.office_limit(true) {
+                        if self.active_free_cities().count() >= self.office_limit(true) {
                             return Err(E::FreeCityCapReached);
                         }
-                        if target == t
-                            || self.hre.electors.contains(target)
-                            || self.diplomacy.subject(target).is_some()
-                            || self.owned_land[target].len() > r.max_provinces_free_city
+                        if !self.eligible_free_city(target)
                             || self.capital_dev(target) < u64::from(r.min_dev_free_city)
                             || !self.hre.free_cities.insert(target.clone())
                         {
@@ -532,7 +542,9 @@ impl World {
             return;
         }
         let emperor = h.emperor.as_deref() == Some(t);
-        let city = h.free_cities.contains(t);
+        let city = h.free_cities.contains(t) && self.eligible_free_city(t);
+        // 所有权、附庸关系可能先于下次职务清理发生变化。
+        let cities = std::cell::LazyCell::new(|| self.active_free_cities().count());
         let princes = std::cell::LazyCell::new(|| self.hre_members().len().saturating_sub(1));
         let mut add = |values: &[(ModifierKey, ModifierValue)],
                        source: &dyn Fn() -> ModifierSource,
@@ -567,10 +579,8 @@ impl World {
         };
         if emperor {
             status("emperor", &|| 1);
-            status("states_in_hre", &|| {
-                princes.saturating_sub(h.free_cities.len())
-            });
-            status("free_cities_in_hre", &|| h.free_cities.len());
+            status("states_in_hre", &|| princes.saturating_sub(*cities));
+            status("free_cities_in_hre", &|| *cities);
             if self
                 .script_state
                 .country_modifiers
