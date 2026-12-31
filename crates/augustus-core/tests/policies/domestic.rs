@@ -822,3 +822,58 @@ fn faith_policy_settles_only_current_resource_over_twelve_months() {
         assert_eq!(settle(w), settle(control));
     }
 }
+
+#[test]
+fn conditional_group_selection_rechecks_reform_and_keeps_purchased_ideas_on_reload() {
+    let (mut w, _) = government_reform_policy_world();
+    let content = w.clone();
+    assert!(w.quote_idea_group("AAA", "unknown").is_err());
+    assert!(w.quote_idea_group("AAA", "second").is_ok());
+    assert!(
+        !w.quote_policy("AAA", "cavalry", true, opening(), None)
+            .available
+    );
+    select_and_complete_group(&mut w, "steppe", &["horse"]);
+    enable_policy_at(&mut w, "cavalry", opening());
+    let q = w.quote_government_reform("AAA", "new_reform", opening(), Some(&["AAA"]));
+    w.execute(
+        Command::EnactGovernmentReform {
+            country: "AAA".into(),
+            reform_id: "new_reform".into(),
+            expected_government: q.expected_government,
+            expected_current: q.expected_current,
+            expected_cost_milli: q.expected_cost_milli,
+        },
+        opening(),
+    )
+    .unwrap();
+    let save = SaveCodec::decode_json(
+        &serde_json::to_vec(&save_value(&w, &Simulation::new(opening()))).unwrap(),
+    )
+    .unwrap();
+    let mut restored = save.game.restore(&content).unwrap().world;
+    for world in [&mut w, &mut restored] {
+        assert_eq!(
+            world.has_attribute("AAA", "enables_horde_idea_group"),
+            Some(false)
+        );
+        assert!(
+            world
+                .execute(
+                    Command::SelectIdeaGroup {
+                        country: "AAA".into(),
+                        group: "second".into()
+                    },
+                    opening()
+                )
+                .is_err()
+        );
+        let country = world.country("AAA").unwrap();
+        assert_eq!(country.idea_groups().len(), 1);
+        assert_eq!(country.idea_groups()[0].purchased, 1);
+        assert!(country.policies().active().contains_key("cavalry"));
+        let before = country.monarch_power.adm;
+        world.boost_stability("AAA").unwrap();
+        assert_eq!(before - world.country("AAA").unwrap().monarch_power.adm, 75);
+    }
+}

@@ -82,6 +82,7 @@ fn rules_with(params: PolicyParams, definitions: Vec<PolicyDef>) -> PolicyRules 
 
 fn group(id: &str, branch: MonarchPowerKind, ideas: &[&str]) -> IdeaGroup {
     IdeaGroup {
+        required_government_attribute: None,
         branch,
         ideas: ideas
             .iter()
@@ -4140,11 +4141,15 @@ fn government_reform_policy_world() -> (World, PolicyState) {
         unsupported_keys: Vec::new(),
     };
     let mut old = reform("old_reform");
+    old.custom_attributes
+        .push(("enables_horde_idea_group".into(), true));
     old.modifiers.push((
         ModifierKey::PossiblePolicy,
         ModifierValue::Flat(Money::from(1)),
     ));
-    let new = reform("new_reform");
+    let mut new = reform("new_reform");
+    new.custom_attributes
+        .push(("enables_horde_idea_group".into(), false));
     let mut rules = GovernmentRules::default();
     rules.reforms.insert("old_reform".into(), old);
     rules.reforms.insert("new_reform".into(), new);
@@ -4186,6 +4191,31 @@ fn government_reform_policy_world() -> (World, PolicyState) {
     province.development.manpower = Some(4);
     let mut params = default_params();
     params.possible_per_kind = Some(2);
+    let mut ideas = idea_rules(vec![
+        ("steppe", MonarchPowerKind::Adm, &["horse"]),
+        ("second", MonarchPowerKind::Adm, &["horse_two"]),
+        ("unknown", MonarchPowerKind::Adm, &["x"]),
+    ]);
+    ideas.cost = 100;
+    for (id, group) in &mut ideas.groups {
+        group.required_government_attribute = Some(
+            if id == "unknown" {
+                "unavailable_attribute"
+            } else {
+                "enables_horde_idea_group"
+            }
+            .into(),
+        );
+    }
+    let mut policy = definition_with_modifier(
+        "cavalry",
+        MonarchPowerKind::Mil,
+        "stability_cost_modifier",
+        ModifierKey::StabilityCostModifier,
+        ModifierValue::Permille(-250),
+    );
+    policy.potential = TriggerExpr::HasIdeaGroup("steppe".into());
+    policy.allow = TriggerExpr::FullIdeaGroup("steppe".into());
     let content = World::new(
         [aaa],
         [(1, province)].into(),
@@ -4196,11 +4226,12 @@ fn government_reform_policy_world() -> (World, PolicyState) {
     )
     .unwrap()
     .with_technology_rules(technology_rules())
-    .with_idea_rules(idea_rules(vec![]))
+    .with_idea_rules(ideas)
     .with_script_catalog(ScriptCatalog {
         policy_rules: rules_with(
             params,
             vec![
+                policy,
                 allowed_def("adm_a", MonarchPowerKind::Adm),
                 allowed_def("adm_b", MonarchPowerKind::Adm),
                 allowed_def("adm_c", MonarchPowerKind::Adm),
