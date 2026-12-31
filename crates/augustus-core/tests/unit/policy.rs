@@ -134,6 +134,14 @@ fn policy_gate_evaluation_keeps_unknown_three_valued() {
 fn policy_consumers_match_supported_modifier_keys() {
     let consumers = [
         (
+            ModifierKey::YearsToIntegratePersonalUnion,
+            PolicyConsumer::YearsToIntegratePersonalUnion,
+        ),
+        (
+            ModifierKey::ReducedLibertyDesireOnSameContinent,
+            PolicyConsumer::ReducedLibertyDesireOnSameContinent,
+        ),
+        (
             ModifierKey::WarscoreCostVsOtherReligion,
             PolicyConsumer::WarscoreCostVsOtherReligion,
         ),
@@ -364,6 +372,7 @@ fn policy_consumers_match_supported_modifier_keys() {
             | ColonistPlacementChance
             | NativeUprisingChance => D::COLONIES | D::PROVINCE_ECO | D::TREASURY,
             Diplomats
+            | YearsToIntegratePersonalUnion
             | DiplomaticUpkeep
             | WarscoreCostVsOtherReligion
             | AeImpact
@@ -374,6 +383,7 @@ fn policy_consumers_match_supported_modifier_keys() {
             RebelSupportEfficiency => D::DIPLOMACY | D::REBELS,
             EnvoyTravelTime => D::DIPLOMACY | D::TRADE,
             GlobalTariffs
+            | ReducedLibertyDesireOnSameContinent
             | ReducedLibertyDesire
             | LibertyDesireFromSubjectDevelopment
             | VassalIncome => D::DIPLOMACY | D::TREASURY,

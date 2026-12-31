@@ -267,6 +267,8 @@ pub(crate) fn parse_modifier_key(key: &str) -> Option<ModifierKey> {
         "max_absolutism" => MaxAbsolutism,
         "yearly_absolutism" => YearlyAbsolutism,
         "monthly_splendor" => MonthlySplendor,
+        "years_to_integrate_personal_union" => YearsToIntegratePersonalUnion,
+        "reduced_liberty_desire_on_same_continent" => ReducedLibertyDesireOnSameContinent,
         "reduced_liberty_desire" => ReducedLibertyDesire,
         "rival_change_cost" => RivalChangeCost,
         "tolerance_heathen" => ToleranceHeathen,
@@ -396,6 +398,7 @@ pub(crate) fn modifier_value(
         || matches!(
             kind,
             MaxFlagships
+                | YearsToIntegratePersonalUnion
                 | Missionaries
                 | AllowedNumOfManufactories
                 | AllowedNumOfBuildings
@@ -500,6 +503,7 @@ pub(crate) fn modifier_value(
         | MaxAbsolutism
         | YearlyAbsolutism
         | MonthlySplendor
+        | ReducedLibertyDesireOnSameContinent
         | ReducedLibertyDesire
         | MonthlyReformProgress
         | MonthlyReformProgressBuilding

@@ -110,7 +110,18 @@ impl World {
                 self.country_factor(overlord, ModifierKey::LibertyDesireFromSubjectDevelopment);
             Money::from(dev) * per_dev * Money::new(factor, 3)
         };
-        let reduction = self.country_flat(overlord, ModifierKey::ReducedLibertyDesire);
+        let mut reduction = self.country_flat(overlord, ModifierKey::ReducedLibertyDesire);
+        let continent = |tag: &str| {
+            let id = self.country(tag)?.capital?;
+            self.script_geography.get(&id)?.continent.as_deref()
+        };
+        if continent(subject)
+            .zip(continent(overlord))
+            .is_some_and(|(a, b)| a == b)
+        {
+            reduction +=
+                self.country_flat(overlord, ModifierKey::ReducedLibertyDesireOnSameContinent);
+        }
         let upgrade = self.subject_upgrade_liberty_desire(subject);
         let base = if let Some(rules) = rules {
             let liberty = &self.diplomacy_rules.liberty;

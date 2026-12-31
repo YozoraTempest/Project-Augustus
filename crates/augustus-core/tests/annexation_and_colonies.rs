@@ -2569,3 +2569,73 @@ fn economic_policy_annexation_reprices_only_remaining_progress_and_tribute() {
     assert_eq!(progress.progress_dip_milli, 13000);
     assert!(progress.paused);
 }
+
+#[test]
+fn economic_policy_union_anniversary_and_capital_continents_gate_actual_annexation() {
+    use augustus_core::script::ProvinceGeography;
+    use economic_policy::*;
+    let date = day(1500, 1, 1);
+    let established = day(1460, 1, 1);
+    let command = Command::StartAnnexation {
+        actor: "AAA".into(),
+        target: "BBB".into(),
+    };
+    let mut w = with_policy(
+        annexation_world((2, 2, 2), established, 115000, 6),
+        &[
+            (
+                K::YearsToIntegratePersonalUnion,
+                ModifierValue::Flat(Money::from(-10)),
+            ),
+            (
+                K::ReducedLibertyDesireOnSameContinent,
+                ModifierValue::Flat(Money::TEN),
+            ),
+        ],
+    );
+    set(&mut w, date, true);
+    assert_eq!(
+        w.annexation_subject_years(w.diplomacy().subject("BBB").unwrap()),
+        Some(10)
+    );
+    let geography = |other: &str| {
+        [(1, "home"), (2, other)]
+            .map(|(id, name)| {
+                (
+                    id,
+                    ProvinceGeography {
+                        continent: Some(name.into()),
+                        ..Default::default()
+                    },
+                )
+            })
+            .into()
+    };
+    assert_eq!(w.liberty_desire("BBB"), Some(53));
+    w = w.with_script_geography(geography("away"));
+    assert!(matches!(
+        w.execute(command.clone(), date),
+        Err(CommandError::Diplomacy(
+            DiplomacyError::LibertyDesireTooHigh
+        ))
+    ));
+    w = w.with_script_geography(geography("home"));
+    assert_eq!(w.liberty_desire("BBB"), Some(43));
+    w.clone().execute(command.clone(), date).unwrap();
+    set(&mut w, date, false);
+    let mut dip = w.diplomacy().clone();
+    dip.add_subject_since("AAA", "BBB", SubjectKind::PersonalUnion, Some(established));
+    let mut w = w.with_diplomacy(dip);
+    assert!(matches!(
+        w.execute(command.clone(), date),
+        Err(CommandError::Diplomacy(DiplomacyError::SubjectTooYoung))
+    ));
+    set(&mut w, date, true);
+    assert_eq!(
+        w.annexation_subject_years(w.diplomacy().subject("BBB").unwrap()),
+        Some(40)
+    );
+    w.execute(command, date).unwrap();
+    set(&mut w, date, false);
+    assert!(w.diplomacy().annexations().contains_key("BBB"));
+}

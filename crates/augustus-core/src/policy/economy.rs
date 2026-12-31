@@ -38,6 +38,8 @@ macro_rules! with_economic_consumers {
             ReducedLibertyDesire => ReducedLibertyDesire, Flat, "world.subjects.reduced_liberty_desire", D::DIPLOMACY | D::TREASURY;
             LibertyDesireFromSubjectDevelopment => LibertyDesireFromSubjectDevelopment, Permille, "world.subjects.liberty_desire_from_subject_development", D::DIPLOMACY | D::TREASURY;
             VassalIncome => VassalIncome, Permille, "world.subjects.vassal_income", D::DIPLOMACY | D::TREASURY;
+            YearsToIntegratePersonalUnion => YearsToIntegratePersonalUnion, Flat, "world.subjects.integration_years", D::DIPLOMACY;
+            ReducedLibertyDesireOnSameContinent => ReducedLibertyDesireOnSameContinent, Flat, "world.subjects.same_continent_liberty_desire", D::DIPLOMACY | D::TREASURY;
         }
     };
 }
@@ -49,7 +51,9 @@ pub(super) fn valid_quantity(consumer: super::PolicyConsumer, value: crate::Modi
         return true;
     };
     match consumer {
-        Diplomats | DiplomaticUpkeep | Merchants => amount == amount.trunc(),
+        Diplomats | DiplomaticUpkeep | Merchants | YearsToIntegratePersonalUnion => {
+            amount == amount.trunc()
+        }
         CanChainClaim => amount.is_zero() || amount == crate::Money::ONE,
         _ => true,
     }
