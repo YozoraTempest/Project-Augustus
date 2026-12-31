@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-only
 use super::{
-    CasusBelli, MAX_OPTION_DIP, PeaceError, ProvinceCost, War, WarSide, World, development_cost,
+    CasusBelli, GameDate, PeaceError, ProvinceCost, War, WarSide, World, development_cost,
 };
 use crate::ModifierKey;
 
@@ -25,8 +25,14 @@ impl World {
         } else {
             rules.non_goal_power_permille
         };
+        let rival = if self.is_rival(recipient, payer) {
+            i64::from(rules.rival_power_reduction_permille)
+        } else {
+            0
+        };
         let factor =
-            (1000 + self.power_cost_rate(recipient, ModifierKey::UnjustifiedDemands)).max(0);
+            (1000 + rival + self.power_cost_rate(recipient, ModifierKey::UnjustifiedDemands))
+                .max(0);
         let cost = i128::from(base)
             .saturating_mul(rate.into())
             .saturating_mul(factor.into())
@@ -41,6 +47,7 @@ impl World {
         payer: &str,
         id: u32,
         dev: u64,
+        date: GameDate,
     ) -> u32 {
         if self.provinces[&id].cores.contains(recipient) {
             return 0;
@@ -48,17 +55,25 @@ impl World {
         let leaders = war.leaders_match(recipient, payer);
         let attacking = war.attacker() == recipient;
         let covered = leaders
-            && match war.casus_belli() {
-                CasusBelli::Conquest { .. } if attacking => self.diplomacy.has_claim(recipient, id),
-                CasusBelli::Reconquest { .. } if attacking => false,
+            && if matches!(war.casus_belli(), CasusBelli::Covert(_)) {
                 // 密谋战争的专属条款已逐侧检查允许项、禁用项和必选项。
-                CasusBelli::Covert(_) => true,
-                CasusBelli::NoCb if war.historical_goal().is_none() => false,
-                _ => self
-                    .diplomacy_rules
-                    .war_goals
-                    .option_factors(war, attacking, "po_demand_provinces")
-                    .is_some(),
+                true
+            } else if let Some(side) = self.diplomacy_rules.war_goals.war_side(war, attacking) {
+                side.peace_options
+                    .iter()
+                    .any(|id| id == "po_demand_provinces")
+                    && side.allowed_provinces.as_ref().is_none_or(|condition| {
+                        use crate::script::{Evaluator, ScopeContext, ScopeTarget};
+                        let mut ctx = ScopeContext::country(war.attacker());
+                        ctx.from = ScopeTarget::Country(war.defender().into());
+                        let province = ctx.enter(ScopeTarget::Province(id)).unwrap();
+                        Evaluator::new(self, date, None).eval_bool(&province, condition)
+                    })
+            } else {
+                war.historical_goal().is_none()
+                    && attacking
+                    && matches!(war.casus_belli(), CasusBelli::Conquest { .. })
+                    && self.diplomacy.has_claim(recipient, id)
             };
         if covered {
             0
@@ -94,7 +109,7 @@ impl World {
             .map(|d| d.diplomatic_power)
             .chain(core_costs)
             .try_fold(special, |sum, cost| {
-                if cost > MAX_OPTION_DIP {
+                if cost > self.diplomacy_rules.peace.max_option_dip {
                     return Err(PeaceError::PowerOverLimit);
                 }
                 sum.checked_add(cost).ok_or(PeaceError::PowerOverLimit)

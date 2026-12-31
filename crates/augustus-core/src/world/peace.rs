@@ -24,7 +24,6 @@ mod revolution;
 
 mod options;
 mod power;
-pub(super) const MAX_OPTION_DIP: u32 = 200;
 
 fn tribute_parties<'a>(offerer: &'a str, target: &'a str, offer: bool) -> (&'a str, &'a str) {
     if offer {
@@ -543,7 +542,7 @@ impl World {
         } else {
             None
         };
-        let demands = self.demand_costs(war, recipient, payer, provinces)?;
+        let demands = self.demand_costs(war, recipient, payer, provinces, date)?;
         let rules = &self.diplomacy_rules.peace;
         if ducats_loans > rules.max_ducats_loans {
             return Err(PeaceError::InvalidDucatsLoans { ducats_loans });
@@ -857,6 +856,7 @@ impl World {
             recipient,
             payer,
             &ids,
+            date,
         )?;
         let white_peace = self.quote_priced_treaty(
             scope,
@@ -1551,6 +1551,7 @@ impl World {
         offerer: &str,
         target: &str,
         provinces: &[u32],
+        date: GameDate,
     ) -> Result<Vec<ProvinceCost>, PeaceError> {
         let mut seen = BTreeSet::new();
         let mut demands = Vec::with_capacity(provinces.len());
@@ -1598,7 +1599,7 @@ impl World {
             cost_milli = scale_cost(cost_milli, religious_factor);
             demands.push(ProvinceCost {
                 province: id,
-                diplomatic_power: self.cession_power(war, offerer, target, id, development),
+                diplomatic_power: self.cession_power(war, offerer, target, id, development, date),
                 development,
                 cost_milli,
                 capital: capital == Some(id),

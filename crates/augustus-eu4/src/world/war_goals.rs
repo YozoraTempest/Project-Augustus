@@ -15,6 +15,7 @@ const FALLBACK: &str = "fallback_wargoal";
 
 pub(super) fn load(
     stack: &ContentStack,
+    macros: &script::Macros,
     diagnostics: &mut Vec<ScriptDiagnostic>,
 ) -> Result<WarGoalRules, Error> {
     let mut links = BTreeMap::from([(FALLBACK.to_owned(), FALLBACK.to_owned())]);
@@ -73,8 +74,8 @@ pub(super) fn load(
                 None
             }
         });
-        let attacker = side(definition.get("attacker"), &path, diagnostics);
-        let defender = side(definition.get("defender"), &path, diagnostics);
+        let attacker = side(definition.get("attacker"), &path, macros, diagnostics);
+        let defender = side(definition.get("defender"), &path, macros, diagnostics);
         rules.insert_goal(id, kind, [attacker, defender]);
     }
     Ok(rules)
@@ -87,6 +88,7 @@ fn object(field: &Field) -> bool {
 fn side(
     field: Option<&Field>,
     path: &Path,
+    macros: &script::Macros,
     diagnostics: &mut Vec<ScriptDiagnostic>,
 ) -> Option<WarGoalSide> {
     let field = field?;
@@ -136,8 +138,24 @@ fn side(
             return None;
         }
     };
+    let allowed_provinces = field.get("allowed_provinces").map(|block| {
+        if !object(block) {
+            diagnostics.push(block.invalid(path.to_owned()));
+            return augustus_core::script::TriggerExpr::Unsupported;
+        }
+        script::Compiler {
+            path: path.to_owned(),
+            diagnostics,
+            macros,
+            calls: vec![],
+            depth: 0,
+            macro_budget: None,
+        }
+        .conditions(block, &[], false)
+    });
     Some(WarGoalSide {
         peace_options,
+        allowed_provinces,
         factors,
         allow_annex: field.yes("allow_annex"),
         deny_annex: field.yes("deny_annex"),

@@ -906,7 +906,7 @@ impl World {
             let next = cost.saturating_add(demand.cost_milli);
             if next <= sheet.score.total_milli
                 && demand.diplomatic_power <= dip
-                && demand.diplomatic_power <= super::peace::MAX_OPTION_DIP
+                && demand.diplomatic_power <= self.diplomacy_rules.peace.max_option_dip
             {
                 dip -= demand.diplomatic_power;
                 cost = next;

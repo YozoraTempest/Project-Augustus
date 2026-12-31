@@ -276,7 +276,7 @@ impl World {
             i32::try_from(scale_cost(prestige, factors.prestige_permille.into())).ok()?;
         result.loss_milli = i32::try_from(loss.unwrap_or(i64::from(result.prestige_milli))).ok()?;
         result.ae_milli = i32::try_from(scale_cost(ae, factors.badboy_permille.into())).ok()?;
-        (result.dip <= super::MAX_OPTION_DIP).then_some(result)
+        (result.dip <= rules.max_option_dip).then_some(result)
     }
 
     fn scripted_option_cost(

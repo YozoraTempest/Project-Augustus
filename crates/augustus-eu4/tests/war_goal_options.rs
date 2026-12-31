@@ -44,7 +44,8 @@ fn peace_rules_follow_cb_links_and_the_winning_side_declaration() {
             r#"
                 test_current_goal = {
                     attacker = {
-                        peace_options = { po_gold po_sample_custom }
+                        peace_options = { po_gold po_sample_custom po_demand_provinces }
+                        allowed_provinces = { OR = { is_core = ROOT is_claim = ROOT } }
                         peace_cost_factor = 0.825
                         prestige_factor = 1.125
                         badboy_factor = 0
@@ -132,4 +133,20 @@ fn peace_rules_follow_cb_links_and_the_winning_side_declaration() {
             .is_none()
     );
     assert!(rules.side(CasusBelli::Coalition, false).is_none());
+    let day = augustus_core::GameDate::new(1444, 11, 11).unwrap();
+    let mut ties = world.diplomacy().clone();
+    ties.add_claim("FRA", 4);
+    let world = world.with_diplomacy(ties).with_opening_wars(
+        vec![augustus_core::OpeningWarSpec {
+            started_on: day,
+            casus_belli: CasusBelli::Conquest { province: 4 },
+            attackers: vec![("FRA".into(), day)],
+            defenders: vec![("ENG".into(), day)],
+        }],
+        vec![],
+    );
+    let quote = world.quote_peace("FRA", "ENG", &[4, 5], day).unwrap();
+    assert_eq!(quote.demands[0].diplomatic_power, 0);
+    assert_eq!(quote.demands[1].diplomatic_power, 47);
+    assert_eq!(quote.diplomatic_power, 47);
 }

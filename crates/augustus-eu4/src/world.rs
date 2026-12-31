@@ -1096,7 +1096,7 @@ impl OpeningWorld {
         let mut diplomacy_rules = diplomacy::rules(defines, stack, &mut script_diagnostics)?;
         diplomacy_rules.liberty = liberty::load(defines)?;
         diplomacy_rules.opinions = opinions::load(stack)?;
-        diplomacy_rules.war_goals = war_goals::load(stack, &mut script_diagnostics)?;
+        diplomacy_rules.war_goals = war_goals::load(stack, &macros, &mut script_diagnostics)?;
         diplomacy_rules.rivals = rivals::load(defines)?;
         let subjects = subject_types::load(stack, &macros, &catalog, &mut script_diagnostics)?;
         if [
