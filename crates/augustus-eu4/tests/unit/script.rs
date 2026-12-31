@@ -6697,6 +6697,33 @@ fn real_eu4_government_interaction_commands_apply_effects_and_cooldowns() {
                     .all(|modifier| modifier.id != "no_perfectionism_focus")
             })
     };
+    let war_target = korea
+        .country_tags()
+        .find(|target| {
+            korea
+                .quote_declaration(
+                    "KOR",
+                    target,
+                    Some(augustus_core::CasusBelli::NoCb),
+                    &[],
+                    start,
+                )
+                .is_ok()
+        })
+        .cloned()
+        .unwrap();
+    let declaration = |w: &World, date| {
+        w.quote_declaration(
+            "KOR",
+            &war_target,
+            Some(augustus_core::CasusBelli::NoCb),
+            &[],
+            date,
+        )
+        .unwrap()
+        .cost
+    };
+    let before_focus = declaration(&korea, start);
     let quote = korea
         .quote_government_interaction(
             "KOR",
@@ -6743,6 +6770,25 @@ fn real_eu4_government_interaction_commands_apply_effects_and_cooldowns() {
     );
     assert_eq!(focus_modifiers(&korea), ["inward_focus_modifier"]);
     assert!(no_focus_left(&korea));
+    let inward = declaration(&korea, start);
+    assert_eq!(
+        inward.war_exhaustion_milli,
+        before_focus.war_exhaustion_milli + 1000
+    );
+    let mut belligerent = korea.clone();
+    let war = |expected| Command::DeclareWarQuoted {
+        attacker: "KOR".into(),
+        defender: war_target.clone(),
+        cb: augustus_core::CasusBelli::NoCb,
+        call_allies: vec![],
+        expected,
+    };
+    assert!(belligerent.execute(war(before_focus), start).is_err());
+    belligerent.execute(war(inward), start).unwrap();
+    assert_eq!(
+        belligerent.country("KOR").unwrap().stability,
+        korea.country("KOR").unwrap().stability + inward.stability_delta
+    );
     let inward_inactive = korea
         .script_state()
         .country_modifiers
@@ -6838,6 +6884,10 @@ fn real_eu4_government_interaction_commands_apply_effects_and_cooldowns() {
     );
     assert_eq!(focus_modifiers(&korea), ["outward_focus_modifier"]);
     assert!(no_focus_left(&korea));
+    assert_eq!(
+        declaration(&korea, ready_one).war_exhaustion_milli,
+        before_focus.war_exhaustion_milli
+    );
     let outward_def = &korea.script_catalog().modifiers["outward_focus_modifier"];
     let (outward_key, outward_value) = outward_def.values.iter().next().unwrap();
     assert!(

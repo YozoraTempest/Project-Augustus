@@ -182,7 +182,20 @@ fn unavailable_and_duplicate_special_terms_do_not_reach_the_inbox() {
         is_allowed: TriggerExpr::Always(false),
         ..survey_term()
     };
+    let id = "survey_discount";
+    let discount = augustus_core::script::ModifierDef {
+        id: id.into(),
+        values: [(
+            augustus_core::ModifierKey::UnjustifiedDemands,
+            augustus_core::ModifierValue::Permille(-500),
+        )]
+        .into(),
+        power_values: vec![],
+        unsupported_keys: vec![],
+        invalid_keys: vec![],
+    };
     let catalog = ScriptCatalog {
+        modifiers: [(id.into(), discount)].into(),
         scripted_peace_treaties: [
             (SURVEY.into(), survey_term()),
             ("po_hidden_survey".into(), hidden),
@@ -279,13 +292,26 @@ fn unavailable_and_duplicate_special_terms_do_not_reach_the_inbox() {
     assert!(price > 0);
     assert_eq!(diplomatic_power(&world, "AAA"), before);
     assert!(world.at_war("AAA", "BBB"));
-    let reply = Command::RespondPeace {
+    let reply = |offer_id, accept| Command::RespondPeace {
         actor: "BBB".into(),
         offer_id,
-        accept: true,
+        accept,
     };
-    submit(&mut world, 2, 1, reply).unwrap();
-    assert_eq!(diplomatic_power(&world, "AAA"), before - price);
+    world = world.with_initial_country_modifiers([("AAA".into(), vec![(id.into(), None)])].into());
+    assert_eq!(
+        submit(&mut world, 2, 1, reply(offer_id, true))
+            .unwrap_err()
+            .error_code(),
+        TreatyError::InvalidOffer.error_code()
+    );
+    assert_eq!(diplomatic_power(&world, "AAA"), before);
+    submit(&mut world, 2, 2, reply(offer_id, false)).unwrap();
+    assert!(world.peace_inbox("BBB").next().is_none());
+    submit(&mut world, 1, 7, negotiate(war_id, "AAA", "BBB", terms)).unwrap();
+    let (new_id, new_offer) = world.peace_inbox("BBB").next().unwrap();
+    assert_eq!((price, new_offer.diplomatic_power), (52, 26));
+    submit(&mut world, 2, 3, reply(new_id, true)).unwrap();
+    assert_eq!(diplomatic_power(&world, "AAA"), before - 26);
     assert!(!world.at_war("AAA", "BBB"));
 }
 
@@ -471,4 +497,58 @@ fn ending_rivalry_only_removes_and_bans_the_payers_selection() {
         Err("NOT_ADD_RIVAL_UNTIL"),
     );
     assert_eq!(world.diplomacy().rival_banned_until("CCC", "BBB"), None);
+}
+
+#[test]
+fn single_option_cap_and_combined_balance_are_independent_and_recheckable() {
+    let date = opening_date();
+    let (world, war_id) = at_war(scenario(
+        true,
+        ScriptCatalog {
+            scripted_peace_treaties: [(SURVEY.into(), survey_term())].into(),
+            ..Default::default()
+        },
+    ));
+    let special = [SURVEY.into()];
+    let terms = PeaceTerms {
+        provinces: &[4],
+        special_terms: &special,
+        ..Default::default()
+    };
+    let command = negotiate(war_id, "AAA", "BBB", terms);
+    let rules = |cap| DiplomacyRules {
+        peace: PeaceRules {
+            non_goal_power_permille: 20000,
+            max_option_dip: cap,
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    let w = world.with_diplomacy_rules(rules(179));
+    assert_eq!(
+        w.quote_peace("AAA", "BBB", &[4], date),
+        Err(augustus_core::PeaceError::PowerOverLimit)
+    );
+    let mut w = w.with_diplomacy_rules(rules(420));
+    assert_eq!(
+        w.quote_peace_order_in_war(war_id, "AAA", "BBB", terms, date),
+        Err(TreatyError::InsufficientDiplomaticPower)
+    );
+    assert!(w.execute(command, date).is_err());
+    assert_eq!(diplomatic_power(&w, "AAA"), 500);
+    assert_eq!(w.province(4).unwrap().owner.as_deref(), Some("BBB"));
+    w.execute(
+        negotiate(
+            war_id,
+            "AAA",
+            "BBB",
+            PeaceTerms {
+                special_terms: &special,
+                ..Default::default()
+            },
+        ),
+        date,
+    )
+    .unwrap();
+    assert_eq!(diplomatic_power(&w, "AAA"), 80);
 }
