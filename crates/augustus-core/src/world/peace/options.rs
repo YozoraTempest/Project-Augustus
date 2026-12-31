@@ -5,7 +5,7 @@ use super::{
     scale_cost,
 };
 use crate::{
-    CasusBelli, MonarchPowerKind,
+    CasusBelli,
     diplomacy::MAX_AE_MILLI,
     peace::{PeaceQuote, development_cost},
     script::{EffectStmt, Evaluator, ScopeContext, ScopeRef, ScopeTarget, ScriptedWarscoreCost},
@@ -117,9 +117,6 @@ impl World {
             price.loss_milli = price.loss_milli.saturating_add(row.loss_milli);
             price.ae_milli = price.ae_milli.saturating_add(row.ae_milli);
         }
-        if price.dip > self.countries[parties.0].monarch_power.dip {
-            return Err(TreatyError::InsufficientDiplomaticPower);
-        }
         Ok(price)
     }
 
@@ -147,7 +144,7 @@ impl World {
             return None;
         }
         let factors = goals.option_factors(war, attacking, id);
-        let allowed = factors.is_some();
+        let allowed = factors.is_some() && war.leaders_match(recipient, payer);
         let factors = factors.unwrap_or_default();
         let mut result = SpecialPrice::default();
         let remaining = || {
@@ -193,6 +190,10 @@ impl World {
                     .owned_land_provinces(tag)
                     .filter_map(|id| self.provinces[&id].development.total())
                     .sum();
+                if !allowed {
+                    result.dip =
+                        self.unjustified_power(recipient, payer, development_cost(dev, 1000));
+                }
                 (
                     development_cost(dev, rules.release_cost_permille),
                     development_cost(dev, rules.release_prestige_milli),
@@ -208,6 +209,10 @@ impl World {
                 let dev = remaining()
                     .filter_map(|id| self.provinces[&id].development.total())
                     .sum();
+                if !allowed {
+                    result.dip =
+                        self.unjustified_power(recipient, payer, development_cost(dev, 1000));
+                }
                 let raw = development_cost(dev, rules.vassal_cost_permille);
                 (
                     scale_cost(raw, self.territorial_peace_factor(war, payer).into()),
@@ -249,18 +254,11 @@ impl World {
                     cost = cost.min(scaled(1000, cap)?);
                 }
                 if !allowed && rule.power_cost_base > Money::ZERO {
-                    let institutions = self.institution_rules();
-                    let primitive = institutions
-                        .technology_groups
-                        .get(payer)
-                        .is_some_and(|id| institutions.primitive_technology_groups.contains(id));
-                    let rate = if primitive {
-                        rules.primitive_power_permille
-                    } else {
-                        rules.non_goal_power_permille
-                    };
-                    let milli = scale_cost(scaled(cost, rule.power_cost_base)?, rate.into());
-                    result.dip = u32::try_from(milli / 1000).ok()?;
+                    result.dip = self.unjustified_power(
+                        recipient,
+                        payer,
+                        scaled(cost, rule.power_cost_base)?,
+                    );
                 }
                 (
                     cost,
@@ -278,7 +276,7 @@ impl World {
             i32::try_from(scale_cost(prestige, factors.prestige_permille.into())).ok()?;
         result.loss_milli = i32::try_from(loss.unwrap_or(i64::from(result.prestige_milli))).ok()?;
         result.ae_milli = i32::try_from(scale_cost(ae, factors.badboy_permille.into())).ok()?;
-        Some(result)
+        (result.dip <= super::MAX_OPTION_DIP).then_some(result)
     }
 
     fn scripted_option_cost(
@@ -359,14 +357,6 @@ impl World {
         (date, humans): (GameDate, Option<&[&str]>),
         mut sink: Option<&mut EventSink>,
     ) -> Result<(), TreatyError> {
-        if quote.diplomatic_power > 0 {
-            self.country_mut(recipient)
-                .unwrap()
-                .monarch_power
-                .spend(MonarchPowerKind::Dip, quote.diplomatic_power)
-                .map_err(|_| TreatyError::InsufficientDiplomaticPower)?;
-            self.change_log.country(D::MONARCH_PWR, recipient);
-        }
         if quote.prestige_lost_milli > 0 {
             self.country_mut(payer)
                 .unwrap()

@@ -13,6 +13,7 @@ fn date() -> GameDate {
 fn war() -> World {
     let mut a = Country::new("AAA");
     a.capital = Some(1);
+    a.monarch_power.dip = 100;
     let mut b = Country::new("BBB");
     b.capital = Some(3);
     let mut ally = Country::new("CCC");

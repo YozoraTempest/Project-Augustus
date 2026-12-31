@@ -23,6 +23,8 @@ mod covert;
 mod revolution;
 
 mod options;
+mod power;
+pub(super) const MAX_OPTION_DIP: u32 = 200;
 
 fn tribute_parties<'a>(offerer: &'a str, target: &'a str, offer: bool) -> (&'a str, &'a str) {
     if offer {
@@ -400,7 +402,12 @@ impl World {
                 humans,
             )?;
         }
-        Ok(self.quote_priced_treaty(scope, (offerer, target), terms, extensions, date)?)
+        let quote = self.quote_priced_treaty(scope, (offerer, target), terms, extensions, date)?;
+        let (recipient, _) = tribute_parties(offerer, target, terms.offer);
+        if quote.diplomatic_power > self.countries[recipient].monarch_power.dip {
+            return Err(TreatyError::InsufficientDiplomaticPower);
+        }
+        Ok(quote)
     }
 
     fn price_peace_extensions(
@@ -679,7 +686,13 @@ impl World {
         );
         Ok(PeaceQuote {
             prestige_lost_milli: extensions.special.loss_milli,
-            diplomatic_power: extensions.special.dip,
+            diplomatic_power: self.treaty_power(
+                war,
+                (recipient, payer),
+                &demands,
+                return_cores,
+                extensions.special.dip,
+            )?,
             revolution: revolutionary.as_ref().map(|q| (q.term, q.cost_milli)),
             covert: special.rows,
             prestige_milli: revolutionary.map_or(prestige_milli, |q| q.prestige_milli),
@@ -1111,6 +1124,14 @@ impl World {
         } else {
             None
         };
+        if quote.diplomatic_power > 0 {
+            self.country_mut(recipient)
+                .unwrap()
+                .monarch_power
+                .spend(crate::MonarchPowerKind::Dip, quote.diplomatic_power)
+                .map_err(|_| TreatyError::InsufficientDiplomaticPower)?;
+            self.change_log.country(D::MONARCH_PWR, recipient);
+        }
         // 先执行已核准的强制解约，避免同一和约的割地或附庸条款先清掉宿敌而漏记禁期。
         for tag in terms
             .special_terms
@@ -1577,6 +1598,7 @@ impl World {
             cost_milli = scale_cost(cost_milli, religious_factor);
             demands.push(ProvinceCost {
                 province: id,
+                diplomatic_power: self.cession_power(war, offerer, target, id, development),
                 development,
                 cost_milli,
                 capital: capital == Some(id),

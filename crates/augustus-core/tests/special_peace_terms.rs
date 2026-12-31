@@ -418,6 +418,9 @@ fn vassalizing_the_loser_prices_remaining_land_and_registers_the_overlord() {
             date,
         )
         .unwrap();
+    assert_eq!(land.diplomatic_power, 22);
+    assert_eq!(reduced.diplomatic_power, 44);
+    assert_eq!(quote.diplomatic_power, 45);
     assert!(reduced.cost_milli > land.cost_milli);
     assert!(reduced.cost_milli - land.cost_milli < quote.cost_milli);
     assert!(
@@ -439,6 +442,7 @@ fn vassalizing_the_loser_prices_remaining_land_and_registers_the_overlord() {
         .unwrap();
     assert!(!world.at_war("AAA", "BBB"));
     assert_eq!(world.province(4).unwrap().owner.as_deref(), Some("AAA"));
+    assert_eq!(diplomatic_power(&world, "AAA"), 456);
     let tie = world.diplomacy().subject("BBB").unwrap();
     assert_eq!(tie.overlord, "AAA");
     assert_eq!(tie.script_type_id(), "vassal");

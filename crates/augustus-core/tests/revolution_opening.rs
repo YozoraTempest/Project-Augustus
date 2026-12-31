@@ -82,16 +82,23 @@ fn opening(kind: &str, reform: &str, at: GameDate, emperor: bool) -> World {
     france.government = replay.government;
     france.capital = Some(1);
     france.monarch_power.mil = 51;
+    france.monarch_power.dip = 100;
     let mut land = Province::new(ProvinceKind::Land);
     land.owner = Some("FRA".into());
     land.controller = land.owner.clone();
     land.development.tax = Some(1);
     land.development.production = Some(1);
     land.development.manpower = Some(1);
+    let mut neighbor = Country::new("NBR");
+    neighbor.capital = Some(2);
+    let mut occupied = land.clone();
+    occupied.owner = Some("NBR".into());
+    occupied.controller = occupied.owner.clone();
+    occupied.development.tax = Some(7);
     let mut world = World::new(
-        [france],
-        [(1, land)].into(),
-        [1],
+        [france, neighbor],
+        [(1, land), (2, occupied.clone()), (3, occupied)].into(),
+        [1, 2, 3],
         [],
         common::military_rules(),
         [],
@@ -273,4 +280,66 @@ fn age_overview_keeps_zeal_private_and_returns_to_absolutism_after_restoration()
     let restored = read(&world, &owner);
     assert!(restored.absolutism_active && restored.revolutionary_zeal.is_none());
     assert_eq!(restored.max_absolutism, 75);
+}
+
+#[test]
+fn revolution_discounts_unjustified_land_until_the_target_is_removed() {
+    use augustus_core::{
+        CasusBelli, DiplomacyRules, DiplomacyState, ModifierKey, ModifierValue, OpeningWarSpec,
+        PeaceRules,
+    };
+    let date = day(1804, 5, 18);
+    let mut diplomacy = DiplomacyState::default();
+    diplomacy.add_claim("FRA", 2);
+    for (rate, cost) in [(0, 27), (-500, 13), (-1000, 0), (250, 33)] {
+        let mut content = opening("monarchy", "empire", date, true)
+            .with_diplomacy_rules(DiplomacyRules {
+                peace: PeaceRules {
+                    non_goal_power_permille: 3000,
+                    ..Default::default()
+                },
+                ..Default::default()
+            })
+            .with_diplomacy(diplomacy.clone())
+            .with_revolution_modifiers(
+                vec![(
+                    ModifierKey::UnjustifiedDemands,
+                    ModifierValue::Permille(rate),
+                )],
+                vec![],
+                MilliPoints(0),
+                0,
+            )
+            .with_opening_wars(
+                vec![OpeningWarSpec {
+                    started_on: date,
+                    casus_belli: CasusBelli::Conquest { province: 2 },
+                    attackers: vec![("FRA".into(), date)],
+                    defenders: vec![("NBR".into(), date)],
+                }],
+                vec![],
+            );
+        let quote = |w: &World| w.quote_peace("FRA", "NBR", &[2, 3], date).unwrap();
+        assert_eq!(quote(&content).diplomatic_power, 27);
+        content.install_opening_revolution_target(&BTreeSet::from(["FRA".into()]), date);
+        let simulation = Simulation::new(date);
+        let mut loaded = SavedGame::capture(&content, &simulation, "FRA")
+            .restore(&content)
+            .unwrap()
+            .world;
+        let price = quote(&loaded);
+        assert_eq!(price.diplomatic_power, cost);
+        assert_eq!(price.demands[0].diplomatic_power, 0);
+        assert_eq!(price.demands[1].diplomatic_power, cost);
+        loaded
+            .execute(
+                Command::EnactDecision {
+                    country: "FRA".into(),
+                    decision_id: "restore_crown".into(),
+                },
+                date,
+            )
+            .unwrap();
+        assert_eq!(quote(&loaded).diplomatic_power, 27);
+    }
 }

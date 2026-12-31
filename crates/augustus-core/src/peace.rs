@@ -304,6 +304,8 @@ impl WarScoreView {
 pub struct ProvinceCost {
     pub province: u32,
     pub development: u64,
+    /// 该省由受领国承担的非战争目标费用。
+    pub diplomatic_power: u32,
     pub cost_milli: i64,
     pub capital: bool,
     pub controlled_by_offerer: bool,
@@ -461,6 +463,8 @@ impl TreatyError {
 
 #[derive(Debug, Clone, thiserror::Error, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum PeaceError {
+    #[error("a single peace option exceeds the diplomatic power limit")]
+    PowerOverLimit,
     #[error("Invalid rivalry treaty")]
     InvalidRivalry,
     #[error("Invalid revolution treaty")]
@@ -502,6 +506,7 @@ pub enum PeaceError {
 impl PeaceError {
     pub fn error_code(&self) -> &'static str {
         match self {
+            Self::PowerOverLimit => "peace.power_over_limit",
             Self::InvalidRivalry => "peace.invalid_rivalry",
             Self::InvalidRevolutionTreaty => "peace.invalid_revolution_treaty",
             Self::InvalidCovertTreaty => "peace.invalid_covert_treaty",

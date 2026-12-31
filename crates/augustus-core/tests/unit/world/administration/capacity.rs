@@ -45,6 +45,7 @@ fn country(rank: u8) -> Country {
     let mut a = Country::new("AAA");
     a.capital = Some(1);
     a.monarch_power.adm = 800;
+    a.monarch_power.dip = 100;
     a.reform_progress_milli = 44_001;
     a.government = Some(GovernmentPublic {
         kind: "guild".into(),
