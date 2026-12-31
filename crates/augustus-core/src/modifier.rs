@@ -316,6 +316,13 @@ pub enum ModifierKey {
     AllowedManOfWarFraction,
     AmountOfManOfWar,
     LocalHasManOfWar,
+    CanRecruitJanissaries,
+    JanissariesOwnFaith,
+    HasBanners,
+    LocalHasBanners,
+    PrimaryCultureBanners,
+    AmountOfBanners,
+    AmountOfCawa,
     HasStreltsy,
     LocalHasStreltsy,
     HasCarolean,
@@ -363,6 +370,11 @@ impl ModifierKey {
                 | LocalHasGalleon
                 | HasManOfWar
                 | LocalHasManOfWar
+                | CanRecruitJanissaries
+                | JanissariesOwnFaith
+                | HasBanners
+                | LocalHasBanners
+                | PrimaryCultureBanners
                 | HasStreltsy
                 | LocalHasStreltsy
                 | HasCarolean

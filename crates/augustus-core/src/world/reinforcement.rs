@@ -332,27 +332,33 @@ impl World {
                             3,
                         ),
                 );
+                // 按实际到账人数计价，人力不足时反求可补人数。人力按团向上取整。
+                let usage = (1000 + self.regiment_effects(class).manpower_usage).max(0) as u64;
+                let available = manpower
+                    .saturating_mul(1000)
+                    .checked_div(usage)
+                    .unwrap_or(wanted);
                 let grant = price.quote(
                     wanted,
                     strength,
                     Resources {
                         gold: treasury,
-                        manpower,
+                        manpower: available,
                     },
                 );
                 let affordable = grant.manpower;
-                let by_manpower = wanted.min(manpower);
+                let by_manpower = wanted.min(available);
                 if let Some(reason) = blocked {
                     report.short_manpower |=
-                        matches!(reason, ReinforcementBlock::Manpower) || manpower < wanted;
+                        matches!(reason, ReinforcementBlock::Manpower) || available < wanted;
                     report.short_treasury |= matches!(reason, ReinforcementBlock::Treasury)
                         || price.price(wanted) > treasury;
                     continue;
                 }
                 if affordable == 0 {
-                    report.short_manpower |= manpower < wanted;
+                    report.short_manpower |= available < wanted;
                     report.short_treasury |= price.price(wanted) > treasury;
-                    blocked = Some(if manpower == 0 {
+                    blocked = Some(if available == 0 {
                         ReinforcementBlock::Manpower
                     } else {
                         ReinforcementBlock::Treasury
@@ -361,8 +367,9 @@ impl World {
                 }
                 let cost = grant.gold;
                 treasury -= cost;
-                manpower -= affordable;
-                total_men += affordable;
+                let spent = (affordable * usage).div_ceil(1000);
+                manpower -= spent;
+                total_men += spent;
                 total_cost += cost;
                 report.men += affordable;
                 report.cost += cost;

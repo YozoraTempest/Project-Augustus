@@ -409,3 +409,146 @@ fn estate_and_culture_orders_apply_individual_morale_decay_and_replacement_cost(
         Money::new(15, 1)
     );
 }
+
+#[test]
+fn immediate_levies_pay_once_bypass_the_queue_and_use_distinct_replacement_costs() {
+    use crate::{EconomyRules, Faith, ModifierKey::*, ModifierValue, script::ProvinceGeography};
+    use RegimentClass::{Banner, Janissary};
+    let mut w = world().with_economy_rules(EconomyRules {
+        base_modifiers: [CanRecruitJanissaries, HasBanners, PrimaryCultureBanners]
+            .map(|key| (key, ModifierValue::Flat(Money::ONE)))
+            .into(),
+        ..Default::default()
+    });
+    let mut religions = w.religion_rules().clone();
+    for name in ["east", "west"] {
+        religions.faiths.insert(
+            name.into(),
+            Faith {
+                group: name.into(),
+                ..Default::default()
+            },
+        );
+    }
+    w = w.with_religion_rules(religions);
+    let c = w.country_mut(TAG).unwrap();
+    c.primary_culture = Some("north".into());
+    c.religion = Some("east".into());
+    c.monarch_power.mil = 2;
+    for id in [1, 2] {
+        let p = w.provinces.get_mut(&id).unwrap();
+        p.set_core_grade(TAG, Some(crate::politics::CoreGrade::Full));
+        p.religion = Some(if id == 1 { "west" } else { "east" }.into());
+        p.culture = Some("north".into());
+    }
+    w = w
+        .with_script_geography(
+            [1, 2]
+                .map(|id| {
+                    (
+                        id,
+                        ProvinceGeography {
+                            area: Some("plain".into()),
+                            ..Default::default()
+                        },
+                    )
+                })
+                .into(),
+        )
+        .with_opening_states();
+    let rules = w.guard_rules_mut();
+    rules.unit_effects.banner_per_development = Money::new(1, 1);
+    for (class, price) in [
+        (Janissary, LevyCost::Military(3)),
+        (Banner, LevyCost::CorruptionMicro(100000)),
+    ] {
+        rules.unit_effects.levies.insert(class, price);
+        rules.special_construction.insert(
+            class.id().into(),
+            ConstructionTerms {
+                cost: Money::ZERO,
+                personnel: Money::ZERO,
+                strength: Money::new(1, 1),
+                morale: Money::ONE,
+            },
+        );
+    }
+    rules.unit_effects.regiments.insert(
+        Banner,
+        RegimentEffects {
+            manpower_usage: -750,
+            reinforce_speed: -500,
+            ..Default::default()
+        },
+    );
+    rules.unit_effects.regiments.insert(
+        Janissary,
+        RegimentEffects {
+            reinforce_cost: 1000,
+            ..Default::default()
+        },
+    );
+    w.start_recruitment(TAG, 1, Infantry, day(1)).unwrap();
+    let old = w.recruitment_queue(1).to_vec();
+    let quote = |w: &World, id, class| w.quote_regiment(TAG, id, Infantry, class, day(1));
+    assert!(quote(&w, 1, Janissary).is_err());
+    w.country_mut(TAG).unwrap().monarch_power.mil = 3;
+    assert!(quote(&w, 2, Janissary).is_err());
+    let q = quote(&w, 1, Janissary).unwrap();
+    assert_eq!(
+        (q.started_on, q.completes_on, q.queue_tail),
+        (day(1), day(1), None)
+    );
+    let cash = w.country(TAG).unwrap().finances.treasury();
+    let pool = w.country_manpower(TAG).unwrap().available;
+    w.start_quoted_regiment(TAG, &q, day(1)).unwrap();
+    assert!(w.start_quoted_regiment(TAG, &q, day(1)).is_err());
+    assert_eq!(w.country(TAG).unwrap().monarch_power.mil, 0);
+    let q = quote(&w, 1, Banner).unwrap();
+    w.start_quoted_regiment(TAG, &q, day(1)).unwrap();
+    assert_eq!(w.corruption(TAG), Some(Money::new(1, 1)));
+    assert!(w.start_quoted_regiment(TAG, &q, day(1)).is_err());
+    assert_eq!(w.recruitment_queue(1), old);
+    assert_eq!(w.country(TAG).unwrap().finances.treasury(), cash);
+    assert_eq!(w.country_manpower(TAG).unwrap().available, pool);
+    assert_eq!(w.army_rows()[&2].strength(), 200);
+    assert!(w.cancel_recruitment(TAG, 1, 2, day(1)).is_err());
+    w.reinforce_armies();
+    let rows = &w.army_rows()[&2].regiments;
+    assert_eq!((rows[0].strength, rows[1].strength), (200, 150));
+    assert_eq!(pool - w.country_manpower(TAG).unwrap().available, 113);
+    assert_eq!(
+        cash - w.country(TAG).unwrap().finances.treasury(),
+        Money::new(15, 1)
+    );
+    w.adjust_corruption(TAG, 99_850_000);
+    assert!(quote(&w, 1, Banner).is_err());
+}
+
+#[test]
+fn cawa_overload_and_reinforcement_affect_only_its_own_slot() {
+    let mut w = pair();
+    w.military_rules.supply_base = 0;
+    w.provinces.get_mut(&1).unwrap().terrain_supply = 0;
+    let class = RegimentClass::Cawa;
+    w.guard_rules_mut().unit_effects.regiments.insert(
+        class,
+        RegimentEffects {
+            attrition: -500,
+            reinforce_speed: 500,
+            ..Default::default()
+        },
+    );
+    let rows = &mut w.military.armies.get_mut(&1).unwrap().regiments;
+    rows[0].class = class;
+    for r in rows {
+        r.strength = 800;
+    }
+    assert_eq!(w.supply_forecast(1, day(2)).unwrap().loss, 60);
+    w.settle_attrition(GameDate::new(1500, 2, 1).unwrap());
+    let rows = &w.army_rows()[&1].regiments;
+    assert_eq!((rows[0].strength, rows[1].strength), (780, 760));
+    w.reinforce_armies();
+    let rows = &w.army_rows()[&1].regiments;
+    assert_eq!((rows[0].strength, rows[1].strength), (930, 860));
+}

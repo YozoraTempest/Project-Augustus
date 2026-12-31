@@ -30,6 +30,9 @@ impl Block {
             "carolean_regiment" => Self::Land(Land::Carolean),
             "cossacks_regiment" => Self::Land(Land::Cossacks),
             "rajput_regiment" => Self::Land(Land::Rajput),
+            "janissary_regiment" => Self::Land(Land::Janissary),
+            "cawa_regiment" => Self::Land(Land::Cawa),
+            "banner_regiment" => Self::Land(Land::Banner),
             "hussars_regiment" => Self::Land(Land::Hussars),
             "development" => Self::Development,
             "land_province" => Self::Province,
@@ -62,6 +65,8 @@ impl Block {
             Self::Capital => rules.capital_qizilbash = false,
             Self::Development => {
                 rules.hussars_per_development = Money::ZERO;
+                rules.banner_per_development = Money::ZERO;
+                rules.cawa_per_development = Money::ZERO;
                 rules.carolean_per_development = Money::ZERO;
             }
         }
@@ -77,6 +82,12 @@ impl Block {
             Self::Province if key == "local_has_musketeers" => Flag(&mut rules.land_musketeers),
             Self::Province if key == "local_has_mamluks" => Flag(&mut rules.land_mamluks),
             Self::Capital if key == "local_has_qizilbash" => Flag(&mut rules.capital_qizilbash),
+            Self::Development if key == "local_amount_of_banners" => {
+                Flat(&mut rules.banner_per_development)
+            }
+            Self::Development if key == "local_amount_of_cawa" => {
+                Flat(&mut rules.cawa_per_development)
+            }
             Self::Development if key == "local_amount_of_hussars" => {
                 Flat(&mut rules.hussars_per_development)
             }
@@ -84,11 +95,18 @@ impl Block {
             Self::Land(c) => {
                 let r = rules.regiments.entry(c).or_default();
                 match (c, key) {
-                    (Land::Qizilbash, "land_maintenance_modifier") => Rate(&mut r.maintenance),
-                    (Land::Streltsy | Land::Qizilbash, "fire_damage_received") => {
-                        Rate(&mut r.fire_received)
+                    (Land::Cawa, "land_attrition") => Rate(&mut r.attrition),
+                    (Land::Banner, "regiment_manpower_usage") => Rate(&mut r.manpower_usage),
+                    (Land::Banner | Land::Qizilbash, "land_maintenance_modifier") => {
+                        Rate(&mut r.maintenance)
                     }
-                    (Land::Mamluks, "drill_gain_modifier") => Rate(&mut r.drill_gain),
+                    (
+                        Land::Janissary | Land::Streltsy | Land::Qizilbash,
+                        "fire_damage_received",
+                    ) => Rate(&mut r.fire_received),
+                    (Land::Janissary | Land::Mamluks, "drill_gain_modifier") => {
+                        Rate(&mut r.drill_gain)
+                    }
                     (Land::Hussars, "cavalry_shock") => Rate(&mut r.cavalry_shock),
                     (Land::Cossacks, "shock_damage") => Rate(&mut r.shock),
                     (Land::Rajput, "land_morale") => Rate(&mut r.morale),
@@ -98,15 +116,18 @@ impl Block {
                     (Land::Carolean | Land::Mamluks | Land::Hussars, "morale_damage") => {
                         Rate(&mut r.morale_damage)
                     }
-                    (Land::Mamluks | Land::Hussars, "reinforce_speed") => {
-                        Rate(&mut r.reinforce_speed)
-                    }
-                    (Land::Samurai, "discipline") => Rate(&mut r.discipline),
+                    (
+                        Land::Banner | Land::Cawa | Land::Mamluks | Land::Hussars,
+                        "reinforce_speed",
+                    ) => Rate(&mut r.reinforce_speed),
+                    (Land::Banner | Land::Samurai, "discipline") => Rate(&mut r.discipline),
                     (Land::Samurai, "morale_damage_received") => Rate(&mut r.morale_received),
-                    (Land::Rajput | Land::Samurai, "reinforce_cost_modifier") => {
+                    (Land::Janissary | Land::Rajput | Land::Samurai, "reinforce_cost_modifier") => {
                         Rate(&mut r.reinforce_cost)
                     }
-                    (Land::Tercio, "shock_damage_received") => Rate(&mut r.shock_received),
+                    (Land::Janissary | Land::Cawa | Land::Tercio, "shock_damage_received") => {
+                        Rate(&mut r.shock_received)
+                    }
                     (Land::Streltsy | Land::Musketeer, "fire_damage") => Rate(&mut r.fire),
                     _ => return None,
                 }
@@ -259,6 +280,85 @@ pub(super) fn install_enlistment(
             ConstructionTerms {
                 cost,
                 personnel,
+                strength,
+                morale,
+            },
+        );
+    }
+    Ok(())
+}
+
+pub(super) fn install_levies(
+    world: &mut augustus_core::World,
+    defines: &crate::Defines,
+) -> Result<(), crate::Error> {
+    use augustus_core::revolution::guard::{ConstructionTerms, LevyCost};
+    for (class, stem, packs, flag) in [
+        (Land::Cawa, "CAWA", &["Origins"][..], "allow_cawa"),
+        (
+            Land::Janissary,
+            "JANISSARIES",
+            &["Cradle of Civilization", "Domination"][..],
+            "has_janissaries",
+        ),
+        (
+            Land::Banner,
+            "BANNER",
+            &["Mandate of Heaven"][..],
+            "allow_banners",
+        ),
+    ] {
+        if !packs
+            .iter()
+            .any(|&id| world.script_catalog().enabled_dlcs.contains(id))
+        {
+            continue;
+        }
+        let read = |k: &str| defines.money("NMilitary", &format!("{stem}_{k}"));
+        if read("USES_CONSTRUCTION")? != Some(Money::ZERO) {
+            continue;
+        }
+        let Some(strength) =
+            read("STARTING_STRENGTH")?.filter(|v| (Money::new(1, 3)..=Money::ONE).contains(v))
+        else {
+            continue;
+        };
+        let (payment, morale) = if class == Land::Banner {
+            let Some(amount) = defines
+                .money("NCountry", "CORRUPTION_FROM_BANNERS")?
+                .filter(|v| (Money::ZERO..=Money::from(100)).contains(v))
+            else {
+                continue;
+            };
+            let Some(age) = read("AGE_MULTIPLIER")? else {
+                continue;
+            };
+            world.guard_rules_mut().unit_effects.banner_per_age = age;
+            (
+                LevyCost::CorruptionMicro(
+                    i64::try_from((amount * Money::from(1_000_000)).trunc()).unwrap(),
+                ),
+                Money::ONE,
+            )
+        } else {
+            let Some(points) = defines.u32("NMilitary", &format!("CREATE_{stem}_MIL_COST"))? else {
+                continue;
+            };
+            let Some(morale) =
+                read("STARTING_MORALE")?.filter(|v| (Money::ZERO..=Money::ONE).contains(v))
+            else {
+                continue;
+            };
+            (LevyCost::Military(points), morale)
+        };
+        let rules = world.guard_rules_mut();
+        rules.unit_effects.reform_permits.insert(class, flag.into());
+        rules.unit_effects.levies.insert(class, payment);
+        rules.special_construction.insert(
+            class.id().into(),
+            ConstructionTerms {
+                cost: Money::ZERO,
+                personnel: Money::ZERO,
                 strength,
                 morale,
             },

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
 mod bindings;
+mod levies;
 pub(crate) use bindings::SpecialBinding;
 
 use super::{
@@ -10,24 +11,30 @@ use super::{
 use crate::{GameDate, ModifierKey::*, Money, NavalError, ShipKind, SpecialShip};
 
 impl RegimentClass {
-    pub(crate) const SPECIAL_CONSTRUCTION: [Self; 10] = [
+    pub(crate) const SPECIAL_CONSTRUCTION: [Self; 13] = [
         Self::Samurai,
         Self::Tercio,
         Self::Musketeer,
         Self::Qizilbash,
         Self::Mamluks,
         Self::Hussars,
+        Self::Janissary,
+        Self::Cawa,
+        Self::Banner,
         Self::Streltsy,
         Self::Carolean,
         Self::Cossacks,
         Self::Rajput,
     ];
+    pub(crate) fn is_levy(self) -> bool {
+        matches!(self, Self::Janissary | Self::Cawa | Self::Banner)
+    }
     pub(crate) fn accepts(self, kind: crate::UnitKind) -> bool {
         (kind == crate::UnitKind::Infantry && self != Self::Hussars)
             || (kind == crate::UnitKind::Cavalry
                 && matches!(
                     self,
-                    Self::Mamluks | Self::Qizilbash | Self::Hussars | Self::Cossacks
+                    Self::Mamluks | Self::Qizilbash | Self::Hussars | Self::Cossacks | Self::Banner
                 ))
     }
     pub(crate) fn is_special_construction(self) -> bool {
@@ -120,25 +127,23 @@ impl World {
     }
 
     pub(super) fn special_regiment_enabled(&self, class: RegimentClass) -> bool {
-        // 建造参数由适配层按各自内容包安装。
-        if matches!(
-            class,
-            RegimentClass::Qizilbash
-                | RegimentClass::Mamluks
-                | RegimentClass::Hussars
-                | RegimentClass::Carolean
-                | RegimentClass::Cossacks
-                | RegimentClass::Rajput
-                | RegimentClass::Streltsy
-        ) {
-            self.shadow_target.is_none() && self.special_construction_terms(class.id()).is_some()
-        } else {
-            self.special_units_enabled()
+        if self.shadow_target.is_some() || self.special_construction_terms(class.id()).is_none() {
+            return false;
+        }
+        match class {
+            RegimentClass::Samurai | RegimentClass::Tercio | RegimentClass::Musketeer => {
+                self.special_units_enabled()
+            }
+            c if c.is_levy() => self.guard_rules().unit_effects.levies.contains_key(&c),
+            _ => true,
         }
     }
 
     pub(super) fn special_province(&self, id: u32, class: RegimentClass) -> bool {
         match class {
+            c if c.is_levy() => self
+                .province_owner(id)
+                .is_some_and(|p| self.levy_site(p.tag(), id, c)),
             RegimentClass::Cossacks | RegimentClass::Rajput => self.is_active_land(id),
             RegimentClass::Carolean => self.local_permit(id, LocalHasCarolean),
             RegimentClass::Streltsy => {
@@ -184,6 +189,9 @@ impl World {
     }
     fn special_regiment_capacity(&self, tag: &str, class: RegimentClass) -> Option<u64> {
         let rules = &self.guard_rules().unit_effects;
+        if class.is_levy() {
+            return self.levy_capacity(tag, class);
+        }
         if class == RegimentClass::Carolean {
             if !self.country_permits(tag, HasCarolean) && !self.reform_permits_unit(tag, class) {
                 return None;
@@ -275,9 +283,7 @@ impl World {
         Some(capacity(limit, fraction, self.country_flat(tag, flat)))
     }
     pub fn special_regiment_quota(&self, tag: &str, class: RegimentClass) -> Option<Quota> {
-        if !self.special_regiment_enabled(class)
-            || self.special_construction_terms(class.id()).is_none()
-        {
+        if !self.special_regiment_enabled(class) {
             return None;
         }
         let cap = self.special_regiment_capacity(tag, class)?;

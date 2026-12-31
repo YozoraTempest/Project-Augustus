@@ -2,6 +2,14 @@
 
 use super::{BTreeMap, Money, RegimentClass, Serialize, World};
 use crate::SpecialShip;
+use serde::Deserialize;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum LevyCost {
+    Military(u32),
+    CorruptionMicro(i64),
+}
 
 /// 内容规则，随开局规则参与校验。倍率为千分比增量，航速为绝对加数。
 #[derive(Clone, Debug, Default, Serialize)]
@@ -10,6 +18,10 @@ pub struct UnitEffects {
     pub ships: BTreeMap<SpecialShip, ShipEffects>,
     pub land_musketeers: bool,
     pub land_streltsy: bool,
+    pub levies: BTreeMap<RegimentClass, LevyCost>,
+    pub banner_per_development: Money,
+    pub cawa_per_development: Money,
+    pub banner_per_age: Money,
     pub carolean_per_development: Money,
     pub reform_permits: BTreeMap<RegimentClass, String>,
     pub max_fraction: BTreeMap<RegimentClass, Money>,
@@ -30,6 +42,8 @@ pub struct RegimentEffects {
     pub morale_received: i64,
     pub shock_received: i64,
     pub fire: i64,
+    pub attrition: i64,
+    pub manpower_usage: i64,
     pub shock: i64,
     pub drill_decay: i64,
     pub morale: i64,

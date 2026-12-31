@@ -424,6 +424,8 @@ pub struct RecruitmentQuote {
     pub country: String,
     pub kind: UnitKind,
     pub class: RegimentClass,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub levy: Option<crate::revolution::guard::LevyCost>,
     pub queue_tail: Option<u32>,
     pub quota: Option<crate::world::revolution::guard::quota::Quota>,
     pub eligibility_version: u64,

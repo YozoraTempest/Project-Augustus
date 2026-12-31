@@ -10,7 +10,7 @@ pub mod costs;
 pub mod drill;
 pub mod orders;
 mod unit_effects;
-pub use unit_effects::{RegimentEffects, ShipEffects, UnitEffects};
+pub use unit_effects::{LevyCost, RegimentEffects, ShipEffects, UnitEffects};
 pub mod quota;
 pub(crate) mod strikes;
 
@@ -26,6 +26,9 @@ pub enum RegimentClass {
     Qizilbash,
     Mamluks,
     Hussars,
+    Janissary,
+    Cawa,
+    Banner,
     Streltsy,
     Carolean,
     Cossacks,
@@ -77,6 +80,10 @@ impl RegimentClass {
             Self::Samurai => "samurai",
             Self::Musketeer => "musketeer",
             Self::Hussars => "hussars",
+            Self::Janissary => "janissary",
+            Self::Cawa => "cawa",
+            Self::Banner => "banner",
+
             Self::Streltsy => "streltsy",
             Self::Carolean => "carolean",
             Self::Cossacks => "cossacks",
@@ -790,6 +797,9 @@ impl World {
                 .orders
                 .remove(&order.id())
                 .ok_or(SaveError::InvalidMilitary)?;
+            if order.class.is_levy() {
+                return Err(SaveError::InvalidMilitary);
+            }
             if order.class.is_special_construction()
                 && (!self.special_regiment_enabled(order.class) || !order.class.accepts(order.kind))
             {

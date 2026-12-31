@@ -337,7 +337,7 @@ impl World {
             return Err(RecruitmentError::ArmyLimit);
         }
         let available = country.finances.treasury();
-        if available < cost {
+        if available < cost && !class.is_levy() {
             return Err(RecruitmentError::InsufficientFunds { cost, available });
         }
 
@@ -353,9 +353,17 @@ impl World {
             .recruitment_queue(province)
             .last()
             .map(|order| order.completes_on);
-        let task =
-            crate::TimedTask::append(date, tail, days).ok_or(RecruitmentError::DateOutOfRange)?;
+        let levy = self.guard_rules().unit_effects.levies.get(&class).copied();
+        let (started_on, completes_on) = if let Some(payment) = levy {
+            self.check_levy(country.tag(), province, payment)?;
+            (date, date)
+        } else {
+            let task = crate::TimedTask::append(date, tail, days)
+                .ok_or(RecruitmentError::DateOutOfRange)?;
+            (task.started_on, task.completes_on)
+        };
         Ok(RecruitmentQuote {
+            levy,
             country: country.tag().into(),
             province,
             kind,
@@ -366,13 +374,17 @@ impl World {
             } else {
                 0
             },
-            queue_tail: self.recruitment_queue(province).last().map(Recruitment::id),
+            queue_tail: if levy.is_some() {
+                None
+            } else {
+                self.recruitment_queue(province).last().map(Recruitment::id)
+            },
             cost,
             manpower,
             unit: military.map_or_else(String::new, |m| m.unit_name(kind).to_owned()),
             pips: military.and_then(|m| m.unit(kind)).map(UnitPips::from_unit),
-            started_on: task.started_on,
-            completes_on: task.completes_on,
+            started_on,
+            completes_on,
         })
     }
 
@@ -402,6 +414,20 @@ impl World {
         )?;
         if &current != expected {
             return Err(RecruitmentError::StaleQuote);
+        }
+        if let Some(payment) = current.levy {
+            self.pay_levy(country, payment)?;
+            let army_id = self.military.next_army_id;
+            self.military.next_army_id += 1;
+            self.place_regiment(
+                current.province,
+                army_id,
+                current.country,
+                current.kind,
+                current.class,
+                Some((current.unit, current.pips)),
+            );
+            return Ok(());
         }
         self.enqueue_regiment(current)
     }
@@ -501,31 +527,46 @@ impl World {
         }
         self.change_log
             .province(D::MILITARY | D::TREASURY, province, Some(&order.country));
-        self.add_recruited_regiment(province, order);
+        self.place_regiment(
+            province,
+            order.army_id,
+            order.country,
+            order.kind,
+            order.class,
+            order.unit,
+        );
     }
 
-    fn add_recruited_regiment(&mut self, province: u32, recruitment: Recruitment) {
-        let morale = self.guard_rules().unit_effects.morale_cap(
-            recruitment.class,
-            self.country_morale_milli(&recruitment.country),
-        );
+    fn place_regiment(
+        &mut self,
+        province: u32,
+        army_id: u32,
+        country: String,
+        kind: UnitKind,
+        class: RegimentClass,
+        model: Option<(String, Option<UnitPips>)>,
+    ) {
+        let morale = self
+            .guard_rules()
+            .unit_effects
+            .morale_cap(class, self.country_morale_milli(&country));
         let mut regiment = self.fresh_regiment(
-            &recruitment.country,
-            recruitment.kind,
-            if recruitment.class == RegimentClass::RevolutionaryGuard {
+            &country,
+            kind,
+            if class == RegimentClass::RevolutionaryGuard {
                 self.military.guard_rules.initial_strength
             } else {
                 REGIMENT_STRENGTH
             },
             morale,
         );
-        regiment.class = recruitment.class;
+        regiment.class = class;
         if let Some(terms) = self.special_construction_terms(regiment.class.id()) {
             regiment.strength =
                 u32::try_from((Money::from(REGIMENT_STRENGTH) * terms.strength).trunc()).unwrap();
             regiment.morale = u32::try_from((Money::from(morale) * terms.morale).trunc()).unwrap();
         }
-        if let Some((unit, pips)) = recruitment.unit {
+        if let Some((unit, pips)) = model {
             regiment.unit = unit;
             regiment.pips = pips;
         }
@@ -535,7 +576,7 @@ impl World {
             .armies
             .values()
             .find(|army| {
-                army.country == recruitment.country
+                army.country == country
                     && !self.is_mercenary_army(army.id)
                     && army.province == province
                     && army.movement.is_none()
@@ -558,20 +599,14 @@ impl World {
                 .army(D::MILITARY | D::TREASURY, army.id, &army.country);
             army.regiments.push(regiment);
         } else {
-            self.change_log.army(
-                D::MILITARY | D::TREASURY,
-                recruitment.army_id,
-                &recruitment.country,
-            );
-            let country_number = self
-                .available_army_numbers(&recruitment.country)
-                .next()
-                .unwrap();
+            self.change_log
+                .army(D::MILITARY | D::TREASURY, army_id, &country);
+            let country_number = self.available_army_numbers(&country).next().unwrap();
             self.military.armies.insert(
-                recruitment.army_id,
+                army_id,
                 Army {
-                    id: recruitment.army_id,
-                    country: recruitment.country,
+                    id: army_id,
+                    country,
                     country_number,
                     home_province: province,
                     province,

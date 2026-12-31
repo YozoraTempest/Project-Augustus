@@ -144,6 +144,7 @@ pub(super) fn seed_opening_forces(
     world.guard_rules_mut().unit_effects = effects;
     install_special_construction(world, defines)?;
     super::unit_effects::install_enlistment(world, defines)?;
+    super::unit_effects::install_levies(world, defines)?;
     if world.guard_rules_mut().emperor {
         install_guard_shares(world, content)?;
     }

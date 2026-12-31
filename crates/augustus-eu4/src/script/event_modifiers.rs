@@ -44,6 +44,13 @@ pub(crate) fn parse_modifier_key(key: &str) -> Option<ModifierKey> {
         "amount_of_carolean" => AmountOfCarolean,
         "allowed_cossack_fraction" => AllowedCossackFraction,
         "allowed_rajput_fraction" => AllowedRajputFraction,
+        "can_recruit_janissaries" => CanRecruitJanissaries,
+        "allow_janissaries_from_own_faith" => JanissariesOwnFaith,
+        "has_banners" => HasBanners,
+        "local_has_banners" => LocalHasBanners,
+        "can_recruit_banners_from_primary_culture_provinces" => PrimaryCultureBanners,
+        "amount_of_banners" => AmountOfBanners,
+        "amount_of_cawa" => AmountOfCawa,
         "can_recruit_hussars" => CanRecruitHussars,
         "amount_of_hussars" => AmountOfHussars,
         "local_has_samurai" => LocalHasSamurai,
@@ -405,6 +412,8 @@ pub(crate) fn modifier_value(
         | AllowedVocIndiamenFraction
         | AmountOfVocIndiamen
         | AmountOfHussars
+        | AmountOfBanners
+        | AmountOfCawa
         | AllowedStreltsyFraction
         | AmountOfStreltsy
         | AmountOfCarolean

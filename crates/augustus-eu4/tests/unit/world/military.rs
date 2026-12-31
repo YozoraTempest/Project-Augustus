@@ -82,7 +82,7 @@ fn real_shogunate_reserves_a_samurai_and_recovers_the_slot() {
     let date = opening.start_date();
     let mut world = opening.into_world();
     let class = RegimentClass::Samurai;
-    assert_eq!(world.guard_rules().special_construction.len(), 10);
+    assert_eq!(world.guard_rules().special_construction.len(), 11);
     use augustus_core::SpecialShip::*;
     let rules = &world.guard_rules().unit_effects;
     assert!(rules.land_musketeers);
@@ -188,15 +188,15 @@ fn real_special_unit_orders_distinguish_opening_permits_from_installed_rules() {
     let date = opening.start_date();
     let w = opening.state();
     let rules = w.guard_rules();
-    assert_eq!(rules.special_construction.len(), 16);
+    assert_eq!(rules.special_construction.len(), 19);
     assert_eq!(w.regiment_effects(Hussars).cavalry_shock, 1000);
     assert_eq!(w.regiment_effects(Qizilbash).maintenance, -250);
     assert_eq!(w.regiment_effects(Mamluks).reinforce_speed, 330);
     assert!(rules.unit_effects.land_mamluks && rules.unit_effects.capital_qizilbash);
     let mut actual = Vec::new();
     for c in [
-        Samurai, Tercio, Musketeer, Qizilbash, Mamluks, Hussars, Streltsy, Carolean, Cossacks,
-        Rajput,
+        Samurai, Tercio, Musketeer, Qizilbash, Mamluks, Hussars, Janissary, Cawa, Banner, Streltsy,
+        Carolean, Cossacks, Rajput,
     ] {
         let kind = if c == Hussars {
             UnitKind::Cavalry
@@ -218,6 +218,10 @@ fn real_special_unit_orders_distinguish_opening_permits_from_installed_rules() {
             let q = orders.quote_regiment(tag, province, kind, c, date).unwrap();
             let before = orders.country(tag).unwrap().finances.treasury();
             let price = q.cost;
+            let payment = q.levy;
+            let previous = orders.special_regiment_quota(tag, c).unwrap();
+            let mil = orders.country(tag).unwrap().monarch_power.mil;
+            let corruption = orders.corruption(tag).unwrap();
             orders
                 .execute(
                     augustus_core::Command::StartRecruitment {
@@ -234,6 +238,25 @@ fn real_special_unit_orders_distinguish_opening_permits_from_installed_rules() {
                 before - orders.country(tag).unwrap().finances.treasury(),
                 price
             );
+            let after = orders.special_regiment_quota(tag, c).unwrap();
+            if let Some(payment) = payment {
+                use augustus_core::revolution::guard::LevyCost;
+                assert_eq!(
+                    (after.serving, after.queued),
+                    (previous.serving + 1, previous.queued)
+                );
+                match payment {
+                    LevyCost::Military(cost) => {
+                        assert_eq!(mil - orders.country(tag).unwrap().monarch_power.mil, cost)
+                    }
+                    LevyCost::CorruptionMicro(v) => assert_eq!(
+                        orders.corruption(tag).unwrap() - corruption,
+                        augustus_core::Money::new(v, 6)
+                    ),
+                }
+            } else {
+                assert_eq!(after.queued, previous.queued + 1);
+            }
             actual.push(c);
         }
     }
