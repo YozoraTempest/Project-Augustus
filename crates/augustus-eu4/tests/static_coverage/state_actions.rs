@@ -129,6 +129,7 @@ fn construction_and_payment() {
         w.state_actions("FRA", "delta"),
         Some((
             Centralization::Building {
+                previous: 0,
                 province: 3,
                 started: d,
                 finishes: finish
@@ -592,4 +593,155 @@ fn governing_threshold_and_stale_payment() {
     let state = &mut saved["land_conditions"]["states"]["FRA"]["delta"];
     state["unexpected"] = json!(true);
     assert!(serde_json::from_value::<SavedGame>(saved).is_err());
+}
+
+#[test]
+fn repeated_centralization_preserves_completed_levels_and_charges_per_start() {
+    let g = scenario();
+    let mut w = g.state().clone();
+    let mut sim = Simulation::new(g.start_date());
+    let d = g.start_date();
+    act(&mut w, d, "fund");
+    let mut control = w.clone();
+    let mut other = sim.clone();
+    let mut day = d;
+    for level in 0..2 {
+        let prior = used(&w);
+        let cmd = order(&w, day, Centralize);
+        let c = w.country("FRA").unwrap();
+        let paid = (c.monarch_power.adm, c.reform_progress_milli);
+        w.execute(cmd.clone(), day).unwrap();
+        assert!(w.execute(cmd, day).is_err());
+        let c = w.country("FRA").unwrap();
+        assert_eq!(
+            (
+                paid.0 - c.monarch_power.adm,
+                paid.1 - c.reform_progress_milli
+            ),
+            (37, 12500)
+        );
+        w = load(&g, &w, &sim);
+        assert_eq!(
+            w.state_actions("FRA", "delta").unwrap().0.completed(),
+            level
+        );
+        assert_eq!(used(&w), prior);
+        if level == 1 {
+            let mut lost = w.clone();
+            act(&mut lost, day, "cede");
+            assert_eq!(
+                load(&g, &lost, &sim).state_actions("FRA", "delta"),
+                Some((Centralization::None, false))
+            );
+            let mut demoted = w.clone();
+            switch(&mut demoted, day, false);
+            switch(&mut demoted, day, true);
+            assert_eq!(
+                load(&g, &demoted, &sim).state_actions("FRA", "delta"),
+                Some((Centralization::None, false))
+            );
+            let mut moved = w.clone();
+            act(&mut moved, day, "move");
+            assert_eq!(
+                moved.state_actions("FRA", "delta").unwrap().0.completed(),
+                1
+            );
+            let mut bad = serde_json::to_value(SavedGame::capture(&w, &sim, "FRA")).unwrap();
+            bad["land_conditions"]["states"]["FRA"]["delta"]["centralization"]["Building"]["previous"] =
+                json!(2);
+            assert!(
+                serde_json::from_value::<SavedGame>(bad)
+                    .unwrap()
+                    .restore(g.state())
+                    .is_err()
+            );
+        }
+        let next = day.checked_add_months(12).unwrap();
+        sim.advance_days(&mut w, day.days_until(next) as u32, Some("FRA"));
+        other.advance_days(&mut control, day.days_until(next) as u32, Some("FRA"));
+        day = next;
+        w = load(&g, &w, &sim);
+        assert_eq!(
+            w.state_actions("FRA", "delta").unwrap().0.completed(),
+            level + 1
+        );
+        assert_eq!(prior - used(&w), Money::new(117, 1));
+        let raw = |w: &World| w.state_maintenance_breakdown("FRA").unwrap().monthly;
+        assert_eq!(raw(&control) - raw(&w), Money::new(585, 3));
+    }
+    assert_eq!(
+        w.quote_state_action("FRA", "delta", Centralize, day)
+            .unwrap_err()
+            .error_code(),
+        "state.minimum_usage"
+    );
+    let growth = w.state_prosperity("FRA", "delta").unwrap();
+    sim.advance_days(&mut w, 20, Some("FRA"));
+    other.advance_days(&mut control, 20, Some("FRA"));
+    let paid = |w: &World| {
+        w.state_maintenance_breakdown("FRA")
+            .unwrap()
+            .last_payment
+            .unwrap()
+    };
+    assert_eq!(paid(&control) - paid(&w), Money::new(585, 3));
+    assert_eq!(
+        w.state_prosperity("FRA", "delta").unwrap() - growth,
+        Money::new(42, 2)
+    );
+    let day = sim.clock().date();
+    act(&mut w, day, "move");
+    assert_eq!(w.state_actions("FRA", "delta").unwrap().0.completed(), 2);
+    assert_eq!(
+        w.quote_state_action("FRA", "delta", Centralize, day)
+            .unwrap_err()
+            .error_code(),
+        "state.capital"
+    );
+}
+
+#[test]
+fn centralization_floor_keeps_expansion_flat_charge() {
+    let g = scenario();
+    let mut rules = g.state().economy_rules().clone();
+    let r = rules.centralization.as_mut().unwrap();
+    r.minimum_usage = Money::ONE;
+    r.effects.insert(
+        ModifierKey::StateGoverningCost,
+        ModifierValue::Permille(-200),
+    );
+    let mut w = g.state().clone().with_economy_rules(rules);
+    let mut sim = Simulation::new(g.start_date());
+    act(&mut w, g.start_date(), "fund");
+    w.execute(
+        Command::ChangeInfrastructure {
+            country: "FRA".into(),
+            expected: w.quote_infrastructure("FRA", 1, true).unwrap(),
+        },
+        g.start_date(),
+    )
+    .unwrap();
+    for level in 1..=6 {
+        let d = sim.clock().date();
+        if level == 4 {
+            act(&mut w, d, "fund");
+        }
+        w.execute(order(&w, d, Centralize), d).unwrap();
+        sim.advance_days(
+            &mut w,
+            d.days_until(d.checked_add_months(12).unwrap()) as u32,
+            Some("FRA"),
+        );
+        assert_eq!(
+            w.state_actions("FRA", "delta").unwrap().0.completed(),
+            level
+        );
+    }
+    let a = w.administration_assessment("FRA").unwrap();
+    assert_eq!(a.provinces[&1].used, Money::from(6));
+    assert_eq!(a.provinces[&3].used, Money::new(2, 1));
+    assert!(
+        w.ai_centralize_state("FRA", sim.clock().date(), &[])
+            .is_none()
+    );
 }

@@ -22,15 +22,38 @@ pub enum Centralization {
     #[default]
     None,
     Building {
+        #[serde(default, skip_serializing_if = "first_project")]
+        previous: u32,
         province: u32,
         started: GameDate,
         finishes: GameDate,
     },
     Complete {
+        #[serde(default, skip_serializing_if = "first_project")]
+        previous: u32,
         province: u32,
         started: GameDate,
         finishes: GameDate,
     },
+}
+
+fn first_project(previous: &u32) -> bool {
+    *previous == 0
+}
+
+impl Centralization {
+    /// A new project keeps all completed reductions until the whole state is lost.
+    pub fn completed(self) -> u32 {
+        match self {
+            Self::None => 0,
+            Self::Building { previous, .. } => previous,
+            Self::Complete { previous, .. } => previous.saturating_add(1),
+        }
+    }
+
+    fn building(self) -> bool {
+        matches!(self, Self::Building { .. })
+    }
 }
 
 #[derive(Debug, Clone, Copy, Default, Serialize, Deserialize)]
@@ -140,27 +163,31 @@ impl World {
         if s.pasha && (self.economy_rules.pasha.is_empty() || self.government(tag).is_none()) {
             return false;
         }
-        let (province, started, finishes, done) = match s.centralization {
+        let (previous, province, started, finishes, done) = match s.centralization {
             Centralization::None => return true,
             Centralization::Building {
+                previous,
                 province,
                 started,
                 finishes,
-            } => (province, started, finishes, false),
+            } => (previous, province, started, finishes, false),
             Centralization::Complete {
+                previous,
                 province,
                 started,
                 finishes,
-            } => (province, started, finishes, true),
+            } => (previous, province, started, finishes, true),
         };
-        self.economy_rules
-            .centralization
-            .as_ref()
-            .is_some_and(|r| started.checked_add_months(r.months) == Some(finishes))
-            && self.modifier_date.is_some_and(|today| {
-                opening <= started && started <= today && (finishes <= today) == done
-            })
-            && self.area_of(province) == Some(area)
+        self.economy_rules.centralization.as_ref().is_some_and(|r| {
+            r.months > 0
+                && started.checked_add_months(r.months) == Some(finishes)
+                && r.months
+                    .checked_mul(previous)
+                    .and_then(|months| opening.checked_add_months(months))
+                    .is_some_and(|earliest| earliest <= started)
+        }) && self.modifier_date.is_some_and(|today| {
+            opening <= started && started <= today && (finishes <= today) == done
+        }) && self.area_of(province) == Some(area)
             && self.is_active_land(province)
             && self.owns_area(tag, area)
     }
@@ -198,7 +225,7 @@ impl World {
                     .centralization
                     .as_ref()
                     .ok_or(Block("state.disabled"))?;
-                if s.centralization != Centralization::None {
+                if s.centralization.building() {
                     return Err(Block("state.already_centralizing"));
                 }
                 if country.capital.and_then(|id| self.area_of(id)) == Some(area) {
@@ -229,6 +256,7 @@ impl World {
                     .checked_add_months(r.months)
                     .ok_or(Block("state.duration"))?;
                 q.project = Centralization::Building {
+                    previous: s.centralization.completed(),
                     province,
                     started: date,
                     finishes,
@@ -349,6 +377,7 @@ impl World {
         for (tag, areas) in &mut self.land_conditions.states {
             for (area, s) in areas {
                 if let Centralization::Building {
+                    previous,
                     province,
                     started,
                     finishes,
@@ -356,6 +385,7 @@ impl World {
                     && finishes <= date
                 {
                     s.centralization = Centralization::Complete {
+                        previous,
                         province,
                         started,
                         finishes,
@@ -393,13 +423,19 @@ impl World {
         key: K,
     ) -> Option<ModifierValue> {
         let rules = self.economy_rules.centralization.as_ref()?;
-        if !matches!(
-            self.action_state(tag, area)?.centralization,
-            Centralization::Complete { .. }
-        ) {
+        let levels = self.action_state(tag, area)?.centralization.completed();
+        if levels == 0 {
             return None;
         }
-        rules.effects.get(&key).copied()
+        // Repeated cost reductions are additive. Maintenance and growth are
+        // state bonuses, with no independent evidence for a per-level multiplier.
+        let value = *rules.effects.get(&key)?;
+        match (key, value) {
+            (K::StateGoverningCost, ModifierValue::Permille(rate)) => Some(
+                ModifierValue::Permille(rate.checked_mul(i64::from(levels))?),
+            ),
+            _ => Some(value),
+        }
     }
 
     pub(in crate::world) fn collect_state_actions(
@@ -477,7 +513,12 @@ impl World {
                 **cost >= r.minimum_usage
                     && self
                         .state_actions(tag, area)
-                        .is_some_and(|(central, _)| central == Centralization::None)
+                        .is_some_and(|(central, _)| !central.building())
+                    && self.script_regions[*area].1.iter().any(|id| {
+                        a.provinces
+                            .get(id)
+                            .is_some_and(|p| p.used > p.flat.max(p.development * Money::new(1, 2)))
+                    })
                     && c.capital.and_then(|id| self.area_of(id)) != Some(area.as_str())
                     && self.owns_area(tag, area)
             })
