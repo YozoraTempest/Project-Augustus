@@ -1491,6 +1491,35 @@ fn breached_assault_spends_once_and_only_participating_infantry_deal_damage() {
         assert!(x.execute(cmd, date()).is_err());
         assert_eq!(x.country("AAA").unwrap().monarch_power.mil, 95);
         let today = date().checked_add_days(1).unwrap();
+        // 强攻反击不启动野战冲击阶段。混编时只按本团承伤修正计算一次。
+        if count == 2 {
+            let mut mixed = x.clone();
+            mixed
+                .guard_rules_mut()
+                .unit_effects
+                .regiments
+                .entry(Janissary)
+                .or_default()
+                .shock_received = -500;
+            let key = ModifierKey::ShockDamageReceived;
+            let mut national = source(mixed.clone(), key, ModifierValue::Permille(500));
+            toggle(&mut national, ScopeTarget::Country("AAA".into()), true);
+            assert_eq!(
+                national
+                    .country_modifier_breakdown("AAA", key)
+                    .unwrap()
+                    .permille_total,
+                500
+            );
+            for side in [&mut mixed, &mut national] {
+                side.tick_sieges(today, None);
+            }
+            assert_eq!(mixed.armies()[&1], national.armies()[&1]);
+            let units = &mixed.armies()[&1].regiments;
+            assert!(units[0].strength > units[2].strength);
+            assert_eq!(units[0].strength, units[1].strength);
+            assert_eq!(units[2].strength, units[3].strength);
+        }
         x.tick_sieges(today, None);
         let troops = &x.armies()[&1].regiments;
         assert!(troops[0].strength < 1000);
