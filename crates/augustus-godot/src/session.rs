@@ -8439,6 +8439,14 @@ fn parse_player_command(
             country,
             culture: text("culture")?,
         },
+        "set_native_policy" => {
+            let key = text("policy")?;
+            let policy = augustus_core::NativePolicy::ALL
+                .into_iter()
+                .find(|p| p.key() == key)
+                .ok_or(InvalidArgument("policy"))?;
+            Command::SetNativePolicy { country, policy }
+        }
         "send_colonist" => Command::SendColonist {
             country,
             province: province()?,

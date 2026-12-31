@@ -10,6 +10,7 @@ const BREAK_METER := "break_country_progress"
 const VALUE_ART := {"warex_progress_value": "warex_progress_frame",
 	"govcap_progress_value": "govcap_progress_frame"}
 const RECESSED_VALUES := ["overex_progress_value", "colonial_range_value", "colonial_growth_value", "base_unrest_value"]
+const NATIVE_POLICIES := ["coexist", "trade", "hostile"]
 const CORE_WINDOW := "manage_overext_window"
 const CORE_ROW := "countrystabilityview_overext_item"
 const CORE_SORT := {"sort_overext_province": "name", "sort_overext_tax": "development",
@@ -24,6 +25,7 @@ var _core_cultures: Dictionary = {}
 var _core_order := "name"
 var _core_reverse := false
 var _core_pending := false
+var _policy_pending := false
 var _stability := 0
 var _stability_origins: Dictionary[Control, Vector2] = {}
 var _value_offsets := {}
@@ -44,8 +46,12 @@ func _init(view: UiView) -> void:
 			meter.step = 0.0
 			_meters[slot] = meter
 	view.runtime.layout_resolution_changed.connect(_relayout_values.unbind(1))
-	for slot in ["reduce_warex", "native_policy_coexist", "native_policy_trade", "native_policy_hostile",
-			"show_subject_revolts"]:
+	for policy: String in NATIVE_POLICIES:
+		var slot := "native_policy_" + policy
+		if view.has_control(slot):
+			view.bind_button(slot, _select_policy.bind(policy))
+			view.set_disabled(slot, true)
+	for slot in ["reduce_warex", "show_subject_revolts"]:
 		if view.has_control(slot):
 			view.set_disabled(slot, true)
 	_drawer = view.get_control(CORE_WINDOW)
@@ -66,7 +72,32 @@ func _init(view: UiView) -> void:
 	_text("govcap_progress_value", "-")
 
 
+func _select_policy(policy: String) -> void:
+	if _policy_pending:
+		return
+	_policy_pending = true
+	await GameSession.dispatch_command("set_native_policy", {"policy": policy})
+	_policy_pending = false
+
+
+func _present_policies(data: Dictionary) -> void:
+	var costs: Dictionary = data.get("native_policy_costs", {})
+	for policy: String in NATIVE_POLICIES:
+		var slot := "native_policy_" + policy
+		if not _view.has_control(slot):
+			continue
+		var active: bool = data.get("native_policy", "") == policy
+		_view.set_disabled(slot, not costs.has(policy))
+		var key := "CURRENT_NATIVE_POLICY" if active else "CHANGE_NATIVE_POLICY"
+		if costs.get(policy, 0) > 0:
+			key = "CONFIRM_NATIVE_POLICY_DESC"
+		var tip := GameSession.assets.localisation_source(key).replace("$NAME$", GameSession.assets.localisation_source(slot))
+		tip += "\n" + GameSession.assets.localisation_source(slot + "_desc")
+		GameSession.ui_tooltip_manager.set_text_tooltip(_view.get_control(slot), tip)
+
+
 func present(stability: int, data: Dictionary) -> void:
+	_present_policies(data)
 	_stability = stability
 	# 左侧进度表示黑色覆盖比例，右侧表示绿色填充比例，两侧均按整百分比刷新。
 	var negative := maxi(1, -int(data.get("stability_min", 0)))
