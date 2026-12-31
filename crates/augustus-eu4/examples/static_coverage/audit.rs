@@ -10,6 +10,10 @@ fn binding(block: &Block, field: &Field) -> Option<StaticBinding> {
 }
 
 fn scope(block: &Block) -> ModifierScope {
+    use augustus_eu4::world::static_modifiers::{weather_block, yield_source};
+    if weather_block(&block.name) || yield_source(&block.name).is_some() {
+        return ModifierScope::Province;
+    }
     if matches!(
         block.name.as_str(),
         "expanded_infrastructure"
@@ -306,15 +310,14 @@ fn generated(w: &World, blocks: &[Block], i: usize, field: &Field, out: &mut Val
             "全局月增受抑制"
         } else if catalog.tradition_modifiers.contains(id) && key.kind == Monthly {
             "按传统期初值"
-        } else if catalog.country_power_modifiers.contains(id) {
+        } else if catalog.static_power_sources().any(|name| name == id) {
             match key.kind {
                 Monthly => "按国家状态月增",
                 Gain => "按国家状态主动正增",
             }
         } else if id == "over_extension" {
             "按过度扩张比例"
-        } else if w.administration_rules().penalty_id.as_deref() == Some(id) && key.kind == Monthly
-        {
+        } else if w.administration_rules().penalty_id.as_deref() == Some(id) {
             "按超额比例"
         } else {
             "仅声明已装配"
@@ -384,6 +387,7 @@ fn observe(w: &World, block: &str, route: StaticBinding, field: &Field, out: &mu
                 InfantryCost | CavalryCost | ArtilleryCost => {
                     "recruitment_modifiers → quote_regiment"
                 }
+                FlagshipCost => "quote_flagship → start_flagship",
                 HeavyShipCost | LightShipCost | GalleyCost | TransportCost => {
                     "ship_build_cost → quote_ship → start_ship"
                 }

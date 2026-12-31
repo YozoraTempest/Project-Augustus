@@ -41,11 +41,8 @@ impl World {
             })
     }
 
-    pub(in crate::world) fn sharing_institution(
-        &self,
-        recipient: &str,
-        date: GameDate,
-    ) -> Option<&str> {
+    /// 当前共享关系实际传播的思潮，包含期限和双方资格检查。
+    pub fn sharing_institution(&self, recipient: &str, date: GameDate) -> Option<&str> {
         let row = self.diplomacy.knowledge_sharing(recipient)?;
         if !self.valid_sharing_dates(recipient, row, date)
             || self.at_war(&row.sender, recipient)

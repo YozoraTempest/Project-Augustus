@@ -1208,7 +1208,7 @@ fn slot_exports_compare_fractional_capacity_and_mission_claims_separately() {
 }
 
 #[test]
-fn special_unit_observation_separates_contracts_from_unimplemented_actions() {
+fn special_unit_readers_distinguish_combat_and_landing_from_recruitment() {
     let (rules, _dir) = layer(
         "horizon",
         &[(
@@ -1216,8 +1216,8 @@ fn special_unit_observation_separates_contracts_from_unimplemented_actions() {
             "
         samurai_regiment = { discipline = 0.25 }
         voc_indiamen_ship = { ship_trade_power_modifier = 0.2 }
-        marine_regiment = { regiment_disembark_speed = 0.5 }
-        janissary_regiment = { assault_fort_ability = 0.5 }
+        marine_regiment = { regiment_disembark_speed = 2 assault_fort_ability = 0.5 }
+        janissary_regiment = { assault_fort_ability = 0.5 regiment_disembark_speed = 2 }
     ",
         )],
     );
@@ -1240,13 +1240,35 @@ fn special_unit_observation_separates_contracts_from_unimplemented_actions() {
         assert!(t["sample"].is_null());
         assert_eq!(t["settlement"], "未执行");
     }
-    for (id, key) in [
-        ("marine_regiment", "regiment_disembark_speed"),
-        ("janissary_regiment", "assault_fort_ability"),
+    for (id, key, value, target) in [
+        (
+            "marine_regiment",
+            "regiment_disembark_speed",
+            2000,
+            "landing_days",
+        ),
+        (
+            "janissary_regiment",
+            "assault_fort_ability",
+            500,
+            "quote_assault",
+        ),
     ] {
         let t = current_trace(&rows, id, key);
-        assert!(t["consumer"].is_null());
-        assert_eq!(t["consumption"], "未消费");
+        assert_eq!(t["actual"]["permille"], value, "{t}");
+        assert_eq!(t["consumer"], "regiment_effects");
+        assert_eq!(t["target"], target);
+        assert!(t["blocker"].is_string());
+        assert!(t["sample"].is_null());
+        assert_eq!(t["settlement"], "未执行");
+    }
+    for (id, key) in [
+        ("marine_regiment", "assault_fort_ability"),
+        ("janissary_regiment", "regiment_disembark_speed"),
+    ] {
+        let t = current_trace(&rows, id, key);
+        assert!(t["consumer"].is_null(), "{t}");
+        assert!(t["target"].is_null());
     }
 }
 
@@ -1291,12 +1313,15 @@ fn real_revolution_aggregate_and_marine_permission_do_not_imply_payment_or_slots
         peace["aggregate_reader"], "collect_age_modifiers",
         "{peace}"
     );
-    assert!(peace["consumer"].is_null());
-    assert_eq!(peace["consumption"], "仅汇总");
-    assert_eq!(peace["payment"], "未定位和谈扣付");
+    assert_eq!(peace["consumer"], "quote_peace / quote_peace_treaty");
+    assert_eq!(peace["settlement"], "未执行");
+    assert_eq!(peace["payment"], "和谈受益国外交点");
+    let declaration = trace("inward_focus_modifier", "stability_cost_to_declare_war");
+    assert_eq!(declaration["consumer"], "quote_declaration");
+    assert_eq!(declaration["settlement"], "未执行");
     assert_eq!(
         trace("inward_focus_modifier", "stability_cost_to_declare_war")["payment"],
-        "未定位宣战稳定度扣付"
+        "宣战方稳定度"
     );
     let permit = trace("base_values", "has_marines");
     assert_eq!(permit["sample"]["quota"]["cap"], 0, "{permit}");
@@ -1401,6 +1426,32 @@ fn real_focus_switch_removes_the_old_modifier_without_linking_unknown_keys() {
             seen += 1;
         }
         assert!(seen > 0);
+        if id == "inward_focus" {
+            let field = fields
+                .iter()
+                .find(|f| f["raw_key"] == "stability_cost_to_declare_war")
+                .unwrap();
+            let sample = &field["trace"]["sample"];
+            assert_eq!(sample["country"], tag, "{sample}");
+            let target = sample["target"].as_str().unwrap();
+            let cost = w
+                .quote_declaration(tag, target, None, &[], day)
+                .unwrap()
+                .cost;
+            assert_eq!(sample["stability_delta"], cost.stability_delta);
+            let before = w.country(tag).unwrap().stability;
+            let mut declared = w.clone();
+            declared.declare_war(tag, target, day).unwrap();
+            assert_eq!(
+                declared.country(tag).unwrap().stability,
+                before + cost.stability_delta
+            );
+            assert!(!w.at_war(tag, target));
+            eprintln!(
+                "KOR {target}: {before} -> {}",
+                declared.country(tag).unwrap().stability
+            );
+        }
         eprintln!("{id}: {seen} country entries");
         let active: Vec<_> = w
             .script_state()
@@ -1418,4 +1469,72 @@ fn real_focus_switch_removes_the_old_modifier_without_linking_unknown_keys() {
         assert_eq!(next.block, Some(augustus_core::MechanicBlock::Cooldown));
         day = next.ready_on.unwrap();
     }
+}
+
+#[test]
+fn weather_and_local_readers_keep_inactive_sources_distinct_from_unmounted_keys() {
+    let (extra, _dir) = layer(
+        "horizon",
+        &[(
+            "common/static_modifiers/z.txt",
+            "
+        mild_monsoon={local_hostile_attrition=0.5 local_friendly_movement_speed=-0.2}
+        active_missionary={local_unrest=4.5 local_institution_spread=-0.25}
+        in_capital_state={local_state_maintenance_modifier=-0.3333}
+        port={local_institution_spread=0.1}
+        fake_weather={local_hostile_attrition=0.5}
+        base_values={max_flagships=1}
+        inflation={flagship_cost=0.01}
+    ",
+        )],
+    );
+    let content = stack(&[extra]);
+    let game = opening(&content).unwrap();
+    let rows = audit::report_at(
+        &scan::scan(&content).unwrap(),
+        Some(game.state()),
+        Some(game.start_date()),
+    );
+    for (id, key, provider) in [
+        (
+            "mild_monsoon",
+            "local_hostile_attrition",
+            "economy_rules.weather.effects",
+        ),
+        (
+            "mild_monsoon",
+            "local_friendly_movement_speed",
+            "economy_rules.weather.effects",
+        ),
+        (
+            "active_missionary",
+            "local_unrest",
+            "economy_rules.local_yields",
+        ),
+        (
+            "port",
+            "local_institution_spread",
+            "economy_rules.local_yields",
+        ),
+        (
+            "in_capital_state",
+            "local_state_maintenance_modifier",
+            "state_maintenance_rules.capital_state",
+        ),
+        (
+            "inflation",
+            "flagship_cost",
+            "economy_rules.unit_cost_per_inflation",
+        ),
+    ] {
+        let t = current_trace(&rows, id, key);
+        assert_eq!(t["assembly"], "一致", "{id} {key} {t}");
+        assert_eq!(t["provider"], provider, "{t}");
+        assert_eq!(t["settlement"], "未执行");
+        if matches!(id, "mild_monsoon" | "inflation") {
+            assert!(t["blocker"].is_string(), "{t}");
+        }
+    }
+    assert!(current_trace(&rows, "active_missionary", "local_unrest")["sample"].is_null());
+    assert!(current_trace(&rows, "fake_weather", "local_hostile_attrition")["consumer"].is_null());
 }

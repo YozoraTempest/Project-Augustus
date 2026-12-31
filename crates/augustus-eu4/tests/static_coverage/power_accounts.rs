@@ -802,7 +802,8 @@ fn knowledge_sharing_pays_for_one_capital_area_and_one_government_account() {
         if block.is_some() {
             layers.push(higher);
         }
-        let game = opening(&stack(&layers)).unwrap();
+        let content = stack(&layers);
+        let game = opening(&content).unwrap();
         let date = game.start_date();
         let mut w = game.into_world();
         let mut rules = w.institution_rules().clone();
@@ -849,6 +850,23 @@ fn knowledge_sharing_pays_for_one_capital_area_and_one_government_account() {
         let before = read(&w, date).monthly_micro;
         w.execute(action, date).unwrap();
         assert_eq!(read(&w, date).monthly_micro - before, power);
+        if block.is_none() {
+            let rows = audit::report_at(&scan::scan(&content).unwrap(), Some(&w), Some(date));
+            let fields = rows
+                .iter()
+                .find(|b| b["name"] == "knowledge_sharing" && b["last_layer_block"] == true)
+                .unwrap()["fields"]
+                .as_array()
+                .unwrap();
+            let trace = |key: &str| &fields.iter().find(|f| f["raw_key"] == key).unwrap()["trace"];
+            let growth_trace = trace("institution_growth");
+            assert_eq!(growth_trace["sample"]["recipient"], "FRA", "{growth_trace}");
+            assert_eq!(growth_trace["sample"]["sender"], "ENG");
+            assert_eq!(growth_trace["sample"]["monthly_growth"], growth);
+            let account = trace("monthly_russian_modernization");
+            assert_eq!(account["sample"]["country"], "FRA", "{account}");
+            assert_eq!(account["settlement"], "未执行");
+        }
         assert_eq!(w.institution_monthly_growth(1, "printing", date), growth);
         assert_eq!(w.institution_monthly_growth(3, "printing", date), 0);
         let mut sim = Simulation::new(date);

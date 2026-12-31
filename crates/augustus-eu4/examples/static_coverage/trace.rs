@@ -23,6 +23,8 @@ mod routes;
 mod samples;
 #[path = "scalars.rs"]
 mod scalars;
+#[path = "settlement.rs"]
+mod settlement;
 #[path = "subjects.rs"]
 mod subjects;
 #[path = "tables.rs"]
@@ -205,6 +207,11 @@ pub(super) fn annotate(
                 t["reason"] = json!("开局失败，未核对规则");
             }
             routes::annotate(b, f, &mut t);
+            if let (Some(w), Some(day)) = (world, date)
+                && t["assembly"] == "一致"
+            {
+                settlement::observe(w, b, f, day, &mut t);
+            }
             summarize(&mut t, out);
             out["trace"] = t;
         }
@@ -395,7 +402,8 @@ fn legacy(b: &Block, f: &Field, out: &Value, t: &mut Value) {
                 AdvisorCost => "economy_rules.advisor_cost_per_inflation",
                 ColonyCostModifier => "economy_rules.colony_cost_per_inflation",
                 InfantryCost | CavalryCost | ArtilleryCost | HeavyShipCost | LightShipCost
-                | GalleyCost | TransportCost => "economy_rules.unit_cost_per_inflation",
+                | GalleyCost | TransportCost | FlagshipCost =>
+                    "economy_rules.unit_cost_per_inflation",
                 _ => "economy_rules.fee_per_inflation",
             });
             t["precision"] = json!(match key {

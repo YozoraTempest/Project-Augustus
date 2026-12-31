@@ -81,6 +81,26 @@ pub(super) fn read(w: &World, b: &str, f: &Field) -> Option<Reader> {
         });
     }
     Some(match (b, k) {
+        ("knowledge_sharing", "institution_growth") => {
+            let rules = w.institution_rules().knowledge_sharing.as_ref();
+            scalar(
+                LayerBlockLast,
+                "institution_rules.knowledge_sharing",
+                province,
+                "points/year",
+                rules.map(|r| Money::new(r.growth_milli_per_year, 3)),
+            )
+            .endpoint("institution_monthly_growth")
+            .gate(rules.is_none(), "未启用知识共享")
+        }
+        ("in_capital_state", "local_state_maintenance_modifier") => scalar(
+            LayerBlockLastMapped,
+            "state_maintenance_rules.capital_state",
+            province,
+            "ratio",
+            w.state_maintenance_rules().map(|r| r.capital_state),
+        )
+        .endpoint("state_maintenance_breakdown"),
         ("capital_city", "fort_level") => {
             let mut r = scalar(
                 LayerBlockLastMapped,

@@ -135,6 +135,28 @@ pub(super) fn read(w: &World, b: &Block, f: &Field) -> Option<Reader> {
             Some(actual == Some(&v)),
         )
     };
+    if augustus_eu4::world::static_modifiers::weather_block(id)
+        && super::super::binding(b, f) == Some(super::super::StaticBinding::Modifier(key))
+    {
+        let endpoint = match key {
+            ModifierKey::HostileAttrition => "attrition_rates",
+            ModifierKey::LocalFriendlyMovementSpeed | ModifierKey::LocalHostileMovementSpeed => {
+                "land_leg_days"
+            }
+            ModifierKey::SupplyLimitModifier => "supply_limit",
+            ModifierKey::LocalDevelopmentCost => "development_cost",
+            _ => return None,
+        };
+        return Some(
+            map(
+                LayerBlockLastMapped,
+                "economy_rules.weather.effects",
+                "Province",
+                economy.weather.effects.get(id).and_then(|m| m.get(&key)),
+            )
+            .endpoint(endpoint),
+        );
+    }
     if let Some(source) = augustus_eu4::world::static_modifiers::yield_source(id)
         && super::super::binding(b, f) == Some(super::super::StaticBinding::Modifier(key))
     {

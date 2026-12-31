@@ -19,7 +19,7 @@ pub(super) fn observe(
             .is_some_and(|p| p.starts_with("military_rules.war_costs."))
     {
         if let Some(StaticBinding::Modifier(key) | StaticBinding::Settlement(key)) = binding(b, f) {
-            military_and_yields(w, id, key, t);
+            military_and_yields(w, id, key, date, t);
         }
         return true;
     }
@@ -347,7 +347,7 @@ pub(super) fn capacity(w: &World, f: &Field, t: &mut Value) {
 }
 
 // 取生产汇总中同一来源的分量。税款按控制者计，核心和库存按省主计。
-fn military_and_yields(w: &World, id: &str, key: K, t: &mut Value) {
+fn military_and_yields(w: &World, id: &str, key: K, date: Option<GameDate>, t: &mut Value) {
     t["observation"] = json!("无样本");
     t["eligibility"] = json!("未见合格来源");
     if matches!(id, "total_blockaded" | "war_taxes") {
@@ -400,6 +400,9 @@ fn military_and_yields(w: &World, id: &str, key: K, t: &mut Value) {
         S::CapitalCity => "省主首都，建筑等级另计",
         S::City | S::BaseManpower => "城市或基础人力，补员另查堡垒、控制、围城和停用",
         S::Blockaded => "当前封锁覆盖率为正",
+        _ if id == "active_missionary" => "当前传教任务，取消或失效时撤销",
+        _ if id == "port" => "港口城市",
+        _ if id == "provincial_tax_income" => "按当前城市税基",
         _ => "有效城市，按省主州与核心等级计入，水手另需港口",
     });
     t["declared_source"] = json!(source);
@@ -412,7 +415,7 @@ fn military_and_yields(w: &World, id: &str, key: K, t: &mut Value) {
         {
             continue;
         }
-        let Some(q) = w.province_modifier_breakdown(p, key) else {
+        let Some(q) = samples::local(w, p, key, date) else {
             continue;
         };
         let Some(e) = q.entries.iter().find(|e| e.source == source) else {
