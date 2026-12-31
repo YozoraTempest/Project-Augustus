@@ -3,6 +3,9 @@
 #[allow(dead_code)]
 mod common;
 
+#[path = "policies/military.rs"]
+mod military;
+
 use std::collections::BTreeMap;
 
 use augustus_core::{
@@ -3740,72 +3743,7 @@ fn run_policy_battle(
 }
 
 fn run_battle(mut world: World, policy_id: Option<&str>, attacker_kind: UnitKind) -> (u64, u32) {
-    let start = date(1450, 1, 2);
-    for _ in 0..4 {
-        world
-            .execute(
-                Command::StartRecruitment {
-                    class: Default::default(),
-                    expected: None,
-                    country: "AAA".into(),
-                    province: 1,
-                    kind: attacker_kind,
-                },
-                start,
-            )
-            .unwrap();
-        world
-            .execute(
-                Command::StartRecruitment {
-                    class: Default::default(),
-                    expected: None,
-                    country: "BBB".into(),
-                    province: 2,
-                    kind: UnitKind::Infantry,
-                },
-                start,
-            )
-            .unwrap();
-    }
-    if let Some(policy_id) = policy_id {
-        enable_policy_at(&mut world, policy_id, start);
-    }
-    assert_eq!(world.recruitment_queue(1).len(), 4, "AAA queue");
-    let mut simulation = Simulation::new(start);
-    simulation.advance_days(&mut world, 4, None);
-    assert_eq!(world.recruitment_queue(1).len(), 0, "AAA queue after day");
-    let action_date = simulation.clock().date();
-    assert_eq!(action_date, date(1450, 1, 6));
-    let aaa_army = world
-        .armies()
-        .iter()
-        .find(|(_, army)| army.country == "AAA" && army.province == 1)
-        .map(|(&id, _)| id)
-        .expect("AAA recruited army");
-    assert_eq!(
-        world.armies()[&aaa_army].regiments.len(),
-        4,
-        "recruits join queued regiments"
-    );
-    world
-        .execute(
-            Command::DeclareWar {
-                attacker: "AAA".into(),
-                defender: "BBB".into(),
-            },
-            action_date,
-        )
-        .unwrap();
-    world
-        .execute(
-            Command::MoveArmy {
-                country: "AAA".into(),
-                army_id: aaa_army,
-                destination: 2,
-            },
-            action_date,
-        )
-        .unwrap();
+    let mut simulation = march_to_battle(&mut world, policy_id, attacker_kind);
     let mut started = false;
     for _ in 0..10 {
         simulation.advance_days(&mut world, 1, None);
@@ -3841,6 +3779,80 @@ fn run_battle(mut world: World, policy_id: Option<&str>, attacker_kind: UnitKind
             .battle_in_province(2)
             .map(|battle| battle.elapsed_days())
     );
+}
+
+fn march_to_battle(
+    world: &mut World,
+    policy_id: Option<&str>,
+    attacker_kind: UnitKind,
+) -> Simulation {
+    let start = date(1450, 1, 2);
+    for _ in 0..4 {
+        world
+            .execute(
+                Command::StartRecruitment {
+                    class: Default::default(),
+                    expected: None,
+                    country: "AAA".into(),
+                    province: 1,
+                    kind: attacker_kind,
+                },
+                start,
+            )
+            .unwrap();
+        world
+            .execute(
+                Command::StartRecruitment {
+                    class: Default::default(),
+                    expected: None,
+                    country: "BBB".into(),
+                    province: 2,
+                    kind: UnitKind::Infantry,
+                },
+                start,
+            )
+            .unwrap();
+    }
+    if let Some(policy_id) = policy_id {
+        enable_policy_at(world, policy_id, start);
+    }
+    assert_eq!(world.recruitment_queue(1).len(), 4, "AAA queue");
+    let mut simulation = Simulation::new(start);
+    simulation.advance_days(world, 4, None);
+    assert_eq!(world.recruitment_queue(1).len(), 0, "AAA queue after day");
+    let action_date = simulation.clock().date();
+    assert_eq!(action_date, date(1450, 1, 6));
+    let aaa_army = world
+        .armies()
+        .iter()
+        .find(|(_, army)| army.country == "AAA" && army.province == 1)
+        .map(|(&id, _)| id)
+        .expect("AAA recruited army");
+    assert_eq!(
+        world.armies()[&aaa_army].regiments.len(),
+        4,
+        "recruits join queued regiments"
+    );
+    world
+        .execute(
+            Command::DeclareWar {
+                attacker: "AAA".into(),
+                defender: "BBB".into(),
+            },
+            action_date,
+        )
+        .unwrap();
+    world
+        .execute(
+            Command::MoveArmy {
+                country: "AAA".into(),
+                army_id: aaa_army,
+                destination: 2,
+            },
+            action_date,
+        )
+        .unwrap();
+    simulation
 }
 
 #[test]

@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
+#[path = "script/military_policies.rs"]
+mod military_policies;
 use crate::{
     ScriptDiagnostic,
     content::{ContentLayer, ContentStack, LayerKind, MountSource},

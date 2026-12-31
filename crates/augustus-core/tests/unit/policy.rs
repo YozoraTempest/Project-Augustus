@@ -133,6 +133,14 @@ fn policy_gate_evaluation_keeps_unknown_three_valued() {
 #[test]
 fn policy_consumers_match_supported_modifier_keys() {
     let consumers = [
+        (
+            ModifierKey::ShockDamageReceived,
+            PolicyConsumer::ShockDamageReceived,
+        ),
+        (
+            ModifierKey::FireDamageReceived,
+            PolicyConsumer::FireDamageReceived,
+        ),
         (ModifierKey::MovementSpeed, PolicyConsumer::MovementSpeed),
         (ModifierKey::LandAttrition, PolicyConsumer::LandAttrition),
         (ModifierKey::ReinforceSpeed, PolicyConsumer::ReinforceSpeed),
@@ -258,6 +266,8 @@ fn policy_consumers_match_supported_modifier_keys() {
             }
             YearlyCorruption => D::CELESTIAL | D::SCRIPT,
             ArtilleryPower
+            | ShockDamageReceived
+            | FireDamageReceived
             | InfantryPower
             | Discipline
             | MovementSpeed

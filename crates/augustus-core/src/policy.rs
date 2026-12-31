@@ -348,7 +348,7 @@ macro_rules! policy_consumers {
         pub enum PolicyConsumer { $($consumer,)+ }
 
         impl PolicyConsumer {
-            pub const ALL: [Self; 46] = [$(Self::$consumer,)+];
+            pub const ALL: [Self; [$(stringify!($consumer),)+].len()] = [$(Self::$consumer,)+];
 
             pub const fn as_str(self) -> &'static str {
                 match self { $(Self::$consumer => $path,)+ }
@@ -372,7 +372,10 @@ macro_rules! policy_consumers {
     }
 }
 
-policy_consumers! {
+#[macro_use]
+mod military;
+
+with_military_consumers! {
     GlobalTaxModifier => GlobalTax, Permille, "world.politics.tax", D::TREASURY | D::PROVINCE_ECO;
     GlobalAutonomy => MonthlyAutonomy, Flat, "world.politics.autonomy", D::TREASURY | D::PROVINCE_ECO;
     ProductionEfficiency => ProductionEfficiency, Permille, "world.economy.production", D::TREASURY | D::PROVINCE_ECO | D::TRADE;
