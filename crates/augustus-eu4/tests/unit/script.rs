@@ -7561,14 +7561,23 @@ fn real_eu4_faith_resource_declarations_and_deferred_catalogs() {
         rules.feature("reformed").unwrap().active_resource(),
         Some(augustus_core::FaithResourceKind::Fervor)
     );
-    for id in ["animism", "buddhism", "vajrayana", "mahayana", "catholic"] {
+    for id in [
+        "animism",
+        "buddhism",
+        "vajrayana",
+        "mahayana",
+        "catholic",
+        "sunni",
+        "shiite",
+        "ibadi",
+    ] {
         assert_eq!(
             rules.feature(id).unwrap().support.status,
             FaithSupportStatus::Supported,
             "{id}"
         );
     }
-    for id in ["sunni", "shiite", "ibadi", "confucianism", "reformed"] {
+    for id in ["confucianism", "reformed"] {
         assert_eq!(
             rules.feature(id).unwrap().support.status,
             FaithSupportStatus::Partial,
@@ -7680,10 +7689,24 @@ fn real_eu4_faith_resource_declarations_and_deferred_catalogs() {
                 .has_code(augustus_core::FaithSupportGapCode::DeferredSource)
         );
     }
-    assert_eq!(
-        rules.passive["positive_piety"].support.status,
-        FaithSupportStatus::Partial
-    );
+    for (segment, key) in [
+        (
+            "positive_piety",
+            augustus_core::ModifierKey::PietyDhimmiLoyaltyModifier,
+        ),
+        (
+            "negative_piety",
+            augustus_core::ModifierKey::PietyChurchLoyaltyModifier,
+        ),
+    ] {
+        let passive = &rules.passive[segment];
+        assert_eq!(passive.support.status, FaithSupportStatus::Supported);
+        assert!(
+            passive
+                .modifiers
+                .contains(&(key, augustus_core::ModifierValue::Permille(-100)))
+        );
+    }
     assert_eq!(
         rules.passive["karma_just_right"].support.status,
         FaithSupportStatus::Supported
@@ -16705,6 +16728,50 @@ fn real_power_sources_with_default_and_all_packs() {
         assert_eq!(
             catalog.political_rates["army_tradition"]["allowed_samurai_fraction"],
             augustus_core::Money::new(1, 1)
+        );
+    }
+}
+
+#[test]
+fn faith_estate_preload_and_unity_respect_replacement_and_unsupported_conditions() {
+    use augustus_core::{ModifierKey as K, ModifierValue as V, Money};
+    let base = "religious_unity = { max_absolutism = 9 } inverse_religious_unity = { devotion = -2 } positive_piety = { piety_dhimmi_loyalty_modifier = -0.08 } devotion = { monthly_piety_accelerator = 0.013 }";
+    for (trigger, supported) in [
+        ("NOT = { has_country_flag = TIM_piety_support }", true),
+        (
+            "NOT = { has_country_flag = TIM_piety_support } always = no",
+            false,
+        ),
+    ] {
+        let preload = format!(
+            "estate_dhimmi = {{ modifier_definition = {{ type = loyalty key = piety_dhimmi_loyalty_modifier trigger = {{ {trigger} }} }} }}"
+        );
+        let (catalog, _) = declaration_catalog(
+            &[
+                ("common/estates_preload/river.txt", preload.as_str()),
+                ("common/static_modifiers/a.txt", base),
+                (
+                    "common/static_modifiers/b.txt",
+                    "religious_unity = { max_absolutism = 4 } inverse_religious_unity = { }",
+                ),
+            ],
+            &[],
+        );
+        let rows = &catalog.faith_rules.passive;
+        assert_eq!(
+            rows["religious_unity"].modifiers,
+            [(K::MaxAbsolutism, V::Flat(4.into()))]
+        );
+        assert!(rows["inverse_religious_unity"].modifiers.is_empty());
+        assert_eq!(
+            rows["devotion"].modifiers,
+            [(K::MonthlyPietyAccelerator, V::Flat(Money::new(13, 3)))]
+        );
+        assert_eq!(
+            rows["positive_piety"]
+                .modifiers
+                .contains(&(K::PietyDhimmiLoyaltyModifier, V::Permille(-80))),
+            supported
         );
     }
 }

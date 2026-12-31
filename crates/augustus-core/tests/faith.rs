@@ -5597,3 +5597,114 @@ fn harmony_changes_only_a_reform_backed_meritocracy_account() {
         );
     }
 }
+
+#[test]
+fn piety_direction_and_conditional_loyalty_follow_the_current_balance() {
+    use ModifierKey::*;
+    for (start, segment, key, id) in [
+        (
+            500_000,
+            "positive_piety",
+            PietyDhimmiLoyaltyModifier,
+            "estate_dhimmi",
+        ),
+        (
+            -500_000,
+            "negative_piety",
+            PietyChurchLoyaltyModifier,
+            "estate_church",
+        ),
+        (
+            0,
+            "positive_piety",
+            PietyDhimmiLoyaltyModifier,
+            "estate_dhimmi",
+        ),
+    ] {
+        let mut rules = base_rules();
+        rules.params.piety.default_micro = start;
+        rules
+            .passive
+            .get_mut(segment)
+            .unwrap()
+            .modifiers
+            .push((key, ModifierValue::Permille(-100)));
+        rules.passive.insert(
+            "devotion".into(),
+            passive_segment(
+                "devotion",
+                FaithSupportStatus::Supported,
+                vec![(
+                    MonthlyPietyAccelerator,
+                    ModifierValue::Flat(Money::new(1, 2)),
+                )],
+            ),
+        );
+        let world = configured_faith_world(
+            "sunni",
+            rules,
+            |c| {
+                c.government = Some(augustus_core::GovernmentPublic {
+                    kind: "theocracy".into(),
+                    base_rank: 1,
+                    slots: vec![],
+                    legacy: None,
+                })
+            },
+            |_| {},
+        )
+        .with_estates(
+            EstateRules {
+                default_loyalty_milli: 50_000,
+                definitions: vec![EstateDef {
+                    id: id.into(),
+                    trigger: TriggerExpr::Always(true),
+                    ..Default::default()
+                }],
+                ..Default::default()
+            },
+            EstateState::default(),
+        );
+        let mut world = attach_script_decisions(
+            world,
+            vec![
+                (
+                    "exempt",
+                    vec![EffectStmt::SetCountryFlag("TIM_piety_support".into())],
+                ),
+                (
+                    "restore",
+                    vec![EffectStmt::ClrCountryFlag("TIM_piety_support".into())],
+                ),
+            ],
+        );
+        let mut sim = Simulation::new(opening());
+        for (days, n) in [(20, 1), (31, 2)] {
+            sim.advance_days(&mut world, days, None);
+            let balance = start + start.signum() * 5_000 * n;
+            assert_eq!(
+                world
+                    .faith_resource("AAA", FaithResourceKind::Piety)
+                    .unwrap()
+                    .value_micro,
+                balance
+            );
+        }
+        let date = sim.clock().date();
+        let loyalty = |w: &World| w.estate_loyalty_equilibrium_milli("AAA", id, date).unwrap();
+        let expected = if start == 0 { 50_000 } else { 44_900 };
+        assert_eq!(loyalty(&world), expected);
+        for (decision, amount) in [("exempt", 50_000), ("restore", expected)] {
+            world
+                .execute(
+                    Command::EnactDecision {
+                        country: "AAA".into(),
+                        decision_id: decision.into(),
+                    },
+                    date,
+                )
+                .unwrap();
+            assert_eq!(loyalty(&world), amount);
+        }
+    }
+}

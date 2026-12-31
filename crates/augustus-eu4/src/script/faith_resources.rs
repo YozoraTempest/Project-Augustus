@@ -1794,6 +1794,65 @@ fn collect_private_conditions(trigger: &TriggerExpr, path: &str, out: &mut Vec<S
     }
 }
 
+// 特殊虔诚惩罚由阶层预加载声明决定。仅链接已核对的单一否定旗标条件。
+fn piety_loyalty_keys(
+    stack: &ContentStack,
+    macros: &Macros,
+    diagnostics: &mut Vec<ScriptDiagnostic>,
+) -> BTreeMap<&'static str, augustus_core::ModifierKey> {
+    use augustus_core::ModifierKey::*;
+    let mut keys = BTreeMap::new();
+    each_file(
+        stack,
+        "common/estates_preload",
+        macros,
+        diagnostics,
+        |_, _, estate, _, _| {
+            let (name, key) = match estate.key.as_str() {
+                "estate_church" => ("piety_church_loyalty_modifier", PietyChurchLoyaltyModifier),
+                "estate_dhimmi" => ("piety_dhimmi_loyalty_modifier", PietyDhimmiLoyaltyModifier),
+                _ => return,
+            };
+            keys.remove(name);
+            let mut candidates = estate
+                .fields
+                .iter()
+                .filter(|f| f.key == "modifier_definition" && f.text("key") == Some(name));
+            let Some(def) = candidates.next() else { return };
+            if candidates.next().is_some()
+                || def.fields.len() != 3
+                || def.text("type") != Some("loyalty")
+                || def.fields.iter().any(|f| f.op != Operator::Equal)
+                || estate.op != Operator::Equal
+                || def.op != Operator::Equal
+                || def.non_object
+            {
+                return;
+            }
+            let Some(trigger) = def.get("trigger") else {
+                return;
+            };
+            let [not] = trigger.fields.as_slice() else {
+                return;
+            };
+            let [flag] = not.fields.as_slice() else {
+                return;
+            };
+            if !trigger.non_object
+                && !not.non_object
+                && not.op == Operator::Equal
+                && not.key == "NOT"
+                && flag.op == Operator::Equal
+                && flag.key == "has_country_flag"
+                && flag.value.as_deref() == Some("TIM_piety_support")
+            {
+                keys.insert(name, key);
+            }
+        },
+    );
+    keys
+}
+
 fn compile_static_segments(
     stack: &ContentStack,
     macros: &Macros,
@@ -1801,6 +1860,7 @@ fn compile_static_segments(
     rules: &mut FaithResourceRules,
     report: &mut FaithAssemblyReport,
 ) {
+    let loyalty = piety_loyalty_keys(stack, macros, diagnostics);
     let mut ordinal = 0usize;
     let mut sources: BTreeMap<String, FaithSourceRecord> = BTreeMap::new();
     each_file(
@@ -1896,8 +1956,19 @@ fn compile_static_segments(
                         if child.key == "num_of_age_rewards" {
                             continue;
                         }
-                        let key = parse_modifier_key(&child.key)
-                            .or_else(|| crate::world::static_modifiers::loyalty_key(&child.key));
+                        let key = match (segment, child.key.as_str()) {
+                            ("positive_piety" | "negative_piety", name)
+                                if loyalty.contains_key(name) =>
+                            {
+                                loyalty.get(name).copied()
+                            }
+                            ("devotion", "monthly_piety_accelerator") => {
+                                Some(augustus_core::ModifierKey::MonthlyPietyAccelerator)
+                            }
+                            _ => parse_modifier_key(&child.key).or_else(|| {
+                                crate::world::static_modifiers::loyalty_key(&child.key)
+                            }),
+                        };
                         let parsed = key.and_then(|k| {
                             super::event_modifiers::modifier_value(
                                 k,
