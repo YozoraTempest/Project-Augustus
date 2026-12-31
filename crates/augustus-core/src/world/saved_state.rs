@@ -74,11 +74,15 @@ impl World {
                 .all(province)
             || s.country_modifiers
                 .values()
-                .chain(s.province_modifiers.values())
-                .any(|list| {
+                .map(|list| (true, list))
+                .chain(s.province_modifiers.values().map(|list| (false, list)))
+                .any(|(is_country, list)| {
                     let mut ids = BTreeSet::new();
-                    list.iter()
-                        .any(|m| !ids.insert(&m.id) || !catalog.modifiers.contains_key(&m.id))
+                    list.iter().any(|m| {
+                        !ids.insert(&m.id)
+                            || !(catalog.modifiers.contains_key(&m.id)
+                                || is_country && self.valid_reform_revocation(m, date))
+                    })
                 })
             || s.enacted_decisions
                 .values()
@@ -569,8 +573,7 @@ impl World {
         Ok(())
     }
 
-    fn restore_hre(&mut self, content: &World, saved: crate::HreState) -> Result<(), SaveError> {
-        self.hre_rules = content.hre_rules.clone();
+    fn restore_hre(&mut self, saved: crate::HreState) -> Result<(), SaveError> {
         // The index includes enacted reforms, which can differ from the opening.
         self.modifier_keys.imperial.take();
         self.hre = saved;
@@ -1022,6 +1025,7 @@ impl World {
                 return Err(WorldError::InvalidConversion(id).into());
             }
         }
+        restored.hre_rules = self.hre_rules.clone();
         restored.restore_script_state(script.state, date)?;
         restored.naval_rules = self.naval_rules.clone();
         restored.land_supply_rules = self.land_supply_rules.clone();
@@ -1086,7 +1090,7 @@ impl World {
         restored.modifier_date = Some(date);
         restored.restore_advisors(self, script.advisors, date)?;
         restored.restore_corruption(script.corruption)?;
-        restored.restore_hre(self, script.hre)?;
+        restored.restore_hre(script.hre)?;
         restored = restored.restore_papacy(self, script.papacy)?;
         restored.restore_celestial(script.celestial, date)?;
         restored.restore_land_conditions(script.land_conditions)?;

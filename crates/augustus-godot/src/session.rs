@@ -8331,6 +8331,10 @@ fn parse_player_command(
             country,
             reform_id: text("reform_id")?,
         },
+        "revoke_imperial_reform" => Command::RevokeImperialReform {
+            country,
+            reform_id: text("reform_id")?,
+        },
         "upgrade_government_rank" => {
             let expected: augustus_core::GovernmentRankQuote =
                 serde_json::from_str(&text("expected")?)

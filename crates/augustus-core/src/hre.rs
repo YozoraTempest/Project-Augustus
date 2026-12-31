@@ -195,6 +195,12 @@ pub enum HreError {
     InvalidFreeCityTarget,
     #[error("hre.province_not_eligible")]
     ProvinceNotEligible,
+    #[error("hre.reform_not_enacted")]
+    ReformNotEnacted,
+    #[error("hre.already_revoked")]
+    AlreadyRevoked,
+    #[error("hre.cannot_revoke")]
+    CannotRevoke,
 }
 
 impl HreError {
@@ -219,6 +225,9 @@ impl HreError {
             Self::FreeCityCapReached => "hre.free_city_cap_reached",
             Self::InvalidFreeCityTarget => "hre.invalid_free_city_target",
             Self::ProvinceNotEligible => "hre.province_not_eligible",
+            Self::ReformNotEnacted => "hre.reform_not_enacted",
+            Self::AlreadyRevoked => "hre.already_revoked",
+            Self::CannotRevoke => "hre.cannot_revoke",
         }
     }
 }

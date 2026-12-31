@@ -7,6 +7,9 @@ use crate::{
 use std::cmp::Reverse;
 use std::collections::{BTreeMap, BTreeSet};
 
+mod revoke;
+pub(super) use revoke::REVOKED;
+
 impl World {
     pub(super) fn imperial_reforms(&self) -> &[HreReformDef] {
         match self.hre.reform_track {
@@ -277,6 +280,9 @@ impl World {
             _ if !emperor => return Err(E::NotEmperor),
             EnactImperialReform { reform_id, .. } => {
                 self.enact_imperial_reform(t, reform_id, date, humans, sink)?;
+            }
+            RevokeImperialReform { reform_id, .. } => {
+                self.revoke_imperial_reform(t, reform_id, date, humans, sink)?;
             }
             GrantElectorate { target, .. }
             | RevokeElectorate { target, .. }
@@ -585,9 +591,9 @@ impl World {
                 .script_state
                 .country_modifiers
                 .get(t)
-                .is_some_and(|ms| ms.iter().any(|m| m.id == "emperor_revoked_reform"))
+                .is_some_and(|ms| ms.iter().any(|m| m.id == REVOKED))
             {
-                status("emperor_revoked_reform", &|| 1);
+                status(REVOKED, &|| 1);
             }
         } else {
             status("member_in_hre", &|| 1);
