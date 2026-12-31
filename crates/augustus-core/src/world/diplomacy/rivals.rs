@@ -143,8 +143,12 @@ fn rival_anniversary(date: GameDate, years: u32) -> GameDate {
 
 impl World {
     /// Validates lasting bilateral restrictions, independent of selection timing or distance.
-    fn check_rival_pair(&self, actor: &str, target: &str) -> Result<(), &'static str> {
-        if actor == target || !self.is_playable_country(target) {
+    pub(in crate::world) fn check_rival_pair(
+        &self,
+        actor: &str,
+        target: &str,
+    ) -> Result<(), &'static str> {
+        if actor == target || self.rival_slots(actor) == 0 || !self.is_playable_country(target) {
             return Err("RIVALS_NOT_POSSIBLE");
         }
         let actor_tie = self.subject_tie(actor);
@@ -276,9 +280,7 @@ impl World {
             .diplomacy
             .rivals
             .keys()
-            .filter(|(actor, target)| {
-                self.rival_slots(actor) == 0 || self.check_rival_pair(actor, target).is_err()
-            })
+            .filter(|(actor, target)| self.check_rival_pair(actor, target).is_err())
             .cloned()
             .collect();
         for (actor, target) in invalid {

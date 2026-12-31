@@ -50,7 +50,7 @@ fn scenario() -> (World, GameDate) {
     diplomacy.add_historical_friend("BBB", "AAA");
     diplomacy.add_alliance("AAA", "CCC");
     let world = World::new(
-        countries,
+        countries.chain([Country::new("NEW")]),
         provinces.collect(),
         ids.clone(),
         [],
@@ -294,4 +294,182 @@ fn peace_clears_rivals_immediately_and_only_explicit_terms_impose_a_ban() {
             );
         }
     }
+}
+
+#[test]
+fn monthly_rivals_and_both_orders_respect_directed_subject_permissions() {
+    use augustus_core::rivalry::{Action, Rules};
+
+    let (world, date) = scenario();
+    let mut ties = world.diplomacy().clone();
+    assert!(ties.add_opening_tributary("AAA", "BBB"));
+    assert!(ties.add_opening_tributary("AAA", "DDD"));
+    assert!(ties.add_opening_tributary("CCC", "EEE"));
+    ties.add_subject("CCC", "ZZZ", augustus_core::SubjectKind::Vassal);
+    let mut rules = world.diplomacy_rules().clone();
+    rules.subject_types.insert(
+        "tributary_state".into(),
+        SubjectTypeRules {
+            type_id: "tributary_state".into(),
+            can_rival: SubjectTargetPermissions {
+                same_overlord: ["tributary_state".into()].into(),
+                other_overlord: ["vassal".into()].into(),
+                ..Default::default()
+            },
+            ..Default::default()
+        },
+    );
+    let mut world = world
+        .with_diplomacy_rules(rules)
+        .with_diplomacy(ties)
+        .with_rivalry(Rules {
+            slots: 7,
+            ..Default::default()
+        });
+    let pairs = [
+        ("AAA", "BBB", false),
+        ("BBB", "AAA", false),
+        ("BBB", "DDD", true),
+        ("BBB", "EEE", false),
+        ("BBB", "WAR", false),
+        ("WAR", "BBB", true),
+        ("BBB", "ZZZ", true),
+        ("ZZZ", "BBB", false),
+        ("WAR", "ZZZ", false),
+        ("AAA", "CCC", false),
+    ];
+    for (a, b, allowed) in pairs {
+        assert_eq!(
+            world.quote_rival_change(a, "", b, date).is_ok(),
+            allowed,
+            "{a}->{b}"
+        );
+        assert_eq!(
+            world
+                .quote_rivalry(a, b, Action::Select { replace: None }, date)
+                .is_some(),
+            allowed,
+            "{a}->{b}"
+        );
+    }
+    Simulation::new(date).advance_days(&mut world, 1, Some("HUM"));
+    for (a, b, allowed) in pairs {
+        assert_eq!(world.is_rival(a, b), allowed, "{a}->{b}");
+    }
+}
+
+#[test]
+fn accepting_tribute_retires_only_invalid_rivals_and_v28_restore_is_idempotent() {
+    use augustus_core::{
+        CelestialRules, SavedGame,
+        rivalry::Rules,
+        script::{ScriptCatalog, TributaryRules, TriggerExpr},
+    };
+
+    let (world, date) = scenario();
+    let opening = world
+        .with_rivalry(Rules {
+            slots: 3,
+            ..Default::default()
+        })
+        .with_script_catalog(ScriptCatalog {
+            celestial_rules: CelestialRules {
+                enabled: true,
+                ..Default::default()
+            },
+            diplomatic_action_scripts: [("tributary_state_action".into(), Default::default())]
+                .into(),
+            tributary_rules: TributaryRules {
+                voluntary: true,
+                overlord: Some(TriggerExpr::Always(true)),
+                cooldown_months: Some(1),
+                decline_trust: Some(-5),
+                truce_years: Some(1),
+                abandoned: Some(OpinionModifier {
+                    kind: OpinionModifierKind::TributaryAbandoned,
+                    value_milli: -1000,
+                    yearly_decay_milli: 0,
+                    max_abs_milli: 1000,
+                }),
+                ..Default::default()
+            },
+            ..Default::default()
+        })
+        .with_celestial_opening(date);
+    let mut world = opening.clone();
+    for (a, b) in [("AAA", "BBB"), ("BBB", "AAA"), ("BBB", "DDD")] {
+        world.change_rival(a, "", b, date).unwrap();
+    }
+    let old_slots = world.capture_rivalry();
+    world
+        .execute(
+            Command::OfferTributary {
+                actor: "AAA".into(),
+                target: "BBB".into(),
+            },
+            date,
+        )
+        .unwrap();
+    let offer_id = world.diplomacy().tributary_offers()[0].id;
+    assert_eq!(world.capture_rivalry(), old_slots);
+    world
+        .execute(
+            Command::RespondTributary {
+                actor: "BBB".into(),
+                offer_id,
+                accept: true,
+            },
+            date,
+        )
+        .unwrap();
+    for (a, b) in [("AAA", "BBB"), ("BBB", "AAA")] {
+        assert!(!world.is_rival(a, b));
+        assert_eq!(world.diplomacy().rival_banned_until(a, b), None);
+    }
+    assert_eq!(world.diplomacy().rival_since("BBB", "DDD"), Some(date));
+    let sim = Simulation::new(date);
+    let save = |w| SavedGame::capture(w, &sim, "HUM");
+    // Recreate a v28 save produced before the AI checked tributary relationships.
+    let mut legacy = world.clone();
+    legacy.restore_rivalry(old_slots).unwrap();
+    let mut damaged = serde_json::to_value(save(&legacy)).unwrap();
+    damaged["rivalry"][0][1]["slots"][0]["target"]["generation"] = 2.into();
+    assert!(
+        serde_json::from_value::<SavedGame>(damaged)
+            .unwrap()
+            .restore(&opening)
+            .is_err()
+    );
+    let repaired = save(&legacy).restore(&opening).unwrap().world;
+    assert_eq!(repaired.capture_rivalry(), world.capture_rivalry());
+    let again = save(&repaired).restore(&opening).unwrap().world;
+    assert_eq!(again.diplomacy(), world.diplomacy());
+    assert_eq!(again.capture_rivalry(), world.capture_rivalry());
+    world.change_tag_atomic("BBB", "NEW", date).unwrap();
+    assert_eq!(world.diplomacy().tributary_overlord("NEW"), Some("AAA"));
+    assert_eq!(world.diplomacy().rival_since("NEW", "DDD"), Some(date));
+    assert!(!world.is_rival("BBB", "DDD"));
+    let formed = save(&world).restore(&opening).unwrap().world;
+    assert_eq!(formed.capture_rivalry(), world.capture_rivalry());
+    assert_eq!(formed.diplomacy(), world.diplomacy());
+    world
+        .execute(
+            Command::BreakTributary {
+                actor: "AAA".into(),
+                target: "NEW".into(),
+            },
+            date,
+        )
+        .unwrap();
+    assert!(!world.is_rival("AAA", "NEW"));
+    assert!(
+        world
+            .quote_rivalry(
+                "AAA",
+                "NEW",
+                augustus_core::rivalry::Action::Select { replace: None },
+                date.checked_add_months(12).unwrap()
+            )
+            .is_some()
+    );
 }
