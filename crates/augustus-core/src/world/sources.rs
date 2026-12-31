@@ -121,6 +121,9 @@ impl World {
         {
             include(key, |s| s.subject_overlord = true);
         }
+        for &key in self.economy_rules.officers.keys() {
+            include(key, |s| s.subject = true);
+        }
         for pair in self.economy_rules.subject_benefits.values() {
             for &key in pair.subject.values().flat_map(|b| b.values.keys()) {
                 include(key, |s| s.subject = true);

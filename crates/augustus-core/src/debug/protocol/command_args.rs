@@ -624,6 +624,11 @@ pub fn decode(kind: &str, values: &Map<String, Value>, country: &str) -> Result<
             actor: country,
             target: text("target")?,
         },
+        "set_send_officers" => Command::SetSendOfficers {
+            actor: country,
+            subject: text("subject")?,
+            enabled: args.boolean("enabled")?,
+        },
         "offer_alliance" => Command::OfferAlliance {
             actor: country,
             target: text("target")?,

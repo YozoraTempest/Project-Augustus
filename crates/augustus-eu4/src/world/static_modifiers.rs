@@ -230,6 +230,7 @@ pub fn resolve_binding(block: &str, field: &str, scope: ModifierScope) -> Option
         return Some(Modifier(key));
     }
     Some(match (block, key) {
+        ("send_officers", Discipline | LandMoraleModifier) => Modifier(key),
         (
             "scaled_trade_league_leader",
             TradeSteering | NavalForcelimitFlat | GlobalSailors | LandForcelimitFlat

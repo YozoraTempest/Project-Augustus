@@ -79,6 +79,20 @@ impl World {
         let Some((owner, ty)) = self.subject_tie(subject) else {
             return;
         };
+        if let Some(&value) = self.economy_rules.officers.get(&key)
+            && self
+                .diplomacy
+                .subject(subject)
+                .is_some_and(|tie| tie.officers)
+        {
+            modifiers.push(ModifierEntry {
+                scope: ModifierScope::Country,
+                source: ModifierSource::SentOfficers {
+                    overlord: owner.to_owned(),
+                },
+                value,
+            });
+        }
         let Some(pair) = self.economy_rules.subject_benefits.get(ty) else {
             return;
         };

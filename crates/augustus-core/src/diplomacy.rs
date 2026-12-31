@@ -220,6 +220,7 @@ impl SubjectKind {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(remote = "Self", deny_unknown_fields)]
 pub struct SubjectRelation {
     pub overlord: String,
     pub kind: SubjectKind,
@@ -235,6 +236,49 @@ pub struct SubjectRelation {
     pub tariff_delta_permille: i32,
     #[serde(default)]
     pub liberty_delta: i16,
+    #[serde(skip)]
+    pub officers: bool,
+}
+
+// An active mission changes the row shape. Older readers require a top-level
+// overlord and must reject this row instead of silently dropping its expense.
+impl Serialize for SubjectRelation {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        #[derive(Serialize)]
+        struct Mission<'a> {
+            #[serde(with = "SubjectRelation")]
+            with_officers: &'a SubjectRelation,
+        }
+        if self.officers {
+            Mission {
+                with_officers: self,
+            }
+            .serialize(serializer)
+        } else {
+            Self::serialize(self, serializer)
+        }
+    }
+}
+
+impl<'de> Deserialize<'de> for SubjectRelation {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        #[derive(Deserialize)]
+        #[serde(untagged, deny_unknown_fields)]
+        enum Row {
+            Ordinary(#[serde(with = "SubjectRelation")] SubjectRelation),
+            Mission {
+                #[serde(with = "SubjectRelation")]
+                with_officers: SubjectRelation,
+            },
+        }
+        Ok(match Row::deserialize(deserializer)? {
+            Row::Ordinary(tie) => tie,
+            Row::Mission { with_officers } => Self {
+                officers: true,
+                ..with_officers
+            },
+        })
+    }
 }
 
 impl SubjectRelation {
@@ -893,6 +937,7 @@ impl DiplomacyState {
                 established_on,
                 tariff_delta_permille: 0,
                 liberty_delta: 0,
+                officers: false,
                 kind,
             },
         );

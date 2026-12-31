@@ -235,7 +235,8 @@ impl World {
                     return Err(SaveError::InvalidWar);
                 }
             }
-            if relation.liberty_delta.unsigned_abs() > 100
+            if !self.valid_officers(relation)
+                || relation.liberty_delta.unsigned_abs() > 100
                 || relation
                     .upgrades
                     .iter()
@@ -1004,6 +1005,18 @@ impl World {
             .rules
             .map_or_else(|| self.diplomacy_rules.clone(), Into::into);
         restored.diplomacy_rules.covert = self.diplomacy_rules.covert.clone();
+        // The selected content defines which types may receive officers.
+        for (id, rule) in &restored.diplomacy_rules.subject_types {
+            if rule.send_officers
+                != self
+                    .diplomacy_rules
+                    .subject_types
+                    .get(id)
+                    .is_some_and(|r| r.send_officers)
+            {
+                return Err(SaveError::InvalidWar);
+            }
+        }
         let mut ties = diplomacy.state;
         let succession = std::mem::take(&mut ties.succession);
         restored.institution_rules = self.institution_rules.clone();

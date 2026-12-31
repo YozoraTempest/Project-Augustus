@@ -18,6 +18,7 @@ mod knowledge;
 mod liberty;
 mod marriage;
 mod offers;
+mod officers;
 mod opinions;
 mod rivals;
 mod scripted_actions;
@@ -1017,6 +1018,7 @@ impl World {
                     Some(SubjectKind::Vassal)
                 } else {
                     self.mark_colonial_independence(target);
+                    self.recall_officers(target);
                     self.diplomacy.subjects.remove(target);
                     self.reconcile_subject_missionaries(target);
                     None

@@ -346,6 +346,7 @@ pub enum ModifierKey {
     ShockDamageReceived,
     MaxFlagships,
     FlagshipCost,
+    SubjectLibertyDesire,
 }
 impl ModifierKey {
     /// 判断修正是否是脚本许可项。每个来源以 0 或 1 计入，合计大于零即生效。
@@ -449,6 +450,7 @@ impl ModifierKey {
                 | LocalDevelopmentCost
                 | LocalBuildCost
                 | GlobalUnrest
+                | SubjectLibertyDesire
                 | LibertyDesireFromSubjectDevelopment
                 | LocalUnrest
                 | NativeUprisingChance
@@ -741,6 +743,9 @@ pub enum ModifierSource {
     },
     TradeLeagueMember {
         leader: String,
+    },
+    SentOfficers {
+        overlord: String,
     },
 }
 
