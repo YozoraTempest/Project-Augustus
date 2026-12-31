@@ -5,6 +5,9 @@ use augustus_core::{
     Command, DevelopmentKind, GameDate, SavedGame, Simulation, UnitKind::Infantry, World,
 };
 use serde_json::{Value, json};
+use std::sync::LazyLock;
+
+static CAMPAIGN: LazyLock<OpeningWorld> = LazyLock::new(campaign);
 
 fn campaign() -> OpeningWorld {
     campaign_with(&[])
@@ -72,9 +75,8 @@ fn growth(w: &World, date: GameDate) -> u32 {
 
 #[test]
 fn relief_precedes_the_next_frontier_and_only_uncovered_land_is_billed() {
-    let game = campaign();
-    let start = game.start_date();
-    let initial = game.into_world();
+    let start = CAMPAIGN.start_date();
+    let initial = CAMPAIGN.state().clone();
     let mut w = initial.clone();
     let mut s = Simulation::new(start);
     for d in ["prices", "damage"] {
@@ -183,9 +185,8 @@ fn relief_precedes_the_next_frontier_and_only_uncovered_land_is_billed() {
 
 #[test]
 fn peace_ai_uses_the_same_post_recovery_price_down_to_the_last_milli() {
-    let game = campaign();
-    let date = game.start_date();
-    let initial = game.into_world();
+    let date = CAMPAIGN.start_date();
+    let initial = CAMPAIGN.state().clone();
     let mut w = initial.clone();
     let mut s = Simulation::new(date);
     for d in ["prices", "damage"] {
@@ -373,9 +374,8 @@ fn joint_sources_are_unique_on_the_owner_and_private_across_seats() {
         Devastation, Inflation, Occupied, Prosperity, UnderSiege, WarExhaustion as Exhaustion,
     };
     use augustus_core::sync::{SeatFrame, SeatSyncTarget};
-    let game = campaign();
-    let date = game.start_date();
-    let initial = game.into_world();
+    let date = CAMPAIGN.start_date();
+    let initial = CAMPAIGN.state().clone();
     let mut v = save(&initial, &Simulation::new(date));
     v["land_conditions"]["states"]["FRA"]["delta"] = json!("100");
     let mut loaded = serde_json::from_value::<SavedGame>(v)
@@ -530,9 +530,8 @@ fn joint_sources_are_unique_on_the_owner_and_private_across_seats() {
 #[test]
 fn parallel_campaign_replays_preserve_the_entire_month_end_save() {
     use augustus_engine::compute::{BatchSize, map_batch};
-    let game = campaign();
-    let start = game.start_date();
-    let initial = game.into_world();
+    let start = CAMPAIGN.start_date();
+    let initial = CAMPAIGN.state().clone();
     let mut w = initial.clone();
     for id in ["prices", "strain", "damage"] {
         w.execute(act(id), start).unwrap();

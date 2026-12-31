@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
+use std::sync::LazyLock;
 use std::{cell::Cell, fs, path::Path, time::Instant};
 
 use augustus_cli::HeadlessRun;
@@ -3371,15 +3372,16 @@ fn wp5_opening_with_overlay(overlay: &Path) -> OpeningWorld {
     OpeningWorld::load_from_stack(&ContentStack::from_layers(layers)).unwrap()
 }
 
+static MECHANIC_OPENING: LazyLock<OpeningWorld> = LazyLock::new(wp5_opening);
+
 fn wp5_opening() -> OpeningWorld {
     let overlay = tempdir().unwrap();
     wp5_opening_with_overlay(overlay.path())
 }
 
 fn wp5_world() -> (World, Simulation, GameDate) {
-    let opening = wp5_opening();
-    let start = opening.start_date();
-    let mut world = opening.into_world();
+    let start = MECHANIC_OPENING.start_date();
+    let mut world = MECHANIC_OPENING.state().clone();
     // 冻结 locked 资源，覆盖冻结阻断与账面可读性；其余资源保持默认。
     world
         .change_government_power(
@@ -7222,14 +7224,19 @@ fn policy_opening_with_defines(defines: &str) -> OpeningWorld {
     OpeningWorld::load_from_stack(&ContentStack::from_layers(layers)).unwrap()
 }
 
+static POLICY_OPENING: LazyLock<OpeningWorld> = LazyLock::new(policy_opening);
+
 fn policy_opening() -> OpeningWorld {
     policy_opening_with_defines(POLICY_FIXTURE_DEFINES)
 }
 
 fn policy_world() -> (World, Simulation, GameDate) {
-    let opening = policy_opening();
-    let start = opening.start_date();
-    (opening.into_world(), Simulation::new(start), start)
+    let start = POLICY_OPENING.start_date();
+    (
+        POLICY_OPENING.state().clone(),
+        Simulation::new(start),
+        start,
+    )
 }
 
 fn grant_country_power(
@@ -9363,9 +9370,8 @@ fn policy_private_sources_are_reprojected_and_seat_projection_stays_own_only() {
     );
 
     // 席位同步投影：政策私行只进入本国 own 行；他国基线/增量与观察者基线不含私有内容。
-    let opening = policy_opening();
-    let source_start = opening.start_date();
-    let mut source = opening.into_world();
+    let source_start = POLICY_OPENING.start_date();
+    let mut source = POLICY_OPENING.state().clone();
     let mut source_simulation = Simulation::new(source_start);
     complete_policy_groups(&mut source, &mut source_simulation, "FRA");
     let source_enable = {

@@ -21,6 +21,7 @@ use augustus_net::{
     },
 };
 use serde_json::{Value, json};
+use std::sync::LazyLock;
 use std::{
     collections::{BTreeMap, BTreeSet},
     net::{TcpListener, TcpStream},
@@ -74,8 +75,10 @@ fn broadcast(room: &mut AuthorityRoom, client: &V4Link) {
     assert_eq!(json!(host.lobby), json!(room.lobby.state));
 }
 
+static BASE: LazyLock<OpeningWorld> = LazyLock::new(|| OpeningWorld::load(ROOT).unwrap());
+
 fn ready_room() -> (AuthorityRoom, V4Link, PeerId) {
-    room_for(&OpeningWorld::load(ROOT).unwrap())
+    room_for(&BASE)
 }
 
 fn room_for(opening: &OpeningWorld) -> (AuthorityRoom, V4Link, PeerId) {
@@ -536,6 +539,8 @@ fn room_query(
 
 const EDUCATION: &str = "fund_new_centers_of_education_decree";
 
+static CELESTIAL_OPENING: LazyLock<OpeningWorld> = LazyLock::new(celestial_opening);
+
 fn celestial_opening() -> OpeningWorld {
     celestial_with(&[])
 }
@@ -593,7 +598,7 @@ fn celestial_with(extra: &[(&str, &str)]) -> OpeningWorld {
 
 #[test]
 fn remote_emperor_receives_quotes_without_hidden_tributary_income() {
-    let opening = celestial_opening();
+    let opening = &CELESTIAL_OPENING;
     let mut dip = augustus_core::DiplomacyState::default();
     assert!(dip.add_opening_tributary("ENG", "FRA"));
     let mut world = opening.state().clone().with_diplomacy(dip);
@@ -602,7 +607,7 @@ fn remote_emperor_receives_quotes_without_hidden_tributary_income() {
     let date = sim.clock().date();
     let read = |world: World, ids| {
         let state = world.with_visibility_map([], [("ENG".into(), ids)].into());
-        let (mut room, client, _, _) = resumable_world(&opening, &state, date);
+        let (mut room, client, _, _) = resumable_world(opening, &state, date);
         room.start().unwrap();
         let QueryResponse::Celestial(view) =
             room_query(&mut room, &client, 1, QueryRequest::Celestial)
@@ -638,13 +643,13 @@ fn remote_emperor_receives_quotes_without_hidden_tributary_income() {
 #[test]
 fn advisor_hiring_requires_the_controlling_country_seat_even_while_paused() {
     use augustus_core::lockstep::Proposal;
-    let opening = celestial_opening();
+    let opening = &CELESTIAL_OPENING;
     let date = opening.start_date();
     let mut w = opening.state().clone();
     for country in ["ENG", "FRA"] {
         w.take_loan(country, date).unwrap();
     }
-    let (mut room, client, peer, _) = resumable_world(&opening, &w, date);
+    let (mut room, client, peer, _) = resumable_world(opening, &w, date);
     room.start().unwrap();
     let Message::Launch {
         generation,
@@ -728,12 +733,12 @@ fn advisor_hiring_requires_the_controlling_country_seat_even_while_paused() {
 #[test]
 fn paused_ai_takeover_withdraws_decree_quotes_until_control_returns() {
     let id = EDUCATION;
-    let opening = celestial_opening();
+    let opening = &CELESTIAL_OPENING;
     let world = opening
         .state()
         .clone()
         .with_visibility_map([], [("ENG".into(), vec![1, 2, 3])].into());
-    let (mut room, client, peer, _) = resumable_world(&opening, &world, opening.start_date());
+    let (mut room, client, peer, _) = resumable_world(opening, &world, opening.start_date());
     room.start().unwrap();
     let Message::Launch {
         generation,
@@ -966,7 +971,7 @@ fn frame(date: GameDate) -> SeatFrame<'static> {
 
 #[test]
 fn army_enters_and_leaves_french_sight_over_the_wire() {
-    let opening = OpeningWorld::load(ROOT).unwrap();
+    let opening = &BASE;
     let base = opening.state();
     let mut world = base.clone();
     let mut sim = Simulation::new(opening.start_date());
@@ -1061,6 +1066,8 @@ fn army_enters_and_leaves_french_sight_over_the_wire() {
         }
     }
 }
+
+static ESTATES_OPENING: LazyLock<OpeningWorld> = LazyLock::new(estates_opening);
 
 fn estates_opening() -> OpeningWorld {
     use augustus_eu4::content::{ContentLayer, LayerKind, MountSource};
@@ -1285,7 +1292,7 @@ fn public_estate_map(state: &augustus_core::CountryEstateState) -> BTreeMap<Stri
 fn diet_offers_follow_current_trade_income_across_worlds_and_foreign_grants() {
     use augustus_core::script::{CompareOp, Factor, Metric, ScopeRef, TriggerExpr as T};
 
-    let opening = estates_opening();
+    let opening = &ESTATES_OPENING;
     let date = opening.start_date();
     let node = TradeNode {
         members: [1, 2, 5].into(),
@@ -1365,7 +1372,7 @@ fn diet_offers_follow_current_trade_income_across_worlds_and_foreign_grants() {
 
 #[test]
 fn foreign_estate_loyalty_and_crown_land_are_redacted_over_the_wire() {
-    let opening = estates_opening();
+    let opening = &ESTATES_OPENING;
     let base = opening.state().clone();
     let opening_rng_state = opening.state().estates().rng_state();
     let date = opening.start_date();
@@ -1687,7 +1694,7 @@ fn add_fleet(
 
 #[test]
 fn foreign_fleet_trade_quote_is_rejected_and_hidden_patrol_is_pruned() {
-    let opening = estates_opening();
+    let opening = &ESTATES_OPENING;
     let date = opening.start_date();
     let nodes = BTreeMap::from([
         (
@@ -1907,7 +1914,7 @@ fn foreign_fleet_trade_quote_is_rejected_and_hidden_patrol_is_pruned() {
 fn estate_event_burst_reaches_fast_and_backlogged_seats_without_resync() {
     use augustus_core::{EventKind, SimulationEvent};
     use augustus_net::v4::coalesce::ClientSyncQueue;
-    let opening = OpeningWorld::load(ROOT).unwrap();
+    let opening = &BASE;
     let world = opening.state();
     let date = opening.start_date();
     let dict = WireDictionary::new(world).unwrap();
@@ -3043,7 +3050,7 @@ fn hre_and_papacy_sync_deltas_roundtrip_and_coalesce_within_two_list_bits() {
 #[test]
 fn foreign_annexations_and_unexplored_dynamic_nations_are_redacted() {
     use augustus_core::{AnnexationProgress, DynamicCountryKind, DynamicCountryMeta};
-    let opening = OpeningWorld::load(ROOT).unwrap();
+    let opening = &BASE;
     let base = opening.state();
     let date = opening.start_date();
     let dict = WireDictionary::new(base).unwrap();
@@ -3381,7 +3388,7 @@ fn government_sync_world_with(
         GovernmentHistory, GovernmentProgressRules, GovernmentPublic, SAVE_SCHEMA_VERSION,
         SaveCodec, SaveEnvelope, SavedGame, Simulation,
     };
-    let opening = OpeningWorld::load(ROOT).unwrap();
+    let opening = &BASE;
     let base = opening
         .state()
         .clone()
@@ -4667,8 +4674,8 @@ fn mechanic_state_patches_enforce_authorization_and_serial_monotonicity() {
 #[test]
 fn legacy_protocol_versions_are_rejected_by_room_handshake() {
     use augustus_net::v4::wire::Versions;
-    let opening = OpeningWorld::load(ROOT).unwrap();
-    let first = scenario(&opening, "MINI_OPENING");
+    let opening = &BASE;
+    let first = scenario(opening, "MINI_OPENING");
     let handshake = |versions: Versions| {
         let lobby = Lobby::new(
             first.clone(),
@@ -4739,7 +4746,7 @@ fn legacy_protocol_versions_are_rejected_by_room_handshake() {
         Message::Welcome { .. }
     ));
 
-    let (mut room, client, peer, token) = resumable_room(&opening);
+    let (mut room, client, peer, token) = resumable_room(opening);
     room.start().unwrap();
     client.finish();
     let deadline = Instant::now() + Duration::from_secs(15);
@@ -5716,7 +5723,7 @@ fn government_mechanics_query_blob_scopes_to_requesting_seat() {
     let fra_state = fra_mechanic_state(date);
     let eng_state = sync_mechanic_state(3, 7_777, 100, false, None);
     let (world, date) = government_sync_world_with(&[("FRA", fra_state), ("ENG", eng_state)]);
-    let mut opening = OpeningWorld::load(ROOT).unwrap();
+    let mut opening = BASE.clone();
     *opening.state_mut() = world;
     let (mut room, client, _) = room_for(&opening);
     room.start().unwrap();
@@ -5783,7 +5790,7 @@ fn mechanic_state_limited_ledger_blob_and_interaction_event_patch_guard() {
     let eng_state = sync_mechanic_state(3, 7_777, 100, false, None);
     let (world, date) =
         government_sync_world_with(&[("FRA", fra_state.clone()), ("ENG", eng_state.clone())]);
-    let mut opening = OpeningWorld::load(ROOT).unwrap();
+    let mut opening = BASE.clone();
     *opening.state_mut() = world.clone();
     let (mut room, client, _) = room_for(&opening);
     room.lobby.limited_ledger = true;
@@ -6222,6 +6229,8 @@ fn faith_test_opening_with(fra: &str, eng: &str, mng: &str) -> OpeningWorld {
     .0
 }
 
+static FAITH_TEST_OPENING: LazyLock<OpeningWorld> = LazyLock::new(faith_test_opening);
+
 fn faith_test_opening() -> OpeningWorld {
     faith_test_opening_with(
         "capital = 2\ntechnology_group = belt\nreligion = fervor_faith\nadd_prestige = 100\nadd_fervor = 7\n",
@@ -6297,7 +6306,7 @@ fn faith_private_rows_events_forgetting_and_bad_patch_follow_own_seat() {
         lockstep::{FrameError, Host, Proposal},
         sync::CountryOwnPatch,
     };
-    let opening = faith_test_opening();
+    let opening = &FAITH_TEST_OPENING;
     let date = opening.start_date();
     let base_state = opening.state().clone();
     let pre = faith_apply_relations(&base_state);
@@ -6633,11 +6642,11 @@ fn faith_private_rows_events_forgetting_and_bad_patch_follow_own_seat() {
 #[test]
 fn faith_query_blob_and_observer_focus_are_own_scoped_and_read_only() {
     use augustus_core::{FaithResourceStatus, LedgerPolicy};
-    let opening = faith_test_opening();
+    let opening = &FAITH_TEST_OPENING;
     let date = opening.start_date();
     let mut world = faith_apply_relations(&opening.state().clone());
     let _ = faith_enable_focus(&mut world, "FRA", "fervor_trade", date);
-    let mut opening = faith_test_opening();
+    let mut opening = FAITH_TEST_OPENING.clone();
     *opening.state_mut() = world.clone();
     let (mut room, client, _) = room_for(&opening);
     room.lobby.limited_ledger = true;
@@ -6806,7 +6815,7 @@ fn faith_query_blob_and_observer_focus_are_own_scoped_and_read_only() {
 #[test]
 fn faith_restricted_modifier_breakdown_ignores_private_sources_for_foreign_view() {
     use augustus_core::Simulation;
-    let opening = faith_test_opening();
+    let opening = &FAITH_TEST_OPENING;
     let date = opening.start_date();
     let pre = opening.state().clone();
     let mut post = pre.clone();
@@ -6850,7 +6859,7 @@ fn faith_restricted_modifier_breakdown_ignores_private_sources_for_foreign_view(
         "capital = 5\ntechnology_group = belt\nreligion = piety_faith\nadd_piety = 0.5\n",
         "capital = 6\ntechnology_group = belt\nreligion = piety_faith\nadd_piety = -0.5\n",
     );
-    let positive = faith_test_opening();
+    let positive = &FAITH_TEST_OPENING;
     let piety_args = serde_json::Map::from_iter([
         ("tag".to_owned(), json!("MNG")),
         ("key".to_owned(), json!("technology_cost")),
@@ -6888,7 +6897,7 @@ fn faith_restricted_modifier_breakdown_ignores_private_sources_for_foreign_view(
 #[test]
 fn faith_dynamic_colonial_nation_never_copies_overlord_private_state_same_frame() {
     use augustus_core::{DynamicCountryKind, DynamicCountryMeta, SubjectKind, SubjectRelation};
-    let opening = faith_test_opening();
+    let opening = &FAITH_TEST_OPENING;
     let date = opening.start_date();
     let base = opening.state().clone();
     let sight_len = base.visibility_for(Some("FRA")).len();
@@ -7194,6 +7203,8 @@ fn policy_test_opening_with_technologies(tech: &str) -> OpeningWorld {
     .0
 }
 
+static POLICY_TEST_OPENING: LazyLock<OpeningWorld> = LazyLock::new(policy_test_opening);
+
 fn policy_test_opening() -> OpeningWorld {
     policy_test_opening_with_technologies(POLICY_TEST_TECH)
 }
@@ -7281,7 +7292,7 @@ fn policy_test_enable(
 }
 
 fn policy_test_world() -> (World, GameDate) {
-    let opening = policy_test_opening();
+    let opening = &POLICY_TEST_OPENING;
     let date = opening.start_date();
     let mut world = opening.state().clone();
     for tag in ["FRA", "ENG", "MNG", "TUR"] {
@@ -7560,7 +7571,7 @@ fn policy_private_rows_events_forgetting_and_bad_patch_follow_own_seat() {
         &codec::encode_baseline(&dict, &pre_own_baseline).unwrap(),
     )
     .unwrap();
-    let mut own_shadow = policy_test_opening().state().clone();
+    let mut own_shadow = POLICY_TEST_OPENING.state().clone();
     own_shadow
         .apply_authoritative_baseline(&pre_world, &pre_own_decoded)
         .unwrap();
@@ -7576,7 +7587,7 @@ fn policy_private_rows_events_forgetting_and_bad_patch_follow_own_seat() {
         &codec::encode_baseline(&dict, &pre_ally_baseline).unwrap(),
     )
     .unwrap();
-    let mut ally_shadow = policy_test_opening().state().clone();
+    let mut ally_shadow = POLICY_TEST_OPENING.state().clone();
     ally_shadow
         .apply_authoritative_baseline(&pre_world, &pre_ally_decoded)
         .unwrap();
@@ -7636,7 +7647,7 @@ fn policy_private_rows_events_forgetting_and_bad_patch_follow_own_seat() {
     assert!(lost.forgotten.contains("ENG"));
     assert!(!lost.countries.contains_key("ENG"));
     assert!(lost.own.as_ref().is_none_or(|own| own.policies.is_none()));
-    let mut forgot_shadow = policy_test_opening().state().clone();
+    let mut forgot_shadow = POLICY_TEST_OPENING.state().clone();
     forgot_shadow
         .apply_authoritative_baseline(
             &post_world,
@@ -7751,7 +7762,7 @@ fn policy_query_blob_and_observer_focus_are_own_scoped_and_read_only() {
     let tax_events = policy_test_enable(&mut world, "FRA", "first_tax_act", true, date);
     let dip_events = policy_test_enable(&mut world, "FRA", "first_dip_act", true, date);
     assert_eq!(tax_events.len() + dip_events.len(), 2);
-    let mut opening = policy_test_opening();
+    let mut opening = POLICY_TEST_OPENING.clone();
     *opening.state_mut() = world.clone();
     let (mut room, client, _) = room_for(&opening);
     room.lobby.limited_ledger = true;
@@ -8385,7 +8396,7 @@ fn diplomatic_invitations_wait_for_the_recipient_and_keep_the_inbox_private() {
     };
     use augustus_net::v4::wire::{BaselineChunk, CommandResult};
 
-    let opening = OpeningWorld::load(ROOT).unwrap();
+    let opening = &BASE;
     let date = opening.start_date();
     let mut diplomacy = DiplomacyState::default();
     diplomacy.add_opinion_modifier(
@@ -8447,7 +8458,7 @@ fn diplomatic_invitations_wait_for_the_recipient_and_keep_the_inbox_private() {
     assert!(wartime.commerce_order_visible("ENG", &sight, date, &stale));
 
     for ai in [false, true] {
-        let (mut room, client, peer, _) = resumable_world(&opening, &initial, date);
+        let (mut room, client, peer, _) = resumable_world(opening, &initial, date);
         room.lobby.state.scenario.ai = ai;
         room.start().unwrap();
         let Message::Launch {
