@@ -1531,7 +1531,11 @@ impl World {
             ability,
             tech_multiplier: tech,
             elapsed_days: elapsed,
-            defender_received: defend("morale_damage_received"),
+            defender_received: defend("morale_damage_received")
+                + self.country_rate(
+                    &self.army_rows()[&defender.army_id].country,
+                    crate::ModifierKey::MoraleDamageReceived,
+                ),
             attacker_dealt: attack("morale_damage")
                 + intrinsic.morale_damage
                 + self.country_rate(tag, crate::ModifierKey::MoraleDamage),

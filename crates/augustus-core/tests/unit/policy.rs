@@ -226,6 +226,125 @@ fn policy_consumers_match_supported_modifier_keys() {
             ModifierKey::GlobalInstitutionSpread,
             PolicyConsumer::GlobalInstitutionSpread,
         ),
+        (
+            ModifierKey::ManpowerInTrueFaithProvinces,
+            PolicyConsumer::ManpowerInTrueFaithProvinces,
+        ),
+        (
+            ModifierKey::AllowedMarineFraction,
+            PolicyConsumer::AllowedMarineFraction,
+        ),
+        (
+            ModifierKey::BlockadeEfficiency,
+            PolicyConsumer::BlockadeEfficiency,
+        ),
+        (
+            ModifierKey::ArtilleryLevelsAvailableVsFort,
+            PolicyConsumer::ArtilleryLevelsAvailableVsFort,
+        ),
+        (
+            ModifierKey::MercenaryManpower,
+            PolicyConsumer::MercenaryManpower,
+        ),
+        (
+            ModifierKey::MercMaintenanceModifier,
+            PolicyConsumer::MercMaintenanceModifier,
+        ),
+        (ModifierKey::MercenaryCost, PolicyConsumer::MercenaryCost),
+        (
+            ModifierKey::MoraleDamageReceived,
+            PolicyConsumer::MoraleDamageReceived,
+        ),
+        (ModifierKey::GalleyPower, PolicyConsumer::GalleyPower),
+        (ModifierKey::HeavyShipPower, PolicyConsumer::HeavyShipPower),
+        (
+            ModifierKey::LeaderNavalManeuver,
+            PolicyConsumer::LeaderNavalManeuver,
+        ),
+        (
+            ModifierKey::LeaderNavalShock,
+            PolicyConsumer::LeaderNavalShock,
+        ),
+        (
+            ModifierKey::LeaderNavalFire,
+            PolicyConsumer::LeaderNavalFire,
+        ),
+        (ModifierKey::LeaderSiege, PolicyConsumer::LeaderSiege),
+        (
+            ModifierKey::LeaderLandManeuver,
+            PolicyConsumer::LeaderLandManeuver,
+        ),
+        (
+            ModifierKey::LeaderLandShock,
+            PolicyConsumer::LeaderLandShock,
+        ),
+        (ModifierKey::LeaderLandFire, PolicyConsumer::LeaderLandFire),
+        (
+            ModifierKey::GlobalSailorsModifier,
+            PolicyConsumer::GlobalSailorsModifier,
+        ),
+        (
+            ModifierKey::ManpowerRecoverySpeed,
+            PolicyConsumer::ManpowerRecoverySpeed,
+        ),
+        (
+            ModifierKey::GlobalManpowerModifier,
+            PolicyConsumer::GlobalManpowerModifier,
+        ),
+        (
+            ModifierKey::GarrisonSizeModifier,
+            PolicyConsumer::GarrisonSizeModifier,
+        ),
+        (ModifierKey::Defensiveness, PolicyConsumer::Defensiveness),
+        (ModifierKey::SiegeAbility, PolicyConsumer::SiegeAbility),
+        (
+            ModifierKey::RecoverArmyMoraleSpeed,
+            PolicyConsumer::RecoverArmyMoraleSpeed,
+        ),
+        (
+            ModifierKey::NavalMoraleModifier,
+            PolicyConsumer::NavalMoraleModifier,
+        ),
+        (
+            ModifierKey::LandMoraleModifier,
+            PolicyConsumer::LandMoraleModifier,
+        ),
+        (ModifierKey::MoraleDamage, PolicyConsumer::MoraleDamage),
+        (ModifierKey::CavalryPower, PolicyConsumer::CavalryPower),
+        (
+            ModifierKey::NavyTraditionDecay,
+            PolicyConsumer::NavyTraditionDecay,
+        ),
+        (
+            ModifierKey::ArmyTraditionDecay,
+            PolicyConsumer::ArmyTraditionDecay,
+        ),
+        (ModifierKey::NavyTradition, PolicyConsumer::NavyTradition),
+        (ModifierKey::ArmyTradition, PolicyConsumer::ArmyTradition),
+        (
+            ModifierKey::NavalForcelimitModifier,
+            PolicyConsumer::NavalForcelimitModifier,
+        ),
+        (
+            ModifierKey::LandForcelimitModifier,
+            PolicyConsumer::LandForcelimitModifier,
+        ),
+        (
+            ModifierKey::FortMaintenanceModifier,
+            PolicyConsumer::FortMaintenanceModifier,
+        ),
+        (
+            ModifierKey::LandMaintenanceModifier,
+            PolicyConsumer::LandMaintenanceModifier,
+        ),
+        (
+            ModifierKey::ShockDamageReceived,
+            PolicyConsumer::ShockDamageReceived,
+        ),
+        (
+            ModifierKey::FireDamageReceived,
+            PolicyConsumer::FireDamageReceived,
+        ),
         (ModifierKey::MovementSpeed, PolicyConsumer::MovementSpeed),
         (ModifierKey::LandAttrition, PolicyConsumer::LandAttrition),
         (ModifierKey::ReinforceSpeed, PolicyConsumer::ReinforceSpeed),
@@ -496,6 +615,13 @@ fn policy_consumers_match_supported_modifier_keys() {
             }
             GlobalInstitutionSpread => D::INSTITUTIONS,
 
+            ManpowerInTrueFaithProvinces => D::MILITARY | D::MANPOWER | D::PROVINCE_ECO,
+            BlockadeEfficiency => {
+                D::MILITARY | D::BLOCKADES | D::TRADE | D::TREASURY | D::PROVINCE_ECO
+            }
+            MercenaryCost | MercMaintenanceModifier | MercenaryManpower => {
+                D::MILITARY | D::MERCENARIES | D::TREASURY
+            }
             GlobalTax | MonthlyAutonomy => D::TREASURY | D::PROVINCE_ECO,
             ProductionEfficiency | TradeEfficiency | GoodsProduced => {
                 D::TREASURY | D::PROVINCE_ECO | D::TRADE
@@ -504,7 +630,36 @@ fn policy_consumers_match_supported_modifier_keys() {
                 D::TREASURY | D::MODIFIERS
             }
             YearlyCorruption => D::CELESTIAL | D::SCRIPT,
+            AllowedMarineFraction | GlobalManpowerModifier | ManpowerRecoverySpeed => {
+                D::MILITARY | D::MANPOWER
+            }
+            GlobalSailorsModifier => D::MILITARY | D::MANPOWER | D::BLOCKADES,
             ArtilleryPower
+            | ArtilleryLevelsAvailableVsFort
+            | MoraleDamageReceived
+            | GalleyPower
+            | HeavyShipPower
+            | LeaderNavalManeuver
+            | LeaderNavalShock
+            | LeaderNavalFire
+            | LeaderSiege
+            | LeaderLandManeuver
+            | LeaderLandShock
+            | LeaderLandFire
+            | GarrisonSizeModifier
+            | Defensiveness
+            | SiegeAbility
+            | RecoverArmyMoraleSpeed
+            | NavalMoraleModifier
+            | LandMoraleModifier
+            | MoraleDamage
+            | CavalryPower
+            | NavyTraditionDecay
+            | ArmyTraditionDecay
+            | NavyTradition
+            | ArmyTradition
+            | ShockDamageReceived
+            | FireDamageReceived
             | InfantryPower
             | Discipline
             | MovementSpeed
@@ -518,6 +673,10 @@ fn policy_consumers_match_supported_modifier_keys() {
             | SunkShipMoraleHitRecieved
             | HostileAttrition => D::MILITARY,
             CavalryCost
+            | NavalForcelimitModifier
+            | LandForcelimitModifier
+            | FortMaintenanceModifier
+            | LandMaintenanceModifier
             | InfantryCost
             | ArtilleryCost
             | HeavyShipCost

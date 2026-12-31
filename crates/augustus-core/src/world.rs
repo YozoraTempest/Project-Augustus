@@ -1309,6 +1309,9 @@ impl World {
                 ModifierKey::InstitutionSpreadFromTrueFaith
             };
             self.collect_timed_country_modifiers(tag, conditional, &mut modifiers);
+            if conditional == ModifierKey::ManpowerInTrueFaithProvinces {
+                self.collect_policy_modifiers(tag, conditional, &mut modifiers);
+            }
         }
         if matches!(
             key,

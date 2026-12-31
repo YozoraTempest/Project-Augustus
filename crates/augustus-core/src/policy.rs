@@ -374,8 +374,10 @@ macro_rules! policy_consumers {
 }
 
 mod economy;
+#[macro_use]
+mod military;
 
-economy::with_economic_consumers! { policy_consumers {
+with_military_consumers! {
     GlobalTaxModifier => GlobalTax, Permille, "world.politics.tax", D::TREASURY | D::PROVINCE_ECO;
     GlobalAutonomy => MonthlyAutonomy, Flat, "world.politics.autonomy", D::TREASURY | D::PROVINCE_ECO;
     ProductionEfficiency => ProductionEfficiency, Permille, "world.economy.production", D::TREASURY | D::PROVINCE_ECO | D::TRADE;
@@ -448,7 +450,7 @@ economy::with_economic_consumers! { policy_consumers {
     MonthlyPiety => MonthlyPiety, Flat, "world.monthly_piety", D::FAITH;
     YearlyHarmony => YearlyHarmony, Flat, "world.yearly_harmony", D::FAITH;
     MonthlyFervorIncrease => MonthlyFervorIncrease, Flat, "world.monthly_fervor_increase", D::FAITH;
-}}
+}
 
 /// 声明修正项的状态；保留原始脚本键。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]

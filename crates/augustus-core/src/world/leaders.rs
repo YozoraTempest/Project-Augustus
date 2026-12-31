@@ -345,6 +345,7 @@ impl World {
             }
             pips[index] += 1;
         }
+        self.add_officer_pips(country, kind, &mut pips, cap);
         self.military.generals.insert(
             id,
             Leader {
