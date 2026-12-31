@@ -38,6 +38,11 @@ pub(super) fn observe(w: &World, b: &Block, out: &Value, date: Option<GameDate>,
     }
     t["provider"] = json!("script_catalog.power_values");
     t["country_power"] = json!(country);
+    if country && !out["country_basis"].is_null() {
+        t["country_basis"] = out["country_basis"].clone();
+        t["requires"] =
+            json!("country_power_inputs 中存在有效实时基数，另查资源资格与冻结、抑制和上下限");
+    }
     t["kind"] = json!(kind);
     t["assembly"] = json!("一致");
     t["actual"] = out["amount_micro"].clone();

@@ -32,7 +32,95 @@ pub(super) fn read(w: &World, b: &str, f: &Field) -> Option<Reader> {
     let company = |reader: Reader| reader.gate(!t.enabled, "贸易公司未启用");
     let drill = |reader: Reader| reader.gate(!g.cradle, "操练规则未启用");
     let guard = |reader: Reader| reader.gate(!g.emperor, "革命卫队未启用");
+    let war = &m.war_costs;
+    if matches!(b, "blockaded" | "total_blockaded" | "war_taxes") {
+        let (values, provider, scope, endpoint) = match b {
+            "blockaded" => (
+                &war.blockaded,
+                "military_rules.war_costs.blockaded",
+                province,
+                "collect_blockaded",
+            ),
+            "total_blockaded" => (
+                &war.total_blockaded,
+                "military_rules.war_costs.total_blockaded",
+                country,
+                "collect_total_blockaded",
+            ),
+            _ => (
+                &war.war_taxes,
+                "military_rules.war_costs.war_taxes",
+                country,
+                "collect_war_taxes",
+            ),
+        };
+        let (key, value) = parse_value(k, f.raw.as_deref()?)?;
+        let side = if b == "blockaded" {
+            ModifierScope::Province
+        } else {
+            ModifierScope::Country
+        };
+        if augustus_eu4::world::static_modifiers::resolve_binding(b, k, side)
+            != Some(super::super::StaticBinding::Modifier(key))
+        {
+            return None;
+        }
+        let actual = values.get(&key);
+        return Some(Reader {
+            order: LayerBlockLastMapped,
+            provider,
+            scope,
+            unit: "ModifierValue",
+            actual: json!(actual),
+            matches: Some(actual == Some(&value)),
+            endpoint: Some(endpoint),
+            blocked: None,
+        });
+    }
     Some(match (b, k) {
+        ("capital_city", "fort_level") => {
+            let mut r = scalar(
+                LayerBlockLastMapped,
+                "military_rules.war_costs.capital_level",
+                province,
+                "level",
+                war.capital_level.map(Money::from),
+            );
+            r.matches = amount.map(|x| Some(x.trunc()) == war.capital_level.map(Money::from));
+            r.endpoint("province_fort_level")
+        }
+        ("city", "garrison_growth") => scalar(
+            LayerBlockLastMapped,
+            "military_rules.war_costs.city_growth",
+            province,
+            "ratio",
+            war.city_growth,
+        )
+        .endpoint("garrison_growth_rate"),
+        ("manpower", "garrison_growth") => scalar(
+            LayerBlockLastMapped,
+            "military_rules.war_costs.manpower_growth",
+            province,
+            "ratio/manpower",
+            war.manpower_growth,
+        )
+        .endpoint("garrison_growth_rate"),
+        ("land_forcelimit", "num_of_pronoiars") => scalar(
+            LayerBlockLast,
+            "economy_rules.pronoiars_per_hundred",
+            country,
+            "slots/100",
+            Some(e.pronoiars_per_hundred),
+        )
+        .endpoint("collect_country_rule_modifiers"),
+        ("diplomatic_reputation", "num_of_soyurghals") => scalar(
+            LayerBlockLast,
+            "economy_rules.soyurghals_per_reputation",
+            country,
+            "slots/reputation",
+            Some(e.soyurghals_per_reputation),
+        )
+        .endpoint("collect_country_rule_modifiers"),
         ("arctic" | "tropical" | "arid", "local_colonial_growth") => scalar(
             LayerBlockLast,
             "colony_rules.climate_growth",

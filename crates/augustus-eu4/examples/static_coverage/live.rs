@@ -288,14 +288,33 @@ fn political(w: &World, id: &str, key: &str, t: &mut Value) {
         } else {
             "按基数计算后归一，当前份额不代表本项贡献"
         });
+        let raid = w.script_catalog().privateering_source.as_deref() == Some(id);
+        if raid {
+            t["requires"] = json!("目标海域有效私掠轻舰数除以海军上限（至少 1），最多为 1");
+            if w.economy_rules().privateering.is_some() {
+                t["consumer"] = json!("next_factions");
+                t["reason"] = json!("实际私掠任务提供月变基数，派系份额和节点分账分别观察");
+                privateering(w, t);
+            } else {
+                t["blocker"] = json!("当前规则未启用私掠");
+                t["reason"] = json!("派系账户不代表任务资格或分账");
+            }
+        }
         t["eligibility"] = json!("无对应派系账户");
         for tag in w.country_tags() {
             if let Some(shares) = w.government_factions(tag)
                 && let Some(amount) = shares.get(faction)
             {
-                t["sample"] = json!({"country":tag,"faction":faction,"share_micro":amount});
+                let basis = raid.then(|| w.privateering_basis(tag));
+                if !t["sample"].is_null() && basis == Some(Money::ZERO) {
+                    continue;
+                }
+                t["sample"] = json!({"country":tag,"faction":faction,"share_micro":amount,"privateering_basis":basis});
                 t["eligibility"] = json!("派系已启用，基数待核");
                 t["observation"] = json!("当前派系账户");
+                if basis == Some(Money::ZERO) {
+                    continue;
+                }
                 break;
             }
         }
@@ -336,5 +355,21 @@ fn political(w: &World, id: &str, key: &str, t: &mut Value) {
             t["observation"] = json!("当前配额");
             break;
         }
+    }
+}
+
+// 仅供离线全世界报告。单个节点中只取执行任务国家自身的权重与预计分账。
+pub(super) fn privateering(w: &World, t: &mut Value) {
+    t["privateering"] = json!({"active":false});
+    for tag in w.country_tags() {
+        let Some((fleet, node)) = w.active_privateer_missions(tag).next() else {
+            continue;
+        };
+        let projection = w.trade_projection();
+        let flow = &projection.nodes[node];
+        t["privateering"] = json!({"active":true,"country":tag,"fleet":fleet,"node":node,
+            "basis":w.privateering_basis(tag),"power":flow.privateer_power.get(tag),
+            "projected_income":flow.privateer_income.get(tag),"unclaimed":flow.unclaimed});
+        break;
     }
 }

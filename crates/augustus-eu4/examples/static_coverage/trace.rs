@@ -83,6 +83,10 @@ pub(super) fn annotate(
             let mut t = json!({"selection":"未知","assembly":"未知","provider":null,"scope":null,"consumer":null,
                 "eligibility":"未检查","observation":"未检查","blocker":null,"reason":"未定位此来源的读取器"});
             if let Some(w) = world {
+                if out["power_id"].is_string() {
+                    t["first_block"] = out["first_block"].clone();
+                    t["unverified_sources"] = out["unverified_sources"].clone();
+                }
                 if let (Some(mid), Some(power), Some(date)) =
                     (out["mechanic_id"].as_str(), out["power_id"].as_str(), date)
                 {
@@ -148,6 +152,7 @@ pub(super) fn annotate(
                             t["aggregate_reader"] = json!("collect_tradition_modifiers");
                             if w.economy_rules().privateering.is_some() {
                                 t["target"] = json!("privateer_weights");
+                                live::privateering(w, &mut t);
                                 t["reason"] = json!("私掠效率参与舰队权重计算，未核对实际分账");
                             } else {
                                 t["blocker"] = json!("当前规则未启用私掠");

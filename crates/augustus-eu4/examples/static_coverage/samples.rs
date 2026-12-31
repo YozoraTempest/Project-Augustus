@@ -99,6 +99,23 @@ pub(super) fn observe(w: &World, b: &Block, f: &Field, date: Option<GameDate>, t
         }
         return;
     }
+    if matches!(
+        t["provider"].as_str(),
+        Some("economy_rules.pronoiars_per_hundred" | "economy_rules.soyurghals_per_reputation")
+    ) {
+        let key = if id == "land_forcelimit" {
+            augustus_core::ModifierKey::PronoiaAmountCheckInfluence
+        } else {
+            augustus_core::ModifierKey::SoyurghalsAmountCheckInfluence
+        };
+        t["target"] = json!("CompareModifiers");
+        t["comparison"] = w
+            .country_tags()
+            .filter(|tag| w.is_playable_country(tag))
+            .find_map(|tag| super::subjects::slot_comparison(w, tag, key))
+            .unwrap_or_default();
+        return;
+    }
     if super::conditions::observe(w, b, f, date, t) {
         return;
     }

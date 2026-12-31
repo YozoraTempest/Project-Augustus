@@ -49,6 +49,17 @@ impl World {
             })
     }
 
+    /// 只列当前实际参与分账的私掠舰队，资格沿用贸易结算。
+    pub fn active_privateer_missions<'a>(
+        &'a self,
+        tag: &'a str,
+    ) -> impl Iterator<Item = (u32, &'a str)> {
+        self.fleets().iter().filter_map(move |(&id, fleet)| {
+            let node = fleet.mission.as_ref()?.node_id();
+            (fleet.country == tag && self.active_privateer(id, fleet, node)).then_some((id, node))
+        })
+    }
+
     pub fn indexed_tradition_power(&self, id: &str, power: &str) -> bool {
         self.script_index
             .tradition_powers
@@ -87,5 +98,25 @@ impl World {
 
     pub fn revolution_target_modifiers(&self) -> &[(ModifierKey, ModifierValue)] {
         &self.revolution.target_modifiers
+    }
+}
+
+impl World {
+    /// 与脚本 CompareModifiers 共用全国修正的微点精度和比较方向。
+    pub fn compare_modifier_inputs(
+        &self,
+        tag: &str,
+        left: ModifierKey,
+        right: ModifierKey,
+    ) -> Option<(i64, i64, bool)> {
+        use crate::script::{Evaluator, Metric, ScopeContext, TriggerExpr};
+        let eval = Evaluator::new(self, self.government_eval_date(), None);
+        let scope = ScopeContext::country(tag);
+        let read = |key| eval.metric_value(&scope, &Metric::GlobalModifierValue(key));
+        Some((
+            read(left)?,
+            read(right)?,
+            eval.eval_bool(&scope, &TriggerExpr::CompareModifiers(left, right)),
+        ))
     }
 }

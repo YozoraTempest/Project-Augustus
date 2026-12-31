@@ -35,7 +35,7 @@ pub(crate) fn campaign_block(block: &str) -> bool {
     )
 }
 
-pub(super) fn yield_source(block: &str) -> Option<augustus_core::LocalYieldSource> {
+pub fn yield_source(block: &str) -> Option<augustus_core::LocalYieldSource> {
     use augustus_core::LocalYieldSource::*;
     Some(match block {
         "city" => City,

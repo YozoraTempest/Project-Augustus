@@ -111,7 +111,7 @@ impl World {
                 })
     }
 
-    fn privateering_basis(&self, tag: &str) -> Money {
+    pub fn privateering_basis(&self, tag: &str) -> Money {
         let count = self
             .fleets()
             .iter()

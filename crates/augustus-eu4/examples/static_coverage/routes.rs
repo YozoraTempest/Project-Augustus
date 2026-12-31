@@ -6,13 +6,25 @@ pub(super) fn annotate(b: &Block, f: &Field, t: &mut Value) {
     let id = b.name.as_str();
     let k = f.raw_key.as_str();
     let provider = t["provider"].as_str().unwrap_or_default();
-    let gameplay = matches!(
-        provider,
-        "colony_rules.climate_growth"
-            | "rebel_rules.unrest_per_year"
-            | "rebel_rules.unrest_per_suppression"
-            | "age_rules.golden_era_zeal_milli"
-    );
+    let gameplay = provider.starts_with("military_rules.war_costs.")
+        || matches!(
+            provider,
+            "economy_rules.local_yields"
+                | "economy_rules.pronoiars_per_hundred"
+                | "economy_rules.soyurghals_per_reputation"
+        )
+        || t["country_basis"].is_string()
+        || (t["country_power"] == true && matches!(id, "ruler_adm" | "ruler_dip" | "ruler_mil"))
+        || t["target"] == "CompareModifiers"
+        || t["target"] == "privateer_weights"
+        || (id == "privateering" && provider == "script_catalog.political_rates")
+        || matches!(
+            provider,
+            "colony_rules.climate_growth"
+                | "rebel_rules.unrest_per_year"
+                | "rebel_rules.unrest_per_suppression"
+                | "age_rules.golden_era_zeal_milli"
+        );
     let extra = match (provider, id) {
         ("parliament_rules.seat_modifiers", _)
             if matches!(

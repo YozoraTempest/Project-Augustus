@@ -171,8 +171,9 @@ fn samples(
         key,
         PronoiaAmountCheckInfluence | SoyurghalsAmountCheckInfluence
     ) {
-        route["blocker"] = json!("未定位影响力终点");
-        route["reason"] = json!("可进入国家汇总，影响力结算待查");
+        route["target"] = json!("CompareModifiers");
+        route["reason"] =
+            json!("导出当前接收方全国总量按微点比较，合格关系数、名额条件与任务完成分别判断");
     }
 
     let mut count = 0;
@@ -257,6 +258,11 @@ fn samples(
             };
         }
     }
+    if let Some(tag) = route["relation"]["country"].as_str()
+        && let Some(comparison) = slot_comparison(w, tag, key)
+    {
+        route["comparison"] = comparison;
+    }
     route["eligible_count"] = json!(count);
     route["eligibility"] = json!(if count > 0 {
         "有合格关系"
@@ -270,4 +276,17 @@ fn samples(
             "无样本"
         });
     }
+}
+
+pub(super) fn slot_comparison(w: &World, tag: &str, key: ModifierKey) -> Option<Value> {
+    use ModifierKey::*;
+    let cap = match key {
+        PronoiaAmountCheckInfluence => NumOfPronoiars,
+        SoyurghalsAmountCheckInfluence => NumOfSoyurghals,
+        _ => return None,
+    };
+    let (used, limit, reached) = w.compare_modifier_inputs(tag, key, cap)?;
+    Some(
+        json!({"country":tag,"left":key,"right":cap,"used_micro":used,"limit_micro":limit,"used_ge_limit":reached}),
+    )
 }

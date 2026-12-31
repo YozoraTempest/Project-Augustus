@@ -12,7 +12,17 @@ fn binding(block: &Block, field: &Field) -> Option<StaticBinding> {
 fn scope(block: &Block) -> ModifierScope {
     if matches!(
         block.name.as_str(),
-        "occupied"
+        "city"
+            | "land_province"
+            | "core"
+            | "non_core"
+            | "colonial_core"
+            | "territory_core"
+            | "territory_non_core"
+            | "capital_city"
+            | "manpower"
+            | "blockaded"
+            | "occupied"
             | "under_siege"
             | "devastation"
             | "prosperity"
@@ -237,6 +247,8 @@ fn generated(w: &World, blocks: &[Block], i: usize, field: &Field, out: &mut Val
         Gain => "millionths",
     });
     out["first_block"] = json!(report.first_block);
+    out["unverified_sources"] = json!(catalog.unverified_static_power_sources.get(&field.raw_key));
+    out["country_basis"] = json!(catalog.country_power_bases.get(id));
     out["power_supported"] = json!(report.supported);
     let suppressed = key.kind == Monthly
         && rules
