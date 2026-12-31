@@ -281,6 +281,7 @@ struct Runner<'a> {
     cache: Option<EvaluationCache<'a>>,
     sink: Option<&'a mut EventSink>,
     government_removal_stack: Vec<String>,
+    in_interaction: bool,
     mechanic_endpoint_stack: Vec<(String, String, String, PowerEdge)>,
     migrations: Vec<(String, String)>,
     // 跨嵌套作用域保留同一效果链中先独立、再建属的国家意愿。
@@ -930,6 +931,8 @@ impl Runner<'_> {
             .unwrap_or(0)
             .checked_add(1)
             .ok_or(MechanicError::Overflow)?;
+        // 当前命令独占候选世界和执行器；嵌套分支与支付端点沿用交互的修正要求。
+        self.in_interaction = true;
         let payment_edge = match &current.payment {
             InteractionPaymentExpectation::Power {
                 power_id,
@@ -1191,6 +1194,12 @@ impl Runner<'_> {
                 | SetGovernmentRank(_)
                 | CompleteMission(_)
                 | ReverseOpinion { .. } => self.formation_effect(c, stmt)?,
+                AddModifier { id, .. }
+                    if self.in_interaction
+                        && !self.world.script_catalog.valid_interaction_modifier(id) =>
+                {
+                    return Err(ScriptError::Mechanic(MechanicBlock::UnsupportedEffect));
+                }
                 Presentation(_) => {}
                 Release(r) => {
                     let t = c.current.country().ok_or(ScriptError::InvalidScope)?;
@@ -3184,6 +3193,7 @@ impl World {
             income: IncomeCache::default(),
             cache: Some(EvaluationCache::default()),
             government_removal_stack: Vec::new(),
+            in_interaction: false,
             mechanic_endpoint_stack: Vec::new(),
             migrations: Vec::new(),
             released_liberty: BTreeMap::new(),
@@ -3206,6 +3216,7 @@ impl World {
             income: IncomeCache::per_country(),
             cache: None,
             government_removal_stack: Vec::new(),
+            in_interaction: false,
             mechanic_endpoint_stack: Vec::new(),
             migrations: Vec::new(),
             released_liberty: BTreeMap::new(),
@@ -3432,6 +3443,7 @@ impl World {
             income: IncomeCache::default(),
             cache: None,
             government_removal_stack: Vec::new(),
+            in_interaction: false,
             mechanic_endpoint_stack: Vec::new(),
             migrations: Vec::new(),
             released_liberty: BTreeMap::new(),
@@ -3455,6 +3467,7 @@ impl World {
             income: IncomeCache::default(),
             cache: None,
             government_removal_stack: Vec::new(),
+            in_interaction: false,
             mechanic_endpoint_stack: Vec::new(),
             migrations: Vec::new(),
             released_liberty: BTreeMap::new(),
@@ -3480,6 +3493,7 @@ impl World {
             income: IncomeCache::default(),
             cache: None,
             government_removal_stack: Vec::new(),
+            in_interaction: false,
             mechanic_endpoint_stack: Vec::new(),
             migrations: Vec::new(),
             released_liberty: BTreeMap::new(),
@@ -3688,6 +3702,7 @@ impl World {
             income: IncomeCache::default(),
             cache: Some(EvaluationCache::default()),
             government_removal_stack: Vec::new(),
+            in_interaction: false,
             mechanic_endpoint_stack: Vec::new(),
             migrations: Vec::new(),
             released_liberty: BTreeMap::new(),
@@ -3722,6 +3737,7 @@ pub(crate) fn settle_monthly_mechanic_plan_with_endpoints(
         income: IncomeCache::default(),
         cache: Some(EvaluationCache::default()),
         government_removal_stack: Vec::new(),
+        in_interaction: false,
         mechanic_endpoint_stack: Vec::new(),
         migrations: Vec::new(),
         released_liberty: BTreeMap::new(),

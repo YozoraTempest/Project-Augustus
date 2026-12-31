@@ -945,12 +945,17 @@ impl World {
                         self.script_state.province_modifiers.entry(*p).or_default()
                     }
                 };
-                list.retain(|m| m.id != *id);
-                list.push(TimedModifier {
+                let modifier = TimedModifier {
                     id: id.clone(),
                     expires_on,
                     hidden: *hidden,
-                });
+                };
+                // 同一来源同一到期日重复添加没有实际收益，不能仅凭脏标记消耗一次互动。
+                if list.contains(&modifier) {
+                    return Ok(());
+                }
+                list.retain(|m| m.id != *id);
+                list.push(modifier);
                 self.modifiers_changed(&c.current);
                 if let Some(tag) = c.current.country() {
                     let _ = self.reconcile_policies_with_events(

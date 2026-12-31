@@ -9236,6 +9236,46 @@ mod subject_interactions {
     }
 
     #[test]
+    fn quoted_reward_roundtrips_through_debug_and_rejects_tampering() {
+        use augustus_core::debug::protocol::command_args::decode;
+        let mut w = tie(build(), SubjectKind::Vassal);
+        let date = day(1450, 1, 30);
+        let expected = w
+            .quote_government_interaction("AAA", "levies", "cash", date, None)
+            .unwrap()
+            .expected
+            .unwrap();
+        let input = json!({"mechanic_id":"levies","interaction_id":"cash","country":"AAA","expected":expected});
+        let read = |args: &Value, tag| {
+            decode("use_government_interaction", args.as_object().unwrap(), tag)
+        };
+        assert!(read(&input, "BBB").is_err());
+        let mut forged = input.clone();
+        forged["expected"]["subject_reward"]["reward"]["ducats_milli"] = json!(999000);
+        assert_eq!(
+            w.execute(read(&forged, "AAA").unwrap(), date)
+                .unwrap_err()
+                .error_code(),
+            "mechanic.stale_quote"
+        );
+        forged["expected"]["subject_reward"]["other"] = json!({});
+        assert!(read(&forged, "AAA").is_err());
+        let mut dropped = input.clone();
+        dropped["expected"]
+            .as_object_mut()
+            .unwrap()
+            .remove("subject_reward");
+        assert_eq!(
+            w.execute(read(&dropped, "AAA").unwrap(), date)
+                .unwrap_err()
+                .error_code(),
+            "mechanic.stale_quote"
+        );
+        assert_eq!(read(&input, "AAA").unwrap(), order(&w, "cash"));
+        w.execute(read(&input, "AAA").unwrap(), date).unwrap();
+    }
+
+    #[test]
     fn direct_subjects_pay_once_and_reprice_on_release_or_upgrade() {
         let date = day(1450, 1, 30);
         let base = build();
@@ -9508,4 +9548,78 @@ mod subject_interactions {
         assert_eq!(pools(&w, "AAA"), (cash, men + 225));
         assert!(w.ai_militarization("AAA", date, &[]).is_none());
     }
+}
+
+#[test]
+fn interaction_selected_modifier_rejects_empty_payloads_and_duplicate_grants() {
+    use EffectStmt as E;
+    let grant = |id: &str| E::AddModifier {
+        id: id.into(),
+        duration: Some(20),
+        hidden: false,
+    };
+    let empty = grant("empty");
+    let missing = E::UnsupportedNamed("missing".into());
+    let branch = |chosen: bool, fallback: Vec<E>| E::If {
+        branches: vec![(T::Always(chosen), vec![empty.clone()])],
+        otherwise: fallback,
+    };
+    let mut mech = mechanic("grants", vec![]);
+    mech.interactions = [
+        (
+            "blocked",
+            vec![branch(
+                true,
+                vec![E::Random {
+                    chance_milli: 1000,
+                    body: vec![missing],
+                }],
+            )],
+        ),
+        (
+            "failed",
+            vec![E::AddTreasury(5000), branch(true, vec![grant("good")])],
+        ),
+        ("grant", vec![branch(false, vec![grant("good")])]),
+    ]
+    .into_iter()
+    .map(|(id, effect)| interaction_def(id, None, None, Some(0), None, T::Always(true), effect))
+    .collect();
+    let mut w = interaction_world(vec![mech], |catalog, _| {
+        for id in ["empty", "good"] {
+            catalog.modifiers.insert(
+                id.into(),
+                augustus_core::script::ModifierDef {
+                    id: id.into(),
+                    values: if id == "good" {
+                        BTreeMap::from([(K::GlobalTaxModifier, ModifierValue::Permille(100))])
+                    } else {
+                        BTreeMap::new()
+                    },
+                    power_values: vec![],
+                    unsupported_keys: vec![],
+                    invalid_keys: vec![],
+                },
+            );
+        }
+    });
+    let today = day(1450, 1, 2);
+    let blocked = w
+        .quote_government_interaction("AAA", "grants", "blocked", today, None)
+        .unwrap();
+    assert!(!blocked.available && blocked.expected.is_none());
+    let cash = w.country("AAA").unwrap().finances.treasury();
+    assert_eq!(
+        submit_quoted_interaction(&mut w, "AAA", "grants", "failed", today).unwrap_err(),
+        "mechanic.unsupported_effect"
+    );
+    assert_eq!(w.country("AAA").unwrap().finances.treasury(), cash);
+    submit_quoted_interaction(&mut w, "AAA", "grants", "grant", today).unwrap();
+    assert!(submit_quoted_interaction(&mut w, "AAA", "grants", "grant", today).is_err());
+    assert_eq!(w.government_mechanics("AAA").unwrap().interaction_serial, 1);
+    let tomorrow = day(1450, 1, 3);
+    submit_quoted_interaction(&mut w, "AAA", "grants", "grant", tomorrow).unwrap();
+    let row = &w.script_state().country_modifiers["AAA"];
+    assert_eq!(row.len(), 1);
+    assert_eq!(row[0].expires_on, tomorrow.checked_add_days(20));
 }
