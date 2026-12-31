@@ -1,0 +1,12 @@
+# SPDX-License-Identifier: GPL-3.0-only
+# Keep the existing dev dependency artifacts usable on both build runners.
+# Only workspace crates change on a typical PR and need to be linked again.
+[profile.dev.package]
+augustus-engine = { debug = 0 }
+augustus-core = { debug = 0 }
+augustus-eu4 = { debug = 0 }
+augustus-net = { debug = 0 }
+augustus-godot = { debug = 0 }
+augustus-cli = { debug = 0 }
+augustus-server = { debug = 0 }
+augustus-sample-module = { debug = 0 }
