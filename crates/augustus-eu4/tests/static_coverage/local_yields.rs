@@ -275,7 +275,11 @@ fn district_game() -> OpeningWorld {
     ("history/countries/FRA - Fen.txt","capital = 2 technology_group = belt religion = amber"),
     ("history/provinces/3 - Gale.txt","owner = FRA controller = FRA add_core = FRA base_tax = 8 base_production = 6 base_manpower = 5 religion = blue trade_goods = reed"),
     ("common/religions/bay.txt","shore = { amber = { icon = 1 } blue = { icon = 2 } }"),
-    ("common/static_modifiers/district.txt","colonial_core = { min_local_autonomy = 0 local_manpower_modifier = 0.35 local_missionary_strength = -0.01 }
+    ("common/institutions/district.txt","press = { history = { is_year = 1400 province_id = 4 } can_embrace = { always = yes } embracement_speed = { modifier = { factor = 12 always = yes } } }"),
+    ("common/static_modifiers/district.txt","base_values = { missionaries = 1 global_missionary_strength = 0.1 }
+      active_missionary = { local_unrest = 4.5 local_institution_spread = -0.25 }
+      in_state = { local_institution_spread = 0.1 }
+      colonial_core = { min_local_autonomy = 0 local_manpower_modifier = 0.35 local_missionary_strength = -0.01 }
       territory_core = { min_local_autonomy = 60 local_missionary_strength = -0.03 local_manpower_modifier = 0.55 }
       territory_non_core = { min_local_autonomy = 70 local_missionary_strength = -0.04 }"),
     ("decisions/district.txt","country_decisions = {
@@ -293,6 +297,33 @@ fn territory_blocks_change_conversion_and_output_without_stacking_state_floors()
     let mut w = game.into_world();
     let strength = |w: &World| w.missionary_strength("FRA", 3).unwrap().0.permille_total;
     let original = strength(&w);
+    let growth = |w: &World| w.institution_monthly_growth(3, "press", date);
+    let unrest = |w: &World| w.province_unrest(3, date).unwrap();
+    let before = unrest(&w);
+    assert_eq!(growth(&w), 1100);
+    w.execute(
+        Command::StartConversion {
+            country: "FRA".into(),
+            province: 3,
+        },
+        date,
+    )
+    .unwrap();
+    assert_eq!(unrest(&w), before + Money::new(45, 1));
+    assert_eq!(growth(&w), 850);
+    let mut active = w.clone();
+    Simulation::new(date).advance_days(&mut active, 20, None);
+    assert_eq!(active.institutions().progress(3, "press"), 850);
+    w.execute(
+        Command::CancelConversion {
+            country: "FRA".into(),
+            province: 3,
+        },
+        date,
+    )
+    .unwrap();
+    assert_eq!(unrest(&w), before);
+    assert_eq!(growth(&w), 1100);
     let change = |w: &mut World, state| {
         let expected = w.quote_area_status("FRA", "district", state, date).unwrap();
         w.execute(
@@ -305,10 +336,12 @@ fn territory_blocks_change_conversion_and_output_without_stacking_state_floors()
         .unwrap();
     };
     change(&mut w, false);
+    assert_eq!(growth(&w), 1000);
     assert_eq!(w.province_effective_autonomy_milli(3), Some(60000));
     assert_eq!(w.province_manpower(3), Some(480));
     assert_eq!(strength(&w), original - 30);
     change(&mut w, true);
+    assert_eq!(growth(&w), 1100);
     assert_eq!(w.province_effective_autonomy_milli(3), Some(0));
     assert_eq!(w.province_manpower(3), Some(900));
     assert_eq!(strength(&w), original - 10);
@@ -454,5 +487,104 @@ fn state_membership_follows_only_explored_owned_land_across_seat_changes() {
         shadow
             .apply_authoritative_baseline(&initial, &forged)
             .is_err()
+    );
+}
+
+#[test]
+fn port_state_and_tax_reprice_spread_and_new_orders_only() {
+    let (low,_dir)=layer("sites",&[
+        ("map/area.txt","home = { 1 2 } outer = { 3 } abroad = { 4 5 6 }"),
+        ("common/static_modifiers/sites.txt","city = { allowed_num_of_buildings = 2 allowed_num_of_manufactories = 1 }
+            port = { local_institution_spread = 0.10 }
+            in_state = { local_institution_spread = 0.20 }
+            in_capital_state = { local_institution_spread = 0.05 local_state_maintenance_modifier = -0.3333 }
+            provincial_tax_income = { local_build_time = -0.01 local_institution_spread = 0.02 }"),
+        ("common/buildings/sites.txt","manufactory = { cost = 10 time = 12 } hall = { manufactory = { reed } }"),
+        ("common/institutions/sites.txt","press = { history = { is_year = 1400 province_id = 4 }
+            can_embrace = { always = yes }
+            embracement_speed = { modifier = { factor = 12 always = yes } } }"),
+        ("decisions/sites.txt","country_decisions = {
+            fund = { ai_will_do = { factor = 0 } effect = { add_treasury = 500 } }
+            grow = { ai_will_do = { factor = 0 } effect = { 1 = { add_base_tax = 2 } } }
+            transfer = { ai_will_do = { factor = 0 } effect = { 1 = { cede_province = ENG } } }
+        }")]);
+    let (high, _other) = layer(
+        "remove",
+        &[(
+            "common/static_modifiers/z.txt",
+            "in_capital_state = { } provincial_tax_income = { local_build_time = 0 }",
+        )],
+    );
+    let game = opening(&stack(std::slice::from_ref(&low))).unwrap();
+    let date = game.start_date();
+    let mut w = game.into_world().with_naval_rules(NavalRules {
+        ports: [(1, 5)].into(),
+        ..Default::default()
+    });
+    let growth = |w: &World, id| w.institution_monthly_growth(id, "press", date);
+    let enact = |w: &mut World, name: &str| {
+        w.execute(
+            Command::EnactDecision {
+                country: "FRA".into(),
+                decision_id: name.into(),
+            },
+            date,
+        )
+        .unwrap()
+    };
+    enact(&mut w, "fund");
+    assert_eq!(growth(&w, 1), 1510);
+    assert_eq!(growth(&w, 2), 1410);
+    let quote = w.quote_construction("FRA", 1, "hall", date).unwrap();
+    assert_eq!(date.days_until(quote.completes_on), 336);
+    w.start_construction("FRA", 1, "hall", date).unwrap();
+    enact(&mut w, "grow");
+    assert_eq!(growth(&w, 1), 1550);
+    let mut ceded = w.clone();
+    enact(&mut ceded, "transfer");
+    assert_eq!(growth(&ceded, 1), 1300);
+    let bill = w.state_maintenance_breakdown("FRA").unwrap();
+    for row in &bill.areas["home"].provinces {
+        assert_eq!(
+            row.capital_province_rate + row.capital_area_rate,
+            Money::new(-3333, 4)
+        );
+    }
+    let mut sim = Simulation::new(date);
+    sim.advance_days(&mut w, 20, Some("FRA"));
+    assert_eq!(w.institutions().progress(1, "press"), 1550);
+    let paid = w.state_maintenance_breakdown("FRA").unwrap();
+    assert_eq!(paid.last_payment, Some(bill.next_payment));
+    assert_eq!(
+        paid.annual_remainder,
+        (bill.monthly - bill.next_payment) * Money::from(12)
+    );
+    let saved = SavedGame::capture(&w, &sim, "FRA").restore(&w).unwrap();
+    assert_eq!(
+        saved.world.state_maintenance_breakdown("FRA").unwrap(),
+        paid
+    );
+    sim.advance_days(&mut w, 315, Some("FRA"));
+    assert!(!w.province(1).unwrap().buildings.contains("hall"));
+    sim.advance_days(&mut w, 1, Some("FRA"));
+    assert!(w.province(1).unwrap().buildings.contains("hall"));
+    let mut cleared = opening(&stack(&[low, high])).unwrap().into_world();
+    enact(&mut cleared, "fund");
+    assert_eq!(growth(&cleared, 1), 1200);
+    assert_eq!(
+        cleared
+            .state_maintenance_breakdown("FRA")
+            .unwrap()
+            .capital_state,
+        Money::ZERO
+    );
+    assert_eq!(
+        date.days_until(
+            cleared
+                .quote_construction("FRA", 1, "hall", date)
+                .unwrap()
+                .completes_on
+        ),
+        365
     );
 }

@@ -155,7 +155,7 @@ fn d4_march_and_supply_use_the_same_army_rates() {
             10,
             1,
             Money::ZERO,
-            w.attrition_rates(&army, 1),
+            w.attrition_rates(&army, 1, None),
         )
     };
     assert_eq!((loss(&w), loss(&boosted)), (50, 40));

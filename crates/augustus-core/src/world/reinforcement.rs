@@ -198,7 +198,7 @@ impl World {
                 let overload = supply
                     .as_ref()
                     .and_then(|loads| loads.get(&province).copied());
-                self.reinforcement_demand(tag, army, province, overload)
+                self.reinforcement_demand(tag, army, province, overload.zip(on))
             },
             |demands| {
                 let (treasury, manpower) = if demands.iter().any(|army| !army.regiments.is_empty())
@@ -230,7 +230,7 @@ impl World {
         tag: &str,
         army: &Army,
         province: u32,
-        overload: Option<(u32, u32)>,
+        overload: Option<((u32, u32), GameDate)>,
     ) -> ArmyDemand {
         let rate = self.monthly_reinforcement_men(tag, self.reinforcement_location(province, tag));
         let speed = self.country_factor(tag, crate::ModifierKey::ReinforceSpeed)
@@ -240,13 +240,13 @@ impl World {
         let mut all_live_full = true;
         let mut regiments = Vec::new();
         for (index, regiment) in army.regiments.iter().enumerate() {
-            let loss = overload.map_or(0, |(total, limit)| {
+            let loss = overload.map_or(0, |((total, limit), on)| {
                 scoped_regiment_loss(
                     regiment,
                     total,
                     limit,
                     self.guard_modifiers(tag).attrition,
-                    self.attrition_rates(army, province),
+                    self.attrition_rates(army, province, Some(on)),
                 )
             });
             let strength = regiment.strength.saturating_sub(loss);

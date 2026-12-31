@@ -3018,6 +3018,7 @@ impl World {
     }
 
     fn commit_patch(&mut self, opening: &World, p: &AuthoritativeDelta, initial: bool) {
+        self.modifier_date = Some(p.date);
         let tag = p.target.own();
         if let Some(entries) = &p.lists.dynamic_countries {
             for (name, meta) in entries {

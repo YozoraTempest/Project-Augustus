@@ -1085,7 +1085,16 @@ impl OpeningWorld {
                 province.local_autonomy_milli = 0;
             }
         }
-        let (mut economy_rules, subject_values) = economy::load(&content, defines)?;
+        let mut maintenance = augustus_core::StateMaintenanceRules {
+            capital_state: augustus_core::Money::ZERO,
+            ..Default::default()
+        };
+        let (mut economy_rules, subject_values) = economy::load(
+            &content,
+            defines,
+            &mut maintenance,
+            geography.province_view.geography.weather.clone(),
+        )?;
         let mut diplomacy_rules = diplomacy::rules(defines, stack, &mut script_diagnostics)?;
         diplomacy_rules.liberty = liberty::load(defines)?;
         diplomacy_rules.opinions = opinions::load(stack)?;
@@ -1116,6 +1125,9 @@ impl OpeningWorld {
                     .money("NDiplomacy", "MINIMUM_TRADE_POWER_TO_PREVENT_PRIVATEER")?
                     .unwrap_or(augustus_core::Money::new(2, 1)),
             });
+        }
+        if !dlcs.contains("Dharma") {
+            economy_rules.weather.monsoon.clear();
         }
         if !dlcs.contains("Leviathan")
             || economy_rules
@@ -1302,7 +1314,7 @@ impl OpeningWorld {
                 .diplomacy
                 .retain(|tie| tie.label != "alliance" || state.diplomacy().allied(tag, &tie.other));
         }
-        let mut maintenance = augustus_core::StateMaintenanceRules::default();
+
         for (key, value) in [
             ("STATE_MAINTENANCE_DEV_FACTOR", &mut maintenance.development),
             (
@@ -1918,7 +1930,13 @@ impl OpeningWorld {
 
     /// 返回指定省份当前公开的修正和气候，附带内容声明的图标基名。
     pub fn colony_modifiers(&self, id: u32) -> impl Iterator<Item = (&str, Option<&str>)> {
-        let climate = self.geography.province_view.geography.climates.get(&id);
+        let climate = self
+            .geography
+            .province_view
+            .geography
+            .weather
+            .climate
+            .get(&id);
         self.state
             .script_state()
             .province_modifiers

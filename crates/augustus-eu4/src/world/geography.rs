@@ -13,7 +13,7 @@ use crate::{
 
 #[derive(Debug, Default)]
 pub(super) struct Attributes {
-    pub climates: BTreeMap<u32, String>,
+    pub weather: augustus_core::climate::ClimateRules,
     pub superregions: BTreeMap<String, String>,
     pub continents: BTreeMap<u32, String>,
     pub mainland_seeds: Vec<u32>,
@@ -26,6 +26,8 @@ pub(super) fn apply(
     let file = content.read("map/default.map")?;
     let tape = script::parse(&file)?;
     let mut climate = None;
+    let mut seasons = None;
+    let mut monsoon = BTreeMap::new();
     let mut continent = None;
     let mut superregion = None;
     let (mut area, mut region) = ("area.txt".to_owned(), "region.txt".to_owned());
@@ -41,6 +43,11 @@ pub(super) fn apply(
                 } else {
                     &mut region
                 }) = script::content_path(&value, &file)?;
+                continue;
+            }
+            "seasons" => {
+                script::equal(&file, operator, &name)?;
+                seasons = Some(script::content_path(&value, &file)?);
                 continue;
             }
             "climate" => {
@@ -101,10 +108,18 @@ pub(super) fn apply(
                         provinces,
                     )?;
                 }
-                "arctic" | "arid" | "tropical" => {
+                "arctic" | "arid" | "tropical" | "mild_winter" | "normal_winter"
+                | "severe_winter" | "mild_monsoon" | "normal_monsoon" | "severe_monsoon" => {
                     script::equal(&file, operator, &name)?;
                     for id in script::province_list(&value, &file)? {
-                        attributes.climates.insert(id, name.to_string());
+                        let group = if name.ends_with("_winter") {
+                            &mut attributes.weather.winter
+                        } else if name.ends_with("_monsoon") {
+                            &mut monsoon
+                        } else {
+                            &mut attributes.weather.climate
+                        };
+                        group.insert(id, name.to_string());
                     }
                 }
                 _ => {}
@@ -136,6 +151,31 @@ pub(super) fn apply(
         &region,
         provinces.keys().next_back().copied().unwrap_or(0) as usize + 1,
     )?;
+    for (id, region) in regions.province_regions() {
+        if let Some(name) = monsoon.remove(&id)
+            && let Some(windows) = regions.monsoons.get(&region)
+        {
+            attributes
+                .weather
+                .monsoon
+                .insert(id, (name, windows.clone()));
+        }
+    }
+    // Use the declared ground winter interval, never the tree transitions.
+    if !attributes.weather.winter.is_empty()
+        && let Some(path) = seasons
+    {
+        let file = content.read(Path::new("map").join(path))?;
+        let invalid = |err| Error::invalid(&file.path, err);
+        if let Some(winter) = crate::map::seasons::palette(&file.bytes)
+            .map_err(invalid)?
+            .into_iter()
+            .find(|s| s.name == "winter")
+        {
+            attributes.weather.winter_window =
+                Some(crate::map::seasons::window(&winter.start, &winter.end).map_err(invalid)?);
+        }
+    }
     Ok((regions, attributes))
 }
 

@@ -36,10 +36,30 @@ pub(crate) fn campaign_block(block: &str) -> bool {
     )
 }
 
+pub fn weather_block(block: &str) -> bool {
+    matches!(
+        block,
+        "arctic"
+            | "arid"
+            | "tropical"
+            | "mild_winter"
+            | "normal_winter"
+            | "severe_winter"
+            | "mild_monsoon"
+            | "normal_monsoon"
+            | "severe_monsoon"
+    )
+}
+
 pub fn yield_source(block: &str) -> Option<augustus_core::LocalYieldSource> {
     use augustus_core::LocalYieldSource::*;
     Some(match block {
         "city" => City,
+        "port" => Port,
+        "active_missionary" => ActiveMissionary,
+        "in_state" => InState,
+        "in_capital_state" => InCapitalState,
+        "provincial_tax_income" => ProvincialTaxIncome,
         "land_province" => Land,
         "core" => FullCore,
         "non_core" => NonCore,
@@ -87,6 +107,19 @@ pub fn resolve_binding(block: &str, field: &str, scope: ModifierScope) -> Option
     use ModifierKey::*;
     use StaticBinding::*;
     if scope == ModifierScope::Province {
+        if weather_block(block) {
+            return match field {
+                "supply_limit_modifier" if !block.ends_with("_monsoon") => {
+                    Some(Modifier(SupplyLimitModifier))
+                }
+                "local_hostile_attrition" => Some(Modifier(HostileAttrition)),
+                "local_development_cost" if matches!(block, "tropical" | "arctic" | "arid") => {
+                    Some(Modifier(LocalDevelopmentCost))
+                }
+                field if block.ends_with("_monsoon") => movement_key(field).map(Modifier),
+                _ => None,
+            };
+        }
         if block == "expanded_infrastructure" {
             return infrastructure_key(field).map(Modifier);
         }
@@ -94,6 +127,17 @@ pub fn resolve_binding(block: &str, field: &str, scope: ModifierScope) -> Option
             return Some(Settlement(AllowedNumOfManufactories));
         }
         return match (block, field) {
+            ("active_missionary", "local_unrest" | "local_institution_spread") => {
+                Some(Modifier(script::parse_modifier_key(field)?))
+            }
+            ("in_capital_state", "local_state_maintenance_modifier") => {
+                Some(Settlement(LocalStateMaintenanceModifier))
+            }
+            (
+                "port" | "in_state" | "in_capital_state" | "provincial_tax_income",
+                "local_institution_spread",
+            ) => Some(Modifier(LocalInstitutionSpread)),
+            ("provincial_tax_income", "local_build_time") => Some(Modifier(BuildTime)),
             ("city", "local_tax_modifier" | "local_sailors_modifier")
             | ("land_province", "local_manpower_modifier")
             | (
@@ -334,6 +378,9 @@ fn movement_key(field: &str) -> Option<ModifierKey> {
 /// 普通修正的单位转换。专用基础仍由领域读取器校验。
 pub fn parse_value(field: &str, raw: &str) -> Option<(ModifierKey, ModifierValue)> {
     match field {
+        "local_hostile_attrition" => {
+            return script::modifier_value(ModifierKey::HostileAttrition, field, raw);
+        }
         "fort_level" => {
             return Some((
                 ModifierKey::FortLevel,

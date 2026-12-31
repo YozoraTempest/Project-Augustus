@@ -1116,6 +1116,16 @@ impl World {
         province: &Province,
         key: ModifierKey,
     ) -> ModifierAccumulator {
+        self.province_modifiers_on(id, province, key, self.modifier_date)
+    }
+
+    fn province_modifiers_on(
+        &self,
+        id: u32,
+        province: &Province,
+        key: ModifierKey,
+        on: Option<crate::GameDate>,
+    ) -> ModifierAccumulator {
         let mut modifiers = ModifierAccumulator::new(key);
         let country = if key == ModifierKey::Defensiveness {
             province.controller.as_ref().or(province.owner.as_ref())
@@ -1125,6 +1135,9 @@ impl World {
         if let Some(tag) = country {
             self.collect_country_modifiers(tag, key, &mut modifiers);
         }
+        self.economy_rules
+            .weather
+            .collect(id, key, on, &mut modifiers);
         self.add_province_modifiers(id, province, key, modifiers)
     }
 

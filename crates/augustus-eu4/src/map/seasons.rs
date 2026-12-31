@@ -93,3 +93,20 @@ pub fn winter(bytes: &[u8], strength: [u8; 3]) -> Result<BTreeMap<u32, u8>, Stri
     }
     Ok(out)
 }
+
+pub(crate) fn window(
+    start: &str,
+    end: &str,
+) -> Result<augustus_core::climate::SeasonWindow, String> {
+    fn month_day(raw: &str) -> Option<[u8; 2]> {
+        let (_, md) = raw.split_once('.')?;
+        let (month, day) = md.split_once('.')?;
+        let date = augustus_core::GameDate::new(1, month.parse().ok()?, day.parse().ok()?)?;
+        Some([date.month(), date.day()])
+    }
+    let parse = |raw: &str| month_day(raw).ok_or_else(|| format!("invalid season date {raw}"));
+    Ok(augustus_core::climate::SeasonWindow {
+        start: parse(start)?,
+        end: parse(end)?,
+    })
+}

@@ -97,7 +97,8 @@ pub(super) fn load(content: &ContentRoot, opening: &OpeningWorld) -> Result<Colo
                 placement_penalty_bp: match geo
                     .province_view
                     .geography
-                    .climates
+                    .weather
+                    .climate
                     .get(&id)
                     .map(String::as_str)
                 {
@@ -105,7 +106,13 @@ pub(super) fn load(content: &ContentRoot, opening: &OpeningWorld) -> Result<Colo
                     Some("arid" | "tropical") => 100,
                     _ => 0,
                 },
-                climate: geo.province_view.geography.climates.get(&id).cloned(),
+                climate: geo
+                    .province_view
+                    .geography
+                    .weather
+                    .climate
+                    .get(&id)
+                    .cloned(),
                 goods,
                 original_good: p.trade_good.clone(),
             },

@@ -907,6 +907,7 @@ impl World {
                 });
             }
         }
+        self.collect_local_yields(id, ModifierKey::LocalUnrest, &mut modifiers);
         self.collect_culture_modifier(id, ModifierKey::LocalUnrest, &mut modifiers);
         self.collect_timed_province_modifiers(id, ModifierKey::LocalUnrest, &mut modifiers);
         if let Some(owner) = &province.owner {
