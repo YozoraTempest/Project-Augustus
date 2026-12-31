@@ -276,7 +276,9 @@ fn signed_tolerance_uses_distinct_unrest_and_negative_only_income_rates() {
 fn occupied_republic_port_uses_owners_culture_and_republic_relief() {
     let (rules, _dir) = layer("islands", &[
         ("common/governments/islands.txt", "republic = { basic_reform = council }"),
-        ("common/government_reforms/islands.txt", "council = { basic_reform = yes republic = yes }"),
+        ("common/government_reforms/islands.txt", "council = { basic_reform = yes republic = yes government_abilities = { loom } }"),
+        ("common/government_mechanics/islands.txt", "loom = { available = { always = yes } powers = { cloth = { max = 5 } } }"),
+        ("decisions/weave.txt", "country_decisions = { accept_ridge = { ai_will_do = { factor = 0 } effect = { add_accepted_culture = ridge } } }"),
         ("common/cultures/islands.txt", "islands = { bay = {} cape = {} } hills = { ridge = {} }"),
         ("history/countries/FRA - Fen.txt", "capital = 2 technology_group = belt primary_culture = bay government = republic"),
         ("history/countries/ENG - Ember.txt", "capital = 5 technology_group = belt primary_culture = ridge"),
@@ -284,7 +286,7 @@ fn occupied_republic_port_uses_owners_culture_and_republic_relief() {
         ("history/provinces/3 - Gale.txt", "owner = FRA controller = ENG add_core = FRA base_tax = 8 base_production = 6 base_manpower = 5 culture = ridge"),
         ("common/static_modifiers/islands.txt", "occupied = { local_sailors_modifier = -0.25 }
             same_culture_group = { local_sailors_modifier = -0.1 }
-            non_accepted_culture = { local_tax_modifier = -0.33 local_manpower_modifier = -0.33 local_sailors_modifier = -0.2 local_unrest = 2 }
+            non_accepted_culture = { local_tax_modifier = -0.33 local_manpower_modifier = -0.33 local_sailors_modifier = -0.2 local_unrest = 2 monthly_cloth = -0.010123 }
             non_accepted_culture_republic = { local_tax_modifier = 0.1 local_manpower_modifier = 0.1 local_sailors_modifier = 0.05 local_unrest = -0.5 }"),
     ]);
     let content = stack(&[rules]);
@@ -332,6 +334,26 @@ fn occupied_republic_port_uses_owners_culture_and_republic_relief() {
             .sum::<Money>(),
         Money::new(15, 1)
     );
+    // 一个外组省，另一个同组省，均被他国占领。只在所有者账本上扣一次。
+    w.change_government_power(
+        "FRA",
+        "loom",
+        "cloth",
+        augustus_core::PowerChange::SetMilli(1000),
+        date,
+        None,
+        None,
+    )
+    .unwrap();
+    let mut sim = Simulation::new(date);
+    sim.advance_days(&mut w, 20, Some("FRA"));
+    let read = |w: &World, d| w.power_balance("FRA", "loom", "cloth", d, None).unwrap();
+    let first = read(&w, sim.clock().date());
+    assert_eq!((first.value_milli, first.remainder_micro), (989, 877));
+    w.execute(decision("accept_ridge"), sim.clock().date())
+        .unwrap();
+    sim.advance_days(&mut w, 31, Some("FRA"));
+    assert_eq!(read(&w, sim.clock().date()), first);
 }
 
 #[test]

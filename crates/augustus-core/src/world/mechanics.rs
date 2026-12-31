@@ -998,12 +998,15 @@ impl World {
                 Money::new(self.power_projection(tag).into(), 2),
                 S::PowerProjection,
             ),
-            "republican_tradition" | "inverse_republican_tradition" | "devotion" => {
+            "devotion" => (
+                Money::new(self.devotion_offset_milli(tag)?, 5),
+                S::GovernmentBasis { id: id.into() },
+            ),
+            "republican_tradition" | "inverse_republican_tradition" => {
                 let (key, milli) = self.active_government_balance(tag)?;
                 let ratio = Money::new(milli.into(), 5);
                 let weight = match (id, key) {
-                    ("republican_tradition", ModifierKey::YearlyRepublicanTradition)
-                    | ("devotion", ModifierKey::YearlyDevotion) => ratio,
+                    ("republican_tradition", ModifierKey::YearlyRepublicanTradition) => ratio,
                     ("inverse_republican_tradition", ModifierKey::YearlyRepublicanTradition) => {
                         Money::ONE - ratio
                     }
@@ -1038,7 +1041,16 @@ impl World {
     ) -> Option<Money> {
         use crate::script::CountryPowerBasis::*;
         match basis {
+            OtherGroupProvinces => {
+                let count = self
+                    .owned_land_provinces(tag)
+                    .filter(|&id| self.culture_status(id) == Some(crate::CultureStatus::OtherGroup))
+                    .count();
+                Some(Money::from(count))
+            }
             ReligiousUnity => Some(Money::new(self.religious_unity_permille(tag)?.into(), 3)),
+            // Emperor 档位声明与旧静态段互斥，即使持有头衔也不能借用旧段数值。
+            DefenderOfFaith if self.script_catalog.enabled_dlcs.contains("Emperor") => None,
             DefenderOfFaith => self.is_defender_of_faith(tag).ok()?.then_some(Money::ONE),
             ToleranceOwn => self.country_tolerances(tag)[0],
             OverlordBenefit => Some(Money::from(self.overlord_benefit_count(tag, id))),
@@ -1317,15 +1329,17 @@ impl World {
         if let Some(penalty) = self.capacity_penalty_definition()
             && penalty.power_values.iter().any(|v| v.power_id == power_id)
         {
-            // 仅在已通过资源资格检查的结算路径读取该资源的月增。
+            // 超限比例同时缩放月增和主动增益，后者不参与月增抑制。
             let ratio = self.capacity_excess_ratio(tag);
             for value in penalty
                 .power_values
                 .iter()
-                .filter(|v| v.power_id == power_id && v.kind == PowerModifierValueKind::Monthly)
+                .filter(|v| v.power_id == power_id)
             {
                 let mut scaled = value.clone();
-                scaled.amount = (Money::from(value.amount) * ratio)
+                scaled.amount = Money::from(value.amount)
+                    .checked_mul(ratio)
+                    .ok_or(MechanicError::Overflow)?
                     .round()
                     .try_into()
                     .map_err(|_| MechanicError::Overflow)?;

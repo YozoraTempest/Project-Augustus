@@ -2222,6 +2222,7 @@ pub enum CountryPowerBasis {
     AverageSubjectLibertyDesire,
     InverseOverseasSubjectLibertyDesire,
     OverlordBenefit,
+    OtherGroupProvinces,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -2301,7 +2302,7 @@ pub struct ScriptCatalog {
     /// 实际来自静态目录的传统段。只声明同名事件修正不会自动激活。
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     pub tradition_modifiers: BTreeSet<String>,
-    /// 静态目录中具有国家缩放依据的资源声明，不含同名事件。
+    /// 国家静态资源段，不含省级混合段和同名事件。
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     pub country_power_modifiers: BTreeSet<String>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
@@ -3418,6 +3419,15 @@ fn trigger_gaps(
 }
 
 impl ScriptCatalog {
+    /// 国家静态段及由省份汇总到所有者的资源来源，普通地方效果仍按省份读取。
+    pub fn static_power_sources(&self) -> impl Iterator<Item = &String> {
+        self.country_power_modifiers.iter().chain(
+            self.country_power_bases
+                .keys()
+                .filter(|id| !self.country_power_modifiers.contains(*id)),
+        )
+    }
+
     /// 审计单个效果树的引用、未支持伴随写与嵌套定时事件。
     pub fn audit_effects(&self, effects: &[EffectStmt]) -> ScriptTreeAudit {
         let mut auditor = ScriptAuditor::new(self);

@@ -189,7 +189,7 @@ impl ScriptIndex {
         let dlcs = &catalog.enabled_dlcs;
         // 规则决定可产出的键，国家和日期决定具体值。只索引前者。
         let rules = &catalog.government_rules;
-        for id in &catalog.country_power_modifiers {
+        for id in catalog.static_power_sources() {
             if let Some(def) = catalog.modifiers.get(id)
                 && !catalog.ambiguous_modifiers.contains(id)
             {

@@ -1493,7 +1493,13 @@ impl World {
                 defender_tactics: tactics,
                 tech_multiplier: tech,
                 ability,
-                defender_received: defend(match phase {
+                defender_received: self.country_rate(
+                    &self.army_rows()[&defender.army_id].country,
+                    match phase {
+                        PhaseKind::Fire => crate::ModifierKey::FireDamageReceived,
+                        PhaseKind::Shock => crate::ModifierKey::ShockDamageReceived,
+                    },
+                ) + defend(match phase {
                     PhaseKind::Fire => "fire_damage_received",
                     PhaseKind::Shock => "shock_damage_received",
                 }),

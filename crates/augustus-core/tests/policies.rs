@@ -3736,8 +3736,11 @@ fn run_policy_battle(
     policy_id: Option<&str>,
     attacker_kind: UnitKind,
 ) -> (u64, u32) {
+    run_battle(battle_policy_world(definitions), policy_id, attacker_kind)
+}
+
+fn run_battle(mut world: World, policy_id: Option<&str>, attacker_kind: UnitKind) -> (u64, u32) {
     let start = date(1450, 1, 2);
-    let mut world = battle_policy_world(definitions);
     for _ in 0..4 {
         world
             .execute(
@@ -4554,6 +4557,38 @@ fn abandon_idea_group_requires_art_of_war_and_reconciles() {
             .refund,
         0
     );
+}
+
+#[test]
+fn lost_mandate_increases_only_the_bearers_casualties_until_expiry() {
+    let losses = |tag: &str, end| {
+        let world = battle_policy_world(vec![]);
+        let mut catalog = world.script_catalog().clone();
+        let id = "lost_mandate_of_heaven";
+        catalog.modifiers.insert(
+            id.into(),
+            ModifierDef {
+                id: id.into(),
+                values: [
+                    ModifierKey::FireDamageReceived,
+                    ModifierKey::ShockDamageReceived,
+                ]
+                .map(|key| (key, ModifierValue::Permille(500)))
+                .into(),
+                unsupported_keys: vec![],
+                invalid_keys: vec![],
+                power_values: vec![],
+            },
+        );
+        let world = world
+            .with_script_catalog(catalog)
+            .with_initial_country_modifiers([(tag.into(), vec![(id.into(), end)])].into());
+        run_battle(world, None, UnitKind::Infantry).0
+    };
+    let base = run_policy_battle(vec![], None, UnitKind::Infantry).0;
+    assert!(losses("BBB", None) > base);
+    assert_eq!(losses("AAA", None), base);
+    assert_eq!(losses("BBB", Some(date(1450, 1, 5))), base);
 }
 
 #[test]

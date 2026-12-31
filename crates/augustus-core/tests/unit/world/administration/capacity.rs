@@ -322,11 +322,18 @@ fn penalty_world(used: u32) -> World {
                 (K::AdministrativeEfficiency, Permille(-500)),
             ]
             .into(),
-            power_values: vec![PowerModifierValue {
-                power_id: "mandate_of_port".into(),
-                kind: PowerModifierValueKind::Monthly,
-                amount: 2_000_000,
-            }],
+            power_values: vec![
+                PowerModifierValue {
+                    power_id: "mandate_of_port".into(),
+                    kind: PowerModifierValueKind::Monthly,
+                    amount: 2_000_000,
+                },
+                PowerModifierValue {
+                    power_id: "mandate_of_port".into(),
+                    kind: PowerModifierValueKind::Gain,
+                    amount: 250_000,
+                },
+            ],
             unsupported_keys: vec![],
             invalid_keys: vec![],
         },
@@ -557,6 +564,20 @@ fn capacity_thresholds_change_actual_charges_peace_and_monthly_resources_once() 
             .power_monthly_breakdown("AAA", "assembly", "mandate_of_port", date(), None)
             .unwrap();
         assert_eq!(forecast.projected_value_milli, power);
+        assert_eq!(forecast.gain_micro, power * 125);
+        let mut active = w.clone();
+        let changed = active
+            .change_government_power(
+                "AAA",
+                "assembly",
+                "mandate_of_port",
+                PowerChange::AddMilli(8_000),
+                date(),
+                None,
+                None,
+            )
+            .unwrap();
+        assert_eq!(changed.new_value_milli, 8_000 + power);
         assert!(
             w.power_monthly_breakdown("CCC", "assembly", "mandate_of_port", date(), None)
                 .is_err()
