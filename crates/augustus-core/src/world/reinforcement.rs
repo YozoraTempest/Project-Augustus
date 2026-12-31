@@ -214,11 +214,9 @@ impl World {
         overload: Option<(u32, u32)>,
     ) -> ArmyDemand {
         let rate = self.monthly_reinforcement_men(tag, self.reinforcement_location(province, tag));
-        let speed = (self.country_factor(tag, crate::ModifierKey::ReinforceSpeed)
-            + self.combat_unit_rate(army.id(), "reinforce_speed"))
-        .max(0);
-        let rate =
-            u64::try_from((Money::from(rate) * Money::new(speed, 3)).floor()).unwrap_or_default();
+        let speed = self.country_factor(tag, crate::ModifierKey::ReinforceSpeed)
+            + self.combat_unit_rate(army.id(), "reinforce_speed");
+
         let mut has_live_regiment = false;
         let mut all_live_full = true;
         let mut regiments = Vec::new();
@@ -239,6 +237,9 @@ impl World {
             has_live_regiment = true;
             if strength < REGIMENT_STRENGTH {
                 all_live_full = false;
+                let speed = (speed + self.regiment_effects(regiment.class).reinforce_speed).max(0);
+                let rate = u64::try_from((Money::from(rate) * Money::new(speed, 3)).floor())
+                    .unwrap_or_default();
                 let wanted = u64::from(REGIMENT_STRENGTH - strength).min(rate);
                 if wanted > 0 {
                     regiments.push(RegimentDemand {
@@ -324,9 +325,13 @@ impl World {
                     }
                     continue;
                 }
-                let price = self
-                    .regiment_cost(kind, class)
-                    .reinforcements(self.military_rules.extra_land_reinforce_cost);
+                let price = self.regiment_cost(kind, class).reinforcements(
+                    self.military_rules.extra_land_reinforce_cost
+                        * Money::new(
+                            (1000 + self.regiment_effects(class).reinforce_cost).max(0),
+                            3,
+                        ),
+                );
                 let grant = price.quote(
                     wanted,
                     strength,

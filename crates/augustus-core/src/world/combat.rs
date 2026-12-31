@@ -1426,7 +1426,7 @@ impl World {
         };
         let (morale_off, _) = attacker_unit.morale_pips();
         let (_, morale_def) = defender_unit.morale_pips();
-        let tech = thousandths(match phase {
+        let mut tech = thousandths(match phase {
             PhaseKind::Fire => attacker_unit.fire_damage,
             PhaseKind::Shock => attacker_unit.shock_damage,
         });
@@ -1441,6 +1441,10 @@ impl World {
                 &self.army_rows()[&defender.army_id].regiments[defender.index],
             ),
         };
+        let intrinsic = self.regiment_effects(strikes.attacker.class);
+        if matches!(phase, PhaseKind::Shock) && attacker_regiment.kind == UnitKind::Cavalry {
+            tech = (tech + intrinsic.cavalry_shock).max(0);
+        }
         let attack = |key| self.combat_unit_rate(attacker.army_id, key);
         let defend = |key| self.combat_unit_rate(defender.army_id, key);
         let discipline = (strikes.attacker.discipline() + attack("discipline")).max(0);
@@ -1515,6 +1519,7 @@ impl World {
             elapsed_days: elapsed,
             defender_received: defend("morale_damage_received"),
             attacker_dealt: attack("morale_damage")
+                + intrinsic.morale_damage
                 + self.country_rate(tag, crate::ModifierKey::MoraleDamage),
         }));
         self.add_pending(defender, men * exposure, morale * exposure);

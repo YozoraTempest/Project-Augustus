@@ -254,8 +254,8 @@ impl World {
         class: RegimentClass,
         date: GameDate,
     ) -> Result<RecruitmentQuote, RecruitmentError> {
-        let quota = if matches!(class, RegimentClass::Samurai | RegimentClass::Tercio) {
-            if kind != UnitKind::Infantry || !self.special_province(province, class) {
+        let quota = if class.is_special_construction() {
+            if !class.accepts(kind) || !self.special_province(province, class) {
                 return Err(RecruitmentError::GuardUnavailable);
             }
             let quota = self
@@ -532,7 +532,12 @@ impl World {
             })
             .map(|army| army.id);
         if let Some(id) = existing {
-            regiment.morale = self.drilling_morale(id, self.army_morale_milli(id));
+            let cap = self.drilling_morale(id, self.army_morale_milli(id));
+            regiment.morale = if regiment.class.is_special_construction() {
+                regiment.morale.min(cap)
+            } else {
+                cap
+            };
             let army = self.military.armies.get_mut(&id).unwrap();
             self.change_log
                 .army(D::MILITARY | D::TREASURY, army.id, &army.country);

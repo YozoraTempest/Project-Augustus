@@ -9,10 +9,12 @@ pub mod ai;
 pub mod costs;
 pub mod drill;
 pub mod orders;
+mod unit_effects;
+pub use unit_effects::{RegimentEffects, ShipEffects, UnitEffects};
 pub mod quota;
 pub(crate) mod strikes;
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, Default, PartialOrd, Ord, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum RegimentClass {
     #[default]
@@ -20,14 +22,19 @@ pub enum RegimentClass {
     RevolutionaryGuard,
     Samurai,
     Tercio,
+    Musketeer,
+    Qizilbash,
+    Mamluks,
+    Hussars,
 }
 
 impl RegimentClass {
     /// 已由规则层分离的卫队专属来源，不能并入国家通用修正。
     fn guard_only<T: Default>(self, value: T) -> T {
-        match self {
-            Self::Regular | Self::Samurai | Self::Tercio => T::default(),
-            Self::RevolutionaryGuard => value,
+        if self == Self::RevolutionaryGuard {
+            value
+        } else {
+            T::default()
         }
     }
 }
@@ -64,6 +71,10 @@ impl RegimentClass {
         match self {
             Self::Regular => "regular",
             Self::Samurai => "samurai",
+            Self::Musketeer => "musketeer",
+            Self::Hussars => "hussars",
+            Self::Qizilbash => "qizilbash",
+            Self::Mamluks => "mamluks",
             Self::Tercio => "tercio",
             Self::RevolutionaryGuard => "revolutionary_guard",
         }
@@ -82,6 +93,7 @@ pub struct ConstructionTerms {
 
 #[derive(Debug, Clone, Default, Serialize)]
 pub struct GuardRules {
+    pub unit_effects: UnitEffects,
     pub special_construction: std::collections::BTreeMap<String, ConstructionTerms>,
     pub emperor: bool,
     pub cradle: bool,
@@ -299,6 +311,7 @@ impl World {
         costs::RegimentCost {
             class,
             base: self.military_rules.cost(kind),
+            maintenance_rate: self.regiment_effects(class).maintenance,
             land_maintenance_factor: self.military_rules.land_maintenance_factor,
             guard: costs::GuardFactors {
                 recruitment: rules.recruitment,
@@ -312,16 +325,20 @@ impl World {
         let rules = &self.military.guard_rules;
         let scoped = self.guard_modifiers(tag);
         let balance = rules.high(self.army_professionalism(tag));
-        let dealt = rules
+        let intrinsic = self.regiment_effects(unit.class);
+        let mut dealt = rules
             .professional_dealt
             .map(|bonus| i64::try_from((Money::from(bonus) * balance).trunc()).unwrap());
+        dealt[0] += intrinsic.fire;
         Combatant {
             class: unit.class,
             drill: unit.drill.progress(),
             country: DamageModifiers {
                 dealt: phases(dealt),
-                discipline: self.country_factor(tag, crate::ModifierKey::Discipline) - 1000,
-                ..Default::default()
+                discipline: self.country_factor(tag, crate::ModifierKey::Discipline) - 1000
+                    + intrinsic.discipline,
+                received: phases([intrinsic.fire_received, intrinsic.shock_received]),
+                morale_damage_received: intrinsic.morale_received,
             },
             guard: DamageModifiers {
                 received: phases(std::array::from_fn(|i| {
@@ -609,7 +626,12 @@ impl World {
                     .unwrap_or_default();
                 let training = drilling.contains_key(&army.id());
                 for r in &mut army.regiments {
-                    r.drill.settle(rate, r.class, training && r.strength > 0)
+                    let mut individual = rate;
+                    if let Some(own) = rules.unit_effects.regiments.get(&r.class) {
+                        individual.common.gain_permille += own.drill_gain as i32;
+                    }
+                    r.drill
+                        .settle(individual, r.class, training && r.strength > 0)
                 }
                 self.change_log.army(D::MILITARY, army.id(), &army.country);
             }
@@ -739,8 +761,9 @@ impl World {
                 return Err(SaveError::InvalidMilitary);
             }
             for (regiment, row) in army.regiments.iter_mut().zip(rows) {
-                if matches!(row.class, RegimentClass::Samurai | RegimentClass::Tercio)
-                    && (!self.special_units_enabled() || regiment.kind != UnitKind::Infantry)
+                if row.class.is_special_construction()
+                    && (!self.special_regiment_enabled(row.class)
+                        || !row.class.accepts(regiment.kind))
                 {
                     return Err(SaveError::InvalidMilitary);
                 }
@@ -753,8 +776,8 @@ impl World {
                 .orders
                 .remove(&order.id())
                 .ok_or(SaveError::InvalidMilitary)?;
-            if matches!(order.class, RegimentClass::Samurai | RegimentClass::Tercio)
-                && (!self.special_units_enabled() || order.kind != UnitKind::Infantry)
+            if order.class.is_special_construction()
+                && (!self.special_regiment_enabled(order.class) || !order.class.accepts(order.kind))
             {
                 return Err(SaveError::InvalidMilitary);
             }

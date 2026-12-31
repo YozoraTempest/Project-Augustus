@@ -488,8 +488,8 @@ impl World {
     fn naval_leg(&self, fleet: &Fleet, target: u32, date: GameDate) -> Result<TimedTask, E> {
         let speed = fleet
             .ships
-            .values()
-            .map(|ship| self.naval_rules.ships[ship].speed)
+            .iter()
+            .map(|(&id, ship)| self.naval_rules.ships[ship].speed + self.ship_effects(id).speed)
             .min()
             .unwrap();
         let speed = ((speed
@@ -671,11 +671,8 @@ impl World {
             return Err(E::Split);
         }
         let available = self.transport_slots(
-            fleet
-                .ships
-                .iter()
-                .filter(|(key, _)| !keys.contains(key))
-                .map(|(_, model)| model),
+            fleet.ships.iter().filter(|(key, _)| !keys.contains(key)),
+            &self.naval.special_ships,
         );
         let required = self.transport_load(id).unwrap().loaded;
         if available < required {
@@ -1346,7 +1343,7 @@ impl World {
                     .values()
                     .map(|army| army.regiments.len())
                     .sum::<usize>()
-                    > self.transport_slots(fleet.ships.values())
+                    > self.transport_slots(fleet.ships.iter(), &state.special_ships)
                 || armies.values().any(|army| army.country != fleet.country)
             {
                 return Err(crate::SaveError::InvalidNaval);

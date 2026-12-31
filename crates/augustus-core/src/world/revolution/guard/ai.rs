@@ -36,9 +36,11 @@ impl World {
         {
             return Some(guard);
         }
-        if kind == UnitKind::Infantry && self.special_units_enabled() {
-            for class in [RegimentClass::Samurai, RegimentClass::Tercio] {
-                if let Ok(q) = self.quote_regiment(tag, province, kind, class, date)
+        if kind != UnitKind::Artillery && !self.guard_rules().special_construction.is_empty() {
+            for class in RegimentClass::SPECIAL_CONSTRUCTION {
+                if class.accepts(kind)
+                    && self.special_construction_terms(class.id()).is_some()
+                    && let Ok(q) = self.quote_regiment(tag, province, kind, class, date)
                     && affordable(&q)
                 {
                     return Some(q);

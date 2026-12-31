@@ -526,3 +526,5 @@ fn special_regiment_quota_reserves_once_refunds_and_never_inherits_guard_costs()
     assert_eq!(w.special_regiment_quota(TAG, class).unwrap().serving, 1);
     assert_eq!(w.guard_quota(TAG).serving, 0);
 }
+#[path = "f42_service/unit_effects.rs"]
+mod unit_effects;

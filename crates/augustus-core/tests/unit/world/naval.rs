@@ -289,3 +289,33 @@ fn bankruptcy_stops_both_pools_until_expiry_without_repeating_the_shock() {
         regular
     );
 }
+
+#[test]
+fn caravel_speed_precedes_slowest_ship_selection_and_attrition_is_individual() {
+    use crate::{GameDate, Money, SpecialShip::Caravel, revolution::guard::ShipEffects};
+    let mut w = distance_fixture();
+    w.naval.last_id = 5;
+    w.naval.special_ships.insert(1, Caravel);
+    w.guard_rules_mut().unit_effects.ships.insert(
+        Caravel,
+        ShipEffects {
+            speed: Money::ONE,
+            attrition: -250,
+            ..Default::default()
+        },
+    );
+    let date = GameDate::new(1450, 1, 1).unwrap();
+    let arrival = |w: &World| w.quote_voyage("AAA", 1, 3, date).unwrap().leg.completes_on;
+    assert_eq!(arrival(&w), date.checked_add_days(5).unwrap());
+    w.naval
+        .fleets
+        .get_mut(&1)
+        .unwrap()
+        .ships
+        .insert(5, "ship".into());
+    assert_eq!(arrival(&w), date.checked_add_days(6).unwrap());
+    w.naval.fleets.get_mut(&1).unwrap().province = 3;
+    w.recover_sailors();
+    assert_eq!(w.fleets()[&1].ship_condition(1).hull, 955);
+    assert_eq!(w.fleets()[&1].ship_condition(5).hull, 940);
+}

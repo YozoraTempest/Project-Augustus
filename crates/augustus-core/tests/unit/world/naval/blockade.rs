@@ -314,3 +314,6 @@ fn naval_tradition_changes_live_blockade_and_daily_morale_only_once() {
         assert_eq!(w.fleets()[&10].ship_condition(11).morale, morale);
     }
 }
+
+#[path = "unit_effects.rs"]
+mod unit_effects;

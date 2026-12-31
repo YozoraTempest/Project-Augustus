@@ -9,6 +9,32 @@ use augustus_core::{
 pub(crate) fn parse_modifier_key(key: &str) -> Option<ModifierKey> {
     use ModifierKey::*;
     Some(match key {
+        "local_has_man_of_war" => LocalHasManOfWar,
+        "has_man_of_war" => HasManOfWar,
+        "allowed_man_of_war_fraction" => AllowedManOfWarFraction,
+        "amount_of_man_of_war" => AmountOfManOfWar,
+        "local_has_galleon" => LocalHasGalleon,
+        "has_galleon" => HasGalleon,
+        "allowed_galleon_fraction" => AllowedGalleonFraction,
+        "amount_of_galleon" => AmountOfGalleon,
+        "local_has_caravel" => LocalHasCaravel,
+        "has_caravel" => HasCaravel,
+        "allowed_caravel_fraction" => AllowedCaravelFraction,
+        "amount_of_caravel" => AmountOfCaravel,
+        "local_has_musketeers" => LocalHasMusketeer,
+        "has_musketeer" => HasMusketeer,
+        "allowed_musketeer_fraction" => AllowedMusketeerFraction,
+        "amount_of_musketeer" => AmountOfMusketeer,
+        "local_has_qizilbash" => LocalHasQizilbash,
+        "has_qizilbash" => HasQizilbash,
+        "allowed_qizilbash_fraction" => AllowedQizilbashFraction,
+        "amount_of_qizilbash" => AmountOfQizilbash,
+        "local_has_mamluks" => LocalHasMamluks,
+        "has_mamluks" => HasMamluks,
+        "allowed_mamluks_fraction" => AllowedMamluksFraction,
+        "amount_of_mamluks" => AmountOfMamluks,
+        "can_recruit_hussars" => CanRecruitHussars,
+        "amount_of_hussars" => AmountOfHussars,
         "local_has_samurai" => LocalHasSamurai,
         "local_has_tercio" => LocalHasTercio,
         "local_has_geobukseon" => LocalHasGeobukseon,
@@ -367,6 +393,19 @@ pub(crate) fn modifier_value(
         | AmountOfGalleass
         | AllowedVocIndiamenFraction
         | AmountOfVocIndiamen
+        | AmountOfHussars
+        | AllowedMamluksFraction
+        | AmountOfMamluks
+        | AllowedQizilbashFraction
+        | AmountOfQizilbash
+        | AllowedMusketeerFraction
+        | AmountOfMusketeer
+        | AllowedCaravelFraction
+        | AmountOfCaravel
+        | AllowedGalleonFraction
+        | AmountOfGalleon
+        | AllowedManOfWarFraction
+        | AmountOfManOfWar
         | HostileAttrition
         | LocalMonthlyDevastation
         | LocalProsperityGrowth

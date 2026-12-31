@@ -13,12 +13,15 @@ pub enum ShipKind {
     Transport,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialOrd, Ord, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum SpecialShip {
     Geobukseon,
     Galleass,
     VocIndiamen,
+    Galleon,
+    Caravel,
+    ManOfWar,
 }
 
 impl ShipKind {

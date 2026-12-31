@@ -816,3 +816,142 @@ fn special_orders_bind_historical_prices_to_delivery_and_one_refund() {
         });
     }
 }
+
+#[test]
+fn special_light_ship_carries_musketeers_across_restore_only_with_its_slot() {
+    use ModifierKey::*;
+    use augustus_core::revolution::guard::{RegimentClass::Musketeer, ShipEffects};
+    let date = GameDate::new(1444, 11, 11).unwrap();
+    let tag = "AAA";
+    let mut w = harbor_world(date, 1, 0);
+    let mut naval = w.naval_rules().clone();
+    naval.ships.get_mut("oars").unwrap().kind = ShipKind::Light;
+    let mut catalog = w.script_catalog().clone();
+    catalog.enabled_dlcs.insert("Domination".into());
+    catalog.port_permits.insert(LocalHasVocIndiamen);
+    w = w
+        .with_naval_rules(naval)
+        .with_script_catalog(catalog)
+        .with_economy_rules(EconomyRules {
+            base_modifiers: [
+                HasVocIndiamen,
+                AmountOfVocIndiamen,
+                HasMusketeer,
+                AmountOfMusketeer,
+            ]
+            .map(|key| (key, ModifierValue::Flat(Money::ONE)))
+            .into(),
+            ..Default::default()
+        });
+    let terms = w.guard_rules().special_construction["geobukseon"];
+    let class = SpecialShip::VocIndiamen;
+    for key in [class.id(), Musketeer.id()] {
+        w.guard_rules_mut()
+            .special_construction
+            .insert(key.into(), terms);
+    }
+    let quote = |w: &World| w.quote_regiment(tag, 1, UnitKind::Infantry, Musketeer, date);
+    assert!(quote(&w).is_err());
+    let effects = &mut w.guard_rules_mut().unit_effects;
+    effects.land_musketeers = true;
+    effects.ships.insert(
+        class,
+        ShipEffects {
+            transport: true,
+            ..Default::default()
+        },
+    );
+    let mut content = w.clone();
+    let offer = quote(&w).unwrap();
+    w.execute(
+        Command::StartRecruitment {
+            country: tag.into(),
+            province: 1,
+            kind: offer.kind,
+            class: Musketeer,
+            expected: Some(Box::new(offer)),
+        },
+        date,
+    )
+    .unwrap();
+    w.execute(
+        Command::BuildSpecialShip {
+            country: tag.into(),
+            province: 1,
+            class,
+        },
+        date,
+    )
+    .unwrap();
+    let army = w.recruitment_queue(1)[0].id();
+    let fleet = w.ship_queue(1)[0].id;
+    let mut sim = Simulation::new(date);
+    sim.advance_days(&mut w, 1, Some(tag));
+    w.execute(
+        Command::BuildShip {
+            country: tag.into(),
+            province: 1,
+            kind: ShipKind::Light,
+        },
+        sim.clock().date(),
+    )
+    .unwrap();
+    let other = w.ship_queue(1)[0].id;
+    sim.advance_days(&mut w, 1, Some(tag));
+    let now = sim.clock().date();
+    assert!(w.quote_embark(tag, other, army).is_err());
+    w.execute(
+        Command::MergeFleets {
+            country: tag.into(),
+            fleet,
+            other,
+        },
+        now,
+    )
+    .unwrap();
+    w.execute(
+        Command::EmbarkArmy {
+            country: tag.into(),
+            fleet,
+            army,
+        },
+        now,
+    )
+    .unwrap();
+    assert!(
+        w.execute(
+            Command::SplitFleet {
+                country: tag.into(),
+                fleet,
+                ships: vec![fleet]
+            },
+            now
+        )
+        .is_err()
+    );
+    assert_eq!(w.transport_load(fleet).unwrap().capacity, 1);
+    let saved = SavedGame::capture(&w, &sim, tag);
+    let mut restored = saved.restore(&content).unwrap().world;
+    assert_eq!(restored.transport_load(fleet).unwrap().loaded, 1);
+    assert_eq!(
+        restored
+            .special_regiment_quota(tag, Musketeer)
+            .unwrap()
+            .free(),
+        0
+    );
+    restored
+        .execute(
+            Command::LandArmy {
+                country: tag.into(),
+                fleet,
+                army,
+                destination: 1,
+            },
+            now,
+        )
+        .unwrap();
+    assert_eq!(restored.armies()[&army].regiments[0].class, Musketeer);
+    content.guard_rules_mut().unit_effects.ships.clear();
+    assert!(SavedGame::capture(&w, &sim, tag).restore(&content).is_err());
+}

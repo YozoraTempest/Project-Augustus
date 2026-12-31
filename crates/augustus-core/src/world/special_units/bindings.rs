@@ -68,10 +68,9 @@ impl SpecialBinding {
 
 impl World {
     pub(crate) fn special_bindings(&self) -> Vec<SpecialBinding> {
-        use RegimentClass::{Samurai, Tercio};
         let mut rows = Vec::new();
         for (&province, queue) in self.recruitments() {
-            for q in queue.iter().filter(|q| matches!(q.class, Samurai | Tercio)) {
+            for q in queue.iter().filter(|q| q.class.is_special_construction()) {
                 rows.push(SpecialBinding::Recruitment {
                     id: q.id(),
                     class: q.class,
@@ -89,7 +88,7 @@ impl World {
         }
         for army in self.all_armies() {
             for (slot, r) in army.regiments.iter().enumerate() {
-                if matches!(r.class, Samurai | Tercio) {
+                if r.class.is_special_construction() {
                     rows.push(SpecialBinding::Regiment {
                         army: army.id(),
                         slot,
