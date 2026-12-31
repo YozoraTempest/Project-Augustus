@@ -303,7 +303,10 @@ impl World {
             if p.kind != ProvinceKind::Land {
                 return;
             }
-            let local = self.land_flat(id, LocalMonthlyDevastation, &mut national);
+            let mut local = self.land_flat(id, LocalMonthlyDevastation, &mut national);
+            if self.scorched(id) {
+                local += self.land_supply_rules.scorch_monthly.unwrap_or_default();
+            }
             let occupied = p.owner.is_some() && p.controller.is_some() && p.owner != p.controller;
             let siege = p.siege.is_some() || p.occupation.is_some();
             let old = self

@@ -113,6 +113,7 @@ impl World {
     }
 
     pub(super) fn migrate_scripts(&mut self, m: &Move) {
+        self.reassign_depots(&m.old.tag, Some(m.new));
         let s = &mut *self.script_state;
         fn rows<T: Clone>(rows: &mut crate::world::rows::PagedRows<String, T>, m: &Move) {
             rows.remove(&m.new.tag);

@@ -201,6 +201,11 @@ impl World {
                 self.economy_rules.devastation_permille.get(&key).copied()
             })
             .unwrap_or_default();
+        let damage = if key == LocalHostileMovementSpeed && self.scorched(to) {
+            damage.saturating_add(self.land_supply_rules.scorch_speed.unwrap_or_default())
+        } else {
+            damage
+        };
         self.economy_rules
             .weather
             .values(to, key, self.modifier_date)
@@ -1086,7 +1091,14 @@ impl World {
         } else {
             !self.land_conditions.devastation.is_empty()
         };
-        !self.economy_rules.weather.monsoon.is_empty()
+        (self.land_supply_rules.scorch_speed.is_some()
+            && self
+                .script_state
+                .province_modifiers
+                .values()
+                .flatten()
+                .any(Self::land_record))
+            || !self.economy_rules.weather.monsoon.is_empty()
             || damaged
                 && [LocalFriendlyMovementSpeed, LocalHostileMovementSpeed]
                     .into_iter()
@@ -1263,7 +1275,11 @@ impl World {
         Ok(army)
     }
 
-    fn march_commanded_army(&self, country: &str, id: u32) -> Result<&Army, MovementError> {
+    pub(super) fn march_commanded_army(
+        &self,
+        country: &str,
+        id: u32,
+    ) -> Result<&Army, MovementError> {
         let army = self.commanded_army(country, id)?;
         if army.battle_id().is_some() {
             return Err(MovementError::InBattle);

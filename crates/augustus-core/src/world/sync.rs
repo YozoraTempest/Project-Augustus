@@ -1023,7 +1023,7 @@ impl View<'_> {
             !m.hidden && self.known(tag) && !w.espionage.operations.values().any(|op|&op.target==tag && matches!(&op.effect,crate::espionage::CovertEffect::Modifier(id) if id==&m.id))
         });
         t.province_modifiers = filtered(&s.province_modifiers, |id, m| {
-            !m.hidden && self.explored(*id)
+            !m.hidden && self.explored(*id) && World::land_source_visible(m, |tag| self.known(tag))
         });
         t.global_event_targets = s
             .global_event_targets

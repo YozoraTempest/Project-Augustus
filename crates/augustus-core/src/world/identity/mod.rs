@@ -51,6 +51,7 @@ impl World {
             self.end_country_sharing(tag);
             self.campaign.retire(tag);
             self.retire_rivalries(tag);
+            self.reassign_depots(tag, None);
             self.lineage.countries.remove(tag);
             *self.identity.generations.entry(tag.to_owned()).or_insert(1) += 1;
             self.change_log.country(DirtyDomains::IDENTITY, tag);

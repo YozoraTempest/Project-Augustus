@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
-//! 省份补给与月初损耗。同一省份的全部军队共用一个上限，按团数而不是当前兵力计算。
+//! 省份补给与月初损耗。同省军队合计负载，补给站按受益国计入上限，按团数而不是当前兵力计算。
 
 use std::collections::BTreeMap;
 
@@ -13,6 +13,15 @@ use super::World;
 #[derive(Debug, Clone)]
 pub struct LandSupplyRules {
     pub max_attrition: Money,
+    pub scorch_cost: Option<u32>,
+    pub scorch_months: Option<u32>,
+    pub scorch_impact: Option<Money>,
+    pub scorch_speed: Option<i64>,
+    pub scorch_monthly: Option<Money>,
+    pub depot_cost: Option<u32>,
+    pub depot_months: Option<u32>,
+    pub depot_supply: Option<i64>,
+    pub depot_professionalism: Option<Money>,
     pub coastal_permille: i64,
     pub non_coastal_permille: i64,
     pub development_permille: i64,
@@ -23,6 +32,15 @@ impl Default for LandSupplyRules {
     fn default() -> Self {
         Self {
             max_attrition: Money::from(5),
+            scorch_cost: None,
+            scorch_months: None,
+            scorch_impact: None,
+            scorch_speed: None,
+            scorch_monthly: None,
+            depot_cost: None,
+            depot_months: None,
+            depot_supply: None,
+            depot_professionalism: None,
             coastal_permille: 0,
             non_coastal_permille: 0,
             development_permille: 20,
@@ -83,7 +101,7 @@ impl World {
         let on = next_supply_date(date)?;
         let army = self.army_rows().get(&army_id)?;
         let province = province_at(army, on);
-        let supply_limit = self.land_supply_limit(province, Some(on))?;
+        let supply_limit = self.land_supply_limit(province, Some(on), Some(&army.country))?;
         let mut regiment_count = 0u32;
         for other in self.army_rows().values() {
             if province_at(other, on) == province {
@@ -152,11 +170,14 @@ impl World {
         }
         let mut empty = Vec::new();
         for (province, (occupation, ids)) in groups {
-            let Some(limit) = self.land_supply_limit(province, Some(date)) else {
-                continue;
-            };
-
             for id in ids {
+                let Some(limit) = self.land_supply_limit(
+                    province,
+                    Some(date),
+                    Some(&self.army_rows()[&id].country),
+                ) else {
+                    continue;
+                };
                 let modifier = self
                     .guard_modifiers(&self.army_rows()[&id].country)
                     .attrition;
@@ -215,6 +236,7 @@ impl World {
     /// 同一驻地的其他国家军队也计入团数。
     pub(super) fn reinforcement_supply_load(
         &self,
+        tag: &str,
         targets: &[&Army],
         on: GameDate,
     ) -> BTreeMap<u32, (u32, u32)> {
@@ -233,17 +255,22 @@ impl World {
         occupation
             .into_iter()
             .filter_map(|(province, total)| {
-                let limit = self.land_supply_limit(province, Some(on))?;
+                let limit = self.land_supply_limit(province, Some(on), Some(tag))?;
                 Some((province, (total, limit)))
             })
             .collect()
     }
 
     pub fn province_supply_limit(&self, province: u32) -> Option<u32> {
-        self.land_supply_limit(province, self.modifier_date)
+        self.land_supply_limit(province, self.modifier_date, None)
     }
 
-    fn land_supply_limit(&self, id: u32, on: Option<GameDate>) -> Option<u32> {
+    pub(super) fn land_supply_limit(
+        &self,
+        id: u32,
+        on: Option<GameDate>,
+        tag: Option<&str>,
+    ) -> Option<u32> {
         let province = self.province(id)?;
         (province.kind == ProvinceKind::Land).then(|| {
             let rules = &self.land_supply_rules;
@@ -256,6 +283,12 @@ impl World {
                 self.military_rules.supply_base,
                 province.terrain_supply,
                 1250 + i128::from(coast)
+                    + i128::from(
+                        rules
+                            .depot_supply
+                            .filter(|_| tag.is_some_and(|t| self.supplied_by_depot(id, t, on)))
+                            .unwrap_or_default(),
+                    )
                     + i128::from(
                         province
                             .owner

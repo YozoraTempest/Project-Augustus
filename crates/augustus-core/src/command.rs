@@ -856,6 +856,16 @@ pub enum Command {
         province: u32,
         kind: crate::ShipKind,
     },
+    ScorchEarth {
+        country: String,
+        army_id: u32,
+        province: u32,
+    },
+    BuildSupplyDepot {
+        country: String,
+        army_id: u32,
+        province: u32,
+    },
 }
 
 /// 交互报价锁定的支付快照；无付费动作必须显式声明 `None`。
@@ -1116,6 +1126,8 @@ impl Command {
             | Self::PromoteAdvisor { country, .. }
             | Self::EnactCelestialDecree { country, .. }
             | Self::StrengthenGovernment { country, .. }
+            | Self::ScorchEarth { country, .. }
+            | Self::BuildSupplyDepot { country, .. }
             | Self::SetPolicy { country, .. } => country,
         }
     }
@@ -1426,6 +1438,22 @@ impl World {
     ) -> Result<CommandOutcome, CommandError> {
         use crate::DirtyDomains as D;
         match command {
+            Command::ScorchEarth {
+                country,
+                army_id,
+                province,
+            } => {
+                self.apply_land_order(&country, army_id, province, date, false)?;
+                Ok(CommandOutcome::Applied)
+            }
+            Command::BuildSupplyDepot {
+                country,
+                army_id,
+                province,
+            } => {
+                self.apply_land_order(&country, army_id, province, date, true)?;
+                Ok(CommandOutcome::Applied)
+            }
             Command::EnactCelestialReform { country, expected } => {
                 self.enact_celestial_reform(&country, expected, date)?;
                 Ok(CommandOutcome::Applied)

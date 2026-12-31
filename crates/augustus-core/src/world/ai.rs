@@ -1652,7 +1652,7 @@ impl World {
         if required == 0 {
             return None;
         }
-        let supply = self.province_supply_limit(target);
+        let supply = self.land_supply_limit(target, self.modifier_date, Some(plan.country));
         let artillery_bonus =
             |strength| self.artillery_bonus_at_siege_for(target, strength, Some(plan.country));
         candidates.sort_by_key(|army| {

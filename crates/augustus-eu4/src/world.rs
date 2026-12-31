@@ -1523,7 +1523,11 @@ impl OpeningWorld {
                 &mut opening.script_diagnostics,
             );
         }
-        military::install_supply_rules(&mut opening.state, stack)?;
+        military::install_supply_rules(
+            &mut opening.state,
+            stack,
+            opening.geography.defines.as_ref(),
+        )?;
         military::seed_opening_forces(
             &mut opening.state,
             &content,

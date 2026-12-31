@@ -187,7 +187,7 @@ impl World {
             .values()
             .filter(|army| army.country == tag && army.battle_id().is_none() && !army.retreating)
             .collect();
-        let supply = on.map(|on| self.reinforcement_supply_load(&targets, on));
+        let supply = on.map(|on| self.reinforcement_supply_load(tag, &targets, on));
         propose_then_resolve(
             &targets,
             16,
@@ -232,7 +232,14 @@ impl World {
         province: u32,
         overload: Option<((u32, u32), GameDate)>,
     ) -> ArmyDemand {
-        let rate = self.monthly_reinforcement_men(tag, self.reinforcement_location(province, tag));
+        let rate = self.monthly_reinforcement_men(
+            tag,
+            self.reinforcement_location(
+                province,
+                tag,
+                overload.map(|(_, d)| d).or(self.modifier_date),
+            ),
+        );
         let speed = self.country_factor(tag, crate::ModifierKey::ReinforceSpeed)
             + self.combat_unit_rate(army.id(), "reinforce_speed");
 
@@ -443,10 +450,16 @@ impl World {
     }
 
     /// 本国且控制为 100%，无主陆地为 10%，外国或被占领为 50%。
-    fn reinforcement_location(&self, province_id: u32, country: &str) -> Money {
+    fn reinforcement_location(
+        &self,
+        province_id: u32,
+        country: &str,
+        on: Option<GameDate>,
+    ) -> Money {
         let province = self.province(province_id).expect("core_text");
-        if province.owner.as_deref() == Some(country)
-            && province.controller.as_deref() == Some(country)
+        if self.supplied_by_depot(province_id, country, on)
+            || (province.owner.as_deref() == Some(country)
+                && province.controller.as_deref() == Some(country))
         {
             Money::ONE
         } else if province.owner.is_none() {

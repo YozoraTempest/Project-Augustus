@@ -76,6 +76,7 @@ pub(crate) mod religion;
 pub mod revolution;
 pub(crate) mod rows;
 pub use culture::{CultureConversion, CultureError, CultureStatus};
+mod land_orders;
 mod rebels;
 mod rule_views;
 mod saved_state;
@@ -1520,6 +1521,7 @@ impl World {
             s.assault = None;
         }
         province.controller = Some(controller.to_owned());
+        self.lose_hostile_depots(id, controller);
         self.control_changed = true;
         self.visibility.invalidate_territory();
         self.remember_lockstep_control(controller, id);

@@ -77,9 +77,15 @@ impl World {
                 .chain(s.province_modifiers.values())
                 .any(|list| {
                     let mut ids = BTreeSet::new();
-                    list.iter()
-                        .any(|m| !ids.insert(&m.id) || !catalog.modifiers.contains_key(&m.id))
+                    list.iter().any(|m| {
+                        !ids.insert(&m.id)
+                            || (!Self::land_record(m) && !catalog.modifiers.contains_key(&m.id))
+                    })
                 })
+            || s.country_modifiers
+                .values()
+                .flatten()
+                .any(Self::land_record)
             || s.enacted_decisions
                 .values()
                 .flatten()
@@ -1134,6 +1140,9 @@ impl World {
         }
         // The great-power restore validates the generations before rebuilding its scoreboard.
         restored.restore_great_powers(date, great_powers)?;
+        if !restored.valid_land_orders(date) {
+            return Err(SaveError::InvalidDomain("game.land_orders".into()));
+        }
         restored.campaign_rules = self.campaign_rules.clone();
         restored.modifier_keys.sources.take();
         restored.restore_campaign(campaign)?;
