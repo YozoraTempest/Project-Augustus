@@ -134,6 +134,7 @@ fn d4_march_and_supply_use_the_same_army_rates() {
         movement: None,
         battle_id: None,
         retreating: false,
+        landing: None,
         retreat_shattered: None,
         exiled: false,
         retreat_previous: None,

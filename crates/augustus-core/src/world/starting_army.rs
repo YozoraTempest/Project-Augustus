@@ -212,6 +212,7 @@ impl World {
                         movement: None,
                         battle_id: None,
                         retreating: false,
+                        landing: None,
                         retreat_shattered: Some(false),
                         exiled: false,
                         retreat_previous: None,
@@ -500,6 +501,7 @@ impl World {
                 self.naval.fleets.insert(
                     id,
                     Fleet {
+                        flagships: Default::default(),
                         mission: None,
                         country: tag.clone(),
                         province: port,

@@ -10,6 +10,29 @@ use serde::{Deserialize, Serialize};
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case", deny_unknown_fields)]
 pub(crate) enum SpecialBinding {
+    FlagshipOrder {
+        port: u32,
+        order: ShipOrder,
+    },
+    Flagship {
+        id: u32,
+        origin: String,
+        owner: String,
+        model: String,
+        fleet: Option<u32>,
+    },
+    Assault {
+        province: u32,
+        country: String,
+        state: crate::Assault,
+    },
+    Landing {
+        fleet: u32,
+        army: u32,
+        country: String,
+        origin: u32,
+        landing: crate::Landing,
+    },
     Recruitment {
         id: u32,
         class: RegimentClass,
@@ -63,6 +86,10 @@ pub(crate) enum SpecialBinding {
 impl SpecialBinding {
     fn key(&self) -> (u8, u32, usize) {
         match self {
+            Self::FlagshipOrder { order, .. } => (7, order.id, 0),
+            Self::Flagship { id, .. } => (8, *id, 0),
+            Self::Assault { province, .. } => (6, *province, 0),
+            Self::Landing { army, .. } => (5, *army, 0),
             Self::Recruitment { id, .. } => (0, *id, 0),
             Self::Construction { order, .. } => (1, order.id, 0),
             Self::Regiment { army, slot, .. } => (2, *army, *slot),
@@ -105,6 +132,60 @@ impl World {
                         unit: r.unit.clone(),
                     });
                 }
+            }
+        }
+        for &province in &self.active_provinces {
+            if let Some(s) = self.province_siege(province)
+                && let Some(state) = &s.assault
+            {
+                rows.push(SpecialBinding::Assault {
+                    province,
+                    country: s.besieger.clone(),
+                    state: state.clone(),
+                });
+            }
+        }
+        for (&fleet, cargo) in &self.naval.cargo {
+            for (&army, a) in cargo {
+                if let Some(landing) = a.landing {
+                    rows.push(SpecialBinding::Landing {
+                        fleet,
+                        army,
+                        country: a.country.clone(),
+                        origin: self.naval.fleets[&fleet].province,
+                        landing,
+                    });
+                }
+            }
+        }
+        for (&port, queue) in &self.naval.orders {
+            for order in queue.iter().filter(|q| q.flagship_payment.is_some()) {
+                rows.push(SpecialBinding::FlagshipOrder {
+                    port,
+                    order: order.clone(),
+                });
+            }
+        }
+        for (&fleet, group) in &self.naval.fleets {
+            for (&id, origin) in &group.flagships {
+                rows.push(SpecialBinding::Flagship {
+                    id,
+                    origin: origin.clone(),
+                    owner: group.country.clone(),
+                    model: group.ships[&id].clone(),
+                    fleet: Some(fleet),
+                });
+            }
+        }
+        for (&id, loss) in &self.naval.pending_ship_losses {
+            if let Some(origin) = &loss.flagship {
+                rows.push(SpecialBinding::Flagship {
+                    id,
+                    origin: origin.clone(),
+                    owner: loss.owner.clone(),
+                    model: loss.model.clone(),
+                    fleet: None,
+                });
             }
         }
         let classes = &self.naval.special_ships;

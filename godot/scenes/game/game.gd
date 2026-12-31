@@ -525,7 +525,7 @@ func _move_fleets(fleets: PackedInt64Array, destination: int) -> void:
 		if receipt.ok:
 			GameSession.ui_feedback.play_cue("army_move")
 			_fleet_view.finish_landing(fleet)
-			if map_view.selected_fleet == fleet: map_view.select_army(army)
+			if map_view.selected_fleet == fleet and backend.has_army(army): map_view.select_army(army)
 		else:
 			GameSession.ui_feedback.play_cue("illegal_moveorder")
 		return

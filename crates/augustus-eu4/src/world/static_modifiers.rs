@@ -288,6 +288,7 @@ pub fn resolve_binding(block: &str, field: &str, scope: ModifierScope) -> Option
             | InfantryCost
             | CavalryCost
             | ArtilleryCost
+            | FlagshipCost
             | HeavyShipCost
             | LightShipCost
             | GalleyCost

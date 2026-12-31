@@ -9,6 +9,7 @@ use crate::{
 
 fn fleet(tag: &str, ship: u32) -> Fleet {
     Fleet {
+        flagships: Default::default(),
         admiral: None,
         explorer: false,
         country: tag.into(),
@@ -656,3 +657,198 @@ fn infrastructure_offsets_partial_blockade_once_for_both_queues() {
 }
 #[path = "unit_effects.rs"]
 mod unit_effects;
+
+#[test]
+fn flagship_queue_locks_inflation_crew_and_one_shared_slot() {
+    use crate::{
+        EventSink, FlagshipRules, SavedGame, Simulation,
+        lockstep::{Checkpoint, Host, Proposal, Seat},
+    };
+    let now = GameDate::new(1450, 1, 1).unwrap();
+    let mut w = maritime(realm());
+    w.military_rules.recruitment_full_refund_progress = Money::new(25, 2);
+    w.naval_rules.flagship = Some(FlagshipRules {
+        dip_tech: 1,
+        required_sailors: 1500,
+        cost: Money::from(100),
+        sailors: 300,
+        days: 730,
+    });
+    w.naval_rules.sailors_per_development = 100;
+    w.naval_rules.ships.get_mut("light").unwrap().sailors = 1500;
+    let mut economy = w.economy_rules().clone();
+    economy
+        .base_modifiers
+        .insert(ModifierKey::MaxFlagships, ModifierValue::Flat(Money::ONE));
+    economy
+        .unit_cost_per_inflation
+        .insert(ModifierKey::FlagshipCost, 10);
+    w = w.with_economy_rules(economy);
+    w.country_mut("AAA")
+        .unwrap()
+        .finances
+        .refund(Money::from(500));
+    let quote = |world: &World| world.quote_flagship("AAA", 1, ShipKind::Heavy, now);
+    assert!(quote(&w).is_err());
+    let mut catalog = w.script_catalog().clone();
+    catalog.enabled_dlcs.insert("Golden Century".into());
+    w = w.with_script_catalog(catalog);
+    assert!(quote(&w).is_err());
+    w.naval.last_id = 1;
+    w.naval.fleets.insert(1, fleet("AAA", 1));
+    assert_eq!(quote(&w).unwrap().cost, Money::from(100));
+    w.country_mut("AAA").unwrap().finances.inflation = Money::TEN;
+    let q = quote(&w).unwrap();
+    assert_eq!(q.cost, Money::from(110));
+    assert_eq!(q.sailors, 300);
+    assert_eq!(q.task.progress(now).total_days, 730);
+    assert_eq!(
+        w.quote_ship("AAA", 1, ShipKind::Heavy, now).unwrap().cost,
+        Money::ZERO
+    );
+    assert!(
+        w.quote_flagship("AAA", 1, ShipKind::Transport, now)
+            .is_err()
+    );
+    let mut ai = w.clone();
+    ai.direct_naval_ai(&["AAA"], now);
+    assert_eq!(ai.flagship_count("AAA"), 0);
+    ai.direct_naval_ai(&[], now);
+    assert_eq!(ai.flagship_count("AAA"), 1);
+    let content = w.clone();
+    let pool = |x: &World| {
+        (
+            x.country("AAA").unwrap().finances.treasury(),
+            x.sailors("AAA").0,
+        )
+    };
+    let before = pool(&w);
+    let mut host = Host::new(
+        &mut w,
+        3,
+        [(
+            1,
+            Seat {
+                country: "AAA".into(),
+                peer: Some(7),
+            },
+        )]
+        .into(),
+        false,
+        8,
+    )
+    .unwrap();
+    let mut sim = Simulation::new(now);
+    let proposal = |sequence, command| Proposal {
+        generation: 3,
+        seat: 1,
+        sequence,
+        command,
+    };
+    let order = Command::BuildFlagship {
+        country: "AAA".into(),
+        province: 1,
+        kind: ShipKind::Heavy,
+    };
+    assert!(host.submit(8, proposal(1, order.clone())).is_err());
+    for i in 1..=2 {
+        host.submit(7, proposal(i, order.clone())).unwrap();
+    }
+    let mut sink = EventSink::for_commit();
+    let (_, res) = host
+        .seal(&mut w, &mut sim, vec![], false, &mut sink)
+        .unwrap();
+    assert!(res.receipts[0].result.is_ok() && res.receipts[1].result.is_err());
+    assert_eq!(pool(&w), (before.0 - q.cost, before.1 - 300));
+    assert_eq!(w.flagship_count("AAA"), 1);
+    let encoded = serde_json::to_value(host.checkpoint(&w, &sim).unwrap()).unwrap();
+    let mut bad = encoded.clone();
+    bad["game"]["naval"]["orders"]["1"][0]["flagship_payment"][1] = 299.into();
+    assert!(
+        serde_json::from_value::<Checkpoint>(bad)
+            .unwrap()
+            .restore(&content, 8)
+            .is_err()
+    );
+    let (mut copy, mut clock, mut replica) = serde_json::from_value::<Checkpoint>(encoded)
+        .unwrap()
+        .restore(&content, 8)
+        .unwrap();
+    let id = w.ship_queue(1)[0].id;
+    let cancel = Command::CancelSpecialShip {
+        country: "AAA".into(),
+        province: 1,
+        order_id: id,
+    };
+    host.submit(7, proposal(3, cancel.clone())).unwrap();
+    let (frame, outcome) = host
+        .seal(&mut w, &mut sim, vec![], false, &mut sink)
+        .unwrap();
+    replica.insert(frame).unwrap();
+    assert_eq!(
+        replica
+            .apply_next(&mut copy, &mut clock, &mut sink)
+            .unwrap()
+            .unwrap(),
+        outcome
+    );
+    assert_eq!(pool(&copy), before);
+    assert_eq!(pool(&w), before);
+    assert!(w.execute(cancel, now).is_err());
+    let mut repriced = w.clone();
+    repriced.execute(order.clone(), now).unwrap();
+    let key = repriced.ship_queue(1)[0].id;
+    repriced.country_mut("AAA").unwrap().finances.inflation = Money::ZERO;
+    repriced
+        .execute(
+            Command::CancelSpecialShip {
+                country: "AAA".into(),
+                province: 1,
+                order_id: key,
+            },
+            now.checked_add_days(700).unwrap(),
+        )
+        .unwrap();
+    assert_eq!(pool(&repriced), (before.0 - Money::from(55), before.1));
+    w.execute(order, now).unwrap();
+    let id = w.ship_queue(1)[0].id;
+    w.country_mut("AAA").unwrap().finances.inflation = Money::ZERO;
+    w.advance_navy(q.task.completes_on);
+    assert_eq!(w.fleets()[&id].flagships[&id], "AAA");
+    assert!(quote(&w).is_err());
+    assert_eq!(pool(&w), (before.0 - q.cost, before.1 - 300));
+    let sim = Simulation::new(q.task.completes_on);
+    assert_eq!(
+        SavedGame::capture(&w, &sim, "AAA")
+            .restore(&content)
+            .unwrap()
+            .world
+            .flagship_count("AAA"),
+        1
+    );
+}
+
+#[test]
+fn flagship_prize_keeps_origin_and_sinking_releases_the_slot() {
+    for bonus in [-1000, 1000] {
+        let mut w = conflict(96);
+        let mut defender = fleet("AAA", 21);
+        defender.flagships.insert(21, "AAA".into());
+        defender.condition.insert(
+            21,
+            ShipCondition {
+                hull: 1,
+                morale: 1000,
+            },
+        );
+        w.naval.fleets.insert(20, defender);
+        assert_eq!(w.flagship_count("AAA"), 1);
+        w.resolve_naval_combat_with_bonus(date(), |_| bonus);
+        assert_eq!(w.flagship_count("AAA"), 0);
+        assert_eq!(w.flagship_count("BBB"), 0);
+        assert_eq!(
+            w.fleets()[&10].flagships.get(&21).map(String::as_str),
+            (bonus > 0).then_some("AAA")
+        );
+    }
+}

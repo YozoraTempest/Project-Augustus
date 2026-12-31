@@ -322,10 +322,12 @@ impl World {
                 let fresh = self.recruit_budgets(missing.map(String::as_str));
                 cache.budgets.extend(fresh);
             }
+
             self.commission_wartime_general(tag, date);
             let army_index = cache
                 .armies
                 .get_or_insert_with(|| WarArmyIndex::from_world(self));
+            self.direct_assault(tag, date, army_index.owned_by(tag));
             let recruit = self.recruit_for_war(
                 tag,
                 date,

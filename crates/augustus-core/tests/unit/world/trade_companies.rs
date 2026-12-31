@@ -979,6 +979,7 @@ fn investment_chains_replace_modifiers_and_change_real_attrition() {
             movement: None,
             battle_id: None,
             retreating: false,
+            landing: None,
             retreat_shattered: Some(false),
             exiled: false,
             retreat_previous: None,

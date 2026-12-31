@@ -131,8 +131,10 @@ func _refresh(change: Dictionary) -> void:
 		var tip := text + "\n" + (reason if not reason.is_empty() else GameText.label("FINISHED_ON").replace("$DATE$", str(offer.get("ready", ""))))
 		var button: BaseButton = row if _ui == null else _ui.find_named("build_unit_banner", row)
 		if button != null:
-			button.disabled = not reason.is_empty()
-			button.tooltip_text = tip
+			if offer.has("flagship_cost"):
+				tip += "\n" + tr("AUG_FLAGSHIP_ORDER").format({"cost": offer.flagship_cost, "crew": offer.flagship_sailors, "date": offer.flagship_ready})
+			button.disabled = not reason.is_empty() and not offer.has("flagship_cost")
+			GameSession.ui_tooltip_manager.set_text_tooltip(button, tip)
 			button.mouse_filter = Control.MOUSE_FILTER_STOP
 		if _ui != null:
 			_ui.view.set_text_in_any(row, ["unit_name"], name)
@@ -157,19 +159,48 @@ func _refresh(change: Dictionary) -> void:
 		while _queue_labels.size() < orders.size():
 			var label := Label.new()
 			_queue.add_child(label)
+			label.gui_input.connect(_order_input.bind(label))
 			_queue_labels.append(label)
 		for index in _queue_labels.size():
 			var label := _queue_labels[index]
 			label.visible = index < orders.size()
-			if label.visible: label.text = "%s · %s" % [orders[index].name, orders[index].ready]
+			if label.visible:
+				label.text = "%s · %s" % [_order_name(orders[index]), orders[index].ready]
+				_order_hint(label, orders[index])
 
 func _bind_order(row: Control, order: Dictionary, is_new: bool) -> void:
 	if is_new: row.custom_minimum_size.y = row.size.y
-	_ui.view.set_text_in_any(row, ["unit_name"], str(order.name))
+	_ui.view.set_text_in_any(row, ["unit_name"], _order_name(order))
 	_ui.view.set_text_in_any(row, ["subunit_date"], str(order.ready))
 	_icon(row, KINDS.find(order.kind))
 	var band := _ui.view.get_control_in(row, "qband_regiment")
-	if band != null: band.tooltip_text = "%d%%" % (float(order.progress) / 10.0)
+	if band != null:
+		if is_new: band.gui_input.connect(_order_input.bind(band))
+		_order_hint(band, order)
+
+func _order_name(order: Dictionary) -> String:
+	return tr("AUG_FLAGSHIP_NAME").format({"name": order.name}) if order.get("flagship", false) else str(order.name)
+
+func _order_hint(control: Control, order: Dictionary) -> void:
+	var tip := "%d%%" % (float(order.progress) / 10.0)
+	var flagship: bool = order.get("flagship", false)
+	control.set_meta("flagship_order", order.id if flagship else 0)
+	if flagship:
+		control.mouse_filter = Control.MOUSE_FILTER_STOP
+		tip += "\n" + tr("AUG_FLAGSHIP_CANCEL")
+	GameSession.ui_tooltip_manager.set_text_tooltip(control, tip)
+
+func _order_input(event: InputEvent, control: Control) -> void:
+	if not (event is InputEventMouseButton and event.pressed and event.button_index == MOUSE_BUTTON_RIGHT):
+		return
+	var order := int(control.get_meta("flagship_order", 0))
+	if order == 0: return
+	control.accept_event()
+	var presentation := _presentation
+	var result := await GameSession.dispatch_command("cancel_special_ship", {"province_id": _port, "order_id": order})
+	if presentation == _presentation:
+		_failure = result.message
+		GameSession.ui_refresh.request(_refresh_id, false)
 
 func _build(kind: String) -> void:
 	if _port <= 0 or not GameSession.ui_refresh.describe(_refresh_id).get("active", false):
@@ -177,7 +208,8 @@ func _build(kind: String) -> void:
 	var epoch: int = GameSession.backend.get_ui_read_version().epoch
 	var port := _port
 	var presentation := _presentation
-	var result := await GameSession.dispatch_command("build_ship", {"province_id": port, "kind": kind})
+	var command := "build_flagship" if Input.is_key_pressed(KEY_SHIFT) else "build_ship"
+	var result := await GameSession.dispatch_command(command, {"province_id": port, "kind": kind})
 	if epoch != int(GameSession.backend.get_ui_read_version().epoch):
 		return
 	if result.ok: GameSession.ui_feedback.play_cue("build_navy")

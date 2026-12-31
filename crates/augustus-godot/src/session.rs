@@ -8635,6 +8635,27 @@ fn parse_player_command(
             fleet: id("fleet_id")?,
             army: id("army_id")?,
         },
+        "cancel_landing" => Command::CancelLanding {
+            country,
+            fleet: id("fleet_id")?,
+            army: id("army_id")?,
+            destination: id("destination")?,
+        },
+        "assault_fort" => Command::AssaultFort {
+            country,
+            province: province()?,
+        },
+        "build_flagship" => Command::BuildFlagship {
+            country,
+            province: province()?,
+            kind: {
+                let kind = text("kind")?;
+                augustus_core::ShipKind::ALL
+                    .into_iter()
+                    .find(|k| k.id() == kind)
+                    .ok_or(InvalidArgument("kind"))?
+            },
+        },
         "land_army" => Command::LandArmy {
             country,
             fleet: id("fleet_id")?,
@@ -8653,6 +8674,11 @@ fn parse_player_command(
                 .into_iter()
                 .map(|value| u32::try_from(value).map_err(|_| InvalidArgument("ships")))
                 .collect::<Result<_, _>>()?,
+        },
+        "cancel_special_ship" => Command::CancelSpecialShip {
+            country,
+            province: province()?,
+            order_id: id("order_id")?,
         },
         "cancel_construction" => Command::CancelConstruction {
             country,

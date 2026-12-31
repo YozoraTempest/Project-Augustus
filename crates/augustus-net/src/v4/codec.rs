@@ -1353,7 +1353,8 @@ impl Record for Fleet {
         w.bytes.push(
             u8::from(self.retreating)
                 | (u8::from(self.explorer) << 1)
-                | (u8::from(self.admiral.is_some()) << 2),
+                | (u8::from(self.admiral.is_some()) << 2)
+                | (u8::from(!self.flagships.is_empty()) << 3),
         );
         if let Some(id) = self.admiral {
             if id == 0 {
@@ -1361,9 +1362,15 @@ impl Record for Fleet {
             }
             w.var(u64::from(id));
         }
+        if !self.flagships.is_empty() {
+            w.var(self.flagships.len() as u64);
+            for (&key, origin) in &self.flagships {
+                w.var(u64::from(key));
+                w.name(origin);
+            }
+        }
         Ok(())
     }
-
     fn decode(r: &mut Reader) -> Result<Self> {
         let mission = match r.byte()? {
             0 => None,
@@ -1390,7 +1397,7 @@ impl Record for Fleet {
             condition.insert(id, ShipCondition { hull, morale });
         }
         let state = r.byte()?;
-        if state & !0b111 != 0 {
+        if state & !0b1111 != 0 {
             return Err(invalid());
         }
         let admiral = if state & 4 != 0 {
@@ -1402,7 +1409,25 @@ impl Record for Fleet {
         } else {
             None
         };
+        let mut flagships = BTreeMap::new();
+        if state & 8 != 0 {
+            let n = r.count()?;
+            if n == 0 || n > ships.len() {
+                return Err(invalid());
+            }
+            for _ in 0..n {
+                let key = read_u32(r)?;
+                let origin = r.name()?;
+                if !ships.contains_key(&key)
+                    || origin.is_empty()
+                    || flagships.insert(key, origin).is_some()
+                {
+                    return Err(invalid());
+                }
+            }
+        }
         Ok(Self {
+            flagships,
             mission,
             country,
             province,

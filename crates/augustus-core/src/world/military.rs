@@ -633,6 +633,7 @@ impl World {
                     movement: None,
                     battle_id: None,
                     retreating: false,
+                    landing: None,
                     retreat_shattered: Some(false),
                     exiled: false,
                     retreat_previous: None,
@@ -708,7 +709,7 @@ impl World {
                         || army.retreat_previous.is_some()
                         || army.strength() == 0
                 } else {
-                    !valid_province(army.province)
+                    army.landing.is_some() || !valid_province(army.province)
                 }
                 || army.regiments.is_empty()
                 || army

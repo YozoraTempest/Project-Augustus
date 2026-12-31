@@ -219,6 +219,7 @@ fn military_organization_and_transport_stop_training_without_losing_drill() {
     w.naval.fleets.insert(
         1,
         crate::Fleet {
+            flagships: Default::default(),
             country: TAG.into(),
             admiral: None,
             explorer: false,

@@ -17,6 +17,7 @@ fn opening_commanders_follow_their_service_and_retire_even_at_sea() {
         world.naval.fleets.insert(
             id,
             Fleet {
+                flagships: Default::default(),
                 country: "AAA".into(),
                 province: 1,
                 ships: [(id, model.into())].into(),

@@ -910,6 +910,9 @@ impl View<'_> {
         let mut t = Tables::default();
         self.forces(w, &mut t);
         if !controls {
+            for q in t.orders.values_mut().flatten() {
+                q.flagship_payment = None;
+            }
             t.recruitments.clear();
         }
         // Class and drill are private even when troop strength and paths are shared.
@@ -919,6 +922,7 @@ impl View<'_> {
             .chain(t.cargo.values_mut().flat_map(Map::values_mut))
         {
             if !controls || !self.own(&army.country) {
+                army.landing = None;
                 for regiment in &mut army.regiments {
                     regiment.class = Default::default();
                     regiment.restore_drill((0, 0)).expect("zero drill");
@@ -2036,6 +2040,18 @@ impl AuthoritativeDelta {
             states[id as usize] = v;
         }
         self.validate_administration(w, &states)?;
+        if self.tables.orders.values().flatten().flatten().any(|q| {
+            q.flagship_payment.is_some_and(|(cash, sailors)| {
+                observer
+                    || self.target.own() != Some(q.country.as_str())
+                    || cash < Money::ZERO
+                    || w.naval_rules.flagship.is_none_or(|r| r.sailors != sailors)
+                    || w.ship_definition(&q.model)
+                        .is_none_or(|m| m.kind == crate::ShipKind::Transport)
+            })
+        }) {
+            return Err(InvalidPatch);
+        }
         if observer
             && (self.tables.recruitments.values().any(Option::is_some)
                 || self.budget.is_some()
@@ -2713,6 +2729,13 @@ impl AuthoritativeDelta {
         }
         for (id, f) in projected_rows(baseline, w.fleets().iter(), &t.fleets) {
             if id == 0
+                || f.flagships.iter().any(|(key, tag)| {
+                    tag.is_empty()
+                        || f.ships
+                            .get(key)
+                            .and_then(|model| w.ship_definition(model))
+                            .is_none_or(|d| d.kind == crate::ShipKind::Transport)
+                })
                 || !w.valid_fleet_mission(f)
                 || !w.provinces.contains_key(&f.province)
                 || f.movement.as_ref().is_some_and(|m| m.path.is_empty())
@@ -2750,6 +2773,7 @@ impl AuthoritativeDelta {
         };
         for (id, a) in projected_rows(baseline, w.army_rows().iter(), &t.armies) {
             if id == 0
+                || a.landing.is_some()
                 || a.id() != id
                 || !w.provinces.contains_key(&a.province)
                 || !visible(&a.country, a.province)
@@ -2775,6 +2799,15 @@ impl AuthoritativeDelta {
                 if key == 0
                     || army.id() != key
                     || army.country != fleet.country
+                    || army.landing.is_some_and(|l| {
+                        self.target.observer()
+                            || own != Some(army.country.as_str())
+                            || l.task.started_on > self.date
+                            || l.task.is_complete(self.date)
+                            || fleet.movement.is_some()
+                            || l.task.started_on >= l.task.completes_on
+                            || !w.landing_coast(fleet.province, l.destination)
+                    })
                     || army.province != 0
                 {
                     return Err(InvalidPatch);

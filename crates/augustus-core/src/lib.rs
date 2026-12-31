@@ -58,6 +58,7 @@ mod modifier;
 mod movement;
 mod naval;
 pub mod script;
+pub use naval::FlagshipRules;
 pub use naval::SpecialShip;
 pub use naval::{
     Fleet, FleetMission, NavalError, NavalRules, ShipCondition, ShipDefinition, ShipKind,
@@ -159,6 +160,7 @@ pub use loan::{
     SubjectBenefits,
 };
 pub use manpower::{ManpowerPool, ManpowerRules, ManpowerSummary};
+pub use military::Landing;
 pub use military::{
     Army, ArmyRows, Leader, LeaderError, LeaderHistory, LeaderKind, MilitaryRules, MilitaryState,
     REGIMENT_STRENGTH, Recruitment, RecruitmentError, RecruitmentQuote, RecruitmentRefund,
@@ -182,6 +184,7 @@ pub use politics::{
     AutonomyAction, Coring, CultureRules, MAX_AUTONOMY_MILLI, MAX_STABILITY, MIN_STABILITY,
     MonarchPowerKind, MonarchPowerPool, NON_CORE_AUTONOMY_MILLI, PoliticsError, PoliticsRules,
 };
+pub use province::Assault;
 pub use province::{
     Development, OCCUPATION_PHASE_DAYS, OccupationProgress, Province, ProvinceKind, SiegeProgress,
     SiegeRoll,
