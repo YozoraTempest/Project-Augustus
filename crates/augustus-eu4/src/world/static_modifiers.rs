@@ -35,12 +35,36 @@ pub(crate) fn campaign_block(block: &str) -> bool {
     )
 }
 
+pub(super) fn yield_source(block: &str) -> Option<augustus_core::LocalYieldSource> {
+    use augustus_core::LocalYieldSource::*;
+    Some(match block {
+        "city" => City,
+        "land_province" => Land,
+        "core" => FullCore,
+        "non_core" => NonCore,
+        "colonial_core" => PartialCore,
+        "territory_core" => TerritoryCore,
+        "territory_non_core" => TerritoryNonCore,
+        _ => return None,
+    })
+}
+
 /// 未纳入此处装配的块、键或作用域返回 None，不能据此推断其他领域不支持。
 pub fn resolve_binding(block: &str, field: &str, scope: ModifierScope) -> Option<StaticBinding> {
     use ModifierKey::*;
     use StaticBinding::*;
     if scope == ModifierScope::Province {
         return match (block, field) {
+            ("city", "local_tax_modifier" | "local_sailors_modifier")
+            | ("land_province", "local_manpower_modifier")
+            | (
+                "core" | "colonial_core" | "territory_core" | "territory_non_core" | "non_core",
+                "local_tax_modifier"
+                | "local_manpower_modifier"
+                | "local_sailors_modifier"
+                | "min_local_autonomy"
+                | "local_missionary_strength",
+            ) => Some(Modifier(script::parse_modifier_key(field)?)),
             (
                 "same_culture_group" | "non_accepted_culture" | "non_accepted_culture_republic",
                 "local_manpower_modifier" | "local_sailors_modifier" | "local_tax_modifier",

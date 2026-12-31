@@ -76,7 +76,8 @@ fn load_layered_modifiers(
         let tape = script::parse(&file)?;
         for (key, operator, value) in tape.eu4_reader().fields() {
             let block = key.read_str();
-            if !matches!(
+            let yield_source = static_modifiers::yield_source(&block);
+            let ordinary_block = matches!(
                 block.as_ref(),
                 "bankruptcy"
                     | "peace"
@@ -96,14 +97,17 @@ fn load_layered_modifiers(
                     | "under_siege"
                     | "devastation"
                     | "prosperity"
-            ) {
+            );
+            if !ordinary_block && yield_source.is_none() {
                 continue;
             }
             script::equal(&file, operator, &block)?;
             let object = value
                 .read_object()
                 .map_err(|e| Error::invalid(&file.path, e.to_string()))?;
-            if matches!(block.as_ref(), "autonomy_increased" | "autonomy_decreased") {
+            if yield_source.is_some()
+                || matches!(block.as_ref(), "autonomy_increased" | "autonomy_decreased")
+            {
                 let rates = filtered_modifier_values(&file, &object, |name, key| {
                     static_modifiers::resolve_binding(
                         &block,
@@ -111,6 +115,10 @@ fn load_layered_modifiers(
                         augustus_core::ModifierScope::Province,
                     ) == Some(StaticBinding::Modifier(key))
                 })?;
+                if let Some(source) = yield_source {
+                    rules.local_yields.insert(source, rates);
+                    continue;
+                }
                 let unrest = match rates.get(&ModifierKey::LocalUnrest) {
                     Some(ModifierValue::Flat(value)) => Some(*value),
                     _ => None,

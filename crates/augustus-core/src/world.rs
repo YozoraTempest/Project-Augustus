@@ -48,6 +48,7 @@ mod colonies;
 mod institutions;
 pub mod leaders;
 mod loans;
+mod local_yields;
 mod manpower;
 mod mechanics;
 pub mod mercenaries;
@@ -1136,6 +1137,7 @@ impl World {
         context: LocalContext<'_>,
     ) -> ModifierAccumulator {
         let sources = self.modifier_sources(key);
+        self.collect_local_yields(id, key, &mut modifiers);
         if sources.land_goods {
             self.collect_land_goods(id, province, &mut modifiers, context.production_month);
         }

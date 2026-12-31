@@ -125,6 +125,7 @@ fn optional_groups_preserve_legacy_lists_events_and_province_markers() {
     e.core_levels
         .extend([(1, None), (2, Some(VisibleCoreLevel::Full))]);
     e.administration_version = Some(128);
+    e.state_land.extend([(1, None), (2, Some(true))]);
     e.army_tradition_milli = Some(0);
     e.navy_tradition_milli = Some(50_000);
     e.action_version = Some(u64::MAX);
@@ -206,7 +207,8 @@ fn extension_decoder_accepts_canonical_groups_only() {
         ("unknown G9 bit", &[1, 9, 8, 0, 0, 0, 1, 42, 0]),
         ("unknown group", &[1, 11, 4, 0, 0, 0, 1, 42, 0]),
         ("zero mask", &[1, 2, 0, 0, 0, 0, 0]),
-        ("unassigned bit", &[1, 2, 8, 0, 0, 0, 1, 42, 0]),
+        ("malformed state row", &[1, 2, 8, 0, 0, 0, 1, 42, 0]),
+        ("unassigned bit", &[1, 2, 16, 0, 0, 0, 1, 42, 0]),
         ("oversized payload", &[1, 2, 4, 0, 0, 0, 127, 42, 0]),
         ("empty payload", &[1, 2, 4, 0, 0, 0, 0, 0]),
         ("payload suffix", &[1, 2, 4, 0, 0, 0, 2, 42, 0, 0]),
@@ -281,6 +283,7 @@ fn slow_seat_sends_only_known_removals_and_discards_revoked_details() {
         .extensions_mut()
         .core_levels
         .insert(1, Some(VisibleCoreLevel::Full));
+    known.extensions_mut().state_land.insert(1, Some(true));
     assert!(!send(&mut q, 1, known.clone()));
     assert_eq!(receive(1), known);
     let mut dim = delta();
@@ -294,6 +297,7 @@ fn slow_seat_sends_only_known_removals_and_discards_revoked_details() {
         .company_regions
         .extend([("coast".into(), Some(2)), ("isles".into(), Some(1))]);
     a.extensions_mut().invalidated_provinces.extend([1, 2]);
+    a.extensions_mut().state_land.insert(2, Some(true));
     a.extensions_mut()
         .core_levels
         .insert(2, Some(VisibleCoreLevel::Territorial));
@@ -354,6 +358,7 @@ fn slow_seat_sends_only_known_removals_and_discards_revoked_details() {
         .company_regions
         .insert("coast".into(), None);
     expected.extensions_mut().core_levels.insert(1, None);
+    expected.extensions_mut().state_land.insert(1, None);
     expected.extensions_mut().invalidated_provinces.insert(3);
     assert_eq!(
         final_delta, expected,

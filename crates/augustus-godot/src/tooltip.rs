@@ -212,6 +212,20 @@ impl<'a> Text<'a> {
                     "GOVSC_OVEREXTENSION".into(),
                     format!(" {}%", Money::new(i64::from(permille), 1)),
                 ),
+                ModifierSource::ImplicitYieldBase => ("BASE".into(), String::new()),
+                ModifierSource::LocalYield { source } => {
+                    use augustus_core::LocalYieldSource::*;
+                    let name = match source {
+                        City => "city",
+                        Land => "land_province",
+                        FullCore => "core",
+                        PartialCore => "colonial_core",
+                        TerritoryCore => "territory_core",
+                        TerritoryNonCore => "territory_non_core",
+                        NonCore => "non_core",
+                    };
+                    (name.into(), String::new())
+                }
                 ModifierSource::NonCorePenalty => ("non_core".into(), String::new()),
                 ModifierSource::AutonomyChange => ("LOCAL_AUTONOMY_MOD".into(), String::new()),
                 ModifierSource::ArmyMaintenance { permille } => (

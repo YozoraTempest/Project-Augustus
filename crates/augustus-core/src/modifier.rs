@@ -424,6 +424,18 @@ pub enum ModifierScope {
     Province,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum LocalYieldSource {
+    City,
+    Land,
+    FullCore,
+    NonCore,
+    PartialCore,
+    TerritoryCore,
+    TerritoryNonCore,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ModifierSource {
@@ -625,6 +637,10 @@ pub enum ModifierSource {
         area: String,
         investment: String,
     },
+    LocalYield {
+        source: LocalYieldSource,
+    },
+    ImplicitYieldBase,
 }
 
 pub type ModifierValue = modifier::ModifierValue<Money>;

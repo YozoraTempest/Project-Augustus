@@ -605,6 +605,8 @@ pub struct DeltaExtensions {
     pub invalidated_provinces: Set<u32>,
     pub administration: Option<AdministrationSummary>,
     pub core_levels: Rows<u32, VisibleCoreLevel>,
+    /// Owner-only state membership. Only true is stored, None removes a row.
+    pub state_land: Rows<u32, bool>,
     pub administration_version: Option<u64>,
     pub army_tradition_milli: Option<u32>,
     pub navy_tradition_milli: Option<u32>,
