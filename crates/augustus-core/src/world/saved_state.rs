@@ -1203,6 +1203,9 @@ impl World {
             }
         }
         // 传教士和议题还可能受信仰守护者、教会及贸易政策影响。
+        if restored.invalid_pasha_assignments(date) {
+            return Err(SaveError::InvalidScript);
+        }
         restored.validate_saved_capacities(date)?;
         // Rebuilding projections does not constitute a simulation tick.
         restored.change_log = Default::default();

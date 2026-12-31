@@ -10,8 +10,8 @@ use serde_json::json;
 fn scenario() -> OpeningWorld {
     let (mut land,_files)=layer("Leviathan",&[
         ("map/area.txt","delta = { 1 3 } island = { 2 } coast = { 4 5 6 }"),
-        ("common/governments/council.txt","monarchy = { basic_reform = seal }"),
-        ("common/government_reforms/council.txt","seal = { basic_reform = yes monarchy = yes has_pashas = yes }"),
+        ("common/governments/council.txt","monarchy = { basic_reform = seal } republic = { basic_reform = council }"),
+        ("common/government_reforms/council.txt","seal = { basic_reform = yes monarchy = yes has_pashas = yes } council = { basic_reform = yes republic = yes has_pashas = no }"),
         ("common/religions/temple.txt","sun = { day = { icon = 1 color = { 1 2 3 } } } moon = { night = { icon = 2 color = { 2 3 4 } } }"),
         ("history/countries/FRA - Fen.txt","capital = 2 technology_group = belt government = monarchy religion = day"),
         ("history/provinces/1 - Dawn.txt","owner = FRA controller = FRA add_core = FRA base_tax = 8 base_production = 6 base_manpower = 5 trade_goods = reed religion = night"),
@@ -23,7 +23,20 @@ fn scenario() -> OpeningWorld {
         centralize_state = { statewide_governing_cost = -0.3 local_prosperity_growth = 0.42 local_state_maintenance_modifier = -0.15 }
         expanded_infrastructure = { local_governing_cost_increase = 6 local_governing_cost = 0.1 }
         pasha_state = { local_governing_cost = -0.1 min_local_autonomy = 17 local_state_maintenance_modifier = -0.25 local_autonomy = -0.12 local_tolerance_of_heathens = 8 }"),
+        ("common/event_modifiers/sites.txt","transition = { local_unrest = 2.75 }"),
+        ("common/scripted_effects/sites.txt","add_or_extend_province_modifier_effect = {
+            if = { limit = { has_province_modifier = $WHO$ } extend_province_modifier = { name = $WHO$ duration = $DAYS$ } }
+            else = { add_province_modifier = { name = $WHO$ duration = $DAYS$ } }
+        }"),
+        ("common/on_actions/sites.txt","on_remove_pasha = {
+            hidden_effect = { owner = { save_event_target_as = incumbent } }
+            area = { limit = { owned_by = event_target:incumbent }
+                add_or_extend_province_modifier_effect = { WHO = transition DAYS = 24 }
+            }
+        }"),
         ("decisions/sites.txt","country_decisions = {
+            elect = { ai_will_do = { factor = 0 } effect = { change_government = republic } }
+            crown = { ai_will_do = { factor = 0 } effect = { change_government = monarchy } }
             fund = { ai_will_do = { factor = 0 } effect = { add_adm_power = 1000 change_government_reform_progress = 40 add_treasury = 500 } }
             drift = { ai_will_do = { factor = 0 } effect = { 1 = { add_local_autonomy = 50 } } }
             move = { ai_will_do = { factor = 0 } effect = { set_capital = 1 } }
@@ -439,6 +452,49 @@ fn state_action_seat_and_replay() {
         w.administration_assessment("FRA").unwrap().used * Money::from(1000)
     );
     assert!(view.state_actions("FRA", "delta").is_none());
+    let command = order(&w, date, RemovePasha);
+    for sequence in 3..=4 {
+        host.submit(
+            1,
+            Proposal {
+                generation: 1,
+                seat: 1,
+                sequence,
+                command: command.clone(),
+            },
+        )
+        .unwrap();
+    }
+    let (sealed, report) = host
+        .seal(
+            &mut w,
+            &mut sim,
+            vec![],
+            false,
+            &mut EventSink::for_commit(),
+        )
+        .unwrap();
+    assert!(report.receipts[0].result.is_ok());
+    assert!(report.receipts[1].result.is_err());
+    reader.insert(sealed).unwrap();
+    assert_eq!(
+        reader
+            .apply_next(&mut replica, &mut clock, &mut EventSink::for_commit())
+            .unwrap(),
+        Some(report)
+    );
+    let (removed, _, _) = host
+        .checkpoint(&w, &sim)
+        .unwrap()
+        .restore(g.state(), 8)
+        .unwrap();
+    for restored in [&w, &replica, &removed] {
+        assert_eq!(transition(restored, 1), date.checked_add_days(24));
+        assert_eq!(
+            restored.state_actions("FRA", "delta"),
+            Some((Centralization::None, false))
+        );
+    }
 }
 
 #[test]
@@ -461,7 +517,7 @@ fn real_state_actions() {
         "funds",
         &[(
             "decisions/site.txt",
-            "country_decisions = { fund = { potential = { tag = FRA } effect = { add_adm_power = 200 change_government_reform_progress = 75 } ai_will_do = { factor = 0 } } }",
+            "country_decisions = { fund = { potential = { tag = FRA } effect = { add_adm_power = 200 change_government_reform_progress = 125 } ai_will_do = { factor = 0 } } }",
         )],
     );
     let stack = ContentStack::from_layers([rules.stack.layers(), &[layer]].concat());
@@ -504,6 +560,8 @@ fn real_state_actions() {
     .unwrap();
     let pasha = quote(&w, "TUR", AssignPasha).unwrap();
     let tur = pasha.area.clone();
+    let province = pasha.provinces[0].0;
+    let unrest = w.province_unrest(province, d).unwrap();
     let old = w.administration_assessment("TUR").unwrap().areas[&tur];
     let old_fee = w.monthly_state_maintenance("TUR").unwrap();
     w.execute(
@@ -528,6 +586,25 @@ fn real_state_actions() {
     )
     .unwrap();
     assert_eq!(w.administration_assessment("TUR").unwrap().areas[&tur], old);
+    assert_eq!(
+        w.script_catalog().pasha_removal,
+        Some(("pasha_removed_modifier".into(), 3650))
+    );
+    let rows = &w.script_state().province_modifiers[&province];
+    let row = rows
+        .iter()
+        .find(|m| m.id == "pasha_removed_modifier")
+        .unwrap();
+    assert_eq!(row.expires_on, d.checked_add_days(3650));
+    assert_eq!(
+        w.province_unrest(province, d).unwrap() - unrest,
+        Money::from(5)
+    );
+    eprintln!(
+        "TUR province {province}: unrest {unrest} -> {}, end {:?}",
+        w.province_unrest(province, d).unwrap(),
+        row.expires_on
+    );
     assert_eq!(w.monthly_state_maintenance("TUR").unwrap(), old_fee);
     // Controlled clock jump exercises the actual completion day, not a five-year campaign.
     let end = d.checked_add_months(60).unwrap();
@@ -539,6 +616,39 @@ fn real_state_actions() {
         bill(&w)
     );
     assert!(current < base && bill(&w) < maintenance);
+    let next = w.quote_state_action("FRA", &area, Centralize, end).unwrap();
+    assert_eq!((next.adm_cost, next.reform_cost_milli), (50, 50000));
+    let c = w.country("FRA").unwrap();
+    let before = (c.monarch_power.adm, c.reform_progress_milli);
+    w.execute(
+        Command::StateAction {
+            country: "FRA".into(),
+            expected: next,
+        },
+        end,
+    )
+    .unwrap();
+    let c = w.country("FRA").unwrap();
+    assert_eq!(
+        (
+            before.0 - c.monarch_power.adm,
+            before.1 - c.reform_progress_milli
+        ),
+        (50, 50000)
+    );
+    assert_eq!(
+        w.administration_assessment("FRA").unwrap().areas[&area],
+        current
+    );
+    let second = end.checked_add_months(60).unwrap();
+    Simulation::new(GameDate::new(second.year(), second.month(), second.day() - 1).unwrap())
+        .advance_days(&mut w, 1, Some("FRA"));
+    let after = w.administration_assessment("FRA").unwrap().areas[&area];
+    assert_eq!(base - current, current - after);
+    eprintln!(
+        "FRA second {area} {current} -> {after}, maintenance {}",
+        bill(&w)
+    );
 }
 
 #[test]
@@ -744,4 +854,112 @@ fn centralization_floor_keeps_expansion_flat_charge() {
         w.ai_centralize_state("FRA", sim.clock().date(), &[])
             .is_none()
     );
+}
+
+fn transition(w: &World, id: u32) -> Option<GameDate> {
+    let rows = w.script_state().province_modifiers.get(&id)?;
+    let mut matching = rows.iter().filter(|m| m.id == "transition");
+    let row = matching.next()?;
+    assert!(matching.next().is_none());
+    row.expires_on
+}
+
+#[test]
+fn pasha_removal_extends_owner_provinces_and_expires_after_cession() {
+    let g = scenario();
+    let mut w = g.state().clone();
+    let d = g.start_date();
+    let mut sim = Simulation::new(d);
+    let plain = w.clone();
+    assert_eq!(
+        w.script_catalog().pasha_removal,
+        Some(("transition".into(), 24))
+    );
+    w.execute(order(&w, d, AssignPasha), d).unwrap();
+    let mut divided = w.clone();
+    act(&mut divided, d, "cede");
+    divided.execute(order(&divided, d, RemovePasha), d).unwrap();
+    assert_eq!(transition(&divided, 1), None);
+    assert_eq!(transition(&divided, 3), d.checked_add_days(24));
+    let cmd = order(&w, d, RemovePasha);
+    w.execute(cmd.clone(), d).unwrap();
+    assert!(w.execute(cmd, d).is_err());
+    w = load(&g, &w, &sim);
+    for id in [1, 3] {
+        assert_eq!(transition(&w, id), d.checked_add_days(24));
+        assert_eq!(
+            w.province_unrest(id, d).unwrap() - plain.province_unrest(id, d).unwrap(),
+            Money::new(275, 2)
+        );
+    }
+    assert_eq!(transition(&w, 2), None);
+    sim.advance_days(&mut w, 5, Some("FRA"));
+    let day = sim.clock().date();
+    w.execute(order(&w, day, AssignPasha), day).unwrap();
+    w.execute(order(&w, day, RemovePasha), day).unwrap();
+    assert_eq!(
+        w.province_unrest(1, day).unwrap() - plain.province_unrest(1, day).unwrap(),
+        Money::new(275, 2)
+    );
+    act(&mut w, day, "cede");
+    w = load(&g, &w, &sim);
+    assert_eq!(transition(&w, 1), None);
+    assert_eq!(transition(&w, 3), d.checked_add_days(48));
+    sim.advance_days(&mut w, 42, Some("FRA"));
+    assert_eq!(transition(&w, 3), d.checked_add_days(48));
+    let before = w.province_unrest(3, sim.clock().date()).unwrap();
+    sim.advance_days(&mut w, 1, Some("FRA"));
+    assert_eq!(transition(&w, 1), None);
+    assert_eq!(transition(&w, 3), None);
+    assert_eq!(
+        before - w.province_unrest(3, sim.clock().date()).unwrap(),
+        Money::new(275, 2)
+    );
+}
+
+#[test]
+fn loss_of_government_ability_clears_assignments_without_manual_removal() {
+    let g = scenario();
+    let mut w = g.state().clone();
+    let d = g.start_date();
+    let sim = Simulation::new(d);
+    w.execute(order(&w, d, AssignPasha), d).unwrap();
+    let stale = order(&w, d, RemovePasha);
+    let assigned = serde_json::to_value(SavedGame::capture(&w, &sim, "FRA")).unwrap();
+    let mut replay = load(&g, &w, &sim);
+    for candidate in [&mut w, &mut replay] {
+        act(candidate, d, "elect");
+        assert_eq!(candidate.government_flag("FRA", "has_pashas"), Some(false));
+        assert_eq!(
+            candidate.state_actions("FRA", "delta"),
+            Some((Centralization::None, false))
+        );
+        assert_eq!(transition(candidate, 1), None);
+        let mut bad = serde_json::to_value(SavedGame::capture(candidate, &sim, "FRA")).unwrap();
+        bad["land_conditions"]["states"]["FRA"]["delta"] =
+            assigned["land_conditions"]["states"]["FRA"]["delta"].clone();
+        assert!(
+            serde_json::from_value::<SavedGame>(bad)
+                .unwrap()
+                .restore(g.state())
+                .is_err()
+        );
+        assert!(candidate.execute(stale.clone(), d).is_err());
+        assert!(
+            candidate
+                .quote_state_action("FRA", "delta", AssignPasha, d)
+                .is_err()
+        );
+        assert_eq!(used(candidate), used(g.state()));
+        assert_eq!(candidate.province_effective_autonomy_milli(3), Some(0));
+        *candidate = load(&g, candidate, &sim);
+        act(candidate, d, "crown");
+        assert_eq!(
+            candidate.state_actions("FRA", "delta"),
+            Some((Centralization::None, false))
+        );
+        candidate
+            .execute(order(candidate, d, AssignPasha), d)
+            .unwrap();
+    }
 }

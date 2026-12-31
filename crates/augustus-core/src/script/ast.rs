@@ -2235,6 +2235,9 @@ pub struct ScriptCatalog {
     pub mercenaries: crate::mercenaries::Catalog,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub on_actions: BTreeMap<String, Vec<super::HookAction>>,
+    /// Owned-area add-or-extend clause of the pasha removal hook.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pasha_removal: Option<(String, u32)>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub diplomatic_action_scripts: BTreeMap<String, super::DiplomaticActionScript>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]

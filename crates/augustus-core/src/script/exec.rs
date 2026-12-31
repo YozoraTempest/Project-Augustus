@@ -492,6 +492,7 @@ impl Runner<'_> {
         self.reconcile_estates(c, tag, depth)?;
         self.world.invalidate_government_mechanic_scope(tag);
         self.world.converge_government_absolutism(tag);
+        self.world.reconcile_pashas(tag, self.date);
         self.world
             .verify_government_invariants(tag)
             .map_err(ScriptError::from)?;

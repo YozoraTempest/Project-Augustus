@@ -159,7 +159,6 @@ impl World {
         s: &State,
         opening: GameDate,
     ) -> bool {
-        // The government flag is an assignment condition. Existing seats can always be removed.
         if s.pasha && (self.economy_rules.pasha.is_empty() || self.government(tag).is_none()) {
             return false;
         }
@@ -297,6 +296,11 @@ impl World {
                 .map_err(|_| CommandError::StateAction("state.payment"))?;
             self.countries.get_mut(tag).unwrap().monarch_power = pool;
         }
+        if q.action == StateAction::RemovePasha && self.script_catalog.pasha_removal.is_some() {
+            let mut staged = self.clone();
+            staged.pasha_removal_effect(&q, date)?;
+            *self = staged;
+        }
         self.change_sailor_capacity(tag, |w| {
             let s = w
                 .land_conditions
@@ -319,6 +323,83 @@ impl World {
         }
         self.mark_state_changes(tag, &q.area);
         Ok(())
+    }
+
+    fn pasha_removal_effect(
+        &mut self,
+        q: &StateActionQuote,
+        date: GameDate,
+    ) -> Result<(), CommandError> {
+        use crate::script::{EffectStmt, ScopeContext, ScopeTarget, ScriptError};
+        let Some((name, days)) = self.script_catalog.pasha_removal.clone() else {
+            return Ok(());
+        };
+        if self.script_catalog.ambiguous_modifiers.contains(&name) {
+            return Err(ScriptError::Unavailable.into());
+        }
+        for &(id, _) in &q.provinces {
+            let old = self
+                .script_state
+                .province_modifiers
+                .get(&id)
+                .and_then(|rows| rows.iter().find(|m| m.id == name));
+            let (start, hidden) = match old {
+                Some(m) => match m.expires_on {
+                    Some(end) => (end.max(date), m.hidden),
+                    None => continue,
+                },
+                None => (date, false),
+            };
+            let end = start
+                .checked_add_days(days)
+                .ok_or(ScriptError::InvalidDate)?;
+            let effect = EffectStmt::AddModifier {
+                id: name.clone(),
+                duration: Some(date.days_until(end) as u32),
+                hidden,
+            };
+            self.script_change(
+                &ScopeContext::new(ScopeTarget::Province(id)),
+                &effect,
+                date,
+                None,
+            )?;
+        }
+        Ok(())
+    }
+
+    // A change of government is not a manual removal. Never dispatch its
+    // unrest clause merely because a reform stopped providing the ability.
+    pub(crate) fn reconcile_pashas(&mut self, tag: &str, date: GameDate) {
+        let Some(states) = self.land_conditions.states.get(tag) else {
+            return;
+        };
+        if !states.values().any(|s| s.pasha)
+            || self.government_flag_at(tag, "has_pashas", date) != Some(false)
+        {
+            return;
+        }
+        let areas: Vec<_> = states
+            .iter()
+            .filter(|(_, s)| s.pasha)
+            .map(|(area, _)| area.clone())
+            .collect();
+        self.change_sailor_capacity(tag, |w| {
+            let states = w.land_conditions.states.get_mut(tag).unwrap();
+            for area in &areas {
+                states.get_mut(area).unwrap().pasha = false;
+            }
+        });
+        for area in areas {
+            self.mark_state_changes(tag, &area);
+        }
+    }
+
+    pub(in crate::world) fn invalid_pasha_assignments(&self, date: GameDate) -> bool {
+        self.land_conditions.states.iter().any(|(tag, states)| {
+            states.values().any(|s| s.pasha)
+                && self.government_flag_at(tag, "has_pashas", date) == Some(false)
+        })
     }
 
     fn mark_state_changes(&mut self, tag: &str, area: &str) {

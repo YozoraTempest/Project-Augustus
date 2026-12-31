@@ -509,6 +509,7 @@ impl World {
                     self.clear_conversion(id, previous);
                 }
                 self.lose_trade_site(previous, id);
+                self.clear_pasha_removal_on_transfer(id);
             }
             let target = new.as_deref().map(|tag| self.owner_core_target(tag, id));
             let p = self.provinces.get_mut(&id).unwrap();
