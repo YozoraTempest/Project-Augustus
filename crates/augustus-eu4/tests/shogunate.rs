@@ -543,30 +543,36 @@ mod scan;
 #[ignore = "requires EU4_GAME_DIR"]
 fn explicit_isolation_levels_are_a_control_only() {
     let root = std::path::PathBuf::from(std::env::var_os("EU4_GAME_DIR").unwrap());
-    let blocks = scan::scan(&ContentStack::single_base(root)).unwrap();
-    let rate = |suffix: &str| {
-        let id = format!("overlord_daimyo_{suffix}");
-        let block = blocks.iter().rev().find(|b| b.name == id).unwrap();
-        assert!(
-            !block.event_collision
-                && block.subject_types.is_empty()
-                && block.overlord_types.is_empty()
-        );
-        block
-            .fields
-            .iter()
-            .find(|f| f.raw_key == "prestige")
-            .unwrap()
-            .raw
-            .as_ref()
-            .unwrap()
-            .parse::<Money>()
-            .unwrap()
+    let base = ContentStack::single_base(root);
+    let read_rates = |stack: &ContentStack| {
+        let blocks = scan::scan(stack).unwrap();
+        let rate = |suffix: &str| {
+            let id = format!("overlord_daimyo_{suffix}");
+            let block = blocks.iter().rev().find(|b| b.name == id).unwrap();
+            assert!(
+                !block.event_collision
+                    && block.subject_types.is_empty()
+                    && block.overlord_types.is_empty()
+            );
+            block
+                .fields
+                .iter()
+                .find(|f| f.raw_key == "prestige")
+                .unwrap()
+                .raw
+                .as_ref()
+                .unwrap()
+                .parse::<Money>()
+                .unwrap()
+        };
+        let same = rate("same_isolationism");
+        let different = rate("different_isolationism");
+        let max = rate("isolationism_max");
+        let min = rate("isolationism_min");
+        [same, different, min, max]
     };
-    let same = rate("same_isolationism");
-    let different = rate("different_isolationism");
-    let max = rate("isolationism_max");
-    let min = rate("isolationism_min");
+    let rates = read_rates(&base);
+    let [same, different, min, max] = rates;
     #[derive(Clone, Copy)]
     enum Level {
         Ineligible,
@@ -574,7 +580,7 @@ fn explicit_isolation_levels_are_a_control_only() {
         Known(u8),
     }
     use Level::*;
-    let annual = |owner: Level, subjects: &[Level]| {
+    let aggregate = |[same, different, min, max]: [Money; 4], owner: Level, subjects: &[Level]| {
         let Known(owner) = owner else {
             return (None, matches!(owner, Unknown));
         };
@@ -594,6 +600,7 @@ fn explicit_isolation_levels_are_a_control_only() {
         });
         (value, incomplete)
     };
+    let annual = |owner, subjects: &[Level]| aggregate(rates, owner, subjects);
     assert_eq!(annual(Known(0), &[Known(0)]), (Some(same), false));
     assert_eq!(annual(Known(0), &[Known(4)]), (Some(different), false));
     assert_eq!(annual(Unknown, &[Known(0)]), (None, true));
@@ -616,9 +623,41 @@ fn explicit_isolation_levels_are_a_control_only() {
             false
         )
     );
+    let mut group = vec![Known(0); 11];
+    group.extend([Known(4); 2]);
+    let upper = annual(Known(0), &group).0.unwrap();
+    assert_eq!(upper, Money::ONE);
+    assert_ne!(upper, max + different * Money::TWO);
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("common/static_modifiers");
+    std::fs::create_dir_all(&path).unwrap();
+    std::fs::write(
+        path.join("zz_control.txt"),
+        "
+        overlord_daimyo_same_isolationism = { prestige = 0.06 }
+        overlord_daimyo_different_isolationism = { prestige = -0.12 }
+        overlord_daimyo_isolationism_min = { prestige = -1.2 }
+    ",
+    )
+    .unwrap();
+    let mut layers = base.layers().to_vec();
+    layers.push(ContentLayer {
+        id: "opposite".into(),
+        kind: LayerKind::Mod,
+        source: MountSource::Directory(dir.path().into()),
+        replace_paths: vec![],
+    });
+    let changed = read_rates(&ContentStack::from_layers(layers));
+    let lower = aggregate(changed, Known(4), &group).0.unwrap();
+    assert_eq!(lower, Money::new(-12, 1));
+    assert_ne!(lower, changed[2] + changed[0] * Money::TWO);
     let game = scenario(35, "");
-    for (level, expected) in [(1, max), (2, min)] {
-        let amount = annual(Known(level), &[Known(1); 32]).0.unwrap();
+    for (amount, expected) in [
+        (annual(Known(1), &[Known(1); 32]).0.unwrap(), max),
+        (annual(Known(2), &[Known(1); 32]).0.unwrap(), min),
+        (upper, Money::ONE),
+        (lower, Money::new(-12, 1)),
+    ] {
         assert_eq!(amount, expected);
         let mut catalog = game.state().script_catalog().clone();
         let id = "control";
@@ -807,4 +846,40 @@ fn later_bookmark_uses_current_shogun() {
     assert_eq!(peace(w, "TKG", k).unwrap().0, count);
     assert_eq!(peace(w, "ASK", k), None);
     assert_eq!(peace(w, "ODA", k), None);
+}
+
+#[test]
+#[ignore = "requires EU4_GAME_DIR with Mandate of Heaven"]
+fn historical_isolation_eligibility_does_not_supply_a_level() {
+    let root = std::path::PathBuf::from(std::env::var_os("EU4_GAME_DIR").unwrap());
+    let mut selection = RulesPreset::Base1375Free.selection();
+    selection
+        .dlcs
+        .push("dlc/dlc066_mandate_of_heaven/dlc066.zip".into());
+    let mounted = assemble_rules(&root, &ModCatalog::default(), selection).unwrap();
+    for (date, religion, eligible) in [
+        ("1579.1.23", "catholic", false),
+        ("1587.6.11", "shinto", true),
+    ] {
+        let game = mounted.opening(Some(date), None, None).unwrap();
+        let w = game.state();
+        let tag = "OTM";
+        let faith = w.country(tag).unwrap().religion.as_deref().unwrap();
+        let tie = w.diplomacy().subject(tag).unwrap();
+        let feature = w.script_catalog().faith_rules.features[faith]
+            .special_switches
+            .get("uses_isolationism")
+            .copied()
+            .unwrap_or(false);
+        println!(
+            "{date} {tag} {faith} {feature} {} {}",
+            tie.overlord,
+            tie.script_type_id()
+        );
+        assert_eq!(faith, religion);
+        assert_eq!(feature, eligible);
+        assert!(w.owned_land_provinces(tag).next().is_some());
+        assert_eq!(tie.overlord, "ODA");
+        assert_eq!(tie.script_type_id(), "daimyo_vassal");
+    }
 }
