@@ -71,3 +71,25 @@ impl World {
         });
     }
 }
+
+// 只认可本国触发器直接覆盖的首笔正统扣款。执行仍使用原效果，
+// 其余效果（包括嵌套扣款和延迟事件）继续逐项检查。
+impl crate::government::MechanicInteraction {
+    pub(crate) fn effects_after_shogunate_cost(
+        &self,
+        mechanic: &str,
+    ) -> &[crate::script::EffectStmt] {
+        use crate::script::{CompareOp, EffectStmt, Metric, TriggerExpr};
+        if mechanic == "shogunate_mechanic"
+            && matches!(self.id.as_str(), "sankin_kotai" | "expel_ronin" | "sword_hunt")
+            && let [EffectStmt::AddLegitimacy(delta), rest @ ..] = self.effect.as_slice()
+            && *delta < 0
+            && let TriggerExpr::And(terms) = &self.trigger
+            && terms.iter().any(|term| matches!(term, TriggerExpr::Compare(Metric::Legitimacy, CompareOp::Ge, bound) if *bound >= -i64::from(*delta)))
+            && terms.iter().any(|term| matches!(term, TriggerExpr::AnySubjectCountry(inner) if matches!(inner.as_ref(), TriggerExpr::IsSubjectOfType(id) if id == "daimyo_vassal")))
+        {
+            return rest;
+        }
+        &self.effect
+    }
+}

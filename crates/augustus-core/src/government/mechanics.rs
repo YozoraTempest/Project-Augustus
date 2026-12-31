@@ -1384,7 +1384,11 @@ fn analyze_interaction(
     }
     if interaction.cost_type.is_none() && interaction.cost.is_none() {
         let mut seen = BTreeSet::new();
-        if let Some(key) = a.undeclared_cost_issue(&interaction.effect, 0, &mut seen) {
+        if let Some(key) = a.undeclared_cost_issue(
+            interaction.effects_after_shogunate_cost(&def.id),
+            0,
+            &mut seen,
+        ) {
             a.gap(
                 SupportGapCode::UnsupportedCost,
                 SupportCategory::Cost,
