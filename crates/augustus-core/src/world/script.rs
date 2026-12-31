@@ -1595,7 +1595,11 @@ impl World {
             e,
             AddSubjectsDevelopmentDucats(_) | AddSubjectsDevelopmentManpower(_)
         ) {
-            let grant = e.subject_grant(self.direct_subject_development(t, date))?;
+            let development = self
+                .direct_subject_development(t, date)
+                .map(|(_, value)| value)
+                .sum();
+            let grant = e.subject_grant(development)?;
             // 零收益不产生变更，也不妨碍同一效果链继续发放限时修正。
             if grant.ducats_milli != 0 {
                 return self.apply_country_effect(t, &AddTreasury(grant.ducats_milli), date);

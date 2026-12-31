@@ -9339,6 +9339,133 @@ mod subject_interactions {
     }
 
     #[test]
+    fn subject_transfer_after_restore_rejects_even_an_equal_price() {
+        let date = day(1450, 1, 30);
+        let template = build();
+        let opening = World::new(
+            [
+                template.country("AAA").unwrap().clone(),
+                template.country("BBB").unwrap().clone(),
+                Country::new("CCC"),
+            ],
+            BTreeMap::from([
+                (1, owned_province("AAA", (2, 2, 2), 0)),
+                (2, owned_province("BBB", (1, 1, 1), 0)),
+                (3, owned_province("CCC", (1, 1, 1), 0)),
+            ]),
+            [1, 2, 3],
+            [],
+            common::military_rules(),
+            [],
+        )
+        .unwrap()
+        .with_age_rules(common::age_rules(), date)
+        .with_script_catalog(template.script_catalog().clone())
+        .with_government_history(template.government_histories().clone());
+        let original = tie(opening.clone(), SubjectKind::Vassal);
+        let old = order(&original, "cash");
+        let restored = SavedGame::capture(&original, &Simulation::new(date), "AAA")
+            .restore(&opening)
+            .unwrap()
+            .world;
+        assert_eq!(order(&restored, "cash"), old);
+        let mut ties = DiplomacyState::default();
+        ties.add_subject("CCC", "BBB", SubjectKind::Vassal);
+        ties.add_subject("AAA", "CCC", SubjectKind::March);
+        let mut changed = restored.with_diplomacy(ties);
+        let before = pools(&changed, "AAA");
+        assert_eq!(
+            changed.execute(old, date).unwrap_err().error_code(),
+            "mechanic.stale_quote"
+        );
+        assert_eq!(pools(&changed, "AAA"), before);
+        changed.execute(order(&changed, "cash"), date).unwrap();
+        assert_eq!(pools(&changed, "AAA").0 - before.0, Money::new(75, 1));
+    }
+
+    #[test]
+    fn conversion_grants_once_and_keeps_independent_timed_scopes() {
+        use augustus_core::{ReligionRules, script::ScopeRef};
+        let today = day(1450, 1, 30);
+        let mut base = tie(build(), SubjectKind::Vassal);
+        let mut religions = ReligionRules::default();
+        religions.faiths.insert("sunni".into(), Default::default());
+        let mut catalog = base.script_catalog().clone();
+        let mut sunni = FaithFeatures {
+            religion: "sunni".into(),
+            group: "muslim".into(),
+            ..Default::default()
+        };
+        sunni.support.status = FaithSupportStatus::Supported;
+        sunni
+            .switches
+            .insert(FaithResourceKind::Piety, FaithSwitchState::Yes);
+        catalog.faith_rules.features.insert("sunni".into(), sunni);
+        let grant = |days| E::AddModifier {
+            id: "levy".into(),
+            duration: Some(days),
+            hidden: false,
+        };
+        let interaction = &mut catalog
+            .government_rules
+            .mechanics
+            .get_mut("levies")
+            .unwrap()
+            .interactions[0];
+        interaction.effect.extend([
+            E::ChangeReligion("sunni".into()),
+            E::AddFaithResource {
+                kind: FaithResourceKind::Piety,
+                delta_micro: 250_000,
+            },
+            grant(3),
+            E::Scope(ScopeRef::CountryTag("BBB".into()), vec![grant(3)]),
+            E::Scope(ScopeRef::ProvinceId(1), vec![grant(5)]),
+            E::AddSubjectsDevelopmentManpower(50),
+        ]);
+        base = base
+            .with_religion_rules(religions)
+            .with_script_catalog(catalog)
+            .with_age_rules(common::age_rules(), today);
+        let (cash, men) = pools(&base, "AAA");
+        let cmd = order(&base, "cash");
+        base.execute(cmd.clone(), today).unwrap();
+        assert!(base.execute(cmd, today).is_err());
+        assert_eq!(pools(&base, "AAA"), (cash + Money::new(75, 1), men + 150));
+        assert_eq!(
+            base.faith_resource("AAA", FaithResourceKind::Piety)
+                .unwrap()
+                .value_micro,
+            250_000
+        );
+        for tag in ["AAA", "BBB"] {
+            let rows = &base.script_state().country_modifiers[tag];
+            assert_eq!(rows.len(), 1);
+            assert_eq!(rows[0].expires_on, today.checked_add_days(3));
+        }
+        let mut sim = Simulation::new(today);
+        sim.advance_days(&mut base, 3, None);
+        for tag in ["AAA", "BBB"] {
+            assert!(
+                base.script_state()
+                    .country_modifiers
+                    .get(tag)
+                    .is_none_or(Vec::is_empty)
+            );
+        }
+        assert_eq!(
+            base.script_state().province_modifiers[&1][0].expires_on,
+            today.checked_add_days(5)
+        );
+        assert_eq!(
+            base.quote_government_interaction("AAA", "levies", "men", sim.clock().date(), None)
+                .unwrap()
+                .block,
+            Some(MechanicBlock::Cooldown)
+        );
+    }
+
+    #[test]
     fn random_grants_and_late_failure_share_the_transaction() {
         let date = day(1450, 1, 30);
         let mut w = tie(build(), SubjectKind::Vassal);

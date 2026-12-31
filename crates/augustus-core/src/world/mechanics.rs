@@ -1896,7 +1896,14 @@ impl World {
                 ready_on,
                 cooldown_years: interaction.cooldown_years.unwrap_or(0),
                 subject_reward: if uses_subjects {
-                    let development = self.direct_subject_development(tag, date);
+                    let mut contributors = Vec::new();
+                    let development = self
+                        .direct_subject_development(tag, date)
+                        .map(|(subject, value)| {
+                            contributors.push(subject.to_owned());
+                            value
+                        })
+                        .sum();
                     // 扣费触发的资源端点也可能改旗标或关系，不能把扣费前的分支当成确定收益。
                     let reward = if interaction.cost_type.is_none() {
                         Evaluator::new(self, date, humans).subject_reward(
@@ -1911,6 +1918,7 @@ impl World {
                         country: tag.into(),
                         mechanic_id: mechanic_id.into(),
                         interaction_id: interaction_id.into(),
+                        contributors,
                         development,
                         reward,
                     }))

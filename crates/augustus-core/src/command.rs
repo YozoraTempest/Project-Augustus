@@ -871,13 +871,14 @@ pub enum InteractionPaymentExpectation {
     },
 }
 
-/// 属国收益只绑定本次交互。随机、跨作用域或依赖前序写入时只锁定起始发展度。
+/// 属国收益只绑定本次交互。即使总发展度相等，换掉贡献国也必须重新报价。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct SubjectRewardExpectation {
     pub country: String,
     pub mechanic_id: String,
     pub interaction_id: String,
+    pub contributors: Vec<String>,
     pub development: i64,
     pub reward: Option<SubjectReward>,
 }

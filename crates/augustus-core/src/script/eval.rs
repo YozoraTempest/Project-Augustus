@@ -325,9 +325,13 @@ pub(super) fn subject_countries<'a>(
 
 impl World {
     /// 与 every_subject_country 共用直属关系列表。按现有领土计算，不追溯附庸的附庸。
-    pub(crate) fn direct_subject_development(&self, tag: &str, date: GameDate) -> i64 {
+    pub(crate) fn direct_subject_development<'a>(
+        &'a self,
+        tag: &'a str,
+        date: GameDate,
+    ) -> impl Iterator<Item = (&'a str, i64)> + 'a {
         subject_tags(self, tag)
-            .filter(|subject| {
+            .filter(move |subject| {
                 *subject != tag
                     && self
                         .diplomacy()
@@ -335,17 +339,21 @@ impl World {
                         .and_then(|tie| tie.established_on)
                         .is_none_or(|start| start <= date)
             })
-            .flat_map(|subject| self.owned_land_provinces(subject))
-            .filter(|&id| {
-                self.shadow_target.is_none()
-                    || self
-                        .player_visibility()
-                        .get(id as usize)
-                        .is_some_and(|&v| v > 0)
+            .filter_map(move |subject| {
+                let development: i64 = self
+                    .owned_land_provinces(subject)
+                    .filter(|&id| {
+                        self.shadow_target.is_none()
+                            || self
+                                .player_visibility()
+                                .get(id as usize)
+                                .is_some_and(|&v| v > 0)
+                    })
+                    .filter_map(|id| self.province(id)?.development.total())
+                    .map(|dev| dev as i64)
+                    .sum();
+                (development > 0).then_some((subject, development))
             })
-            .filter_map(|id| self.province(id)?.development.total())
-            .map(|dev| dev as i64)
-            .sum()
     }
 }
 
