@@ -668,6 +668,29 @@ impl<'a> SupportAnalyzer<'a> {
 
     fn check_effect(&mut self, effect: &EffectStmt, path: &str) {
         if self.runtime && effect.has_scoped_body() {
+            // 可选分支仍由执行器按当前作用域判断。若每条路径都包含无法
+            // 执行的写入，则不应提供必然失败的报价。
+            if let EffectStmt::If {
+                branches,
+                otherwise,
+            } = effect
+            {
+                let blocker = |body: &[EffectStmt]| {
+                    body.iter().position(|stmt| {
+                        matches!(
+                            stmt,
+                            EffectStmt::Unsupported
+                                | EffectStmt::UnsupportedNamed(_)
+                                | EffectStmt::UnsupportedGovernment(_)
+                        )
+                    })
+                };
+                if let Some(index) = blocker(otherwise)
+                    && branches.iter().all(|(_, body)| blocker(body).is_some())
+                {
+                    self.check_effect(&otherwise[index], &format!("{path}.else[{index}]"));
+                }
+            }
             return;
         }
         use EffectStmt::*;

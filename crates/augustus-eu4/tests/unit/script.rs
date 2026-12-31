@@ -7007,6 +7007,15 @@ fn real_eu4_government_interaction_commands_apply_effects_and_cooldowns() {
 
     // 伊克塔：零费用无声明扣款、显式共享令牌与 20 年冷却，真实持久修正生效。
     let mut iqta = base.clone();
+    for id in ["efficient_tax_farming", "land_acquisition"] {
+        let blocked = iqta
+            .quote_government_interaction("ADE", "iqta_mechanic", id, start, humans)
+            .unwrap();
+        assert!(
+            !blocked.available && !blocked.supported && blocked.expected.is_none(),
+            "{blocked:?}"
+        );
+    }
     let quote = iqta
         .quote_government_interaction("ADE", "iqta_mechanic", "lenient_taxation", start, humans)
         .unwrap();
