@@ -322,7 +322,9 @@ fn installation_campaign() {
                     .unwrap()
                     .entries
                     .iter()
-                    .any(|e| matches!(&e.source,ModifierSource::Campaign{block} if block==name))
+                    .filter(|e| matches!(&e.source,ModifierSource::Campaign{block} if block==name))
+                    .count()
+                    == 1
             })
             .count();
         assert_eq!(present, n, "{name}");
@@ -590,4 +592,84 @@ fn disabled_ai_and_explicit_zero() {
     );
     assert!(CampaignOptions::parse("hard", "historical", Some(7)).is_err());
     assert!(CampaignOptions::parse("unknown", "off", None).is_err());
+}
+
+#[test]
+fn serial_and_parallel_replay_keep_luck_across_month_end_handover() {
+    use augustus_core::compute::{BatchSize, map_batch};
+    let opening = opening("");
+    let mut w = start(opening.state(), "hard", "random");
+    let mut simulation = Simulation::new(opening.start_date());
+    let mut host = Host::new(
+        &mut w,
+        1,
+        [(
+            1,
+            Seat {
+                country: "FRA".into(),
+                peer: Some(1),
+            },
+        )]
+        .into(),
+        true,
+        32,
+    )
+    .unwrap();
+    let checkpoint = serde_json::to_vec(&host.checkpoint(&w, &simulation).unwrap()).unwrap();
+    let mut events = EventSink::new(64);
+    let mut frames = Vec::new();
+    let mut states = Vec::new();
+    for day in 1..=22 {
+        let controls = match day {
+            1 => vec![Control::Pause(false)],
+            19 => vec![Control::Assign {
+                seat: 1,
+                peer: None,
+            }],
+            21 => vec![Control::Assign {
+                seat: 1,
+                peer: Some(2),
+            }],
+            _ => Vec::new(),
+        };
+        let (frame, _) = host
+            .seal(&mut w, &mut simulation, controls, true, &mut events)
+            .unwrap();
+        frames.push(frame);
+        if day >= 19 {
+            assert_eq!(
+                bonus(&w, "ENG", ModifierKey::GlobalTaxIncome),
+                Money::from(72)
+            );
+            assert_eq!(bonus(&w, "FRA", ModifierKey::Diplomats), Money::ZERO);
+            states
+                .push(serde_json::to_vec(&SavedGame::capture_observing(&w, &simulation)).unwrap());
+        }
+    }
+    let replay = |&days: &usize| {
+        let (mut replica, mut clock, mut receiver) =
+            serde_json::from_slice::<Checkpoint>(&checkpoint)
+                .unwrap()
+                .restore(opening.state(), 32)
+                .unwrap();
+        let mut sink = EventSink::new(64);
+        for frame in &frames[..days] {
+            receiver.insert(frame.clone()).unwrap();
+            receiver
+                .apply_next(&mut replica, &mut clock, &mut sink)
+                .unwrap()
+                .unwrap();
+        }
+        serde_json::to_vec(&SavedGame::capture_observing(&replica, &clock)).unwrap()
+    };
+    for threshold in [usize::MAX, 1] {
+        let actual = map_batch(&[19, 20, 21, 22], threshold, BatchSize::Ordinary, replay);
+        for (day, (expected, restored)) in states.iter().zip(actual).enumerate() {
+            assert!(
+                expected == &restored,
+                "replay diverged after day {}",
+                19 + day
+            );
+        }
+    }
 }

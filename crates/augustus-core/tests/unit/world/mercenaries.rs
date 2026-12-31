@@ -446,6 +446,48 @@ fn emergency_company_reserves_upkeep_and_refunds_original_inflated_price() {
     premium.guard_rules_mut().low_range = Some([Money::ZERO, Money::new(5, 1)]);
     premium.guard_rules_mut().mercenary_cost = -150;
     assert_eq!(price(&premium), Money::new(418, 2));
+
+    // Luck and professionalism add to the national hire price while upkeep stays fixed.
+    let mut lucky = premium
+        .clone()
+        .with_campaign_rules(crate::campaign::CampaignRules {
+            historical: vec!["AAA".into()],
+            modifiers: [(
+                "luck".into(),
+                [(MercenaryCost, crate::ModifierValue::Permille(-200))].into(),
+            )]
+            .into(),
+            ..Default::default()
+        });
+    lucky
+        .configure_campaign(
+            crate::campaign::CampaignOptions::parse("normal", "historical", None).unwrap(),
+        )
+        .unwrap();
+    lucky.set_local_control(None);
+    let quote = |w: &World| w.quote_mercenary("AAA", "company", 1, date()).unwrap();
+    let previous = quote(&premium);
+    let signed = quote(&lucky);
+    assert_eq!(
+        (signed.monthly, signed.capacity),
+        (previous.monthly, previous.capacity)
+    );
+    assert_eq!(signed.cost, Money::new(33, 1));
+    assert!(lucky.hire_mercenary("AAA", &previous, date()).is_err());
+    assert_eq!(choose(&mut lucky), Some(1));
+    assert_eq!(
+        lucky.countries["AAA"].finances.treasury(),
+        Money::new(21, 1)
+    );
+    lucky.set_local_control(Some("AAA"));
+    lucky.change_army_professionalism("AAA", Money::ONE);
+    lucky.provinces.get_mut(&1).unwrap().controller = Some("BBB".into());
+    lucky.settle_mercenaries(date());
+    assert_eq!(
+        lucky.countries["AAA"].finances.treasury(),
+        Money::new(54, 1)
+    );
+
     assert_eq!(choose(&mut premium), Some(1));
     assert_eq!(
         premium.countries["AAA"].finances.treasury(),
