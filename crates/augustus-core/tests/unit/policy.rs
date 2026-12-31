@@ -134,6 +134,15 @@ fn policy_gate_evaluation_keeps_unknown_three_valued() {
 fn policy_consumers_match_supported_modifier_keys() {
     let consumers = [
         (
+            ModifierKey::MercenaryManpower,
+            PolicyConsumer::MercenaryManpower,
+        ),
+        (
+            ModifierKey::MercMaintenanceModifier,
+            PolicyConsumer::MercMaintenanceModifier,
+        ),
+        (ModifierKey::MercenaryCost, PolicyConsumer::MercenaryCost),
+        (
             ModifierKey::MoraleDamageReceived,
             PolicyConsumer::MoraleDamageReceived,
         ),
@@ -343,6 +352,9 @@ fn policy_consumers_match_supported_modifier_keys() {
         use crate::DirtyDomains as D;
         use PolicyConsumer::*;
         let expected = match consumer {
+            MercenaryCost | MercMaintenanceModifier | MercenaryManpower => {
+                D::MILITARY | D::MERCENARIES | D::TREASURY
+            }
             GlobalTax | MonthlyAutonomy => D::TREASURY | D::PROVINCE_ECO,
             ProductionEfficiency | TradeEfficiency | GoodsProduced => {
                 D::TREASURY | D::PROVINCE_ECO | D::TRADE

@@ -36,6 +36,9 @@ macro_rules! with_military_consumers {
             HeavyShipPower => HeavyShipPower, Permille, "world.heavy_ship_power", D::MILITARY;
             GalleyPower => GalleyPower, Permille, "world.galley_power", D::MILITARY;
             MoraleDamageReceived => MoraleDamageReceived, Permille, "world.morale_damage_received", D::MILITARY;
+            MercenaryCost => MercenaryCost, Permille, "world.mercenary_cost", D::MILITARY | D::MERCENARIES | D::TREASURY;
+            MercMaintenanceModifier => MercMaintenanceModifier, Permille, "world.merc_maintenance_modifier", D::MILITARY | D::MERCENARIES | D::TREASURY;
+            MercenaryManpower => MercenaryManpower, Permille, "world.mercenary_manpower", D::MILITARY | D::MERCENARIES | D::TREASURY;
         }
     };
 }

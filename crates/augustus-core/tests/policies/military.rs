@@ -113,6 +113,13 @@ fn defense_follows_recipient_and_phase_only() {
 use augustus_core::{EconomyRules, NavalRules, ShipDefinition, ShipKind};
 
 fn campaign(effects: &[(&str, ModifierKey, ModifierValue)]) -> World {
+    configured_campaign(effects, |_, _, _| {})
+}
+
+fn configured_campaign(
+    effects: &[(&str, ModifierKey, ModifierValue)],
+    configure: impl FnOnce(&mut augustus_core::MilitaryRules, &mut Country, &mut Province),
+) -> World {
     let mut rules = common::military_rules();
     rules.infantry_cost = Money::from(12);
     rules.land_maintenance_factor = Money::ONE;
@@ -143,8 +150,9 @@ fn campaign(effects: &[(&str, ModifierKey, ModifierValue)]) -> World {
         p.development.manpower = Some(2);
         (c, p)
     };
-    let (a, mut p) = side("AAA", 1);
+    let (mut a, mut p) = side("AAA", 1);
     p.buildings.insert("tower".into());
+    configure(&mut rules, &mut a, &mut p);
     let (b, q) = side("BBB", 2);
     let mut world = World::new(
         [a, b, Country::new(REBEL_TAG)],
@@ -874,3 +882,6 @@ fn wartime_ai_obeys_modified_limit_and_player_seat() {
     assert!(ai.is_some());
     assert_eq!((capped, human), (None, None));
 }
+
+#[path = "military/contracts.rs"]
+mod contracts;
