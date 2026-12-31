@@ -171,6 +171,26 @@ impl World {
             && self.occupation_fort_level(id) == 0
     }
 
+    pub(crate) fn has_unfortified_capital_occupation(&self) -> bool {
+        self.country_entries().any(|(tag, country)| {
+            let Some(id) = country.capital else {
+                return false;
+            };
+            let Some(p) = self.province(id) else {
+                return false;
+            };
+            let (Some(progress), Some(controller)) = (&p.occupation, p.controller.as_deref())
+            else {
+                return false;
+            };
+            p.owner.as_ref() == Some(tag)
+                && self.can_occupy_without_fort(id)
+                && (progress.occupier == crate::REBEL_TAG
+                    || controller == crate::REBEL_TAG
+                    || self.at_war(&progress.occupier, controller))
+        })
+    }
+
     pub(super) fn can_resume_occupation(&self, id: u32, controller: &str, besieger: &str) -> bool {
         if !self.can_occupy_without_fort(id) || self.battle_in_province(id).is_some() {
             return false;

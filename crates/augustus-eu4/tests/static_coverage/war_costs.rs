@@ -430,23 +430,27 @@ fn capital_game(level: i32) -> OpeningWorld {
         &[(
             "common/static_modifiers/z.txt",
             &format!(
-                "all_nations = {{ land_forcelimit = 14 }} capital_city = {{ fort_level = {level} }}"
+                "all_nations = {{ land_forcelimit = 14 }} capital_city = {{ fort_level = {level} }} difficulty_hard_ai = {{ siege_ability = 0.1 }}"
             ),
         )],
     );
     opening(&stack(&[content])).unwrap()
 }
 
+fn invade_capital(w: &mut World, sim: &mut Simulation) {
+    let army = |tag: &str| w.armies().values().find(|a| a.country == tag).unwrap().id();
+    let (attack, defend) = (army("FRA"), army("ENG"));
+    w.move_army("ENG", defend, 6, sim.clock().date()).unwrap();
+    sim.advance_days(w, 20, None);
+    w.declare_war("FRA", "ENG", sim.clock().date()).unwrap();
+    w.move_army("FRA", attack, 5, sim.clock().date()).unwrap();
+}
+
 fn capital_siege() -> (World, SavedGame) {
     let game = capital_game(2);
     let mut sim = Simulation::new(game.start_date());
     let mut w = game.into_world();
-    let army = |tag: &str| w.armies().values().find(|a| a.country == tag).unwrap().id();
-    let (attack, defend) = (army("FRA"), army("ENG"));
-    w.move_army("ENG", defend, 6, sim.clock().date()).unwrap();
-    sim.advance_days(&mut w, 20, None);
-    w.declare_war("FRA", "ENG", sim.clock().date()).unwrap();
-    w.move_army("FRA", attack, 5, sim.clock().date()).unwrap();
+    invade_capital(&mut w, &mut sim);
     let zero = capital_game(0);
     let idle = SavedGame::capture(&w, &sim, "FRA")
         .restore(zero.state())
@@ -519,10 +523,6 @@ fn saved_capital_siege_keeps_the_phase_when_the_positive_limit_falls() {
 
 #[test]
 fn v28_unbuilt_capital_resumes_only_the_current_occupation_phase() {
-    use augustus_core::{
-        EventSink,
-        lockstep::{Control, Host, Seat},
-    };
     use serde_json::json;
 
     let (_, save) = capital_siege();
@@ -559,6 +559,23 @@ fn v28_unbuilt_capital_resumes_only_the_current_occupation_phase() {
         *broken.pointer_mut(path).unwrap() = bad;
         assert!(restore(broken, content).is_err(), "{path}");
     }
+    // 同一进攻方由困难 AI 控制后，阶段变短，不能按 30 日占领恢复。
+    let mut faster = restore(old.clone(), capital_game(2).state()).unwrap();
+    faster
+        .world
+        .configure_campaign(
+            augustus_core::campaign::CampaignOptions::parse("hard", "off", None).unwrap(),
+        )
+        .unwrap();
+    faster.world.set_local_control(Some("ENG"));
+    assert_eq!(faster.world.siege_phase_days(5), 27);
+    assert!(matches!(
+        SavedGame::capture(&faster.world, &faster.simulation, "ENG").restore(content),
+        Err(augustus_core::SaveError::InvalidWorld(
+            augustus_core::WorldError::InvalidSiege { province: 5 }
+        ))
+    ));
+
     let mut moved = old.clone();
     let eng = moved["countries"]
         .as_array_mut()
@@ -570,7 +587,10 @@ fn v28_unbuilt_capital_resumes_only_the_current_occupation_phase() {
     assert!(restore(moved, content).is_err());
 
     let mut first = old.clone();
-    first["provinces"]["5"]["siege"] = json!({"besieger":"FRA","days":7,"status":0,"breaches":0,"last_roll":null,"last_result":null});
+    first["provinces"]["5"]["siege"] = json!({
+        "besieger":"FRA", "days":7, "status":0, "breaches":0,
+        "last_roll":null, "last_result":null
+    });
     let mut leaving = restore(first, content).unwrap();
     let attack = leaving
         .world
@@ -630,6 +650,15 @@ fn v28_unbuilt_capital_resumes_only_the_current_occupation_phase() {
     );
     assert_eq!(again.world.traditions("FRA"), before);
 
+    resume_with_ai_and_reassignment(w, sim, content);
+}
+
+fn resume_with_ai_and_reassignment(w: &mut World, sim: &mut Simulation, content: &World) {
+    use augustus_core::{
+        EventSink,
+        lockstep::{Control, Host, Seat},
+    };
+
     let mut host = Host::new(
         w,
         1,
@@ -677,4 +706,84 @@ fn v28_unbuilt_capital_resumes_only_the_current_occupation_phase() {
         serde_json::to_value(SavedGame::capture_observing(w, sim)).unwrap(),
         serde_json::to_value(SavedGame::capture_observing(&peer, &clock)).unwrap()
     );
+}
+
+#[test]
+fn native_capital_occupation_requires_a_reader_that_keeps_its_days() {
+    use serde_json::json;
+
+    let game = capital_game(0);
+    let mut sim = Simulation::new(game.start_date());
+    let mut w = game.state().clone();
+    let capture = |world: &World, sim: &Simulation| {
+        serde_json::to_value(SavedGame::capture(world, sim, "FRA")).unwrap()
+    };
+    let restore = |data| {
+        serde_json::from_value::<SavedGame>(data)
+            .unwrap()
+            .restore(game.state())
+    };
+    let marker = json!({"war_taxes":0, "truce_victors":0});
+    let mut idle = capture(&w, &sim);
+    assert!(idle.get("required_state").is_none());
+    idle["required_state"] = marker.clone();
+    assert!(restore(idle).is_err());
+
+    invade_capital(&mut w, &mut sim);
+    for _ in 0..60 {
+        sim.advance_days(&mut w, 1, None);
+        if w.province(5).unwrap().occupation.is_some() {
+            break;
+        }
+    }
+    sim.advance_days(&mut w, 6, None);
+    let active = capture(&w, &sim);
+    assert_eq!(active["provinces"]["5"]["occupation"]["days"], 7);
+    assert_eq!(active["required_state"], marker);
+    let mut unmarked = active.clone();
+    unmarked.as_object_mut().unwrap().remove("required_state");
+    for data in [unmarked, active.clone()] {
+        let mut loaded = restore(data).unwrap();
+        assert_eq!(capture(&loaded.world, &loaded.simulation), active);
+        loaded.simulation.advance_days(&mut loaded.world, 23, None);
+        assert_eq!(
+            loaded.world.province(5).unwrap().controller.as_deref(),
+            Some("FRA")
+        );
+        assert!(
+            capture(&loaded.world, &loaded.simulation)
+                .get("required_state")
+                .is_none()
+        );
+    }
+    for (path, value) in [
+        ("/provinces/5/occupation", json!(null)),
+        ("/provinces/5/occupation/days", json!(30)),
+        ("/provinces/5/occupation/occupier", json!("ENG")),
+        ("/required_state/truce_victors", json!(1)),
+        ("/wars/active", json!({})),
+    ] {
+        let mut bad = active.clone();
+        *bad.pointer_mut(path).unwrap() = value;
+        assert!(restore(bad).is_err(), "{path}");
+    }
+    w.execute(taxes(true), sim.clock().date()).unwrap();
+    let mut mixed = capture(&w, &sim);
+    assert_eq!(
+        mixed["required_state"],
+        json!({"war_taxes":1,"truce_victors":0})
+    );
+    assert!(
+        restore(mixed.clone())
+            .unwrap()
+            .world
+            .war_taxes_enabled("FRA")
+    );
+    mixed["required_state"] = marker;
+    assert!(restore(mixed).is_err());
+    w.execute(taxes(false), sim.clock().date()).unwrap();
+    w.set_capital("ENG", 6).unwrap();
+    let other = capture(&w, &sim);
+    assert_eq!(other["provinces"]["5"]["occupation"]["days"], 7);
+    assert!(other.get("required_state").is_none());
 }

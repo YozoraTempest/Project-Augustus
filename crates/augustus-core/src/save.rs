@@ -233,7 +233,11 @@ impl SavedGame {
         let (countries, provinces) = world.capture_entities();
         let wars = world.clone_wars();
         Self {
-            required_state: RequiredState::collect(&countries, &wars),
+            required_state: RequiredState::collect(&countries, &wars).or_else(|| {
+                world
+                    .has_unfortified_capital_occupation()
+                    .then(RequiredState::default)
+            }),
             infrastructure_payments: world.infrastructure_payments.clone(),
             court: world.capture_court(),
             campaign: world.campaign.clone(),
@@ -338,7 +342,9 @@ impl SavedGame {
         content: &World,
         allow_observer: bool,
     ) -> Result<RestoredGame, SaveError> {
-        if self.required_state != RequiredState::collect(&self.countries, &self.wars) {
+        let counted = RequiredState::collect(&self.countries, &self.wars);
+        let occupation_marker = self.required_state == Some(RequiredState::default());
+        if self.required_state.unwrap_or_default() != counted.unwrap_or_default() {
             return Err(SaveError::InvalidDomain("required_state".into()));
         }
         if &self.rules_selection != content.rules_selection() {
@@ -440,6 +446,11 @@ impl SavedGame {
 
         if tracked {
             world.track_player_visibility(Some(&self.player_country));
+        }
+        // 旧 v28 允许无标记的占领。双零只可指向档内已有、已验证的无堡首都占领，
+        // 不能由下面待恢复的围城补出。缺少对该状态支持的读端会拒绝此标记。
+        if occupation_marker && !world.has_unfortified_capital_occupation() {
+            return Err(SaveError::InvalidDomain("required_state".into()));
         }
         for record in &resumed_capital_occupations {
             world.resume_capital_occupation(record)?;
@@ -563,7 +574,7 @@ impl SaveError {
 // Published v28 readers reject unknown SavedGame fields but ignore unknown
 // nested fields. Only require newer readers when those fields carry state.
 // Fleet missions already use a closed enum, so unknown missions fail decoding.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct RequiredState {
     war_taxes: usize,
