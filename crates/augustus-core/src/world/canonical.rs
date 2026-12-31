@@ -942,6 +942,7 @@ impl World {
                 &institutions.trade_center_tiers,
                 institutions.trade_center_downgrade_prestige_milli,
                 institutions.trade_center_inflation_cost,
+                institutions.knowledge_sharing,
             ),
         )?;
         let catalog = self.script_catalog.as_ref();

@@ -700,3 +700,132 @@ fn defender_refusal_ends_only_the_current_term_and_refreshes_one_timed_penalty()
             .supported
     );
 }
+
+#[test]
+fn knowledge_sharing_pays_for_one_capital_area_and_one_government_account() {
+    use augustus_core::{
+        Command, DiplomaticAction, InstitutionDef,
+        script::{ProvinceGeography, TriggerExpr},
+    };
+    let (mut dlc, _dlc) = layer("Rule Britannia", &[]);
+    dlc.kind = LayerKind::Dlc;
+    let (lower, _lower) = layer(
+        "exchange",
+        &[
+            (
+                "common/defines/exchange.lua",
+                "NDefines.NDiplomacy.KNOWLEDGE_SHARING_DURATION_YEARS = 10\nNDefines.NDiplomacy.KNOWLEDGE_SHARING_COST_PERCENT_MONTHLY = 10.0\nNDefines.NDiplomacy.KNOWLEDGE_SHARING_INSTITUTION_GROWTH_MONTHLY = 1.0",
+            ),
+            (
+                "common/governments/press.txt",
+                "monarchy = { reform_levels = { office = { reforms = { press } } } }",
+            ),
+            (
+                "common/government_reforms/press.txt",
+                "press = { monarchy = yes government_abilities = { exchange } }",
+            ),
+            (
+                "common/government_mechanics/press.txt",
+                "exchange = { available = { always = yes } powers = { russian_modernization = { max = 2 } } }",
+            ),
+            (
+                "history/countries/FRA - Fen.txt",
+                "capital = 2 technology_group = belt government = monarchy add_government_reform = press monarch = { name = Vale adm = 3 dip = 1 mil = 2 }",
+            ),
+            (
+                "common/static_modifiers/z.txt",
+                "knowledge_sharing = { institution_growth = 12 monthly_russian_modernization = 0.06 }",
+            ),
+        ],
+    );
+    for (block, growth, power) in [
+        (None, 1000, 60000),
+        (
+            Some("institution_growth = 6 monthly_russian_modernization = 0.06"),
+            500,
+            60000,
+        ),
+        (
+            Some("institution_growth = 12 monthly_russian_modernization = 0.025123"),
+            1000,
+            25123,
+        ),
+        (
+            Some("institution_growth = 0 monthly_russian_modernization = 0"),
+            0,
+            0,
+        ),
+        (Some("institution_growth = 12"), 1000, 0),
+        (Some("monthly_russian_modernization = 0.06"), 0, 60000),
+        (Some(""), 0, 0),
+    ] {
+        let (higher, _higher) = layer(
+            "replace",
+            &[(
+                "common/static_modifiers/a.txt",
+                &format!("knowledge_sharing = {{ {} }}", block.unwrap_or_default()),
+            )],
+        );
+        let mut layers = vec![dlc.clone(), lower.clone()];
+        if block.is_some() {
+            layers.push(higher);
+        }
+        let game = opening(&stack(&layers)).unwrap();
+        let date = game.start_date();
+        let mut w = game.into_world();
+        let mut rules = w.institution_rules().clone();
+        rules.definitions = vec![InstitutionDef {
+            id: "printing".into(),
+            historical_start_year: 1444,
+            historical_start_province: Some(4),
+            history_trigger: TriggerExpr::ProvinceId(4),
+            trade_company_efficiency: None,
+            bonus: vec![],
+            can_start: TriggerExpr::Always(false),
+            can_embrace: TriggerExpr::Always(true),
+            spread_rules: vec![],
+        }];
+        w = w
+            .with_script_geography(
+                [1, 2, 3]
+                    .map(|p| {
+                        (
+                            p,
+                            ProvinceGeography {
+                                area: Some(if p == 3 { "outback" } else { "bay" }.into()),
+                                ..Default::default()
+                            },
+                        )
+                    })
+                    .into(),
+            )
+            .with_visibility_map([], [("ENG".into(), vec![1, 2, 3, 4, 5, 6])].into())
+            .with_institution_rules(rules, date);
+        let read = |w: &World, date| {
+            w.power_monthly_breakdown("FRA", "exchange", "russian_modernization", date, None)
+                .unwrap()
+        };
+        let action = Command::DiplomaticMission {
+            actor: "ENG".into(),
+            target: "FRA".into(),
+            action: DiplomaticAction::OfferKnowledgeSharing,
+        };
+        if block == Some("") {
+            assert!(w.execute(action, date).is_err());
+            continue;
+        }
+        let before = read(&w, date).monthly_micro;
+        w.execute(action, date).unwrap();
+        assert_eq!(read(&w, date).monthly_micro - before, power);
+        assert_eq!(w.institution_monthly_growth(1, "printing", date), growth);
+        assert_eq!(w.institution_monthly_growth(3, "printing", date), 0);
+        let mut sim = Simulation::new(date);
+        sim.advance_days(&mut w, 20, Some("FRA"));
+        assert_eq!(w.institutions().progress(2, "printing"), growth);
+        let b = read(&w, sim.clock().date()).balance;
+        assert_eq!(
+            b.value_milli * 1000 + i64::from(b.remainder_micro),
+            before + power
+        );
+    }
+}

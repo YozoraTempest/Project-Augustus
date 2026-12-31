@@ -988,9 +988,13 @@ impl OpeningWorld {
             |_, field| {
                 let (target, key) = match field.key.as_str() {
                     "knowledge_sharing" => {
-                        sharing_growth = field
-                            .text("institution_growth")
-                            .and_then(|s| s.parse::<augustus_core::Money>().ok());
+                        sharing_growth = match field.text("institution_growth") {
+                            Some(value) => value.parse::<augustus_core::Money>().ok(),
+                            None if field.get("monthly_russian_modernization").is_some() => {
+                                Some(augustus_core::Money::ZERO)
+                            }
+                            None => None,
+                        };
                         return;
                     }
                     "provincial_tax_income" => (

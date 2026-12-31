@@ -990,6 +990,7 @@ impl World {
         restored.diplomacy_rules.covert = self.diplomacy_rules.covert.clone();
         let mut ties = diplomacy.state;
         let succession = std::mem::take(&mut ties.succession);
+        restored.institution_rules = self.institution_rules.clone();
         restored.restore_diplomacy(ties, date)?;
         if !restored.saved_court_consistent(&court, date) || !restored.restore_court(court) {
             return Err(SaveError::InvalidDomain("game.court".into()));
@@ -1051,7 +1052,6 @@ impl World {
         restored.colony_rules = self.colony_rules.clone();
         restored.age_rules = self.age_rules.clone();
         restored.disaster_rules = self.disaster_rules.clone();
-        restored.institution_rules = self.institution_rules.clone();
         restored.capital_rules = self.capital_rules.clone();
         restored
             .restore_trade_centers_and_ports(trade_centers)

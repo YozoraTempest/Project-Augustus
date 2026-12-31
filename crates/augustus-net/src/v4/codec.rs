@@ -1888,6 +1888,14 @@ const KNOWLEDGE_SHARING: u8 = 1 << 7;
 
 fn has_sharing(delta: &AuthoritativeDelta) -> bool {
     !delta.tables.knowledge_sharing.is_empty()
+        || delta
+            .own
+            .as_ref()
+            .and_then(|p| p.finances.as_ref())
+            .and_then(|f| f.last_settlement())
+            .is_some_and(|s| {
+                !s.knowledge_sharing_income.is_zero() || !s.knowledge_sharing_fee.is_zero()
+            })
         || delta.budget.as_ref().is_some_and(|b| {
             !b.knowledge_sharing_fee.is_zero() || !b.knowledge_sharing_income.is_zero()
         })

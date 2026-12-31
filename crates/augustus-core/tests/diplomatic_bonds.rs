@@ -297,6 +297,7 @@ fn sharing_realm(date: GameDate, months: u32, rate: i64) -> World {
             )]
             .into(),
         )
+        .with_opening_states()
         .with_institution_rules(
             InstitutionRules {
                 knowledge_sharing: Some(KnowledgeSharingRules {
@@ -345,9 +346,20 @@ fn sharing_moves_one_fee_and_only_advances_the_recipient_until_expiry() {
             w.institution_monthly_growth(2, "printing", date),
             rate as u32 / 12
         );
-        let save = serde_json::to_vec(&SavedGame::capture(&w, &sim, "AAA")).unwrap();
-        let mut restored = serde_json::from_slice::<SavedGame>(&save)
+        use augustus_core::{SAVE_SCHEMA_VERSION, SaveCodec, SaveEnvelope};
+        let save = SaveEnvelope {
+            module_id: "test".into(),
+            content_root: "test".into(),
+            schema_version: SAVE_SCHEMA_VERSION,
+            rules_selection: Default::default(),
+            debug_tainted: false,
+            opening_date: date,
+            game: SavedGame::capture(&w, &sim, "AAA"),
+        };
+        let bytes = SaveCodec::encode_json(&save).unwrap();
+        let mut restored = SaveCodec::decode_current_json(&bytes)
             .unwrap()
+            .game
             .restore(&content)
             .unwrap()
             .world;
@@ -394,4 +406,106 @@ fn sharing_moves_one_fee_and_only_advances_the_recipient_until_expiry() {
             rate as u32 / 12
         );
     }
+}
+
+#[test]
+fn sharing_requires_the_receivers_consent_and_revokes_private_rows_on_handoff() {
+    use augustus_core::sync::{SeatFrame, SeatSyncTarget};
+    let date = GameDate::new(1450, 1, 15).unwrap();
+    let content = sharing_realm(date, 120, 12000);
+    let mut w = content.clone();
+    let seats = [(1, "AAA"), (2, "BBB")].map(|(n, tag)| {
+        (
+            n,
+            Seat {
+                country: tag.into(),
+                peer: Some(n),
+            },
+        )
+    });
+    let mut host = Host::new(&mut w, 1, seats.into(), false, 0).unwrap();
+    let mut sim = Simulation::new(date);
+    let mut submit = |seat, command| {
+        host.submit(
+            seat,
+            Proposal {
+                generation: 1,
+                seat,
+                sequence: 1,
+                command,
+            },
+        )
+        .unwrap();
+        let (_, result) = host
+            .seal(
+                &mut w,
+                &mut sim,
+                vec![],
+                false,
+                &mut EventSink::for_commit(),
+            )
+            .unwrap();
+        result.receipts.into_iter().next().unwrap().result.unwrap();
+        (
+            w.diplomatic_inbox("BBB", date).next().map(|o| o.id),
+            w.diplomacy().knowledge_sharing("BBB").is_some(),
+        )
+    };
+    let (id, active) = submit(1, mission("AAA", "BBB", A::OfferKnowledgeSharing));
+    assert!(!active);
+    assert_eq!(
+        submit(
+            2,
+            Command::RespondDiplomaticOffer {
+                actor: "BBB".into(),
+                offer_id: id.unwrap(),
+                accept: true
+            }
+        ),
+        (None, true)
+    );
+    let (mut authority, _, _) = host
+        .checkpoint(&w, &sim)
+        .unwrap()
+        .restore(&content, 8)
+        .unwrap();
+    let frame = || SeatFrame {
+        date,
+        humans: &["AAA", "BBB"],
+        events: &[],
+    };
+    let project = |who: &str| {
+        w.extract_seat_baseline(
+            SeatSyncTarget::Country(who.into()),
+            &w.visibility_for(Some(who)),
+            frame(),
+        )
+    };
+    let (base, mut cursor) = project("BBB");
+    let mut shadow = content.clone();
+    shadow
+        .apply_authoritative_baseline(&content, &base)
+        .unwrap();
+    assert_eq!(
+        shadow.diplomacy().knowledge_sharing("BBB"),
+        w.diplomacy().knowledge_sharing("BBB")
+    );
+    assert!(project("CCC").0.initial.tables.knowledge_sharing.is_empty());
+    let mut debtor = authority.clone();
+    debtor.take_loan("BBB", date).unwrap();
+    assert!(debtor.diplomacy().knowledge_sharing("BBB").is_none());
+    assert!(debtor.quote_knowledge_sharing("AAA", "BBB", date).is_err());
+    authority
+        .execute(mission("BBB", "AAA", A::CancelKnowledgeSharing), date)
+        .unwrap();
+    let patch = authority.extract_seat_delta(&mut cursor, frame(), authority.change_log(), None);
+    shadow.apply_authoritative_patch(&content, &patch).unwrap();
+    assert!(shadow.diplomacy().knowledge_sharing("BBB").is_none());
+    shadow
+        .apply_authoritative_baseline(&content, &base)
+        .unwrap();
+    shadow
+        .apply_authoritative_baseline(&content, &project("CCC").0)
+        .unwrap();
+    assert!(shadow.diplomacy().knowledge_sharing("BBB").is_none());
 }
