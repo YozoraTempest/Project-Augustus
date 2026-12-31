@@ -44,6 +44,10 @@ pub(super) fn observe(w: &World, b: &Block, out: &Value, date: Option<GameDate>,
             json!("country_power_inputs 中存在有效实时基数，另查资源资格与冻结、抑制和上下限");
     }
     t["kind"] = json!(kind);
+    if kind == Gain {
+        t["direction"] =
+            json!("仅主动正增。合计增益为负，或扣减时合计增益非零，受 UncalibratedGain 限制");
+    }
     t["assembly"] = json!("一致");
     t["actual"] = out["amount_micro"].clone();
     t["reason"] = out["status"].clone();

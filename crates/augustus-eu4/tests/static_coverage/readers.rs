@@ -803,7 +803,9 @@ fn professionalism_requires_the_range_and_contract_cost_is_not_live_upkeep() {
 fn permissions_and_political_rates_keep_uncertain_bases_out_of_receipts() {
     let (extra,_d)=layer("horizon",&[
         ("common/factions/test.txt","harbour = { always = yes modifier = {} }"),
-        ("common/static_modifiers/roles.txt","port = { local_has_geobukseon = yes local_has_geobukseon = no local_has_voc_indiamen = yes }
+        ("common/static_modifiers/roles.txt","base_values = { has_marines = yes }
+            revolution_target = { unjustified_demands = -0.5 }
+            port = { local_has_geobukseon = yes local_has_geobukseon = no local_has_voc_indiamen = yes }
             war = { harbour_influence = 1 } peace = { harbour_influence = 2 }
             mystery = { harbour_influence = 2 }
             arctic = { local_colonial_growth = 0 }
@@ -825,6 +827,15 @@ fn permissions_and_political_rates_keep_uncertain_bases_out_of_receipts() {
     assert_eq!(fields[0]["trace"]["selection"], "被覆盖");
     assert_eq!(fields[1]["trace"]["actual"], false);
     assert_eq!(fields[2]["trace"]["actual"], true);
+    let permit = current_trace(&rows, "base_values", "has_marines");
+    assert_eq!(permit["consumer"], "special_regiment_quota", "{permit}");
+    assert_eq!(permit["reader_origin"], "工具识别");
+    assert_eq!(permit["aggregate"], "已见明细");
+    assert_eq!(permit["consumption"], "许可条件");
+    assert_eq!(permit["settlement"], "未执行");
+    let peace = current_trace(&rows, "revolution_target", "unjustified_demands");
+    assert!(peace["consumer"].is_null(), "{peace}");
+    assert_eq!(peace["blocker"], "革命未启用", "{peace}");
     for id in ["war", "peace", "mystery"] {
         let t = current_trace(&rows, id, "harbour_influence");
         assert_eq!(
@@ -1197,4 +1208,58 @@ fn special_unit_observation_separates_contracts_from_unimplemented_actions() {
         assert!(t["consumer"].is_null());
         assert_eq!(t["consumption"], "未消费");
     }
+}
+
+#[test]
+#[ignore = "requires EU4_GAME_DIR including Emperor"]
+fn real_revolution_aggregate_and_marine_permission_do_not_imply_payment_or_slots() {
+    use augustus_eu4::assets::{
+        dlc::{RulesPreset, assemble_rules, rule_packs},
+        mods::ModCatalog,
+    };
+    let root = std::path::PathBuf::from(std::env::var_os("EU4_GAME_DIR").unwrap());
+    let mut selection = RulesPreset::PureFiles.selection();
+    selection.dlcs = rule_packs(&root)
+        .unwrap()
+        .into_iter()
+        .map(|p| p.id)
+        .collect();
+    let rules = assemble_rules(&root, &ModCatalog::default(), selection).unwrap();
+    let game = rules.opening(None, None, None).unwrap();
+    let mut blocks = scan::scan(&rules.stack).unwrap();
+    blocks.retain(|b| {
+        matches!(
+            b.name.as_str(),
+            "base_values" | "revolution_target" | "inward_focus_modifier"
+        )
+    });
+    let rows = audit::report(&blocks, Some(game.state()));
+    let trace = |name: &str, key: &str| {
+        let block = rows
+            .iter()
+            .find(|b| b["name"] == name && b["last_layer_block"] == true)
+            .unwrap();
+        &block["fields"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|f| f["raw_key"] == key)
+            .unwrap()["trace"]
+    };
+    let peace = trace("revolution_target", "unjustified_demands");
+    assert_eq!(
+        peace["aggregate_reader"], "collect_age_modifiers",
+        "{peace}"
+    );
+    assert!(peace["consumer"].is_null());
+    assert_eq!(peace["consumption"], "仅汇总");
+    assert_eq!(peace["payment"], "未定位和谈扣付");
+    assert_eq!(
+        trace("inward_focus_modifier", "stability_cost_to_declare_war")["payment"],
+        "未定位宣战稳定度扣付"
+    );
+    let permit = trace("base_values", "has_marines");
+    assert_eq!(permit["sample"]["quota"]["cap"], 0, "{permit}");
+    assert_eq!(permit["consumption"], "许可条件");
+    assert_eq!(permit["settlement"], "未执行");
 }

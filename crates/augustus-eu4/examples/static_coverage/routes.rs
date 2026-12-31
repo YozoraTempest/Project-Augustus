@@ -5,6 +5,26 @@ use super::*;
 pub(super) fn annotate(b: &Block, f: &Field, t: &mut Value) {
     let id = b.name.as_str();
     let k = f.raw_key.as_str();
+    // 保留汇总入口，不能从时代收集或脚本声明反推扣费。
+    if matches!(k, "unjustified_demands" | "stability_cost_to_declare_war")
+        && t["assembly"] == "一致"
+    {
+        t["payment"] = json!(if k == "unjustified_demands" {
+            "未定位和谈扣付"
+        } else {
+            "未定位宣战稳定度扣付"
+        });
+        if t["provider"] == "revolution.target_modifiers" {
+            t["aggregate_reader"] = json!("collect_age_modifiers");
+            t["requires"] = json!("当前革命目标");
+            t["consumer"] = Value::Null;
+            t["reason"] = t["payment"].clone();
+            if t["blocker"].is_null() {
+                t["consumption"] = json!("仅汇总");
+            }
+            return;
+        }
+    }
     let provider = t["provider"].as_str().unwrap_or_default();
     let gameplay = provider.starts_with("military_rules.war_costs.")
         || provider.starts_with("guard_rules.unit_effects")
