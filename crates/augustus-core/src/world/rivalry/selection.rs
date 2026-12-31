@@ -3,7 +3,7 @@
 use super::*;
 
 impl World {
-    fn independent(&self, a: &str) -> bool {
+    fn can_issue_embargo(&self, a: &str) -> bool {
         a != crate::REBEL_TAG
             && self.owned_land.contains_key(a)
             && self.diplomacy.subject(a).is_none()
@@ -12,7 +12,9 @@ impl World {
         let mut score: BTreeMap<_, _> = self
             .owned_land
             .keys()
-            .filter(|a| self.independent(a))
+            // Target permissions are directed. A subject with no slots can still be
+            // a valid target for another subject under its can_rival rules.
+            .filter(|a| a.as_str() != crate::REBEL_TAG)
             .map(|a| {
                 (
                     a.clone(),
@@ -40,10 +42,9 @@ impl World {
         };
         let (x, y) = (*strength.get(a)?, *strength.get(b)?);
         // Provisional balance: comparable development plus full regiments, with a longer reach for powers.
-        if a == b
-            || x > 3 * y
+        if x > 3 * y
             || y > 3 * x
-            || self.diplomacy.allied(a, b)
+            || self.check_rival_pair(a, b).is_err()
             || (cost(a) - cost(b)).abs() > r.threshold
         {
             return None;
@@ -118,7 +119,7 @@ impl World {
                 let replace = slots
                     .iter()
                     .any(|s| s.target.tag == *b && self.can_replace_rival(a, s, date));
-                let embargo = self.independent(a)
+                let embargo = self.can_issue_embargo(a)
                     && b != a
                     && b != crate::REBEL_TAG
                     && self.available_pair(a, b, date);
@@ -169,7 +170,7 @@ impl World {
                 }
                 if *on {
                     let known = self.visibility_for(Some(a));
-                    if !self.independent(a)
+                    if !self.can_issue_embargo(a)
                         || b == crate::REBEL_TAG
                         || !self.available_pair(a, b, date)
                         || !self
@@ -248,6 +249,7 @@ impl World {
                 if !keep
                     && strength.contains_key(b)
                     && strength.get(a).is_some_and(|x| *x > 3 * strength[b])
+                    && self.check_rival_pair(a, b).is_ok()
                 {
                     eclipsed += 1
                 }
@@ -266,7 +268,7 @@ impl World {
                     .remove(&(a.clone(), target.tag.clone()));
                 false
             });
-            if !strength.contains_key(a) {
+            if !self.can_issue_embargo(a) {
                 account.embargoes.clear()
             }
             if ai {
@@ -276,7 +278,7 @@ impl World {
             }
             *self.account_mut(a) = account;
             let open = rules.slots - self.rival_account(a).unwrap().slots.len();
-            let mut choices = if open > 0 && strength.contains_key(a) {
+            let mut choices = if open > 0 && self.rival_slots(a) > 0 {
                 self.candidates(a, date, &strength)
             } else {
                 vec![]

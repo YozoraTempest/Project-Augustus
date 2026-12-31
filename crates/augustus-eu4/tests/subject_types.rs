@@ -735,3 +735,124 @@ fn exported_slot_limits_compare_live_overlord_totals_in_action_conditions() {
     check(&swapped, "ENG", 1);
     check(&swapped.with_diplomacy(Default::default()), "ENG", 0);
 }
+
+#[test]
+#[ignore = "requires EU4_GAME_DIR (1.37.5) with all rule packs"]
+fn real_tributary_rivals_preserve_the_world_across_new_year() {
+    use augustus_core::{
+        EventSink, SavedGame, Simulation, World,
+        lockstep::{Checkpoint, Control, Host, Seat},
+    };
+    use augustus_eu4::assets::{
+        dlc::{RulesPreset, assemble_rules, rule_packs},
+        mods::ModCatalog,
+    };
+    let root = std::path::PathBuf::from(std::env::var_os("EU4_GAME_DIR").unwrap());
+    let base = RulesPreset::Base1375Free.selection();
+    let mut mandate = base.clone();
+    mandate
+        .dlcs
+        .push("dlc/dlc066_mandate_of_heaven/dlc066.zip".into());
+    let mut all = RulesPreset::PureFiles.selection();
+    all.dlcs = rule_packs(&root)
+        .unwrap()
+        .into_iter()
+        .map(|pack| pack.id)
+        .collect();
+
+    let compare = |a: &World, sa: &Simulation, b: &World, sb: &Simulation| {
+        assert_eq!(
+            a.country("AVA").unwrap().monarch_power.adm,
+            b.country("AVA").unwrap().monarch_power.adm
+        );
+        assert_eq!(a.estates().countries["AVA"], b.estates().countries["AVA"]);
+        let capture = |w, s| serde_json::to_vec(&SavedGame::capture_observing(w, s)).unwrap();
+        assert!(
+            capture(a, sa) == capture(b, sb),
+            "world diverged on {:?}",
+            sa.clock().date()
+        );
+    };
+    for (selection, tributaries) in [(base, false), (mandate, true), (all, true)] {
+        let mounted = assemble_rules(&root, &ModCatalog::default(), selection).unwrap();
+        let (game, _) =
+            OpeningWorld::load_requested(&mounted.stack, Some("1444.11.11"), None, None).unwrap();
+        let opening = game.state();
+        let mut world = opening.clone();
+        world.set_local_control(Some("FRA"));
+        let mut sim = Simulation::new(game.start_date());
+        sim.advance_days(&mut world, 20, Some("FRA"));
+        for (owner, subject) in [("AVA", "MYA"), ("MAJ", "BNJ")] {
+            assert_eq!(
+                world.diplomacy().tributary_overlord(subject),
+                tributaries.then_some(owner)
+            );
+            if tributaries {
+                assert!(!world.is_rival(owner, subject) && !world.is_rival(subject, owner));
+            }
+        }
+        let saved = serde_json::to_vec(&SavedGame::capture(&world, &sim, "FRA")).unwrap();
+        let mut loaded = serde_json::from_slice::<SavedGame>(&saved)
+            .unwrap()
+            .restore(opening)
+            .unwrap();
+        compare(&world, &sim, &loaded.world, &loaded.simulation);
+        for days in [30, 1] {
+            sim.advance_days(&mut world, days, Some("FRA"));
+            loaded
+                .simulation
+                .advance_days(&mut loaded.world, days, Some("FRA"));
+            compare(&world, &sim, &loaded.world, &loaded.simulation);
+        }
+
+        let mut world = opening.clone();
+        let mut sim = Simulation::new(game.start_date());
+        let seats = [(
+            1,
+            Seat {
+                country: "FRA".into(),
+                peer: Some(7),
+            },
+        )]
+        .into();
+        let mut host = Host::new(&mut world, 1, seats, true, 8).unwrap();
+        let mut sink = EventSink::for_commit();
+        for day in 0..20 {
+            let controls = if day == 0 {
+                vec![Control::Pause(false)]
+            } else {
+                vec![]
+            };
+            host.seal(&mut world, &mut sim, controls, true, &mut sink)
+                .unwrap();
+        }
+        let bytes = serde_json::to_vec(&host.checkpoint(&world, &sim).unwrap()).unwrap();
+        let (mut copy, mut clock, mut replica) = serde_json::from_slice::<Checkpoint>(&bytes)
+            .unwrap()
+            .restore(opening, 8)
+            .unwrap();
+        compare(&world, &sim, &copy, &clock);
+        for day in 1..=32 {
+            let controls = if day == 32 {
+                vec![Control::Assign {
+                    seat: 1,
+                    peer: Some(8),
+                }]
+            } else {
+                vec![]
+            };
+            let (frame, _) = host
+                .seal(&mut world, &mut sim, controls, true, &mut sink)
+                .unwrap();
+            replica.insert(frame).unwrap();
+            replica
+                .apply_next(&mut copy, &mut clock, &mut sink)
+                .unwrap()
+                .unwrap();
+            if day >= 30 {
+                compare(&world, &sim, &copy, &clock);
+            }
+        }
+        assert_eq!(replica.seat_for_peer(8), Some(1));
+    }
+}
