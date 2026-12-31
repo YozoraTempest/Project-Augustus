@@ -79,6 +79,8 @@ pub(crate) fn parse_modifier_key(key: &str) -> Option<ModifierKey> {
         "reinforce_speed" => ReinforceSpeed,
         "shock_damage" => ShockDamage,
         "fire_damage" => FireDamage,
+        "fire_damage_received" => FireDamageReceived,
+        "shock_damage_received" => ShockDamageReceived,
         "ship_durability" => ShipDurability,
         "cavalry_cost" => CavalryCost,
         "artillery_cost" => ArtilleryCost,

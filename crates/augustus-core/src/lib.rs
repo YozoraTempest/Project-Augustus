@@ -90,15 +90,15 @@ mod religion;
 pub use religion::{
     Conversion, ConversionError, Faith, ReligionRules, ReligiousSchool,
     resources::{
-        CenterCondition, CenterRule, ChurchAspect, ChurchFlavor, FAITH_MICRO_PER_UNIT,
-        FaithAssemblyCounts, FaithAssemblyReport, FaithBlockedScope, FaithDeclarationKind,
-        FaithDeferredCatalog, FaithDeferredEntry, FaithFeatures, FaithGroupDef,
-        FaithIncomeCondition, FaithNumericParams, FaithOverrideRecord, FaithParamRecord,
-        FaithParamState, FaithPassiveSegment, FaithReferenceRecord, FaithResourceBounds,
-        FaithResourceKind, FaithResourceRules, FaithSourceRecord, FaithStaticIncome, FaithSupport,
-        FaithSupportGap, FaithSupportGapCode, FaithSupportScope, FaithSupportStatus,
-        FaithSwitchState, FervorFocusDef, FervorParams, HarmonyParams, KarmaParams, PietyParams,
-        merge_group_scalars,
+        CenterCondition, CenterRule, ChurchAspect, ChurchFlavor, DefenderOfFaithError,
+        FAITH_MICRO_PER_UNIT, FaithAssemblyCounts, FaithAssemblyReport, FaithBlockedScope,
+        FaithDeclarationKind, FaithDeferredCatalog, FaithDeferredEntry, FaithFeatures,
+        FaithGroupDef, FaithIncomeCondition, FaithNumericParams, FaithOverrideRecord,
+        FaithParamRecord, FaithParamState, FaithPassiveSegment, FaithReferenceRecord,
+        FaithResourceBounds, FaithResourceKind, FaithResourceRules, FaithSourceRecord,
+        FaithStaticIncome, FaithSupport, FaithSupportGap, FaithSupportGapCode, FaithSupportScope,
+        FaithSupportStatus, FaithSwitchState, FervorFocusDef, FervorParams, HarmonyParams,
+        KarmaParams, PietyParams, merge_group_scalars,
     },
 };
 pub mod revolution_types;

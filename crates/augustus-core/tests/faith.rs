@@ -195,7 +195,7 @@ fn base_rules() -> FaithResourceRules {
         "high_harmony".into(),
         passive_segment(
             "high_harmony",
-            FaithSupportStatus::Deferred,
+            FaithSupportStatus::Supported,
             vec![(ModifierKey::DevelopmentCost, ModifierValue::Permille(-100))],
         ),
     );
@@ -203,7 +203,7 @@ fn base_rules() -> FaithResourceRules {
         "low_harmony".into(),
         passive_segment(
             "low_harmony",
-            FaithSupportStatus::Deferred,
+            FaithSupportStatus::Supported,
             vec![(
                 ModifierKey::StabilityCostModifier,
                 ModifierValue::Permille(200),
@@ -2758,6 +2758,129 @@ fn static_faith_income_conditions_follow_stability_prestige_unity_peace_and_bank
     assert_eq!(breakdown.gross_income_micro, -350_000);
     assert_eq!(breakdown.projected_micro, -350_000);
     assert!(!breakdown.clipped);
+}
+
+#[test]
+fn devotion_scales_fervor_and_country_effects_only_for_theocracy() {
+    let mut rules = base_rules();
+    rules.static_income.insert(
+        "devotion".into(),
+        static_income(
+            "devotion",
+            Some(FaithIncomeCondition::Devotion),
+            &[(FaithResourceKind::Fervor, 2_000_000)],
+            FaithSupportStatus::Supported,
+        ),
+    );
+    rules.passive.insert(
+        "devotion".into(),
+        passive_segment(
+            "devotion",
+            FaithSupportStatus::Partial,
+            vec![(ModifierKey::GlobalTaxModifier, ModifierValue::Permille(500))],
+        ),
+    );
+    for (kind, religion, devotion, tax, monthly) in [
+        ("theocracy", "reformed", 100_000, 250, 2_000_000),
+        ("theocracy", "reformed", 50_000, 0, 1_000_000),
+        ("theocracy", "reformed", 25_000, -125, 500_000),
+        ("republic", "reformed", 25_000, 0, 1_000_000),
+        ("theocracy", "none_rel", 100_000, 250, 0),
+    ] {
+        let mut world = configured_faith_world(
+            religion,
+            rules.clone(),
+            |country| {
+                country.government = Some(augustus_core::GovernmentPublic {
+                    kind: kind.into(),
+                    base_rank: 1,
+                    slots: vec![],
+                    legacy: None,
+                });
+                if devotion != 100_000 {
+                    let mut row = json!(country);
+                    row["government_balances"] = json!([[100000, 0], [devotion, 0], [100000, 0]]);
+                    *country = serde_json::from_value(row).unwrap();
+                }
+            },
+            |_| {},
+        );
+        assert_eq!(
+            world
+                .country_modifier_breakdown("AAA", ModifierKey::GlobalTaxModifier)
+                .unwrap()
+                .permille_total,
+            tax
+        );
+        if monthly > 0 {
+            let mut simulation = Simulation::new(opening());
+            for (days, n) in [(20, 1), (31, 2)] {
+                assert_eq!(
+                    world
+                        .faith_monthly_breakdown("AAA", simulation.clock().date(), None)
+                        .unwrap()
+                        .gross_income_micro,
+                    monthly
+                );
+                simulation.advance_days(&mut world, days, None);
+                assert_eq!(
+                    world
+                        .faith_resource("AAA", FaithResourceKind::Fervor)
+                        .unwrap()
+                        .value_micro,
+                    monthly * n
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn harmony_passives_scale_from_neutral_and_revoke_after_conversion() {
+    for (points, development, stability) in [
+        (0, 0, 200),
+        (25, 0, 100),
+        (50, 0, 0),
+        (75, -50, 0),
+        (100, -100, 0),
+    ] {
+        let mut rules = base_rules();
+        rules.params.harmony.default_micro = Some(points * 1_000_000);
+        let mut world = configured_faith_world("confucian", rules, |_| {}, |_| {});
+        let rates = |w: &World| {
+            [
+                ModifierKey::DevelopmentCost,
+                ModifierKey::StabilityCostModifier,
+            ]
+            .map(|key| {
+                w.country_modifier_breakdown("AAA", key)
+                    .unwrap()
+                    .permille_total
+            })
+        };
+        assert_eq!(rates(&world), [development, stability]);
+        world = attach_script_decisions(
+            world,
+            vec![(
+                "convert",
+                vec![EffectStmt::ChangeReligion("catholic".into())],
+            )],
+        );
+        world
+            .execute(
+                Command::EnactDecision {
+                    country: "AAA".into(),
+                    decision_id: "convert".into(),
+                },
+                opening(),
+            )
+            .unwrap();
+        assert_eq!(
+            world.country("AAA").unwrap().religion.as_deref(),
+            Some("catholic")
+        );
+        assert_eq!(rates(&world), [0, 0]);
+    }
 }
 
 #[test]

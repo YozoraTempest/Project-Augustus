@@ -1107,6 +1107,7 @@ fn read_params(
     let defender_specs = [
         ("NDiplomacy", "DEFENDER_OF_FAITH_COST"),
         ("NDiplomacy", "DEFENDER_OF_FAITH_MONTHS"),
+        ("NDiplomacy", "DEFENDER_OF_FAITH_PENALTY_DAYS"),
     ];
     let defender = rules.defender_of_faith.is_some();
     for (section, key) in specs
@@ -1180,6 +1181,8 @@ fn read_params(
             (Some(cost), Some(months)) => {
                 ruleset.cost = Money::new(cost, 6);
                 ruleset.protection_months = (months / FAITH_MICRO_PER_UNIT) as u32;
+                ruleset.refusal_penalty_days = get("DEFENDER_OF_FAITH_PENALTY_DAYS")
+                    .map(|days| (days / FAITH_MICRO_PER_UNIT) as u32);
             }
             _ => rules.defender_of_faith = None,
         }
@@ -1218,7 +1221,7 @@ fn parameter_in_range(key: &str, micro: i64) -> bool {
     match key {
         "PIETY_PERCENTAGE_AT_NEW_RULER" => (0..=FAITH_MICRO_PER_UNIT).contains(&micro),
         "PIETY_COST" | "DEFENDER_OF_FAITH_COST" => micro >= 0,
-        "DEFENDER_OF_FAITH_MONTHS" => {
+        "DEFENDER_OF_FAITH_MONTHS" | "DEFENDER_OF_FAITH_PENALTY_DAYS" => {
             micro % FAITH_MICRO_PER_UNIT == 0 && u32::try_from(micro / FAITH_MICRO_PER_UNIT).is_ok()
         }
         "PIETY_ABS_THRESHOLD" => micro > 0 && micro <= FAITH_MICRO_PER_UNIT,
@@ -1884,10 +1887,15 @@ fn compile_static_segments(
                         if child.key == "num_of_age_rewards" {
                             continue;
                         }
-                        let parsed = child
-                            .value
-                            .as_deref()
-                            .and_then(|raw| parse_modifier_value(&child.key, raw));
+                        let key = parse_modifier_key(&child.key)
+                            .or_else(|| crate::world::static_modifiers::loyalty_key(&child.key));
+                        let parsed = key.and_then(|k| {
+                            super::event_modifiers::modifier_value(
+                                k,
+                                &child.key,
+                                child.value.as_deref()?,
+                            )
+                        });
                         match parsed {
                             Some((key, _))
                                 if super::event_modifiers::is_fixed_faith_income_key(key) =>
@@ -1896,7 +1904,7 @@ fn compile_static_segments(
                                 passive.unsupported_keys.push(child.key.clone());
                             }
                             Some((key, value)) => passive.modifiers.push((key, value)),
-                            None if parse_modifier_key(&child.key).is_some() => {
+                            None if key.is_some() => {
                                 c.invalid(child);
                                 if !passive.invalid_keys.contains(&child.key) {
                                     passive.invalid_keys.push(child.key.clone());
@@ -1925,15 +1933,6 @@ fn compile_static_segments(
                             &rel,
                             Some(key),
                         );
-                    }
-                    if matches!(segment, "high_harmony" | "low_harmony") {
-                        passive.support.gaps.push(gap(
-                            FaithSupportGapCode::DeferredThreshold,
-                            segment,
-                            &rel,
-                            Some(segment),
-                        ));
-                        passive.support.status = FaithSupportStatus::Deferred;
                     }
                 }
                 passive.support.finalize();
@@ -1980,9 +1979,7 @@ fn compile_static_segments(
                     }
                 }
                 // 旧静态段保留审计结果。守护者实际收入随档位收集，不能再计一次。
-                if condition.is_none_or(FaithIncomeCondition::is_deferred)
-                    || condition == Some(FaithIncomeCondition::DefenderOfFaith)
-                {
+                if condition.is_none_or(FaithIncomeCondition::is_deferred) {
                     support.add(
                         FaithSupportStatus::Deferred,
                         FaithSupportGapCode::DeferredSource,

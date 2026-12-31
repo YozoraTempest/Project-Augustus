@@ -4911,16 +4911,16 @@ fn real_eu4_government_mechanics_assembly_counts() {
             .any(|v| v.power_id == "militarized_society" && v.amount == -1_000_000)
     );
     check_static_power_sources(&ContentStack::single_base(&root), &catalog);
-    // 新增九个静态段共十个生成键，其中平均自治同时影响两种资源。
+    // 十个实时基数共十一个生成键，含由省份汇总的文化扣减。
     let added = catalog
         .country_power_bases
         .keys()
         .map(|id| catalog.modifiers[id].power_values.len())
         .filter(|n| *n > 0)
         .collect::<Vec<_>>();
-    assert_eq!((added.len(), added.iter().sum::<usize>()), (9, 10));
-    assert_eq!(modifiers_with_power_values, 62);
-    assert_eq!(modifier_power_values, 117);
+    assert_eq!((added.len(), added.iter().sum::<usize>()), (10, 11));
+    assert_eq!(modifiers_with_power_values, 63);
+    assert_eq!(modifier_power_values, 118);
     for (id, power, amount) in [
         ("army_tradition", "militarized_society", 100_000),
         ("navy_tradition", "arabic_trade_influence_power", 200_000),
@@ -7595,7 +7595,12 @@ fn real_eu4_faith_resource_declarations_and_deferred_catalogs() {
             "{segment}"
         );
     }
-    for segment in ["defender_of_faith", "devotion"] {
+    assert_eq!(
+        rules.static_income["devotion"].support.status,
+        FaithSupportStatus::Supported
+    );
+    {
+        let segment = "defender_of_faith";
         let income = &rules.static_income[segment];
         assert_eq!(
             income.support.status,
@@ -7618,7 +7623,7 @@ fn real_eu4_faith_resource_declarations_and_deferred_catalogs() {
     );
     assert_eq!(
         rules.passive["high_harmony"].support.status,
-        FaithSupportStatus::Deferred
+        FaithSupportStatus::Partial
     );
     assert_eq!(
         rules.passive["fervor"].support.status,
@@ -7992,12 +7997,7 @@ alpha = {
         beta_faith.active_resource(),
         Some(FaithResourceKind::Harmony)
     );
-    assert_eq!(beta_faith.support.status, FaithSupportStatus::Partial);
-    assert!(
-        beta_faith
-            .support
-            .has_code(FaithSupportGapCode::DeferredThreshold)
-    );
+    assert_eq!(beta_faith.support.status, FaithSupportStatus::Supported);
     assert_eq!(
         rules.feature("faith_gamma").unwrap().support.status,
         FaithSupportStatus::Supported
@@ -8295,7 +8295,7 @@ bankruptcy = { monthly_fervor_increase = -1 }
 prestige = { monthly_fervor_increase = 1 }
 religious_unity = { monthly_fervor_increase = 1 yearly_harmony = 1 }
 defender_of_faith = { monthly_fervor_increase = 1 land_morale = 0.05 church_power_modifier = 0.1 }
-devotion = { monthly_fervor_increase = 2 }
+devotion = { monthly_fervor_increase = 2 brahmins_hindu_loyalty_modifier = 0.1 }
 positive_piety = { technology_cost = -0.1 church_loyalty_modifier = 0.1 }
 negative_piety = { global_missionary_strength = 0.03 }
 karma = {}
@@ -8452,10 +8452,12 @@ fn faith_static_parameters_income_sources_and_passive_segments_parse_fixed_point
         unity.values.get(&FaithResourceKind::Harmony),
         Some(&1_000_000)
     );
-    for condition in [
-        FaithIncomeCondition::DefenderOfFaith,
-        FaithIncomeCondition::Devotion,
-    ] {
+    assert_eq!(
+        rules.static_income["devotion"].support.status,
+        FaithSupportStatus::Supported
+    );
+    {
+        let condition = FaithIncomeCondition::DefenderOfFaith;
         let income = rules.income_by_condition(condition).unwrap();
         assert_eq!(income.support.status, FaithSupportStatus::Deferred);
         assert!(income.support.has_code(FaithSupportGapCode::DeferredSource));
@@ -8469,6 +8471,13 @@ fn faith_static_parameters_income_sources_and_passive_segments_parse_fixed_point
         Some(&2_000_000)
     );
 
+    assert_eq!(
+        rules.passive["devotion"].modifiers,
+        [(
+            ModifierKey::BrahminsHinduLoyaltyModifier,
+            ModifierValue::Permille(100)
+        )]
+    );
     let positive_piety = &rules.passive["positive_piety"];
     assert!(positive_piety.declared);
     assert_eq!(positive_piety.support.status, FaithSupportStatus::Supported);
@@ -8493,12 +8502,7 @@ fn faith_static_parameters_income_sources_and_passive_segments_parse_fixed_point
     assert_eq!(karma_tiers.support.status, FaithSupportStatus::Supported);
     assert!(rules.passive["karma"].declared && rules.passive["karma"].modifiers.is_empty());
     let high_harmony = &rules.passive["high_harmony"];
-    assert_eq!(high_harmony.support.status, FaithSupportStatus::Deferred);
-    assert!(
-        high_harmony
-            .support
-            .has_code(FaithSupportGapCode::DeferredThreshold)
-    );
+    assert_eq!(high_harmony.support.status, FaithSupportStatus::Supported);
     assert!(high_harmony.modifiers.contains(&(
         ModifierKey::YearlyMeritocracy,
         ModifierValue::Flat(1.into())
@@ -8506,7 +8510,7 @@ fn faith_static_parameters_income_sources_and_passive_segments_parse_fixed_point
     assert!(high_harmony.unsupported_keys.is_empty());
     assert_eq!(
         rules.passive["low_harmony"].support.status,
-        FaithSupportStatus::Deferred
+        FaithSupportStatus::Supported
     );
     assert_eq!(
         rules.passive["fervor"].support.status,
@@ -8538,14 +8542,7 @@ fn faith_static_parameters_income_sources_and_passive_segments_parse_fixed_point
     );
     assert_eq!(
         rules.feature("h").unwrap().support.status,
-        FaithSupportStatus::Partial
-    );
-    assert!(
-        rules
-            .feature("h")
-            .unwrap()
-            .support
-            .has_code(FaithSupportGapCode::DeferredThreshold)
+        FaithSupportStatus::Supported
     );
     let fervor_feature = rules.feature("f").unwrap();
     assert_eq!(fervor_feature.support.status, FaithSupportStatus::Partial);
@@ -8562,7 +8559,7 @@ fn faith_static_parameters_income_sources_and_passive_segments_parse_fixed_point
             .any(|gap| gap.key.as_deref() == Some("defender_of_faith"))
     );
     assert!(
-        fervor_feature
+        !fervor_feature
             .support
             .gaps
             .iter()
@@ -8892,7 +8889,7 @@ fn faith_layer_order_and_same_path_override_pick_highest_explicit_declaration() 
     assert_eq!(sun.support.status, FaithSupportStatus::Supported);
     let moon = rules.feature("moon").unwrap();
     assert_eq!(moon.active_resource(), Some(FaithResourceKind::Harmony));
-    assert_eq!(moon.support.status, FaithSupportStatus::Partial);
+    assert_eq!(moon.support.status, FaithSupportStatus::Supported);
     let sun_override = report
         .overrides
         .iter()
@@ -15389,7 +15386,7 @@ fn celestial_rules_keep_units_conditions_and_block_partial_effects() {
         ),
         (
             "common/static_modifiers/rule.txt",
-            "base_values = { meritocracy = -3 } low_meritocracy = { yearly_corruption = 0.31 }",
+            "base_values = { meritocracy = -3 } low_meritocracy = { yearly_corruption = 0.31 } negative_mandate = { fire_damage_received = 0.5 shock_damage_received = 0.25 }",
         ),
         (
             "common/triggered_modifiers/rule.txt",
@@ -15403,6 +15400,30 @@ fn celestial_rules_keep_units_conditions_and_block_partial_effects() {
             .iter()
             .any(|d| d.id == "low_meritocracy" && d.gaps.is_empty())
     );
+    let penalty = rules
+        .static_modifiers
+        .iter()
+        .find(|d| d.id == "negative_mandate")
+        .unwrap();
+    assert!(matches!(
+        penalty.clauses.as_slice(),
+        [
+            C::Modifier {
+                value: M::Mapped(
+                    ModifierKey::FireDamageReceived,
+                    ModifierValue::Permille(500)
+                ),
+                ..
+            },
+            C::Modifier {
+                value: M::Mapped(
+                    ModifierKey::ShockDamageReceived,
+                    ModifierValue::Permille(250)
+                ),
+                ..
+            },
+        ]
+    ));
     let grant = &rules.decrees[0];
     assert!(grant.gaps.is_empty() && grant.ai_gaps.is_empty());
     assert_eq!(
@@ -16511,6 +16532,28 @@ fn check_static_power_sources(
     catalog: &augustus_core::script::ScriptCatalog,
 ) {
     let rules = &catalog.government_rules;
+    let refusal = &catalog.modifiers[augustus_core::FaithResourceRules::DEFENDER_REFUSAL];
+    assert_eq!(
+        catalog
+            .faith_rules
+            .defender_of_faith
+            .as_ref()
+            .unwrap()
+            .refusal_penalty_days,
+        Some(1800)
+    );
+    assert_eq!(
+        refusal.values[&ModifierKey::DiplomaticReputation],
+        augustus_core::ModifierValue::Flat((-1).into())
+    );
+    assert!(
+        refusal
+            .power_values
+            .iter()
+            .any(|v| v.power_id == "asha_vahishta"
+                && v.kind == augustus_core::PowerModifierValueKind::Monthly
+                && v.amount == -2_000_000)
+    );
     let mut groups = [0usize; 4];
     let mut gain = 0;
     super::for_file(
@@ -16551,8 +16594,8 @@ fn check_static_power_sources(
         },
     );
     println!("resources {groups:?} gain {gain}");
-    // 新装配十项：五项仍受阻、两项受全局抑制、三项支持；议事会三项君主能力解除阻断。
-    assert_eq!(groups, [3, 28, 8, 45]);
+    // 拒绝护教已登记限时来源，圣火账户仍有祝福等未核实来源。
+    assert_eq!(groups, [2, 29, 8, 45]);
     assert_eq!(groups.iter().sum::<usize>(), 84);
     assert_eq!(gain, 2);
 }

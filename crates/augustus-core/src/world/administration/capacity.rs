@@ -353,7 +353,12 @@ impl World {
                 .unresolved_penalties
                 .clone_from(&def.unsupported_keys);
             for power in &def.power_values {
-                let key = format!("monthly_{}", power.power_id);
+                let key = match power.kind {
+                    crate::PowerModifierValueKind::Monthly => format!("monthly_{}", power.power_id),
+                    crate::PowerModifierValueKind::Gain => {
+                        format!("{}_gain_modifier", power.power_id)
+                    }
+                };
                 if self
                     .script_catalog
                     .uncovered_power_modifier_keys

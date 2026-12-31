@@ -1092,7 +1092,7 @@ fn analyze_power(a: &mut SupportAnalyzer<'_>, index: usize, power: &MechanicPowe
                 "navy_tradition",
             ]
             .into_iter()
-            .chain(catalog.country_power_modifiers.iter().map(String::as_str))
+            .chain(catalog.static_power_sources().map(String::as_str))
             {
                 if !a
                     .modifiers
