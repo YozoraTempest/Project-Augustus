@@ -10,18 +10,25 @@ use super::{
 use crate::{GameDate, ModifierKey::*, Money, NavalError, ShipKind, SpecialShip};
 
 impl RegimentClass {
-    pub(crate) const SPECIAL_CONSTRUCTION: [Self; 6] = [
+    pub(crate) const SPECIAL_CONSTRUCTION: [Self; 10] = [
         Self::Samurai,
         Self::Tercio,
         Self::Musketeer,
         Self::Qizilbash,
         Self::Mamluks,
         Self::Hussars,
+        Self::Streltsy,
+        Self::Carolean,
+        Self::Cossacks,
+        Self::Rajput,
     ];
     pub(crate) fn accepts(self, kind: crate::UnitKind) -> bool {
         (kind == crate::UnitKind::Infantry && self != Self::Hussars)
             || (kind == crate::UnitKind::Cavalry
-                && matches!(self, Self::Mamluks | Self::Qizilbash | Self::Hussars))
+                && matches!(
+                    self,
+                    Self::Mamluks | Self::Qizilbash | Self::Hussars | Self::Cossacks
+                ))
     }
     pub(crate) fn is_special_construction(self) -> bool {
         Self::SPECIAL_CONSTRUCTION.contains(&self)
@@ -116,7 +123,13 @@ impl World {
         // 建造参数由适配层按各自内容包安装。
         if matches!(
             class,
-            RegimentClass::Qizilbash | RegimentClass::Mamluks | RegimentClass::Hussars
+            RegimentClass::Qizilbash
+                | RegimentClass::Mamluks
+                | RegimentClass::Hussars
+                | RegimentClass::Carolean
+                | RegimentClass::Cossacks
+                | RegimentClass::Rajput
+                | RegimentClass::Streltsy
         ) {
             self.shadow_target.is_none() && self.special_construction_terms(class.id()).is_some()
         } else {
@@ -126,6 +139,12 @@ impl World {
 
     pub(super) fn special_province(&self, id: u32, class: RegimentClass) -> bool {
         match class {
+            RegimentClass::Cossacks | RegimentClass::Rajput => self.is_active_land(id),
+            RegimentClass::Carolean => self.local_permit(id, LocalHasCarolean),
+            RegimentClass::Streltsy => {
+                (self.guard_rules().unit_effects.land_streltsy && self.is_active_land(id))
+                    || self.local_permit(id, LocalHasStreltsy)
+            }
             RegimentClass::Hussars => matches!(
                 self.culture_status(id),
                 Some(crate::CultureStatus::Primary | crate::CultureStatus::Accepted)
@@ -156,7 +175,47 @@ impl World {
             _ => false,
         }
     }
+    fn reform_permits_unit(&self, tag: &str, class: RegimentClass) -> bool {
+        self.guard_rules()
+            .unit_effects
+            .reform_permits
+            .get(&class)
+            .is_some_and(|key| self.government_flag(tag, key) == Some(true))
+    }
     fn special_regiment_capacity(&self, tag: &str, class: RegimentClass) -> Option<u64> {
+        let rules = &self.guard_rules().unit_effects;
+        if class == RegimentClass::Carolean {
+            if !self.country_permits(tag, HasCarolean) && !self.reform_permits_unit(tag, class) {
+                return None;
+            }
+            let dev: Money = self
+                .owned_land_provinces(tag)
+                .filter(|&p| self.special_province(p, class))
+                .filter_map(|p| self.province(p)?.development.total().map(Money::from))
+                .sum();
+            return Some(capacity(
+                0,
+                Money::ZERO,
+                dev * rules.carolean_per_development
+                    * (Money::ONE + self.country_flat(tag, AmountOfCarolean)),
+            ));
+        }
+        if matches!(class, RegimentClass::Cossacks | RegimentClass::Rajput) {
+            let (permit, ratio) = if class == RegimentClass::Cossacks {
+                (CanRecruitCossacks, AllowedCossackFraction)
+            } else {
+                (CanRecruitRajputs, AllowedRajputFraction)
+            };
+            if !self.country_permits(tag, permit) {
+                return None;
+            }
+            return Some(capacity(
+                self.country_land_force_limit(tag)?,
+                self.country_flat(tag, ratio)
+                    .min(*rules.max_fraction.get(&class)?),
+                Money::ZERO,
+            ));
+        }
         if class == RegimentClass::Hussars {
             if !self.country_permits(tag, CanRecruitHussars) {
                 return None;
@@ -174,6 +233,9 @@ impl World {
             ));
         }
         let (permit, flat, ratio, key) = match class {
+            RegimentClass::Streltsy => {
+                (HasStreltsy, AmountOfStreltsy, AllowedStreltsyFraction, None)
+            }
             RegimentClass::Qizilbash => (
                 HasQizilbash,
                 AmountOfQizilbash,

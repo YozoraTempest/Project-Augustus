@@ -26,6 +26,10 @@ impl Block {
             "mamluks_regiment" => Self::Land(Land::Mamluks),
             "qizilbash_regiment" => Self::Land(Land::Qizilbash),
             "in_capital_state" => Self::Capital,
+            "streltsy_regiment" => Self::Land(Land::Streltsy),
+            "carolean_regiment" => Self::Land(Land::Carolean),
+            "cossacks_regiment" => Self::Land(Land::Cossacks),
+            "rajput_regiment" => Self::Land(Land::Rajput),
             "hussars_regiment" => Self::Land(Land::Hussars),
             "development" => Self::Development,
             "land_province" => Self::Province,
@@ -52,16 +56,24 @@ impl Block {
             }
             Self::Province => {
                 rules.land_musketeers = false;
+                rules.land_streltsy = false;
                 rules.land_mamluks = false;
             }
             Self::Capital => rules.capital_qizilbash = false,
-            Self::Development => rules.hussars_per_development = Money::ZERO,
+            Self::Development => {
+                rules.hussars_per_development = Money::ZERO;
+                rules.carolean_per_development = Money::ZERO;
+            }
         }
     }
 
     fn slot<'a>(self, rules: &'a mut UnitEffects, key: &str) -> Option<Slot<'a>> {
         use Slot::*;
         Some(match self {
+            Self::Province if key == "local_has_streltsy" => Flag(&mut rules.land_streltsy),
+            Self::Development if key == "local_amount_of_carolean" => {
+                Flat(&mut rules.carolean_per_development)
+            }
             Self::Province if key == "local_has_musketeers" => Flag(&mut rules.land_musketeers),
             Self::Province if key == "local_has_mamluks" => Flag(&mut rules.land_mamluks),
             Self::Capital if key == "local_has_qizilbash" => Flag(&mut rules.capital_qizilbash),
@@ -73,18 +85,29 @@ impl Block {
                 let r = rules.regiments.entry(c).or_default();
                 match (c, key) {
                     (Land::Qizilbash, "land_maintenance_modifier") => Rate(&mut r.maintenance),
-                    (Land::Qizilbash, "fire_damage_received") => Rate(&mut r.fire_received),
+                    (Land::Streltsy | Land::Qizilbash, "fire_damage_received") => {
+                        Rate(&mut r.fire_received)
+                    }
                     (Land::Mamluks, "drill_gain_modifier") => Rate(&mut r.drill_gain),
                     (Land::Hussars, "cavalry_shock") => Rate(&mut r.cavalry_shock),
-                    (Land::Mamluks | Land::Hussars, "morale_damage") => Rate(&mut r.morale_damage),
+                    (Land::Cossacks, "shock_damage") => Rate(&mut r.shock),
+                    (Land::Rajput, "land_morale") => Rate(&mut r.morale),
+                    (Land::Carolean | Land::Rajput, "drill_decay_modifier") => {
+                        Rate(&mut r.drill_decay)
+                    }
+                    (Land::Carolean | Land::Mamluks | Land::Hussars, "morale_damage") => {
+                        Rate(&mut r.morale_damage)
+                    }
                     (Land::Mamluks | Land::Hussars, "reinforce_speed") => {
                         Rate(&mut r.reinforce_speed)
                     }
                     (Land::Samurai, "discipline") => Rate(&mut r.discipline),
                     (Land::Samurai, "morale_damage_received") => Rate(&mut r.morale_received),
-                    (Land::Samurai, "reinforce_cost_modifier") => Rate(&mut r.reinforce_cost),
+                    (Land::Rajput | Land::Samurai, "reinforce_cost_modifier") => {
+                        Rate(&mut r.reinforce_cost)
+                    }
                     (Land::Tercio, "shock_damage_received") => Rate(&mut r.shock_received),
-                    (Land::Musketeer, "fire_damage") => Rate(&mut r.fire),
+                    (Land::Streltsy | Land::Musketeer, "fire_damage") => Rate(&mut r.fire),
                     _ => return None,
                 }
             }
@@ -151,4 +174,95 @@ impl Block {
 /// 只表示已接入单体结算的声明，招募仍需内容包、配额与地方许可。
 pub fn supports_unit_effect(block: &str, key: &str) -> bool {
     Block::identify(block).is_some_and(|b| b.slot(&mut UnitEffects::default(), key).is_some())
+}
+
+/// 早期兵种并非统一前缀。人员与士气无专属倍率时沿用兵种本身的定义。
+pub(super) fn install_enlistment(
+    world: &mut augustus_core::World,
+    defines: &crate::Defines,
+) -> Result<(), crate::Error> {
+    use augustus_core::revolution::guard::ConstructionTerms;
+    let military = |k: &str| defines.money("NMilitary", k);
+    for (class, stem, packs) in [
+        (
+            Land::Streltsy,
+            "STRELTSY",
+            &["Third Rome", "Domination"][..],
+        ),
+        (Land::Carolean, "CAROLEAN", &["Lions of the North"][..]),
+        (Land::Cossacks, "COSSACKS", &["The Cossacks"][..]),
+        (Land::Rajput, "RAJPUT", &["Dharma"][..]),
+    ] {
+        if !packs
+            .iter()
+            .any(|&id| world.script_catalog().enabled_dlcs.contains(id))
+        {
+            continue;
+        }
+        let read = |key: &str| military(&format!("{stem}_{key}"));
+        if read("USES_CONSTRUCTION")? != Some(Money::ONE) {
+            continue;
+        }
+        let price = if class == Land::Cossacks {
+            military("COSSACK_BASE_COST_MODIFIER")?
+        } else {
+            read("BASE_COST_MODIFIER")?
+        };
+        let strength = if class == Land::Streltsy {
+            military("STRELSKY_STARTING_STRENGTH")?
+        } else {
+            read("STARTING_STRENGTH")?
+        };
+        let personnel = if class == Land::Streltsy {
+            read("MANPOWER_COST_MODIFIER")?
+        } else {
+            Some(Money::ONE)
+        };
+        let estate = matches!(class, Land::Cossacks | Land::Rajput);
+        let morale = if estate {
+            Some(Money::ONE)
+        } else {
+            read("STARTING_MORALE")?
+        };
+        let (Some(cost), Some(personnel), Some(strength), Some(morale)) =
+            (price, personnel, strength, morale)
+        else {
+            continue;
+        };
+        if cost < Money::ZERO
+            || personnel < Money::ZERO
+            || !(Money::new(1, 3)..=Money::ONE).contains(&strength)
+            || !(Money::ZERO..=Money::ONE).contains(&morale)
+        {
+            continue;
+        }
+        let rules = world.guard_rules_mut();
+        if estate {
+            let Some(cap) = read("MAXIMUM_RATIO")? else {
+                continue;
+            };
+            if cap < Money::ZERO
+                || military("SPECIAL_REGIMENT_ESTATE_LOYALTY_COST")? != Some(Money::ZERO)
+            {
+                continue;
+            }
+            rules.unit_effects.max_fraction.insert(class, cap);
+        }
+        if class == Land::Carolean {
+            rules
+                .unit_effects
+                .reform_permits
+                .insert(class, "allow_carolean".into());
+        }
+        rules.special_construction.insert(
+            class.id().into(),
+            ConstructionTerms {
+                cost,
+                personnel,
+                strength,
+                morale,
+            },
+        );
+    }
+    Ok(())
 }

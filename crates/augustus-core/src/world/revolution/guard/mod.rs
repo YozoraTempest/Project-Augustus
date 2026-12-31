@@ -26,6 +26,10 @@ pub enum RegimentClass {
     Qizilbash,
     Mamluks,
     Hussars,
+    Streltsy,
+    Carolean,
+    Cossacks,
+    Rajput,
 }
 
 impl RegimentClass {
@@ -73,6 +77,11 @@ impl RegimentClass {
             Self::Samurai => "samurai",
             Self::Musketeer => "musketeer",
             Self::Hussars => "hussars",
+            Self::Streltsy => "streltsy",
+            Self::Carolean => "carolean",
+            Self::Cossacks => "cossacks",
+            Self::Rajput => "rajput",
+
             Self::Qizilbash => "qizilbash",
             Self::Mamluks => "mamluks",
             Self::Tercio => "tercio",
@@ -330,6 +339,7 @@ impl World {
             .professional_dealt
             .map(|bonus| i64::try_from((Money::from(bonus) * balance).trunc()).unwrap());
         dealt[0] += intrinsic.fire;
+        dealt[1] += intrinsic.shock;
         Combatant {
             class: unit.class,
             drill: unit.drill.progress(),
@@ -629,6 +639,10 @@ impl World {
                     let mut individual = rate;
                     if let Some(own) = rules.unit_effects.regiments.get(&r.class) {
                         individual.common.gain_permille += own.drill_gain as i32;
+                        individual.common.decay_permille = individual
+                            .common
+                            .decay_permille
+                            .saturating_add(own.drill_decay as i32);
                     }
                     r.drill
                         .settle(individual, r.class, training && r.strength > 0)

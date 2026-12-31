@@ -82,7 +82,7 @@ fn real_shogunate_reserves_a_samurai_and_recovers_the_slot() {
     let date = opening.start_date();
     let mut world = opening.into_world();
     let class = RegimentClass::Samurai;
-    assert_eq!(world.guard_rules().special_construction.len(), 9);
+    assert_eq!(world.guard_rules().special_construction.len(), 10);
     use augustus_core::SpecialShip::*;
     let rules = &world.guard_rules().unit_effects;
     assert!(rules.land_musketeers);
@@ -188,13 +188,16 @@ fn real_special_unit_orders_distinguish_opening_permits_from_installed_rules() {
     let date = opening.start_date();
     let w = opening.state();
     let rules = w.guard_rules();
-    assert_eq!(rules.special_construction.len(), 12);
+    assert_eq!(rules.special_construction.len(), 16);
     assert_eq!(w.regiment_effects(Hussars).cavalry_shock, 1000);
     assert_eq!(w.regiment_effects(Qizilbash).maintenance, -250);
     assert_eq!(w.regiment_effects(Mamluks).reinforce_speed, 330);
     assert!(rules.unit_effects.land_mamluks && rules.unit_effects.capital_qizilbash);
     let mut actual = Vec::new();
-    for c in [Samurai, Tercio, Musketeer, Qizilbash, Mamluks, Hussars] {
+    for c in [
+        Samurai, Tercio, Musketeer, Qizilbash, Mamluks, Hussars, Streltsy, Carolean, Cossacks,
+        Rajput,
+    ] {
         let kind = if c == Hussars {
             UnitKind::Cavalry
         } else {

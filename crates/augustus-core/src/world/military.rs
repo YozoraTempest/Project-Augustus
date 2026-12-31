@@ -61,13 +61,21 @@ impl World {
                 let cap = self.drilling_morale(id, self.army_morale_milli(id));
                 army.regiments
                     .iter()
-                    .any(|r| r.morale != r.effective_morale(cap).min(cap))
+                    .any(|r| {
+                        let cap = self.guard_rules().unit_effects.morale_cap(r.class, cap);
+                        r.morale != r.effective_morale(cap).min(cap)
+                    })
                     .then_some((id, cap))
             })
             .collect();
         for (id, max) in changed {
             let army = self.military.armies.get_mut(&id).unwrap();
             for regiment in &mut army.regiments {
+                let max = self
+                    .military
+                    .guard_rules
+                    .unit_effects
+                    .morale_cap(regiment.class, max);
                 regiment.morale = regiment.effective_morale(max).min(max);
             }
             self.change_log.army(D::MILITARY, army.id, tag);
@@ -497,7 +505,10 @@ impl World {
     }
 
     fn add_recruited_regiment(&mut self, province: u32, recruitment: Recruitment) {
-        let morale = self.country_morale_milli(&recruitment.country);
+        let morale = self.guard_rules().unit_effects.morale_cap(
+            recruitment.class,
+            self.country_morale_milli(&recruitment.country),
+        );
         let mut regiment = self.fresh_regiment(
             &recruitment.country,
             recruitment.kind,
@@ -534,7 +545,11 @@ impl World {
         if let Some(id) = existing {
             let cap = self.drilling_morale(id, self.army_morale_milli(id));
             regiment.morale = if regiment.class.is_special_construction() {
-                regiment.morale.min(cap)
+                regiment.morale.min(
+                    self.guard_rules()
+                        .unit_effects
+                        .morale_cap(regiment.class, cap),
+                )
             } else {
                 cap
             };

@@ -9,6 +9,10 @@ pub struct UnitEffects {
     pub regiments: BTreeMap<RegimentClass, RegimentEffects>,
     pub ships: BTreeMap<SpecialShip, ShipEffects>,
     pub land_musketeers: bool,
+    pub land_streltsy: bool,
+    pub carolean_per_development: Money,
+    pub reform_permits: BTreeMap<RegimentClass, String>,
+    pub max_fraction: BTreeMap<RegimentClass, Money>,
     pub hussars_per_development: Money,
     pub land_mamluks: bool,
     pub capital_qizilbash: bool,
@@ -26,6 +30,9 @@ pub struct RegimentEffects {
     pub morale_received: i64,
     pub shock_received: i64,
     pub fire: i64,
+    pub shock: i64,
+    pub drill_decay: i64,
+    pub morale: i64,
     pub reinforce_cost: i64,
 }
 
@@ -49,6 +56,11 @@ impl ShipEffects {
 }
 
 impl UnitEffects {
+    pub fn morale_cap(&self, class: RegimentClass, normal: u32) -> u32 {
+        let bonus = self.regiments.get(&class).map_or(0, |e| e.morale);
+        (u64::from(normal) * (1000 + bonus).max(0) as u64 / 1000)
+            .min(u64::from(crate::combat::UNSET_MORALE - 1)) as u32
+    }
     pub fn ship(&self, class: Option<SpecialShip>) -> ShipEffects {
         class
             .and_then(|c| self.ships.get(&c))

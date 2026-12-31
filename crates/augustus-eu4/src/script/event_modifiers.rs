@@ -33,6 +33,17 @@ pub(crate) fn parse_modifier_key(key: &str) -> Option<ModifierKey> {
         "has_mamluks" => HasMamluks,
         "allowed_mamluks_fraction" => AllowedMamluksFraction,
         "amount_of_mamluks" => AmountOfMamluks,
+        "has_streltsy" => HasStreltsy,
+        "local_has_streltsy" => LocalHasStreltsy,
+        "has_carolean" => HasCarolean,
+        "local_has_carolean" => LocalHasCarolean,
+        "can_recruit_cossacks" => CanRecruitCossacks,
+        "can_recruit_rajputs" => CanRecruitRajputs,
+        "allowed_streltsy_fraction" => AllowedStreltsyFraction,
+        "amount_of_streltsy" => AmountOfStreltsy,
+        "amount_of_carolean" => AmountOfCarolean,
+        "allowed_cossack_fraction" => AllowedCossackFraction,
+        "allowed_rajput_fraction" => AllowedRajputFraction,
         "can_recruit_hussars" => CanRecruitHussars,
         "amount_of_hussars" => AmountOfHussars,
         "local_has_samurai" => LocalHasSamurai,
@@ -394,6 +405,11 @@ pub(crate) fn modifier_value(
         | AllowedVocIndiamenFraction
         | AmountOfVocIndiamen
         | AmountOfHussars
+        | AllowedStreltsyFraction
+        | AmountOfStreltsy
+        | AmountOfCarolean
+        | AllowedCossackFraction
+        | AllowedRajputFraction
         | AllowedMamluksFraction
         | AmountOfMamluks
         | AllowedQizilbashFraction
