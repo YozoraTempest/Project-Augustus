@@ -944,6 +944,10 @@ impl World {
         }
         let level = c.stability;
         let basis = match id {
+            "doom" => (
+                Money::new(self.doom_micro(tag)?, 8),
+                S::GovernmentBasis { id: id.into() },
+            ),
             "knowledge_sharing" if self.sharing_institution(tag, date).is_some() => {
                 (Money::ONE, S::GovernmentBasis { id: id.into() })
             }
@@ -1167,9 +1171,10 @@ impl World {
                 }
             }
         }
-        if power_id == "arabic_trade_influence_power"
-            && let Some(flags) = self.script_state.country_flags.get(tag)
-        {
+        if matches!(
+            power_id,
+            "blood" | "persian_influence" | "arabic_trade_influence_power"
+        ) {
             let mut apply = |source, amount| {
                 add_value(
                     &crate::PowerModifierValue {
@@ -1183,29 +1188,83 @@ impl World {
                     &mut sources,
                 )
             };
-            for (kind, skill) in self.employed_advisor_levels(tag, date) {
-                if let Some((flag, amount)) = catalog.trade_advisors.get(kind)
-                    && flags.contains(flag)
-                {
-                    apply(
-                        ModifierSource::Advisor { id: kind.into() },
-                        amount
-                            .checked_mul(skill.into())
-                            .ok_or(MechanicError::Overflow)?,
-                    )?;
+            if power_id == "blood"
+                && catalog.enabled_dlcs.contains("Rights of Man")
+                && let Some(ruler) = self.officeholder(tag, super::court::Role::Ruler)
+            {
+                for id in ruler.office.traits.keys() {
+                    if let Some(ModifierValue::Flat(rate)) = catalog
+                        .ruler_personalities
+                        .entries
+                        .get(id)
+                        .and_then(|entry| entry.modifiers.get(&ModifierKey::MonthlyBlood))
+                    {
+                        let amount = rate
+                            .checked_mul(Money::from(POWER_MICRO_PER_POINT))
+                            .and_then(|n| n.round().try_into().ok())
+                            .ok_or(MechanicError::Overflow)?;
+                        apply(ModifierSource::GovernmentBasis { id: id.clone() }, amount)?;
+                    }
                 }
             }
-            if let Some(state) = self.estates.countries.get(tag) {
-                for privilege in state.slots.values().flat_map(|slot| &slot.privileges) {
-                    if let Some((flag, amount)) = catalog.trade_privileges.get(&privilege.id)
+            if power_id == "persian_influence"
+                && self.has_government_mechanic_at(tag, "persian_influence_mechanic", date, humans)
+                    == Some(true)
+            {
+                for (kind, skill) in self.employed_advisor_levels(tag, date) {
+                    if let Some(rate) = catalog.persian_advisors.get(kind) {
+                        let amount = rate
+                            .checked_mul(skill.into())
+                            .ok_or(MechanicError::Overflow)?;
+                        apply(ModifierSource::Advisor { id: kind.into() }, amount)?;
+                    }
+                }
+                let mut ideas = ModifierAccumulator::new(ModifierKey::MonthlyPersianInfluence);
+                self.collect_idea_modifiers(tag, ModifierKey::MonthlyPersianInfluence, &mut ideas);
+                for row in ideas.finish().entries {
+                    if let ModifierValue::Flat(rate) = row.value {
+                        let amount = rate
+                            .checked_mul(Money::from(POWER_MICRO_PER_POINT))
+                            .and_then(|n| n.round().try_into().ok())
+                            .ok_or(MechanicError::Overflow)?;
+                        apply(row.source, amount)?;
+                    }
+                }
+            }
+            if matches!(power_id, "arabic_trade_influence_power" | "blood")
+                && let Some(flags) = self.script_state.country_flags.get(tag)
+            {
+                let advisors = if power_id == "blood" {
+                    &catalog.blood_advisors
+                } else {
+                    &catalog.trade_advisors
+                };
+                for (kind, skill) in self.employed_advisor_levels(tag, date) {
+                    if let Some((flag, amount)) = advisors.get(kind)
                         && flags.contains(flag)
                     {
                         apply(
-                            ModifierSource::EstatePrivilege {
-                                privilege_id: privilege.id.clone(),
-                            },
-                            *amount,
+                            ModifierSource::Advisor { id: kind.into() },
+                            amount
+                                .checked_mul(skill.into())
+                                .ok_or(MechanicError::Overflow)?,
                         )?;
+                    }
+                }
+                if power_id == "arabic_trade_influence_power"
+                    && let Some(state) = self.estates.countries.get(tag)
+                {
+                    for privilege in state.slots.values().flat_map(|slot| &slot.privileges) {
+                        if let Some((flag, amount)) = catalog.trade_privileges.get(&privilege.id)
+                            && flags.contains(flag)
+                        {
+                            apply(
+                                ModifierSource::EstatePrivilege {
+                                    privilege_id: privilege.id.clone(),
+                                },
+                                *amount,
+                            )?;
+                        }
                     }
                 }
             }

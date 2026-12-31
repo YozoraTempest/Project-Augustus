@@ -951,3 +951,252 @@ fn real_revolution_target_reduces_the_recipient_cost_of_unclaimed_land() {
     assert_eq!(discounted.cost_milli, ordinary.cost_milli);
     assert!(discounted.diplomatic_power < ordinary.diplomatic_power);
 }
+
+#[test]
+fn doom_balance_drives_gain_only_on_positive_actions_and_survives_checkpoint() {
+    use augustus_core::{
+        FaithChangeOrigin, SavedGame,
+        lockstep::{Host, Seat},
+    };
+    let (mod_layer, _dir) = layer(
+        "harvest",
+        &[
+            (
+                "common/governments/press.txt",
+                "monarchy = { reform_levels = { office = { reforms = { press vault } } } }",
+            ),
+            (
+                "common/government_reforms/press.txt",
+                "vault = { monarchy = yes } press = { monarchy = yes government_abilities = { mint } }",
+            ),
+            (
+                "common/government_mechanics/press.txt",
+                "mint = { available = { always = yes } powers = { blood = { max = 100 } } }",
+            ),
+            (
+                "common/religions/press.txt",
+                "ink = { reed = { icon = 1 doom = yes religious_reforms = yes } chalk = { icon = 2 } }",
+            ),
+            (
+                "history/countries/FRA - Fen.txt",
+                "capital = 2 technology_group = belt government = monarchy add_government_reform = press religion = reed",
+            ),
+            (
+                "decisions/press.txt",
+                "country_decisions = { flood = { allow = { uses_doom = yes } effect = { add_doom = 105 } ai_will_do = { factor = 0 } } drain = { allow = { doom = 100 } effect = { add_doom = -105 } ai_will_do = { factor = 0 } } }",
+            ),
+            (
+                "common/defines/press.lua",
+                "NDefines.NReligion.YEARLY_DOOM_INCREASE = 12.000001",
+            ),
+            (
+                "common/static_modifiers/press.txt",
+                "doom = { technology_cost = 0.5 idea_cost = 0.2 ae_impact = -1 blood_gain_modifier = 1 } peace = { monthly_blood = 0.101234 } war = { monthly_blood = 0.3 }",
+            ),
+        ],
+    );
+    let (mut dlc, _dlc) = layer("El Dorado", &[]);
+    dlc.kind = LayerKind::Dlc;
+    assert_eq!(
+        opening(&stack(std::slice::from_ref(&mod_layer)))
+            .unwrap()
+            .state()
+            .doom_micro("FRA"),
+        None
+    );
+    let game = opening(&stack(&[dlc, mod_layer])).unwrap();
+    let initial = game.state();
+    let mut w = initial.clone();
+    let count = w.owned_land_provinces("FRA").count() as i64;
+    assert_eq!(w.doom_micro("FRA"), Some(0));
+    let mut sim = Simulation::new(game.start_date());
+    sim.advance_days(&mut w, 20, Some("FRA"));
+    let date = sim.clock().date();
+    assert_eq!(
+        w.faith_resources("FRA").unwrap().doom_twelfths(),
+        Some(count * 12_000_001)
+    );
+    let doom = count * 12_000_001 / 12;
+    assert_eq!(w.doom_micro("FRA"), Some(doom));
+    let mut capped = w.clone();
+    let run = |id: &str| augustus_core::Command::EnactDecision {
+        country: "FRA".into(),
+        decision_id: id.into(),
+    };
+    assert!(capped.execute(run("drain"), date).is_err());
+    capped.execute(run("flood"), date).unwrap();
+    assert_eq!(capped.doom_micro("FRA"), Some(100_000_000));
+    assert_eq!(capped.idea_cost("FRA"), initial.idea_cost("FRA") * 12 / 10);
+    capped.execute(run("drain"), date).unwrap();
+    assert_eq!(capped.doom_micro("FRA"), Some(0));
+    let read = |world: &World, day| {
+        world
+            .power_monthly_breakdown("FRA", "mint", "blood", day, None)
+            .unwrap()
+    };
+    let b = read(&w, date);
+    assert_eq!(
+        (b.balance.value_milli, b.balance.remainder_micro),
+        (101, 234)
+    );
+    assert_eq!((b.gain_micro, b.monthly_micro), (count * 10_000, 101_234));
+    for (key, amount) in [
+        (ModifierKey::TechnologyCost, 5 * count),
+        (ModifierKey::IdeaCost, 2 * count),
+        (ModifierKey::AeImpact, -10 * count),
+    ] {
+        let row = w.country_modifier_breakdown("FRA", key).unwrap();
+        assert!(
+            row.entries.iter().any(
+                |e| matches!(&e.source,ModifierSource::GovernmentBasis{id} if id=="doom")
+                    && e.value == ModifierValue::Permille(amount)
+            ),
+            "{row:?}"
+        );
+    }
+    let add = |world: &mut World, change| {
+        world.change_government_power("FRA", "mint", "blood", change, date, None, None)
+    };
+    add(&mut w, PowerChange::AddMilli(15000)).unwrap();
+    assert_eq!(read(&w, date).balance.value_milli, 15101 + count * 150);
+    let mut frozen = w.clone();
+    add(&mut frozen, PowerChange::Freeze).unwrap();
+    assert!(add(&mut frozen, PowerChange::AddMilli(15000)).is_err());
+    Simulation::new(date).advance_days(&mut frozen, 31, Some("FRA"));
+    assert_eq!(
+        read(&frozen, date).balance.value_milli,
+        read(&w, date).balance.value_milli
+    );
+    let mut full = w.clone();
+    add(&mut full, PowerChange::AddMilli(100000)).unwrap();
+    let top = read(&full, date);
+    assert_eq!(
+        (
+            top.balance.value_milli,
+            top.balance.remainder_micro,
+            top.monthly_micro
+        ),
+        (100000, 0, 0)
+    );
+    let host = Host::new(
+        &mut w,
+        1,
+        [(
+            1,
+            Seat {
+                country: "FRA".into(),
+                peer: Some(1),
+            },
+        )]
+        .into(),
+        false,
+        8,
+    )
+    .unwrap();
+    let (replica, _, _) = host
+        .checkpoint(&w, &sim)
+        .unwrap()
+        .restore(initial, 8)
+        .unwrap();
+    assert_eq!(replica.faith_resources("FRA"), w.faith_resources("FRA"));
+    let save = SavedGame::capture(&w, &sim, "FRA");
+    let bytes = serde_json::to_string(&save).unwrap();
+    let malformed = bytes.replace(
+        &format!("\"doom_twelfths\":{}", count * 12_000_001),
+        "\"doom_twelfths\":1200000001",
+    );
+    assert_ne!(bytes, malformed);
+    assert!(
+        serde_json::from_str::<SavedGame>(&malformed)
+            .unwrap()
+            .restore(initial)
+            .is_err()
+    );
+    let mut resumed = save.restore(initial).unwrap();
+    resumed
+        .simulation
+        .advance_days(&mut resumed.world, 31, Some("FRA"));
+    sim.advance_days(&mut w, 31, Some("FRA"));
+    let next = sim.clock().date();
+    assert_eq!(read(&w, next), read(&resumed.world, next));
+    assert_eq!(
+        w.faith_resources("FRA").unwrap().doom_twelfths(),
+        Some(2 * count * 12_000_001)
+    );
+    assert_eq!(read(&w, next).balance.remainder_micro, 468);
+    w.change_state_religion("FRA", "chalk", next, FaithChangeOrigin::Script, None)
+        .unwrap();
+    assert_eq!(w.doom_micro("FRA"), None);
+    assert_eq!(read(&w, next).gain_micro, 0);
+    w.change_state_religion("FRA", "reed", next, FaithChangeOrigin::Script, None)
+        .unwrap();
+    assert_eq!(w.doom_micro("FRA"), Some(0));
+}
+
+#[test]
+#[ignore = "requires EU4_GAME_DIR with El Dorado and Winds of Change"]
+fn real_doom_and_blood_letting() {
+    use augustus_core::{Command, MonarchPowerKind};
+    let root = std::path::PathBuf::from(std::env::var_os("EU4_GAME_DIR").unwrap());
+    let mut selection = RulesPreset::Base1375Free.selection();
+    selection.dlcs.extend([
+        "dlc/dlc033_el_dorado/dlc033.zip".to_owned(),
+        "dlc/dlc136_winds_of_change/dlc136.zip".to_owned(),
+    ]);
+    let rules = assemble_rules(&root, &ModCatalog::default(), selection).unwrap();
+    let game = rules.opening(Some("1444.11.11"), None, None).unwrap();
+    let mut w = game.state().clone();
+    let mut sim = Simulation::new(game.start_date());
+    let mid = "blood_gathering_mechanic";
+    let read = |world: &World, date| {
+        world
+            .power_monthly_breakdown("AZT", mid, "blood", date, None)
+            .unwrap()
+    };
+    let count = w.owned_land_provinces("AZT").count() as i64;
+    println!(
+        "AZT owned {count} gov {:?} doom {:?} blood {:?}",
+        w.government("AZT"),
+        w.doom_micro("AZT"),
+        read(&w, game.start_date())
+    );
+    assert_eq!(w.doom_micro("AZT"), Some(0));
+    sim.advance_days(&mut w, 20, Some("AZT"));
+    let date = sim.clock().date();
+    let b = read(&w, date);
+    println!(
+        "AZT {date:?} doom {:?}, {b:?}, tech {:?}, idea {}",
+        w.doom_micro("AZT"),
+        w.quote_technology("AZT", MonarchPowerKind::Adm, date),
+        w.idea_cost("AZT")
+    );
+    assert_eq!(w.doom_micro("AZT"), Some(count * 1_000_000 / 12));
+    let q = w
+        .quote_government_interaction("AZT", mid, "blood_letting", date, None)
+        .unwrap();
+    assert!(q.available, "{q:?}");
+    let cmd = Command::UseGovernmentInteraction {
+        country: "AZT".into(),
+        mechanic_id: mid.into(),
+        interaction_id: "blood_letting".into(),
+        expected: q.expected.unwrap(),
+    };
+    w.execute(cmd.clone(), date).unwrap();
+    assert!(w.execute(cmd, date).is_err());
+    let after = read(&w, date);
+    println!("AZT after {after:?}");
+    assert_eq!(
+        after.balance.value_milli * 1000 + i64::from(after.balance.remainder_micro),
+        b.balance.value_milli * 1000
+            + i64::from(b.balance.remainder_micro)
+            + 15 * (1_000_000 + b.gain_micro)
+    );
+    assert_eq!(after.raw_monthly_micro, b.raw_monthly_micro + 100_000);
+    sim.advance_days(&mut w, 31, Some("AZT"));
+    let actual = read(&w, sim.clock().date());
+    assert_eq!(actual.balance.value_milli, after.projected_value_milli);
+    assert_eq!(
+        actual.balance.remainder_micro,
+        after.projected_remainder_micro
+    );
+}

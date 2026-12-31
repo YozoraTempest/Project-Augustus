@@ -59,7 +59,7 @@ impl World {
             && tag != "PAP"
             && !self.revolution_flag(tag, "had_revolution")
             && self.is_revolutionary(tag) != Some(true)
-            && self.government_flag(tag, "uses_doom") != Some(true)
+            && self.doom_micro(tag).is_none()
             && self.diplomacy().subject(tag).is_none()
             && self.owned_land_provinces(tag).count() >= 30
             && europe

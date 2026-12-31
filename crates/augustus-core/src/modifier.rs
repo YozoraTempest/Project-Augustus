@@ -346,6 +346,11 @@ pub enum ModifierKey {
     ShockDamageReceived,
     MaxFlagships,
     FlagshipCost,
+    YearlyDoomReduction,
+    ManpowerInOwnCultureProvinces,
+    ManpowerInAcceptedCultureProvinces,
+    YearlyInnovativeness,
+    MonthlyPersianInfluence,
 }
 impl ModifierKey {
     /// 判断修正是否是脚本许可项。每个来源以 0 或 1 计入，合计大于零即生效。

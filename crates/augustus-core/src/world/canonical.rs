@@ -545,6 +545,8 @@ struct FaithParamSupportSemantics {
 
 #[derive(Serialize)]
 struct FaithNumericParamsSemantics<'a> {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    yearly_doom_micro: Option<i64>,
     piety: &'a crate::PietyParams,
     karma: &'a crate::KarmaParams,
     harmony: &'a crate::HarmonyParams,
@@ -554,6 +556,7 @@ struct FaithNumericParamsSemantics<'a> {
 
 fn faith_params_semantics(params: &crate::FaithNumericParams) -> FaithNumericParamsSemantics<'_> {
     FaithNumericParamsSemantics {
+        yearly_doom_micro: params.yearly_doom_micro,
         piety: &params.piety,
         karma: &params.karma,
         harmony: &params.harmony,
@@ -978,7 +981,11 @@ impl World {
                 (&catalog.political_rates, &catalog.privateering_source),
                 (&catalog.culture_permits, &catalog.port_permits),
                 &catalog.modernization_advisors,
-                &catalog.trade_advisors,
+                (
+                    &catalog.trade_advisors,
+                    &catalog.blood_advisors,
+                    &catalog.persian_advisors,
+                ),
                 &catalog.trade_privileges,
                 &catalog.modernization_privileges,
                 &catalog.partial_monthly_keys,

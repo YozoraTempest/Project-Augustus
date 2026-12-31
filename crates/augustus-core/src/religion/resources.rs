@@ -447,6 +447,8 @@ impl Default for FervorParams {
 /// 按用途分组的静态数值参数；缺参保持 `None`，不填伪零。
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FaithNumericParams {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub yearly_doom_micro: Option<i64>,
     #[serde(default)]
     pub church_max: Option<i64>,
     #[serde(default)]

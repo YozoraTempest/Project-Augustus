@@ -815,6 +815,13 @@ impl Compiler<'_> {
             "add_treasury" => E::AddTreasury(f.number(1000)?),
             "add_years_of_income" => E::AddYearsOfIncome(f.number(1000)?),
             "add_war_exhaustion" => E::AddWarExhaustion(f.number(1000)?),
+            "add_doom" => match effect_micro(f) {
+                Some(delta) => E::AddDoom(delta),
+                None => {
+                    self.invalid(f);
+                    E::InvalidFaithEffect(k.to_owned())
+                }
+            },
             "add_corruption" => E::AddCorruption(effect_micro(f)?),
             "create_alliance" | "break_alliance" => E::Alliance(scope(v?)?, k == "create_alliance"),
             "add_historical_friend" | "remove_historical_friend" => {

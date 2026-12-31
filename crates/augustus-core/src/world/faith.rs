@@ -5,6 +5,7 @@
 //! 本模块固定稀疏余额行、活跃焦点集合与修订号的表示和校验规则；月结、付费、
 //! 收益与脚本写链由后续实现接入同一状态。
 
+mod doom;
 mod piety;
 
 use piety::PietyLastUsed;
@@ -110,6 +111,8 @@ impl FaithBalance {
 /// 国家私有的余额、焦点和虔诚行动日期。任期随持有人存放，独立按教派导出。
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
 pub struct FaithResourceState {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    doom_twelfths: Option<i64>,
     revision: u64,
     balance: Option<FaithBalance>,
     active_foci: BTreeSet<String>,
@@ -128,6 +131,7 @@ impl FaithResourceState {
         active_foci: BTreeSet<String>,
     ) -> Self {
         Self {
+            doom_twelfths: None,
             revision,
             balance,
             active_foci,
@@ -173,7 +177,7 @@ impl FaithResourceState {
 
     /// 是否携带需要资格的余额或焦点事实。
     pub fn has_content(&self) -> bool {
-        self.balance.is_some() || !self.active_foci.is_empty()
+        self.doom_twelfths.is_some() || self.balance.is_some() || !self.active_foci.is_empty()
     }
 }
 
@@ -207,7 +211,13 @@ impl<'de> Deserialize<'de> for UniqueFocusSet {
 
 impl<'de> Deserialize<'de> for FaithResourceState {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        const FIELDS: &[&str] = &["revision", "balance", "active_foci", "piety_last_used"];
+        const FIELDS: &[&str] = &[
+            "revision",
+            "balance",
+            "active_foci",
+            "piety_last_used",
+            "doom_twelfths",
+        ];
         struct StateVisitor;
 
         impl<'de> Visitor<'de> for StateVisitor {
@@ -222,6 +232,7 @@ impl<'de> Deserialize<'de> for FaithResourceState {
                 let mut balance: Option<Option<FaithBalance>> = None;
                 let mut active_foci: Option<BTreeSet<String>> = None;
                 let mut piety_last_used = None;
+                let mut doom_twelfths = None;
                 while let Some(key) = access.next_key::<String>()? {
                     match key.as_str() {
                         "revision" => {
@@ -243,6 +254,12 @@ impl<'de> Deserialize<'de> for FaithResourceState {
                             let UniqueFocusSet(set) = access.next_value()?;
                             active_foci = Some(set);
                         }
+                        "doom_twelfths" => {
+                            if doom_twelfths.is_some() {
+                                return Err(de::Error::duplicate_field("doom_twelfths"));
+                            }
+                            doom_twelfths = Some(access.next_value::<i64>()?);
+                        }
                         "piety_last_used" => {
                             if piety_last_used.is_some() {
                                 return Err(de::Error::duplicate_field("piety_last_used"));
@@ -253,6 +270,7 @@ impl<'de> Deserialize<'de> for FaithResourceState {
                     }
                 }
                 Ok(FaithResourceState {
+                    doom_twelfths,
                     piety_last_used: piety_last_used.unwrap_or_default(),
                     defender_terms: Vec::new(),
                     propagation: None,
@@ -632,6 +650,14 @@ impl World {
         let religion = country.religion.as_deref().filter(|id| !id.is_empty());
         let enabled = religion.is_some_and(|id| self.enabled_religions.contains(id));
         let playable = self.is_playable_country(tag);
+        if let Some(value) = state.doom_twelfths
+            && (FaithResourceState::new_doom(state.revision, value).is_none()
+                || state.balance.is_some()
+                || !state.active_foci.is_empty()
+                || self.doom_micro(tag).is_none())
+        {
+            return Err(FaithStateError::InactiveState);
+        }
         validate_faith_shape(rules, religion, enabled, playable, state)?;
         if !state.piety_last_used.is_empty()
             && (state.revision == 0 || state.piety_last_used.has_future_date(date))
@@ -1097,6 +1123,7 @@ impl World {
         humans: Option<&[&str]>,
         mut sink: Option<&mut EventSink>,
     ) {
+        self.settle_doom(date);
         let ineligible: Vec<String> = self
             .country_entries()
             .filter(|(tag, country)| {
@@ -1820,6 +1847,7 @@ impl World {
             return;
         }
         self.collect_defender_modifiers(tag, key, out);
+        self.collect_doom_modifiers(tag, key, out);
         // 神权政体也可信奉没有独立宗教账户的宗教。
         if let Some(segment) = rules.passive.get("devotion")
             && matches!(
@@ -2049,6 +2077,12 @@ impl World {
     ) -> DirtyDomains {
         let mut domains = DirtyDomains::FAITH | DirtyDomains::SCRIPT | DirtyDomains::MODIFIERS;
         let rules = &self.script_catalog.faith_rules;
+        if old.doom_twelfths != new.doom_twelfths {
+            domains = domains
+                | DirtyDomains::GOVERNMENT_MECHANICS
+                | DirtyDomains::DIPLOMACY
+                | DirtyDomains::MONARCH_PWR;
+        }
         let kind_of = |state: &FaithResourceState| {
             state
                 .balance
@@ -2999,6 +3033,7 @@ fn faith_modifier_keys_for(rules: &FaithResourceRules) -> BTreeSet<ModifierKey> 
         }
     }
     for segment in [
+        "doom",
         "devotion",
         "high_harmony",
         "low_harmony",

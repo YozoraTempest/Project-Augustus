@@ -522,7 +522,14 @@ impl NationalIdea {
 
 impl IdeaModifier {
     pub(super) fn supported(&self) -> Option<IdeaEffect> {
-        let (key, value) = script::parse_modifier_value(&self.key, &self.raw)?;
+        let (key, value) = if self.key == "monthly_persian_influence" {
+            (
+                augustus_core::ModifierKey::MonthlyPersianInfluence,
+                augustus_core::ModifierValue::Flat(self.raw.parse().ok()?),
+            )
+        } else {
+            script::parse_modifier_value(&self.key, &self.raw)?
+        };
         Some(IdeaEffect {
             key,
             script_key: self.key.clone(),
