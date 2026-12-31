@@ -2231,6 +2231,63 @@ fn war_goods_and_power_respect_independent_layer_winners() {
 }
 
 #[test]
+fn subject_benefit_layers_replace_whole_blocks_and_restore_current_conditions() {
+    use augustus_core::{SavedGame, Simulation};
+    let (low, _a) = layer(
+        "base_dues",
+        &[
+            (
+                "history/diplomacy/dues.txt",
+                "vassal = { first = FRA second = ENG start_date = 1444.11.11 }",
+            ),
+            (
+                "common/subject_types/base.txt",
+                "vassal = { modifier_subject = { modifier = gift } }",
+            ),
+            (
+                "common/static_modifiers/z.txt",
+                "gift = { land_forcelimit = 4 global_tax_income = 12 }",
+            ),
+        ],
+    );
+    let (high, _b) = layer(
+        "new_dues",
+        &[(
+            "common/static_modifiers/a.txt",
+            "gift = { global_tax_income = 60 }
+         gift = { land_forcelimit = 7 land_forcelimit_flat = 0 global_tax_income = bad }",
+        )],
+    );
+    let (waive, _c) = layer(
+        "waive",
+        &[(
+            "common/subject_types/change.txt",
+            "vassal = { modifier_subject = clear
+            modifier_subject = { modifier = gift trigger = { always = no } } }",
+        )],
+    );
+    let first = opening(&stack(std::slice::from_ref(&low))).unwrap();
+    for (layers, limit, tax) in [
+        (vec![low.clone(), high.clone()], 11, 2),
+        (vec![high, low.clone()], 15, 3),
+        (vec![low, waive], 11, 2),
+    ] {
+        let next = opening(&stack(&layers)).unwrap();
+        let restored =
+            SavedGame::capture(first.state(), &Simulation::new(first.start_date()), "ENG")
+                .restore(next.state())
+                .unwrap();
+        for w in [next.state(), &restored.world] {
+            assert_eq!(w.country_land_force_limit("ENG"), Some(limit));
+            assert_eq!(
+                w.country_monthly_budget("ENG").unwrap().tax,
+                Money::from(tax)
+            );
+        }
+    }
+}
+
+#[test]
 fn subject_nation_uses_layer_block_and_rebuilds_conditions_on_restore() {
     use ModifierKey::{GlobalTaxIncome, LandForcelimitFlat, NavalForcelimitFlat};
     use augustus_core::{SavedGame, Simulation};

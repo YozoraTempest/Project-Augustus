@@ -135,9 +135,7 @@ impl World {
             .contracts
             .get(&id)
             .map_or(Money::ONE, |c| {
-                cat.templates[&c.quote.template_id]
-                    .cost_modifier
-                    .max(cat.rules.floor)
+                self.company_factor(&c.quote.employer.tag, &cat.templates[&c.quote.template_id])
             })
     }
 }

@@ -1165,7 +1165,7 @@ impl<'a> Evaluator<'a> {
             HaveHadReform(id) => w.have_had_reform(tag?, id)?,
             HasGovernmentAttribute(x) => {
                 if w.has_government_content() {
-                    let value = w.has_attribute_at(tag?, x, self.date, self.humans)?;
+                    let value = w.has_attribute_with_evaluator(tag?, x, self)?;
                     if let Some(id) = x
                         .strip_prefix("has_enabled_estate_")
                         .or_else(|| x.strip_prefix("has_unlocked_estate_"))
@@ -2262,6 +2262,10 @@ impl<'a> Evaluator<'a> {
             OverextensionPercentage => w.country_overextension_permille(t?)?.into(),
             ReligiousUnity => w.religious_unity_permille(t?)?.into(),
             FaithResource(kind) => faith_metric_value(w, t?, *kind)?,
+            NumOfCities if self.subject_modifier => w
+                .owned_land_provinces(t?)
+                .filter(|&id| w.is_city(id))
+                .count() as i64,
             NumOfCities => w.owned_land_provinces(t?).count() as i64,
             TotalDevelopment => w
                 .owned_land_provinces(t?)
@@ -2544,6 +2548,8 @@ fn subject_modifier_fact(expr: &TriggerExpr) -> bool {
         | HasProvinceModifier(_)
         | HasDlc(_)
         | HasEstatePrivilege(_)
+        | DevelopmentOfOverlordFraction(..)
+        | HasGovernmentAttribute(_)
         | HasReform(_)
         | Government(_)
         | Religion(_)

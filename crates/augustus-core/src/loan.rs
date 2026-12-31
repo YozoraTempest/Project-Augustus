@@ -26,6 +26,21 @@ pub struct BankruptcyState {
     pub until: GameDate,
 }
 
+/// 同一直属关系的同名条件取并集，双方各自独立。
+#[derive(Debug, Clone, Default, Serialize)]
+pub struct SubjectBenefits {
+    pub subject: BTreeMap<String, SubjectBenefit>,
+    pub overlord: BTreeMap<String, SubjectBenefit>,
+}
+
+#[derive(Debug, Clone, Default, Serialize)]
+pub struct SubjectBenefit {
+    pub conditions: Vec<crate::script::TriggerExpr>,
+    pub values: BTreeMap<ModifierKey, crate::ModifierValue>,
+    /// 宗主原有的显式无条件声明按出现次数计入。
+    pub unconditional: usize,
+}
+
 #[derive(Debug, Clone, Serialize)]
 pub struct EconomyRules {
     pub war_taxes_monthly_mil: u32,
@@ -91,6 +106,7 @@ pub struct EconomyRules {
     pub occupied_modifiers: BTreeMap<ModifierKey, crate::ModifierValue>,
     /// 由生效属国类型重建，不随存档中的外交规则冻结。
     pub subject_nation_by_type: BTreeMap<String, Vec<crate::script::TriggerExpr>>,
+    pub subject_benefits: BTreeMap<String, SubjectBenefits>,
     pub base_modifiers: BTreeMap<ModifierKey, crate::ModifierValue>,
     pub opening_modifiers:
         BTreeMap<String, Vec<(ModifierKey, ModifierSource, crate::ModifierValue)>>,
@@ -175,6 +191,7 @@ impl Default for EconomyRules {
             prosperity_modifiers: BTreeMap::new(),
             occupied_modifiers: BTreeMap::new(),
             subject_nation_by_type: BTreeMap::new(),
+            subject_benefits: BTreeMap::new(),
             base_modifiers: BTreeMap::from([
                 (
                     ModifierKey::PrestigeDecay,
