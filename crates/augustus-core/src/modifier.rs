@@ -510,6 +510,10 @@ pub enum LocalYieldSource {
     PartialCore,
     TerritoryCore,
     TerritoryNonCore,
+    Port,
+    InState,
+    InCapitalState,
+    ProvincialTaxIncome,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]

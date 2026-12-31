@@ -456,3 +456,102 @@ fn state_membership_follows_only_explored_owned_land_across_seat_changes() {
             .is_err()
     );
 }
+
+#[test]
+fn port_state_and_tax_reprice_spread_and_new_orders_only() {
+    let (low,_dir)=layer("sites",&[
+        ("map/area.txt","home = { 1 2 } outer = { 3 } abroad = { 4 5 6 }"),
+        ("common/static_modifiers/sites.txt","city = { allowed_num_of_buildings = 2 allowed_num_of_manufactories = 1 }
+            port = { local_institution_spread = 0.10 }
+            in_state = { local_institution_spread = 0.20 }
+            in_capital_state = { local_institution_spread = 0.05 local_state_maintenance_modifier = -0.3333 }
+            provincial_tax_income = { local_build_time = -0.01 local_institution_spread = 0.02 }"),
+        ("common/buildings/sites.txt","manufactory = { cost = 10 time = 12 } hall = { manufactory = { reed } }"),
+        ("common/institutions/sites.txt","press = { history = { is_year = 1400 province_id = 4 }
+            can_embrace = { always = yes }
+            embracement_speed = { modifier = { factor = 12 always = yes } } }"),
+        ("decisions/sites.txt","country_decisions = {
+            fund = { ai_will_do = { factor = 0 } effect = { add_treasury = 500 } }
+            grow = { ai_will_do = { factor = 0 } effect = { 1 = { add_base_tax = 2 } } }
+            transfer = { ai_will_do = { factor = 0 } effect = { 1 = { cede_province = ENG } } }
+        }")]);
+    let (high, _other) = layer(
+        "remove",
+        &[(
+            "common/static_modifiers/z.txt",
+            "in_capital_state = { } provincial_tax_income = { local_build_time = 0 }",
+        )],
+    );
+    let game = opening(&stack(&[low.clone()])).unwrap();
+    let date = game.start_date();
+    let mut w = game.into_world().with_naval_rules(NavalRules {
+        ports: [(1, 5)].into(),
+        ..Default::default()
+    });
+    let growth = |w: &World, id| w.institution_monthly_growth(id, "press", date);
+    let enact = |w: &mut World, name: &str| {
+        w.execute(
+            Command::EnactDecision {
+                country: "FRA".into(),
+                decision_id: name.into(),
+            },
+            date,
+        )
+        .unwrap()
+    };
+    enact(&mut w, "fund");
+    assert_eq!(growth(&w, 1), 1510);
+    assert_eq!(growth(&w, 2), 1410);
+    let quote = w.quote_construction("FRA", 1, "hall", date).unwrap();
+    assert_eq!(date.days_until(quote.completes_on), 336);
+    w.start_construction("FRA", 1, "hall", date).unwrap();
+    enact(&mut w, "grow");
+    assert_eq!(growth(&w, 1), 1550);
+    let mut ceded = w.clone();
+    enact(&mut ceded, "transfer");
+    assert_eq!(growth(&ceded, 1), 1300);
+    let bill = w.state_maintenance_breakdown("FRA").unwrap();
+    for row in &bill.areas["home"].provinces {
+        assert_eq!(
+            row.capital_province_rate + row.capital_area_rate,
+            Money::new(-3333, 4)
+        );
+    }
+    let mut sim = Simulation::new(date);
+    sim.advance_days(&mut w, 20, Some("FRA"));
+    assert_eq!(w.institutions().progress(1, "press"), 1550);
+    let paid = w.state_maintenance_breakdown("FRA").unwrap();
+    assert_eq!(paid.last_payment, Some(bill.next_payment));
+    assert_eq!(
+        paid.annual_remainder,
+        (bill.monthly - bill.next_payment) * Money::from(12)
+    );
+    let saved = SavedGame::capture(&w, &sim, "FRA").restore(&w).unwrap();
+    assert_eq!(
+        saved.world.state_maintenance_breakdown("FRA").unwrap(),
+        paid
+    );
+    sim.advance_days(&mut w, 315, Some("FRA"));
+    assert!(!w.province(1).unwrap().buildings.contains("hall"));
+    sim.advance_days(&mut w, 1, Some("FRA"));
+    assert!(w.province(1).unwrap().buildings.contains("hall"));
+    let mut cleared = opening(&stack(&[low, high])).unwrap().into_world();
+    enact(&mut cleared, "fund");
+    assert_eq!(growth(&cleared, 1), 1200);
+    assert_eq!(
+        cleared
+            .state_maintenance_breakdown("FRA")
+            .unwrap()
+            .capital_state,
+        Money::ZERO
+    );
+    assert_eq!(
+        date.days_until(
+            cleared
+                .quote_construction("FRA", 1, "hall", date)
+                .unwrap()
+                .completes_on
+        ),
+        365
+    );
+}

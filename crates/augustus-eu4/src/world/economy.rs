@@ -69,6 +69,7 @@ pub(super) fn read_modifier_values(
 fn load_layered_modifiers(
     content: &ContentRoot,
     rules: &mut EconomyRules,
+    maintenance: &mut augustus_core::StateMaintenanceRules,
 ) -> Result<ModifierValues, Error> {
     let mut subject = ModifierValues::new();
     for file in content.ordered_text_files("common/static_modifiers") {
@@ -106,6 +107,20 @@ fn load_layered_modifiers(
             let object = value
                 .read_object()
                 .map_err(|e| Error::invalid(&file.path, e.to_string()))?;
+            if block == "in_capital_state" {
+                // Preserve the decimal rate in the dedicated capital charge, including an empty replacement.
+                maintenance.capital_state = Money::ZERO;
+                for (name, op, value) in object.fields() {
+                    let name = name.read_str();
+                    if name == "local_state_maintenance_modifier" {
+                        script::equal(&file, op, &name)?;
+                        let raw = value
+                            .read_str()
+                            .map_err(|e| Error::invalid(&file.path, e.to_string()))?;
+                        maintenance.capital_state = parse_money(&raw, &file.path, &name)?;
+                    }
+                }
+            }
             if yield_source.is_some()
                 || matches!(block.as_ref(), "autonomy_increased" | "autonomy_decreased")
             {
@@ -345,6 +360,7 @@ fn load_layered_modifiers(
 pub(super) fn load(
     content: &ContentRoot,
     defines: &crate::Defines,
+    maintenance: &mut augustus_core::StateMaintenanceRules,
 ) -> Result<(EconomyRules, ModifierValues), Error> {
     let economy = |key| {
         defines
@@ -401,7 +417,7 @@ pub(super) fn load(
             effects: BTreeMap::new(),
         });
     }
-    let subject = load_layered_modifiers(content, &mut rules)?;
+    let subject = load_layered_modifiers(content, &mut rules, maintenance)?;
     if let Some(rate) = defines.money("NEconomy", "BASE_INTERESTS")? {
         rules.base_interest_permille = rate
             .checked_mul(Money::TEN)

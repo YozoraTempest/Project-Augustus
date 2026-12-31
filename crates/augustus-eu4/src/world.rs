@@ -1085,7 +1085,12 @@ impl OpeningWorld {
                 province.local_autonomy_milli = 0;
             }
         }
-        let (mut economy_rules, subject_values) = economy::load(&content, defines)?;
+        let mut maintenance = augustus_core::StateMaintenanceRules {
+            capital_state: augustus_core::Money::ZERO,
+            ..Default::default()
+        };
+        let (mut economy_rules, subject_values) =
+            economy::load(&content, defines, &mut maintenance)?;
         let mut diplomacy_rules = diplomacy::rules(defines, stack, &mut script_diagnostics)?;
         diplomacy_rules.liberty = liberty::load(defines)?;
         diplomacy_rules.opinions = opinions::load(stack)?;
@@ -1302,7 +1307,7 @@ impl OpeningWorld {
                 .diplomacy
                 .retain(|tie| tie.label != "alliance" || state.diplomacy().allied(tag, &tie.other));
         }
-        let mut maintenance = augustus_core::StateMaintenanceRules::default();
+
         for (key, value) in [
             ("STATE_MAINTENANCE_DEV_FACTOR", &mut maintenance.development),
             (

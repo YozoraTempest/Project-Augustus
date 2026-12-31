@@ -229,6 +229,10 @@ impl<'a> Text<'a> {
                         TerritoryCore => "territory_core",
                         TerritoryNonCore => "territory_non_core",
                         NonCore => "non_core",
+                        Port => "port",
+                        InState => "in_state",
+                        InCapitalState => "in_capital_state",
+                        ProvincialTaxIncome => "provincial_tax_income",
                     };
                     (name.into(), String::new())
                 }
