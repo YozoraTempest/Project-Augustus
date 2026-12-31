@@ -281,6 +281,17 @@ impl<'a> Text<'a> {
                     ("seat_in_parliament".into(), String::new())
                 }
                 ModifierSource::Policy { policy_id } => (policy_id, String::new()),
+                ModifierSource::TradeLeagueLeader { members } => {
+                    ("scaled_trade_league_leader".into(), format!(" ×{members}"))
+                }
+                ModifierSource::TradeLeagueMember { leader } => (
+                    "in_trade_league".into(),
+                    format!(" {}", (self.loc)(&leader).unwrap_or(&leader)),
+                ),
+                ModifierSource::SentOfficers { overlord } => (
+                    "send_officers".into(),
+                    format!(" {}", (self.loc)(&overlord).unwrap_or(&overlord)),
+                ),
                 ModifierSource::TotalOccupation => ("total_occupation".into(), String::new()),
                 ModifierSource::RoyalMarriages { count } => {
                     ("num_of_marriages".into(), format!(" ×{count}"))

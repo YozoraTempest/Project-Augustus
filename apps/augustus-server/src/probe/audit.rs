@@ -2920,6 +2920,7 @@ fn dynamic_privacy(o: &Opening) -> Result<usize> {
         patch.tables.subjects.insert(
             tag.into(),
             Some(SubjectRelation {
+                officers: false,
                 overlord: parent.into(),
                 kind: SubjectKind::Colony,
                 type_id: "colony".into(),
@@ -2935,6 +2936,7 @@ fn dynamic_privacy(o: &Opening) -> Result<usize> {
         patch.tables.subjects.insert(
             subject.into(),
             Some(SubjectRelation {
+                officers: false,
                 overlord: overlord.into(),
                 kind: SubjectKind::Vassal,
                 type_id: "vassal".into(),
@@ -6210,18 +6212,18 @@ fn policy_declaration_audit(
             3,
         ),
         ("modifier_entries", counts.modifier_entries, 387),
-        ("mapped_modifiers", counts.mapped_modifiers, 309),
-        ("unmapped_modifiers", counts.unmapped_modifiers, 78),
-        ("consumed_modifiers", consumed_modifiers, 96),
+        ("mapped_modifiers", counts.mapped_modifiers, 339),
+        ("unmapped_modifiers", counts.unmapped_modifiers, 48),
+        ("consumed_modifiers", consumed_modifiers, 332),
         (
             "distinct_unmapped_modifier_keys",
             counts.distinct_unmapped_modifier_keys,
-            66,
+            43,
         ),
         (
             "missing_consumer_modifiers",
             counts.missing_consumer_modifiers,
-            213,
+            7,
         ),
         ("invalid_modifiers", counts.invalid_modifiers, 0),
         (
@@ -6237,7 +6239,7 @@ fn policy_declaration_audit(
         (
             "missing_gate_references",
             counts.missing_gate_references,
-            204,
+            64,
         ),
         (
             "unresolved_gate_references",
@@ -6279,21 +6281,21 @@ fn policy_declaration_audit(
         classes.adm.c,
         classes.adm.p,
         classes.adm.unresolved,
-    ) != (33, 7, 23, 4, 0)
+    ) != (4, 9, 2, 52, 0)
         || (
             classes.dip.g,
             classes.dip.u,
             classes.dip.c,
             classes.dip.p,
             classes.dip.unresolved,
-        ) != (35, 9, 25, 2, 0)
+        ) != (20, 11, 1, 39, 0)
         || (
             classes.mil.g,
             classes.mil.u,
             classes.mil.c,
             classes.mil.p,
             classes.mil.unresolved,
-        ) != (28, 16, 16, 5, 0)
+        ) != (7, 11, 2, 45, 0)
     {
         return Err(format!("real policy class counts mismatch: {classes:?}").into());
     }
@@ -6514,7 +6516,7 @@ fn policy_declaration_audit(
         .iter()
         .find(|m| m.key == "meritocracy")
         .ok_or("missing real press act meritocracy modifier")?;
-    if press.class != PolicyClass::MissingIdeaGroup
+    if press.class != PolicyClass::BeyondFirstBatch
         || press.support.status != PolicySupportStatus::Blocked
         || press.is_executable()
         || merit.target != Some(ModifierKey::YearlyMeritocracy)
@@ -6527,15 +6529,14 @@ fn policy_declaration_audit(
     let mandatory = rules
         .definition("mandatory_service")
         .ok_or("missing real mandatory_service policy")?;
-    if mandatory.class != PolicyClass::MissingIdeaGroup
+    if mandatory.class != PolicyClass::UnmappedModifier
         || mandatory.support.status != PolicySupportStatus::Blocked
         || mandatory.is_executable()
         || !mandatory.modifiers.iter().any(|modifier| {
             modifier.state == PolicyModifierState::UnmappedKey && modifier.key == "reelection_cost"
         })
         || !mandatory.modifiers.iter().any(|modifier| {
-            modifier.state == PolicyModifierState::MissingConsumer
-                && modifier.target == Some(ModifierKey::GlobalManpowerModifier)
+            modifier.is_consumed() && modifier.target == Some(ModifierKey::GlobalManpowerModifier)
         })
     {
         return Err(format!("real mandatory_service support mismatch: {mandatory:?}").into());
@@ -6567,7 +6568,7 @@ fn policy_declaration_audit(
     let spy = rules
         .definition("the_spy_discovery_act")
         .ok_or("missing the_spy_discovery_act")?;
-    if spy.class != PolicyClass::BeyondFirstBatch
+    if spy.class != PolicyClass::FirstBatch
         || !spy
             .modifiers
             .iter()
@@ -6579,13 +6580,13 @@ fn policy_declaration_audit(
         .definition("diplomatic_cooperation_act")
         .ok_or("missing real diplomatic_cooperation_act policy")?;
     if coop.power != MonarchPowerKind::Dip
-        || coop.class != PolicyClass::BeyondFirstBatch
+        || coop.class != PolicyClass::FirstBatch
         || !coop
             .modifiers
             .iter()
             .any(|m| m.target == Some(ModifierKey::AdvisorCost) && m.is_consumed())
-        || coop.support.status != PolicySupportStatus::Blocked
-        || coop.is_executable()
+        || coop.support.status != PolicySupportStatus::Supported
+        || !coop.is_executable()
         || report
             .effective_sources
             .get("diplomatic_cooperation_act")
@@ -11314,6 +11315,17 @@ pub(super) mod parliament {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    #[ignore = "requires local EU4 1.37.5 runtime"]
+    fn real_policy_audit_agrees_with_linked_opening() {
+        let stack = augustus_eu4::content::ContentStack::single_base(
+            std::env::var_os("EU4_GAME_DIR").unwrap(),
+        );
+        let (world, _, _, _) = policy_load_world(&stack, POLICY_OPENING_DATE).unwrap();
+        let catalog = world.script_catalog();
+        policy_declaration_audit(&catalog.policy_rules, &catalog.policy_report).unwrap();
+    }
 
     #[test]
     fn privacy_room_keeps_the_opening_rules_when_cloning_a_seeded_save() {
