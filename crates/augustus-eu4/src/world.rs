@@ -2335,3 +2335,20 @@ fn assign_opening_military(
 #[cfg(test)]
 #[path = "../tests/unit/world_company_tests.rs"]
 mod company_tests;
+
+#[cfg(test)]
+pub(crate) fn policy_test_rules(
+    stack: &ContentStack,
+) -> (augustus_core::IdeaRules, augustus_core::TechnologyRules) {
+    let content = ContentRoot::from_stack(stack);
+    let defines = crate::Defines::load(stack).unwrap();
+    let ideas = ideas::catalog(&content, &defines)
+        .unwrap()
+        .compile(&Default::default(), &mut vec![])
+        .1;
+    let tech = technologies::load(&content)
+        .unwrap()
+        .into_rules(&defines, DateBounds::from_stack(stack).unwrap())
+        .unwrap();
+    (ideas, tech)
+}
