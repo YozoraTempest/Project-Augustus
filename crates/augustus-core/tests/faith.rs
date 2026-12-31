@@ -2780,10 +2780,12 @@ fn devotion_scales_fervor_and_country_effects_only_for_theocracy() {
             vec![(ModifierKey::GlobalTaxModifier, ModifierValue::Permille(500))],
         ),
     );
-    for (kind, religion, tax, monthly) in [
-        ("theocracy", "reformed", 250, 2_000_000),
-        ("republic", "reformed", 0, 1_000_000),
-        ("theocracy", "none_rel", 250, 0),
+    for (kind, religion, devotion, tax, monthly) in [
+        ("theocracy", "reformed", 100_000, 250, 2_000_000),
+        ("theocracy", "reformed", 50_000, 0, 1_000_000),
+        ("theocracy", "reformed", 25_000, -125, 500_000),
+        ("republic", "reformed", 25_000, 0, 1_000_000),
+        ("theocracy", "none_rel", 100_000, 250, 0),
     ] {
         let mut world = configured_faith_world(
             religion,
@@ -2795,6 +2797,11 @@ fn devotion_scales_fervor_and_country_effects_only_for_theocracy() {
                     slots: vec![],
                     legacy: None,
                 });
+                if devotion != 100_000 {
+                    let mut row = json!(country);
+                    row["government_balances"] = json!([[100000, 0], [devotion, 0], [100000, 0]]);
+                    *country = serde_json::from_value(row).unwrap();
+                }
             },
             |_| {},
         );
@@ -2852,9 +2859,26 @@ fn harmony_passives_scale_from_neutral_and_revoke_after_conversion() {
             })
         };
         assert_eq!(rates(&world), [development, stability]);
+        world = attach_script_decisions(
+            world,
+            vec![(
+                "convert",
+                vec![EffectStmt::ChangeReligion("catholic".into())],
+            )],
+        );
         world
-            .install_opening_faith_history("AAA", &[FaithHistoryOp::SetReligion("none_rel".into())])
+            .execute(
+                Command::EnactDecision {
+                    country: "AAA".into(),
+                    decision_id: "convert".into(),
+                },
+                opening(),
+            )
             .unwrap();
+        assert_eq!(
+            world.country("AAA").unwrap().religion.as_deref(),
+            Some("catholic")
+        );
         assert_eq!(rates(&world), [0, 0]);
     }
 }
