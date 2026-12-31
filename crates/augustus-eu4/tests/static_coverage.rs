@@ -1389,7 +1389,7 @@ fn inflation_prices_active_colonies_once_and_survives_monthly_settlement() {
         ("common/governments/port.txt","monarchy = { basic_reform = charter_crown }"),
         ("common/government_reforms/port.txt","charter_crown = { basic_reform = yes monarchy = yes government_abilities = { guild } }"),
         ("common/government_mechanics/port.txt","guild = { available = { NOT = { has_country_flag = suspended } } powers = { credit = { max = 100 base_monthly_growth = 0.0004 } } }"),
-        ("common/static_modifiers/credit.txt","army_tradition = { monthly_credit = 0.1 }"),
+        ("common/static_modifiers/credit.txt","base_values = { army_tradition_decay = 0.05 } army_tradition = { monthly_credit = 0.1 }"),
         ("history/countries/ENG - Ember.txt","capital = 4 technology_group = belt"),
         ("history/provinces/2 - Lark.txt", land),
         ("history/provinces/3 - Gale.txt", land),

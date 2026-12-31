@@ -19,6 +19,8 @@ fn scope(block: &Block) -> ModifierScope {
             | "non_accepted_culture"
             | "same_culture_group"
             | "non_accepted_culture_republic"
+            | "autonomy_increased"
+            | "autonomy_decreased"
             | "tolerance"
             | "intolerance"
     ) {
@@ -61,6 +63,8 @@ fn policy(block: &Block, route: StaticBinding) -> Option<Policy> {
             | "same_culture_group"
             | "non_accepted_culture"
             | "non_accepted_culture_republic"
+            | "autonomy_increased"
+            | "autonomy_decreased"
             | "tolerance"
             | "intolerance",
             Modifier(_),
@@ -100,7 +104,8 @@ fn policy(block: &Block, route: StaticBinding) -> Option<Policy> {
         }
         ("subject_nation", Settlement(_)) => Some(Policy::LayerBlockLast),
         ("subject_nation", Modifier(_)) => Some(Policy::PathBlockAll),
-        ("peace" | "legitimacy", Modifier(_)) => Some(Policy::PathBlockLast),
+        ("peace", Modifier(_)) => Some(Policy::LayerBlockLast),
+        ("legitimacy", Modifier(_)) => Some(Policy::PathBlockLast),
         _ => None,
     }
 }

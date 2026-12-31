@@ -79,6 +79,9 @@ fn load_layered_modifiers(
             if !matches!(
                 block.as_ref(),
                 "bankruptcy"
+                    | "peace"
+                    | "autonomy_increased"
+                    | "autonomy_decreased"
                     | "prestige"
                     | "stability"
                     | "positive_stability"
@@ -100,7 +103,30 @@ fn load_layered_modifiers(
             let object = value
                 .read_object()
                 .map_err(|e| Error::invalid(&file.path, e.to_string()))?;
+            if matches!(block.as_ref(), "autonomy_increased" | "autonomy_decreased") {
+                let rates = filtered_modifier_values(&file, &object, |name, key| {
+                    static_modifiers::resolve_binding(
+                        &block,
+                        name,
+                        augustus_core::ModifierScope::Province,
+                    ) == Some(StaticBinding::Modifier(key))
+                })?;
+                let unrest = match rates.get(&ModifierKey::LocalUnrest) {
+                    Some(ModifierValue::Flat(value)) => Some(*value),
+                    _ => None,
+                };
+                if block == "autonomy_increased" {
+                    rules.autonomy_increased_unrest = unrest;
+                } else {
+                    rules.autonomy_decreased_unrest = unrest;
+                }
+                continue;
+            }
             if let Some(target) = match block.as_ref() {
+                "peace" => {
+                    rules.peace_declared = true;
+                    Some(&mut rules.peace_modifiers)
+                }
                 "bankruptcy" => Some(&mut rules.bankruptcy_modifiers),
                 "prestige" => Some(&mut rules.prestige_modifiers),
                 "stability" => Some(&mut rules.stability_modifiers),
@@ -334,6 +360,15 @@ pub(super) fn load(
         trade_good_prices: prices::load(content)?,
         ..EconomyRules::default()
     };
+    // 独立模拟的默认值不应补回内容层删除的基础声明。
+    for key in [
+        ModifierKey::ArmyTraditionDecay,
+        ModifierKey::NavyTraditionDecay,
+        ModifierKey::ToleranceOfHereticsCapacity,
+        ModifierKey::ToleranceOfHeathensCapacity,
+    ] {
+        rules.base_modifiers.remove(&key);
+    }
     let subject = load_layered_modifiers(content, &mut rules)?;
     if let Some(rate) = defines.money("NEconomy", "BASE_INTERESTS")? {
         rules.base_interest_permille = rate
@@ -402,7 +437,7 @@ pub(super) fn load(
                     rules.mercantilism_modifiers.clear();
                     "global_prov_trade_power_modifier"
                 }
-                "peace" | "legitimacy" => "",
+                "legitimacy" => "",
                 _ => continue,
             };
             script::equal(&file, operator, &block)?;
@@ -413,11 +448,7 @@ pub(super) fn load(
                 let rates = filtered_modifier_values(&file, &object, |name, key| {
                     static_modifiers::country(&block, name) == Some(StaticBinding::Modifier(key))
                 })?;
-                match block.as_ref() {
-                    "legitimacy" => rules.legitimacy_modifiers = rates,
-                    "peace" => rules.peace_modifiers = rates,
-                    _ => unreachable!(),
-                }
+                rules.legitimacy_modifiers = rates;
                 continue;
             }
             for (key, operator, value) in object.fields() {
