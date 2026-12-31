@@ -11,6 +11,8 @@ use std::collections::BTreeMap;
 
 #[path = "leaders/contracts.rs"]
 mod leader_contracts;
+#[path = "recruitment.rs"]
+mod recruitment;
 
 mod common {
     use crate as augustus_core;

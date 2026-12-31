@@ -100,6 +100,7 @@ impl World {
     }
 
     pub(crate) fn recover_monthly_manpower(&mut self) {
+        self.stop_exhausted_recruitment();
         let capacities: BTreeMap<_, _> = self
             .country_tags()
             .map(|tag| {

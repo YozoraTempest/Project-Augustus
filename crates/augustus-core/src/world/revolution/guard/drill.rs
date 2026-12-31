@@ -152,7 +152,9 @@ pub fn movement_factor(regiments: impl IntoIterator<Item = Progress>, full_bonus
 
 /// 国家职业度以百万分之一为可用余额，与陆军传统分开。余数单位为余额单位的 1/12。
 #[derive(Clone, Copy, Default, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(from = "SavedBalance", into = "SavedBalance")]
 pub struct ProfessionalismSave {
+    pub slackening: bool,
     pub ppm: u32,
     pub remainder: Money,
     pub last_month: Option<(i16, u8)>,
@@ -161,7 +163,52 @@ pub struct ProfessionalismSave {
 #[derive(Clone, Copy, Default, Debug, PartialEq, Eq)]
 pub struct Professionalism(ProfessionalismSave);
 
+// 未开启沿用原有数字。开启时旧读端无法把对象解作余额，避免静默撤销措施。
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SavedBalance {
+    ppm: SavedPoints,
+    remainder: Money,
+    last_month: Option<(i16, u8)>,
+}
+#[derive(Serialize, Deserialize)]
+#[serde(untagged, deny_unknown_fields)]
+enum SavedPoints {
+    Normal(u32),
+    Active { slackening: u32 },
+}
+impl From<ProfessionalismSave> for SavedBalance {
+    fn from(s: ProfessionalismSave) -> Self {
+        Self {
+            ppm: if s.slackening {
+                SavedPoints::Active { slackening: s.ppm }
+            } else {
+                SavedPoints::Normal(s.ppm)
+            },
+            remainder: s.remainder,
+            last_month: s.last_month,
+        }
+    }
+}
+impl From<SavedBalance> for ProfessionalismSave {
+    fn from(s: SavedBalance) -> Self {
+        let (ppm, slackening) = match s.ppm {
+            SavedPoints::Normal(n) => (n, false),
+            SavedPoints::Active { slackening: n } => (n, true),
+        };
+        Self {
+            ppm,
+            slackening,
+            remainder: s.remainder,
+            last_month: s.last_month,
+        }
+    }
+}
+
 impl Professionalism {
+    pub(super) fn set_slackening(&mut self, enabled: bool) {
+        self.0.slackening = enabled;
+    }
     pub fn capture(self) -> ProfessionalismSave {
         self.0
     }
@@ -203,23 +250,39 @@ impl Professionalism {
         land_limit: u64,
         annual_ppm: u32,
     ) -> bool {
+        self.settle_with_recruitment(date, eligible_training, land_limit, annual_ppm, Money::ZERO)
+    }
+    pub(super) fn settle_with_recruitment(
+        &mut self,
+        date: GameDate,
+        eligible_training: u64,
+        land_limit: u64,
+        annual_ppm: u32,
+        annual: Money,
+    ) -> bool {
         let month = (date.year(), date.month());
         if self.0.last_month.is_some_and(|last| last >= month) {
             return false;
         }
         self.0.last_month = Some(month);
-        if land_limit != 0 {
-            let total = self.0.remainder
-                + Money::from(annual_ppm) * Money::from(eligible_training)
-                    / Money::from(land_limit);
-            let gain = (total / Money::from(12)).trunc();
+        if land_limit != 0 || !annual.is_zero() {
+            let training = if land_limit == 0 {
+                Money::ZERO
+            } else {
+                Money::from(annual_ppm) * Money::from(eligible_training) / Money::from(land_limit)
+            };
+            let total = self.0.remainder + training + annual;
+            let gain = (total / Money::from(12)).floor();
             let balance = Money::from(self.0.ppm) + gain;
-            if balance >= Money::from(1_000_000) {
+            if balance < Money::ZERO {
+                self.0.ppm = 0;
+                self.0.remainder = Money::ZERO;
+            } else if balance >= Money::from(1_000_000) {
                 self.0.ppm = 1_000_000;
                 self.0.remainder = Money::ZERO;
             } else {
                 self.0.ppm = u32::try_from(balance).expect("bounded professionalism");
-                self.0.remainder = total % Money::from(12);
+                self.0.remainder = total - gain * Money::from(12);
             }
         }
         true

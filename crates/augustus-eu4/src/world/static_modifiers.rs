@@ -248,6 +248,19 @@ pub fn resolve_binding(block: &str, field: &str, scope: ModifierScope) -> Option
     ) {
         return Some(Modifier(script::parse_modifier_key(field)?));
     }
+    match (block, field) {
+        ("maintained_forts", "army_tradition") => return Some(Settlement(ArmyTradition)),
+        ("maintained_forts", "nobles_loyalty_modifier_forts") => {
+            return Some(Settlement(NoblesLoyaltyModifier));
+        }
+        ("slackening_modifier", "yearly_army_professionalism") => {
+            return Some(Settlement(YearlyArmyProfessionalism));
+        }
+        ("slackening_modifier", "manpower_recovery_speed") => {
+            return Some(Settlement(ManpowerRecoverySpeed));
+        }
+        _ => {}
+    }
     if block == "corruption" && field == "min_autonomy" {
         return Some(Modifier(MinLocalAutonomy));
     }

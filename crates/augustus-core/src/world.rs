@@ -1352,6 +1352,7 @@ impl World {
         if key == ModifierKey::WarExhaustion {
             self.collect_total_occupation(tag, modifiers);
         }
+        self.collect_recruitment(tag, key, modifiers);
         self.collect_war_taxes(tag, key, modifiers);
         self.collect_faction_modifiers(tag, key, modifiers);
         self.collect_tradition_modifiers(tag, key, modifiers);
