@@ -231,3 +231,47 @@ fn province(w: &World, id: &str, f: &Field, key: K, date: Option<GameDate>, t: &
         });
     }
 }
+
+// 容忍取真实省份和当前所有者。净值还可能含处罚，不能靠国家明细重算。
+pub(super) fn capacity(w: &World, f: &Field, t: &mut Value) {
+    let heathen = f.raw_key == "tolerance_of_heathens_capacity";
+    let (raw, limit) = if heathen {
+        (K::ToleranceHeathen, K::ToleranceOfHeathensCapacity)
+    } else {
+        (K::ToleranceHeretic, K::ToleranceOfHereticsCapacity)
+    };
+    t["consumer"] = json!("province_tolerance");
+    t["eligibility"] = json!("无匹配省份");
+    t["observation"] = json!("无样本");
+    t["reason"] = json!("按现任所有者国教和省份宗教组查询，未执行月结");
+    for (&id, p) in w.province_entries() {
+        let Some((owner, local)) = p.owner.as_deref().zip(p.religion.as_deref()) else {
+            continue;
+        };
+        let Some(state) = w.country(owner).and_then(|c| c.religion.as_deref()) else {
+            continue;
+        };
+        let Some((a, b)) = w
+            .state_faith(owner)
+            .zip(w.religion_rules().faiths.get(local))
+        else {
+            continue;
+        };
+        if state == local || (a.group != b.group) != heathen {
+            continue;
+        }
+        let (Some(q), Some(c), Some(result)) = (
+            w.province_modifier_breakdown(id, raw),
+            w.country_modifier_breakdown(owner, limit),
+            w.province_tolerance(id),
+        ) else {
+            continue;
+        };
+        t["eligibility"] = json!("有匹配省份");
+        t["observation"] = json!("省份容忍");
+        t["sample"] = json!({"country":owner,"province":id,"state_faith":state,"local_faith":local,"before_penalty":q.flat_total,"capacity":c.flat_total,"result":result});
+        if result == c.flat_total && q.flat_total > result {
+            break;
+        }
+    }
+}

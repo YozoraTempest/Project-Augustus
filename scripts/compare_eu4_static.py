@@ -18,6 +18,11 @@ TRACE = {
     "country_power": "国家资源段", "suppressed": "月增抑制",
     "mechanic_id": "机制", "power_id": "资源", "power_supported": "资源支持",
     "first_block": "首个阻断",
+    "aggregate": "汇总", "consumption": "消费", "settlement": "结算",
+    "accounts": "资源账户", "overlord": "并行宗主路径",
+    "aggregate_reader": "汇总入口", "subject": "并行属国路径",
+    "overlord_fallback": "宗主旧表回落", "subject_missing": "属国缺表",
+    "fallback": "使用旧表", "contract": "在役合同", "relation": "合格关系样本",
 }
 
 
@@ -31,19 +36,22 @@ def compare(report, history):
     for number, old in enumerate(history, 1):
         pair = old["修正块"], old["键"]
         rows = current.pop(pair, [])
+        status = old.get("主状态", old.get("五轮", ""))
+        previous = old.get("工具有效", old.get("五轮旧口径", ""))
         exact = [
             (b, f)
             for b, f in rows
             if b["layer"] == 0 and b["path"] == old["来源"]
-            and b["line"] == int(old["块行"]) and f["line"] == int(old["行"])
+            and (not old.get("块行") or b["line"] == int(old["块行"]))
+            and f["line"] == int(old["行"])
         ]
         if not rows:
-            yield (number, *pair, old["主状态"], "缺失", "", "", "",
-                   old.get("工具有效", ""), "", *([""] * len(TRACE)))
+            yield (number, *pair, status, "缺失", "", "", "",
+                   previous, "", *([""] * len(TRACE)))
             continue
         for b, f in rows:
             match = "位置一致" if (b, f) in exact else "同名其他声明"
-            yield number, *pair, old["主状态"], match, *observation(b, f, old.get("工具有效", ""))
+            yield number, *pair, status, match, *observation(b, f, previous)
     for pair, rows in current.items():
         for b, f in rows:
             yield "", *pair, "", "新增", *observation(b, f)

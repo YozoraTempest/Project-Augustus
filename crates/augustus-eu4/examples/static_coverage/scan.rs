@@ -18,6 +18,10 @@ pub struct Field {
 pub struct Block {
     #[serde(skip)]
     pub event_collision: bool,
+    #[serde(skip)]
+    pub subject_types: Vec<String>,
+    #[serde(skip)]
+    pub overlord_types: Vec<String>,
     pub layer: usize,
     pub layer_id: String,
     pub path: String,
@@ -38,6 +42,7 @@ pub fn scan(stack: &ContentStack) -> Result<Vec<Block>, Box<dyn Error + Send + S
         }
     }
     let mut blocks = Vec::new();
+    let refs = benefit_sources(stack)?;
     for path in stack.list_files("common/static_modifiers", "txt", false)? {
         let file = stack.read(path)?;
         let layer = stack
@@ -76,14 +81,25 @@ pub fn scan(stack: &ContentStack) -> Result<Vec<Block>, Box<dyn Error + Send + S
                     raw: value.read_string().ok(),
                 })
                 .collect();
+            let name = block.read_str().into_owned();
             blocks.push(Block {
-                event_collision: events.contains(block.read_str().as_ref()),
+                subject_types: refs
+                    .iter()
+                    .filter(|(_, sides)| sides[0].contains(&name))
+                    .map(|(ty, _)| ty.clone())
+                    .collect(),
+                overlord_types: refs
+                    .iter()
+                    .filter(|(_, sides)| sides[1].contains(&name))
+                    .map(|(ty, _)| ty.clone())
+                    .collect(),
+                event_collision: events.contains(&name),
                 layer,
                 layer_id: file.layer_id.clone(),
                 path: file.virtual_path.to_string_lossy().replace('\\', "/"),
                 line: line(block.read_scalar().as_bytes()),
                 ordinal: i + 1,
-                name: block.read_str().into_owned(),
+                name,
                 fields,
             });
         }
@@ -102,4 +118,101 @@ impl Encoding for ScriptEncoding {
             jomini::Windows1252Encoding::decode(bytes)
         }
     }
+}
+
+// 独立保留声明的接收侧，即便运行时表丢失，仍能检出缺项。触发器只由 World 判定。
+type ReferencesByType = std::collections::BTreeMap<String, [Vec<String>; 2]>;
+fn benefit_sources(stack: &ContentStack) -> Result<ReferencesByType, Box<dyn Error + Send + Sync>> {
+    use std::collections::BTreeMap;
+    #[derive(Default)]
+    struct References {
+        parent: Option<String>,
+        local: Vec<String>,
+    }
+    let mut defs = BTreeMap::<String, [References; 2]>::new();
+    let mut files = stack
+        .list_files("common/subject_types", "txt", false)?
+        .into_iter()
+        .map(|p| stack.read(p))
+        .collect::<Result<Vec<_>, _>>()?;
+    files.sort_by_key(|f| stack.layers().iter().position(|l| l.id == f.layer_id));
+    let equal =
+        |op: Option<jomini::text::Operator>| op.is_none_or(|x| x == jomini::text::Operator::Equal);
+    for file in files {
+        let tape = TextTape::from_slice(&file.bytes)?;
+        for (key, _, body) in ObjectReader::new(&tape, ScriptEncoding).fields() {
+            let Ok(body) = body.read_object() else {
+                continue;
+            };
+            let refs = defs.entry(key.read_str().into_owned()).or_default();
+            for (name, op, v) in body.fields() {
+                let name = name.read_str();
+                if name == "copy_from" {
+                    *refs = std::array::from_fn(|_| References {
+                        parent: v.read_string().ok(),
+                        local: vec![],
+                    });
+                    continue;
+                }
+                if !equal(op) || !matches!(name.as_ref(), "modifier_subject" | "modifier_overlord")
+                {
+                    continue;
+                }
+                let owner = name == "modifier_overlord";
+                let side = &mut refs[usize::from(owner)];
+                if v.read_str().is_ok_and(|s| s == "clear") {
+                    *side = References::default();
+                    continue;
+                }
+                let Ok(obj) = v.read_object() else { continue };
+                let mut id = None;
+                let mut trigger = false;
+                let valid = obj.fields().all(|(key, op, val)| {
+                    equal(op)
+                        && match key.read_str().as_ref() {
+                            "modifier" if id.is_none() => {
+                                id = val.read_string().ok();
+                                id.is_some()
+                            }
+                            "trigger" if !trigger => {
+                                trigger = true;
+                                val.read_object().is_ok()
+                            }
+                            "expiration_message_subject" | "expiration_message_overlord" => {
+                                val.read_str().is_ok()
+                            }
+                            _ => false,
+                        }
+                });
+                if valid
+                    && let Some(id) = id
+                    && !id.is_empty()
+                    && (owner || id != "subject_nation")
+                {
+                    side.local.push(id);
+                }
+            }
+        }
+    }
+    let mut result = BTreeMap::new();
+    for (id, refs) in &defs {
+        result.insert(
+            id.clone(),
+            std::array::from_fn(|i| {
+                let mut names = vec![];
+                let mut current = Some(&refs[i]);
+                for _ in 0..defs.len() {
+                    let Some(side) = current else { break };
+                    names.extend(side.local.iter().cloned());
+                    current = side
+                        .parent
+                        .as_ref()
+                        .and_then(|p| defs.get(p))
+                        .map(|parent| &parent[i]);
+                }
+                names
+            }),
+        );
+    }
+    Ok(result)
 }

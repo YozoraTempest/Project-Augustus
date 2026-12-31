@@ -30,12 +30,13 @@ fn real_country_power_rows_change_next_month_balance() {
         .i64("NCountry", "COUNTRY_DEVELOPMENT_SCALE")
         .unwrap()
         .unwrap();
-    let make = |reform: &str| {
+    let nation = |reform: &str, inflation: Money| {
         let gov = catalog.government_rules.government("monarchy").unwrap();
         let mut slots = vec![None; gov.tiers.len()];
         slots[gov.reform_tiers[reform]] = Some(reform.into());
         let mut c = Country::new("RIV");
         c.capital = Some(1);
+        c.finances.inflation = inflation;
         c.legitimacy_milli = 80_000;
         c.war_exhaustion_milli = 2500;
         c.government = Some(GovernmentPublic {
@@ -75,6 +76,41 @@ fn real_country_power_rows_change_next_month_balance() {
             ..Default::default()
         })
     };
+    let make = |reform: &str| nation(reform, Money::ZERO);
+    let inflation = blocks.iter().find(|b| b.name == "inflation").unwrap();
+    for amount in [Money::ZERO, Money::new(125, 2)] {
+        let mut w =
+            nation("tsardom", amount).with_age_rules(base.state().age_rules().clone(), date);
+        let mid = "russian_modernization_mechanic";
+        let pid = "russian_modernization";
+        w.change_government_power(
+            "RIV",
+            mid,
+            pid,
+            PowerChange::SetMilli(50_000),
+            date,
+            None,
+            None,
+        )
+        .unwrap();
+        let report = audit::report_at(std::slice::from_ref(inflation), Some(&w), Some(date));
+        let field = report[0]["fields"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|f| f["power_id"] == pid)
+            .unwrap();
+        let trace = &field["trace"];
+        assert_eq!(field["power_supported"], true, "{field}");
+        assert_eq!(trace["assembly"], "一致");
+        assert_eq!(trace["settlement"], "未执行");
+        if amount.is_zero() {
+            assert!(trace["sample"].is_null(), "{trace}");
+        } else {
+            assert_eq!(trace["sample"]["source"]["amount_micro"], -12500, "{trace}");
+            assert_eq!(trace["consumption"], "预览");
+        }
+    }
     for level in 0..=3 {
         let (mid, pid, mut w) = if level == 0 {
             (
@@ -165,4 +201,64 @@ fn real_country_power_rows_change_next_month_balance() {
             }
         }
     }
+}
+
+#[test]
+#[ignore = "requires EU4_GAME_DIR with 1.37.5 builtin DLC"]
+fn real_fervor_separates_peace_income_from_deferred_sources() {
+    use augustus_core::{FaithChangeOrigin, FaithResourceKind::Fervor};
+    let root = std::path::PathBuf::from(std::env::var_os("EU4_GAME_DIR").unwrap());
+    let rules = assemble_rules(
+        &root,
+        &ModCatalog::default(),
+        RulesPreset::Base1375Free.selection(),
+    )
+    .unwrap();
+    let game = rules.opening(Some("1444.11.11"), None, None).unwrap();
+    let date = game.start_date();
+    let mut w = game.into_world();
+    w.change_state_religion("VEN", "reformed", date, FaithChangeOrigin::Script, None)
+        .unwrap();
+    // 1444 年只改国教不会启用尚未出现的宗教。按开局路径让有地国家的国教
+    // 参与初始化，再对同一开局分别保留和撤销和平收入。
+    assert!(matches!(
+        w.faith_monthly_breakdown("VEN", date, None),
+        Err(augustus_core::FaithBlock::Inactive)
+    ));
+    let ages = w.age_rules().clone();
+    w = w.with_age_rules(ages, date);
+    let mut blocks = scan::scan(&rules.stack).unwrap();
+    blocks.retain(|b| b.fields.iter().any(|f| f.raw_key == Fervor.income_key()));
+    let report = audit::report_at(&blocks, Some(&w), Some(date));
+    let trace = |id: &str| {
+        let b = report.iter().find(|b| b["name"] == id).unwrap();
+        &b["fields"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|f| f["raw_key"] == Fervor.income_key())
+            .unwrap()["trace"]
+    };
+    let preview = w.faith_monthly_breakdown("VEN", date, None).unwrap();
+    assert_eq!(preview.kind, Fervor);
+    assert_eq!(preview.external_micro, 0);
+    assert_eq!(trace("peace")["observation"], "信仰月度预览");
+    for id in ["devotion", "defender_of_faith"] {
+        assert!(trace(id)["blocker"].is_string());
+        assert!(trace(id)["sample"].is_null());
+    }
+    let settle = |mut world: World| {
+        let mut sim = Simulation::new(date);
+        sim.advance_days(&mut world, 20, Some("VEN"));
+        assert_eq!(sim.clock().date(), GameDate::new(1444, 12, 1).unwrap());
+        world.faith_resource("VEN", Fervor).unwrap().value_micro
+    };
+    let mut catalog = w.script_catalog().clone();
+    let peace = catalog.faith_rules.static_income.remove("peace").unwrap();
+    let control = w.clone().with_script_catalog(catalog);
+    let actual = settle(w);
+    let without = settle(control);
+    eprintln!("VEN fervor with peace {actual}, without {without}");
+    assert_eq!(actual - without, peace.values[&Fervor]);
+    assert!(actual > without);
 }

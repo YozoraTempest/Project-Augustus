@@ -9015,3 +9015,86 @@ fn council_authority_restricts_only_the_attacker_inside_the_window() {
     set(&mut world, 80000);
     assert!(world.check_player_declaration("AAA", "BBB").is_ok());
 }
+
+#[test]
+fn faction_support_uses_opening_tradition_while_samurai_quota_tracks_decayed_balance() {
+    use augustus_core::{
+        revolution::guard::{ConstructionTerms, RegimentClass},
+        tradition::{Branch, TraditionSource},
+    };
+    let date = day(1450, 1, 31);
+    let mut base = mechanics_world_custom(
+        date,
+        1,
+        vec![],
+        vec![
+            (1, owned_province("AAA", (3, 3, 3), 0)),
+            (2, owned_province("BBB", (2, 2, 2), 0)),
+        ],
+        |catalog, rules| {
+            let reform = rules.reforms.get_mut("base_mech").unwrap();
+            reform.factions = vec!["temples".into(), "guild".into()];
+            for id in &reform.factions {
+                catalog.faction_effects.insert(id.clone(), vec![]);
+            }
+            catalog.enabled_dlcs.insert("Domination".into());
+            catalog.political_rates.insert(
+                "army_tradition".into(),
+                [
+                    ("temples_influence".into(), Money::from(2)),
+                    ("allowed_samurai_fraction".into(), Money::ONE),
+                ]
+                .into(),
+            );
+        },
+    );
+    base.guard_rules_mut().special_construction.insert(
+        "samurai".into(),
+        ConstructionTerms {
+            cost: Money::ONE,
+            personnel: Money::ONE,
+            strength: Money::ONE,
+            morale: Money::ONE,
+        },
+    );
+    base.change_tradition(
+        "AAA",
+        Branch::Army,
+        100_000_000,
+        TraditionSource::Script,
+        date,
+    )
+    .unwrap();
+    let cap = |w: &World| {
+        w.special_regiment_quota("AAA", RegimentClass::Samurai)
+            .unwrap()
+            .cap
+    };
+    let support = |w: &World| w.government_factions("AAA").unwrap()["temples"];
+    let settle = |decay| {
+        let mut eco = base.economy_rules().clone();
+        eco.base_modifiers
+            .insert(K::HasSamurai, ModifierValue::Flat(Money::ONE));
+        eco.base_modifiers
+            .insert(K::ArmyTraditionDecay, ModifierValue::Permille(decay));
+        let mut w = base.clone().with_economy_rules(eco);
+        assert_eq!(cap(&w), 1);
+        let mut sim = Simulation::new(date);
+        sim.advance_days(&mut w, 1, Some("AAA"));
+        let first = (
+            support(&w),
+            cap(&w),
+            w.traditions("AAA").unwrap().army.balance_micro,
+        );
+        let mut loaded = SavedGame::capture(&w, &sim, "AAA").restore(&w).unwrap();
+        loaded
+            .simulation
+            .advance_days(&mut loaded.world, 28, Some("AAA"));
+        (first, support(&loaded.world))
+    };
+    let (flat, next_flat) = settle(0);
+    let (decaying, next_decay) = settle(90);
+    assert_eq!(flat, (50_980_392, 1, 100_000_000));
+    assert_eq!(decaying, (flat.0, 0, 99_250_000));
+    assert!(next_decay < next_flat);
+}
