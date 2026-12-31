@@ -15379,7 +15379,7 @@ fn celestial_rules_keep_units_conditions_and_block_partial_effects() {
         ),
         (
             "common/static_modifiers/rule.txt",
-            "base_values = { meritocracy = -3 } low_meritocracy = { yearly_corruption = 0.31 }",
+            "base_values = { meritocracy = -3 } low_meritocracy = { yearly_corruption = 0.31 } negative_mandate = { fire_damage_received = 0.5 shock_damage_received = 0.25 }",
         ),
         (
             "common/triggered_modifiers/rule.txt",
@@ -15393,6 +15393,30 @@ fn celestial_rules_keep_units_conditions_and_block_partial_effects() {
             .iter()
             .any(|d| d.id == "low_meritocracy" && d.gaps.is_empty())
     );
+    let penalty = rules
+        .static_modifiers
+        .iter()
+        .find(|d| d.id == "negative_mandate")
+        .unwrap();
+    assert!(matches!(
+        penalty.clauses.as_slice(),
+        [
+            C::Modifier {
+                value: M::Mapped(
+                    ModifierKey::FireDamageReceived,
+                    ModifierValue::Permille(500)
+                ),
+                ..
+            },
+            C::Modifier {
+                value: M::Mapped(
+                    ModifierKey::ShockDamageReceived,
+                    ModifierValue::Permille(250)
+                ),
+                ..
+            },
+        ]
+    ));
     let grant = &rules.decrees[0];
     assert!(grant.gaps.is_empty() && grant.ai_gaps.is_empty());
     assert_eq!(
