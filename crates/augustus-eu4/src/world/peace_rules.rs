@@ -95,6 +95,14 @@ pub(super) fn load(defines: &Defines) -> Result<PeaceRules, Error> {
             1000,
             defaults.renounce_claims_cost_milli,
         )?,
+        max_option_dip: read("MAX_PEACE_TREATY_COST", 1, defaults.max_option_dip)?,
+        rival_power_reduction_permille: scaled_define_or(
+            defines,
+            "NDiplomacy",
+            "RIVAL_PEACE_COST_REDUCTION",
+            1000,
+            defaults.rival_power_reduction_permille,
+        )?,
         non_goal_power_permille: scaled_define_or(
             defines,
             "NCountry",

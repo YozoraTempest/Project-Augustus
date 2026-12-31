@@ -48,6 +48,7 @@ impl World {
             }) {
                 self.terminate_companies(tag, date);
             }
+            self.end_country_sharing(tag);
             self.campaign.retire(tag);
             self.retire_rivalries(tag);
             self.lineage.countries.remove(tag);

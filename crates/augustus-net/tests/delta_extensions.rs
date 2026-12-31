@@ -1257,3 +1257,50 @@ fn war_taxes_round_trip_inside_the_existing_private_finances_row() {
         assert_eq!(mirror.war_taxes_enabled("FRA"), active);
     }
 }
+
+#[test]
+fn sharing_wire_preserves_seat_bills_and_explicit_last_relation_removal() {
+    use augustus_core::{KnowledgeSharing, sync::AuthoritativeBaseline};
+    let dict = dictionary();
+    let mut d = delta();
+    let stack = ContentStack::single_base(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../tests/fixtures/mini_eu4"
+    ));
+    let (game, _) = OpeningWorld::load_requested(&stack, Some("1444.11.11"), None, None).unwrap();
+    d.budget = game.state().country_monthly_budget("FRA");
+    let initial = raw(&dict, &d);
+    assert_eq!(initial[FLAGS] & 128, 0);
+    for row in [
+        Some(KnowledgeSharing {
+            sender: "ENG".into(),
+            started_on: d.date,
+            expires_on: d.date.checked_add_months(120).unwrap(),
+        }),
+        None,
+    ] {
+        d.budget.as_mut().unwrap().knowledge_sharing_fee = if row.is_some() {
+            Money::new(123456, 5)
+        } else {
+            Money::ZERO
+        };
+        d.tables.knowledge_sharing.insert("FRA".into(), row);
+        assert_ne!(raw(&dict, &d)[FLAGS] & 128, 0);
+        assert_eq!(
+            decode_delta(&dict, &encode_delta(&dict, &d).unwrap()).unwrap(),
+            d
+        );
+        let full = AuthoritativeBaseline {
+            states: vec![1, 2],
+            initial: d.clone(),
+        };
+        let bytes = codec::encode_baseline(&dict, &full).unwrap();
+        assert_ne!(
+            codec::expand(&bytes, codec::MAX_BASELINE).unwrap()[5 + FLAGS] & 128,
+            0
+        );
+        assert_eq!(codec::decode_baseline(&dict, &bytes).unwrap().initial, d);
+    }
+    d.tables.knowledge_sharing.clear();
+    assert_eq!(raw(&dict, &d), initial);
+}

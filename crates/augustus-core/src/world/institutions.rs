@@ -229,6 +229,7 @@ impl World {
             } else {
                 0
             };
+        let rate = rate + i128::from(self.sharing_growth(tag, id, &def.id, eval.date));
         if rate <= 0 {
             return 0;
         }
@@ -274,6 +275,7 @@ impl World {
                 self.provinces[&id].owner.as_deref(),
             );
         }
+        self.prune_sharing(date);
     }
 
     pub(super) fn collect_institution_modifiers(
@@ -376,6 +378,7 @@ impl World {
             .entry(tag.into())
             .or_default()
             .insert(key);
+        self.prune_sharing(date);
         self.rescore_great_power(tag, date);
         self.change_log.country(
             D::INSTITUTIONS | D::TREASURY | D::MODIFIERS | D::TRADE | D::MANPOWER | D::SCRIPT,

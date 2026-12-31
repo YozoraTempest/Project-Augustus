@@ -29,6 +29,7 @@ fn treaty_rules_price_and_execute_the_same_separate_peace() {
         tags.into_iter().enumerate().map(|(i, tag)| {
             let mut country = Country::new(tag);
             country.capital = Some(i as u32 + 1);
+            country.monarch_power.dip = 100;
             country
         }),
         [
@@ -49,6 +50,7 @@ fn treaty_rules_price_and_execute_the_same_separate_peace() {
     .with_diplomacy(diplomacy)
     .with_diplomacy_rules(DiplomacyRules {
         peace: PeaceRules {
+            non_goal_power_permille: 3000,
             demand_province_permille: 2000,
             non_occupied_province_permille: 1300,
             capital_province_permille: 1500,
@@ -122,6 +124,7 @@ fn treaty_rules_price_and_execute_the_same_separate_peace() {
         .unwrap();
     assert!(quote.accepted);
     assert_eq!(quote.cost_milli, 38_750);
+    assert_eq!(quote.diplomatic_power, 18);
     assert!(quote.ducats > Money::ZERO);
     assert_eq!(quote.ducats, sheet.loan_ducats * Money::from(2));
     assert_eq!(quote.truce_until, GameDate::new(1453, 12, 2).unwrap());
@@ -144,6 +147,7 @@ fn treaty_rules_price_and_execute_the_same_separate_peace() {
             date,
         )
         .unwrap();
+    assert_eq!(world.country("AAA").unwrap().monarch_power.dip, 82);
     assert_eq!(world.province(3).unwrap().owner.as_deref(), Some("AAA"));
     assert_eq!(world.province(6).unwrap().owner.as_deref(), Some("DDD"));
     assert_eq!(

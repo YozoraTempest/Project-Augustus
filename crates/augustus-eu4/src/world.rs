@@ -979,6 +979,7 @@ impl OpeningWorld {
         );
         script_diagnostics.append(&mut monument_garrisons.diagnostics);
         construction_rules.great_projects = monument_garrisons.definitions;
+        let mut sharing_growth = None;
         crate::script::declarations(
             stack,
             "common/static_modifiers",
@@ -986,6 +987,16 @@ impl OpeningWorld {
             &mut script_diagnostics,
             |_, field| {
                 let (target, key) = match field.key.as_str() {
+                    "knowledge_sharing" => {
+                        sharing_growth = match field.text("institution_growth") {
+                            Some(value) => value.parse::<augustus_core::Money>().ok(),
+                            None if field.get("monthly_russian_modernization").is_some() => {
+                                Some(augustus_core::Money::ZERO)
+                            }
+                            None => None,
+                        };
+                        return;
+                    }
                     "provincial_tax_income" => (
                         &mut construction_rules.great_project_time_per_tax,
                         "local_great_project_upgrade_time",
@@ -1098,7 +1109,7 @@ impl OpeningWorld {
         let mut diplomacy_rules = diplomacy::rules(defines, stack, &mut script_diagnostics)?;
         diplomacy_rules.liberty = liberty::load(defines)?;
         diplomacy_rules.opinions = opinions::load(stack)?;
-        diplomacy_rules.war_goals = war_goals::load(stack, &mut script_diagnostics)?;
+        diplomacy_rules.war_goals = war_goals::load(stack, &macros, &mut script_diagnostics)?;
         diplomacy_rules.rivals = rivals::load(defines)?;
         let subjects = subject_types::load(stack, &macros, &catalog, &mut script_diagnostics)?;
         if [
@@ -1401,6 +1412,7 @@ impl OpeningWorld {
             country_history.groups,
             !formal_government_content,
         )?;
+        institutions.knowledge_sharing = institutions::knowledge_sharing(defines, sharing_growth)?;
         institutions.primitive_technology_groups = primitive_technology_groups;
         let mut rebel_rules = rebels::load(stack, defines, &macros, &mut script_diagnostics)?;
         let climate_growth =

@@ -319,3 +319,143 @@ fn defender_history_restores_without_charging_and_rejects_conflicts_atomically()
         .unwrap();
     assert_eq!(prestige(&restored, "A01"), Money::ZERO);
 }
+
+#[test]
+fn only_a_live_defense_invitation_can_end_the_original_term() {
+    use crate::{
+        Command, DiplomaticOfferKind,
+        script::{ModifierDef, ProvinceGeography},
+    };
+    let date = opening();
+    let mut religions = ReligionRules::default();
+    for id in ["sun", "moon", "stars"] {
+        religions.faiths.insert(id.into(), crate::Faith::default());
+    }
+    let mut w = world()
+        .with_religion_rules(religions)
+        .with_age_rules(crate::world::trade::test_fixtures::age_rules(), date);
+    let mut catalog = w.script_catalog().clone();
+    let rules = catalog.faith_rules.defender_of_faith.as_mut().unwrap();
+    rules.refusal_penalty_days = Some(30);
+    rules.refusal_trust_milli = -15000;
+    let id = FaithResourceRules::DEFENDER_REFUSAL;
+    catalog.modifiers.insert(
+        id.into(),
+        ModifierDef {
+            id: id.into(),
+            values: [(
+                ModifierKey::DiplomaticReputation,
+                ModifierValue::Flat(-Money::ONE),
+            )]
+            .into(),
+            power_values: vec![],
+            unsupported_keys: vec![],
+            invalid_keys: vec![],
+        },
+    );
+    w = w.with_script_catalog(catalog).with_script_geography(
+        [1, 2]
+            .map(|p| {
+                (
+                    p,
+                    ProvinceGeography {
+                        continent: Some("west".into()),
+                        ..Default::default()
+                    },
+                )
+            })
+            .into(),
+    );
+    w.claim_defender_of_faith("A01", date).unwrap();
+    let declaration = Command::DeclareWar {
+        attacker: "A05".into(),
+        defender: "A02".into(),
+    };
+    let mut same = w.clone();
+    same.execute_order(
+        Command::DeclareWar {
+            attacker: "A03".into(),
+            defender: "A02".into(),
+        },
+        date,
+        None,
+        None,
+        None,
+        &["A01"],
+    )
+    .unwrap();
+    assert!(same.diplomatic_inbox("A01", date).next().is_none());
+    assert_eq!(same.is_defender_of_faith("A01"), Ok(true));
+    let mut ai = w.clone();
+    ai.execute(declaration.clone(), date).unwrap();
+    assert!(ai.at_war("A01", "A05"));
+    assert!(ai.diplomatic_inbox("A01", date).next().is_none());
+    w.execute_order(declaration, date, None, None, None, &["A01"])
+        .unwrap();
+    assert!(!w.at_war("A01", "A05"));
+    let offer = w.diplomatic_inbox("A01", date).next().unwrap();
+    assert!(matches!(
+        offer.kind,
+        DiplomaticOfferKind::DefenderCall { generation: 1, .. }
+    ));
+    let offer_id = offer.id;
+    let reply = |actor: &str, accept| Command::RespondDiplomaticOffer {
+        actor: actor.into(),
+        offer_id,
+        accept,
+    };
+    assert!(w.execute(reply("A02", false), date).is_err());
+    let saved = crate::SavedGame::capture(&w, &crate::Simulation::new(date), "A01");
+    let mut accepted = saved.restore(&w).unwrap().world;
+    accepted.execute(reply("A01", true), date).unwrap();
+    assert!(accepted.at_war("A01", "A05"));
+    assert_eq!(accepted.is_defender_of_faith("A01"), Ok(true));
+    let mut ended = w.clone();
+    ended.make_peace("A05", "A02", &[], date).unwrap();
+    assert!(ended.execute(reply("A01", false), date).is_err());
+    assert_eq!(ended.is_defender_of_faith("A01"), Ok(true));
+    let mut expired = w.clone();
+    expired.settle_diplomat_tasks(date.checked_add_months(1).unwrap(), None);
+    assert!(expired.diplomatic_inbox("A01", date).next().is_none());
+    assert_eq!(expired.is_defender_of_faith("A01"), Ok(true));
+    let mut subject = w.clone();
+    subject.set_yesman(true);
+    subject
+        .execute(
+            Command::DiplomaticMission {
+                actor: "A03".into(),
+                target: "A01".into(),
+                action: crate::DiplomaticAction::DemandVassalization,
+            },
+            date,
+        )
+        .unwrap();
+    assert!(subject.diplomatic_inbox("A01", date).next().is_none());
+    assert!(subject.execute(reply("A01", false), date).is_err());
+    assert_eq!(
+        subject
+            .country_modifier_breakdown("A01", ModifierKey::DiplomaticReputation)
+            .unwrap()
+            .flat_total,
+        Money::ZERO
+    );
+    let mut changed = w.clone();
+    changed.refuse_defender_call("A01", date).unwrap();
+    changed.claim_defender_of_faith("A01", date).unwrap();
+    assert!(changed.execute(reply("A01", false), date).is_err());
+    assert_eq!(changed.is_defender_of_faith("A01"), Ok(true));
+    w.execute(reply("A01", false), date).unwrap();
+    assert_eq!(w.is_defender_of_faith("A01"), Ok(false));
+    assert_eq!(
+        w.diplomacy().scripted_trust_delta_milli("A02", "A01"),
+        -15000
+    );
+    assert_eq!(w.diplomacy().scripted_trust_delta_milli("A01", "A02"), 0);
+    assert_eq!(
+        w.country_modifier_breakdown("A01", ModifierKey::DiplomaticReputation)
+            .unwrap()
+            .flat_total,
+        -Money::ONE
+    );
+    assert!(w.execute(reply("A01", false), date).is_err());
+}

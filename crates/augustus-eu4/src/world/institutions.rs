@@ -59,3 +59,35 @@ pub(super) fn load(
 
     Ok(r)
 }
+
+pub(super) fn knowledge_sharing(
+    d: &Defines,
+    growth: Option<augustus_core::Money>,
+) -> Result<Option<augustus_core::KnowledgeSharingRules>, Error> {
+    use augustus_core::{KnowledgeSharingRules, Money};
+    let Some(months) = d
+        .u32("NDiplomacy", "KNOWLEDGE_SHARING_DURATION_YEARS")?
+        .and_then(|v| v.checked_mul(12))
+        .filter(|m| *m > 0)
+    else {
+        return Ok(None);
+    };
+    let Some(percent) = d
+        .money("NDiplomacy", "KNOWLEDGE_SHARING_COST_PERCENT_MONTHLY")?
+        .filter(|v| *v >= Money::ZERO)
+    else {
+        return Ok(None);
+    };
+    // 静态段按年给出，与月增长定义是同一份进度，不叠加。
+    let Some(growth) = growth
+        .and_then(|g| g.checked_mul(Money::from(1000)))
+        .and_then(|g| i64::try_from(g.round()).ok())
+    else {
+        return Ok(None);
+    };
+    Ok(Some(KnowledgeSharingRules {
+        duration_months: months,
+        income_fraction: percent / Money::from(100),
+        growth_milli_per_year: growth,
+    }))
+}

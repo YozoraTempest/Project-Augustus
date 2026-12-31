@@ -944,6 +944,9 @@ impl World {
         }
         let level = c.stability;
         let basis = match id {
+            "knowledge_sharing" if self.sharing_institution(tag, date).is_some() => {
+                (Money::ONE, S::GovernmentBasis { id: id.into() })
+            }
             "war_exhaustion" => (
                 Money::new(c.war_exhaustion_milli.into(), 3),
                 S::WarExhaustion,

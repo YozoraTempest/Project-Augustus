@@ -172,6 +172,7 @@ impl World {
         let budget = self.country_annual_budget(tag);
         let credit = self.credit_terms(tag, budget.tax + budget.production);
         let id = credit.issue(&mut self.countries.get_mut(tag).unwrap().finances, date)?;
+        self.prune_sharing(date);
         self.change_log.country(D::TREASURY | D::MODIFIERS, tag);
         Ok(id)
     }

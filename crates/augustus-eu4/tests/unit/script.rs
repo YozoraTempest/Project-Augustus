@@ -4919,8 +4919,16 @@ fn real_eu4_government_mechanics_assembly_counts() {
         .filter(|n| *n > 0)
         .collect::<Vec<_>>();
     assert_eq!((added.len(), added.iter().sum::<usize>()), (10, 11));
-    assert_eq!(modifiers_with_power_values, 63);
-    assert_eq!(modifier_power_values, 118);
+    assert_eq!(modifiers_with_power_values, 64);
+    assert_eq!(modifier_power_values, 119);
+    assert_eq!(
+        catalog.modifiers["knowledge_sharing"].power_values,
+        [PowerModifierValue {
+            power_id: "russian_modernization".into(),
+            kind: PowerModifierValueKind::Monthly,
+            amount: 60_000,
+        }]
+    );
     for (id, power, amount) in [
         ("army_tradition", "militarized_society", 100_000),
         ("navy_tradition", "arabic_trade_influence_power", 200_000),
@@ -6697,6 +6705,33 @@ fn real_eu4_government_interaction_commands_apply_effects_and_cooldowns() {
                     .all(|modifier| modifier.id != "no_perfectionism_focus")
             })
     };
+    let war_target = korea
+        .country_tags()
+        .find(|target| {
+            korea
+                .quote_declaration(
+                    "KOR",
+                    target,
+                    Some(augustus_core::CasusBelli::NoCb),
+                    &[],
+                    start,
+                )
+                .is_ok()
+        })
+        .cloned()
+        .unwrap();
+    let declaration = |w: &World, date| {
+        w.quote_declaration(
+            "KOR",
+            &war_target,
+            Some(augustus_core::CasusBelli::NoCb),
+            &[],
+            date,
+        )
+        .unwrap()
+        .cost
+    };
+    let before_focus = declaration(&korea, start);
     let quote = korea
         .quote_government_interaction(
             "KOR",
@@ -6743,6 +6778,25 @@ fn real_eu4_government_interaction_commands_apply_effects_and_cooldowns() {
     );
     assert_eq!(focus_modifiers(&korea), ["inward_focus_modifier"]);
     assert!(no_focus_left(&korea));
+    let inward = declaration(&korea, start);
+    assert_eq!(
+        inward.war_exhaustion_milli,
+        before_focus.war_exhaustion_milli + 1000
+    );
+    let mut belligerent = korea.clone();
+    let war = |expected| Command::DeclareWarQuoted {
+        attacker: "KOR".into(),
+        defender: war_target.clone(),
+        cb: augustus_core::CasusBelli::NoCb,
+        call_allies: vec![],
+        expected,
+    };
+    assert!(belligerent.execute(war(before_focus), start).is_err());
+    belligerent.execute(war(inward), start).unwrap();
+    assert_eq!(
+        belligerent.country("KOR").unwrap().stability,
+        korea.country("KOR").unwrap().stability + inward.stability_delta
+    );
     let inward_inactive = korea
         .script_state()
         .country_modifiers
@@ -6838,6 +6892,10 @@ fn real_eu4_government_interaction_commands_apply_effects_and_cooldowns() {
     );
     assert_eq!(focus_modifiers(&korea), ["outward_focus_modifier"]);
     assert!(no_focus_left(&korea));
+    assert_eq!(
+        declaration(&korea, ready_one).war_exhaustion_milli,
+        before_focus.war_exhaustion_milli
+    );
     let outward_def = &korea.script_catalog().modifiers["outward_focus_modifier"];
     let (outward_key, outward_value) = outward_def.values.iter().next().unwrap();
     assert!(
@@ -16595,7 +16653,7 @@ fn check_static_power_sources(
     );
     println!("resources {groups:?} gain {gain}");
     // 拒绝护教已登记限时来源，圣火账户仍有祝福等未核实来源。
-    assert_eq!(groups, [2, 29, 8, 45]);
+    assert_eq!(groups, [1, 29, 8, 46]);
     assert_eq!(groups.iter().sum::<usize>(), 84);
     assert_eq!(gain, 2);
 }

@@ -471,7 +471,9 @@ impl World {
         tag: &str,
         trade: impl FnOnce() -> Money,
     ) -> Option<MonthlyBudget> {
-        self.estimated_monthly_budget::<true>(tag, trade)
+        let mut budget = self.estimated_monthly_budget::<true>(tag, trade)?;
+        self.forecast_sharing(tag, &mut budget);
+        Some(budget)
     }
 
     /// 估算国家 `tag` 的月总收入，含贸易和属国收入；国家不存在时返回 `None`。
@@ -523,6 +525,7 @@ impl World {
         trade: Money,
     ) -> MonthlyBudget {
         let (mut budget, annual_income) = self.before_reinforcement_with_trade(tag, trade);
+        self.forecast_sharing(tag, &mut budget);
         budget.army_reinforcement =
             self.forecast_reinforcement_cost(tag, date, annual_income, budget.balance());
         budget
@@ -532,7 +535,11 @@ impl World {
         self.before_reinforcement_with_trade(tag, self.trade_income(tag))
     }
 
-    fn before_reinforcement_with_trade(&self, tag: &str, trade: Money) -> (MonthlyBudget, Money) {
+    pub(super) fn before_reinforcement_with_trade(
+        &self,
+        tag: &str,
+        trade: Money,
+    ) -> (MonthlyBudget, Money) {
         let month = self.production_month(Some(tag));
         let mut annual = self.country_budget::<true>(tag, month.as_ref());
         annual.monthly_trade = trade;
@@ -1038,6 +1045,7 @@ impl World {
         }
         self.settle_country_budgets(date, budgets);
         self.settle_tribute_terms(terms);
+        self.settle_sharing(date);
     }
 
     fn settle_country_budgets(&mut self, date: GameDate, budgets: &BTreeMap<String, AnnualBudget>) {

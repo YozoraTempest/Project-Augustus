@@ -23,6 +23,7 @@ mod covert;
 mod revolution;
 
 mod options;
+mod power;
 
 fn tribute_parties<'a>(offerer: &'a str, target: &'a str, offer: bool) -> (&'a str, &'a str) {
     if offer {
@@ -400,7 +401,12 @@ impl World {
                 humans,
             )?;
         }
-        Ok(self.quote_priced_treaty(scope, (offerer, target), terms, extensions, date)?)
+        let quote = self.quote_priced_treaty(scope, (offerer, target), terms, extensions, date)?;
+        let (recipient, _) = tribute_parties(offerer, target, terms.offer);
+        if quote.diplomatic_power > self.countries[recipient].monarch_power.dip {
+            return Err(TreatyError::InsufficientDiplomaticPower);
+        }
+        Ok(quote)
     }
 
     fn price_peace_extensions(
@@ -536,7 +542,7 @@ impl World {
         } else {
             None
         };
-        let demands = self.demand_costs(war, recipient, payer, provinces)?;
+        let demands = self.demand_costs(war, recipient, payer, provinces, date)?;
         let rules = &self.diplomacy_rules.peace;
         if ducats_loans > rules.max_ducats_loans {
             return Err(PeaceError::InvalidDucatsLoans { ducats_loans });
@@ -679,7 +685,13 @@ impl World {
         );
         Ok(PeaceQuote {
             prestige_lost_milli: extensions.special.loss_milli,
-            diplomatic_power: extensions.special.dip,
+            diplomatic_power: self.treaty_power(
+                war,
+                (recipient, payer),
+                &demands,
+                return_cores,
+                extensions.special.dip,
+            )?,
             revolution: revolutionary.as_ref().map(|q| (q.term, q.cost_milli)),
             covert: special.rows,
             prestige_milli: revolutionary.map_or(prestige_milli, |q| q.prestige_milli),
@@ -844,6 +856,7 @@ impl World {
             recipient,
             payer,
             &ids,
+            date,
         )?;
         let white_peace = self.quote_priced_treaty(
             scope,
@@ -1111,6 +1124,14 @@ impl World {
         } else {
             None
         };
+        if quote.diplomatic_power > 0 {
+            self.country_mut(recipient)
+                .unwrap()
+                .monarch_power
+                .spend(crate::MonarchPowerKind::Dip, quote.diplomatic_power)
+                .map_err(|_| TreatyError::InsufficientDiplomaticPower)?;
+            self.change_log.country(D::MONARCH_PWR, recipient);
+        }
         // 先执行已核准的强制解约，避免同一和约的割地或附庸条款先清掉宿敌而漏记禁期。
         for tag in terms
             .special_terms
@@ -1530,6 +1551,7 @@ impl World {
         offerer: &str,
         target: &str,
         provinces: &[u32],
+        date: GameDate,
     ) -> Result<Vec<ProvinceCost>, PeaceError> {
         let mut seen = BTreeSet::new();
         let mut demands = Vec::with_capacity(provinces.len());
@@ -1577,6 +1599,7 @@ impl World {
             cost_milli = scale_cost(cost_milli, religious_factor);
             demands.push(ProvinceCost {
                 province: id,
+                diplomatic_power: self.cession_power(war, offerer, target, id, development, date),
                 development,
                 cost_milli,
                 capital: capital == Some(id),
@@ -1991,6 +2014,7 @@ impl World {
             self.war_state.remove(scope.war_id);
             self.naval.blockade_participation.remove(&scope.war_id);
         }
+        self.prune_defender_calls(date);
         self.settle_port_stocks(stocks);
         // 历史战争中的宗属双方可能都没有签字；另和时只恢复退出组与敌方的共享视野。
         for attacker in &attackers {

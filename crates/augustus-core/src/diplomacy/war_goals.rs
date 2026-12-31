@@ -30,6 +30,8 @@ impl Default for WarGoalFactors {
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct WarGoalSide {
     pub peace_options: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub allowed_provinces: Option<crate::script::TriggerExpr>,
     pub factors: WarGoalFactors,
     pub allow_annex: bool,
     pub deny_annex: bool,
@@ -102,13 +104,15 @@ impl WarGoalRules {
         attacking: bool,
         option: &str,
     ) -> Option<WarGoalFactors> {
-        let side = match war.historical_goal() {
+        self.war_side(war, attacking)?.factors_for(option)
+    }
+    pub(crate) fn war_side(&self, war: &War, attacking: bool) -> Option<&WarGoalSide> {
+        match war.historical_goal() {
             Some(history) => {
                 self.by_goal.get(&history.goal)?.sides[usize::from(!attacking)].as_ref()
             }
             None => self.side(war.casus_belli(), attacking),
-        }?;
-        side.factors_for(option)
+        }
     }
 
     pub(crate) fn contains_cb(&self, id: &str) -> bool {

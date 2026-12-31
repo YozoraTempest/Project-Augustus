@@ -709,7 +709,7 @@ pub(super) fn ideas(world: &World, country: &Country, date: GameDate) -> VarDict
     panel
 }
 
-pub(super) const COUNTRY_DIPLOMATIC_ACTIONS: [(&str, &str, DiplomaticAction); 22] = [
+pub(super) const COUNTRY_DIPLOMATIC_ACTIONS: [(&str, &str, DiplomaticAction); 24] = [
     (
         "can_break_marriage",
         "break_marriage_code",
@@ -819,6 +819,16 @@ pub(super) const COUNTRY_DIPLOMATIC_ACTIONS: [(&str, &str, DiplomaticAction); 22
         "can_send_scornful_insult",
         "send_scornful_insult_code",
         DiplomaticAction::SendScornfulInsult,
+    ),
+    (
+        "can_offer_knowledge_sharing",
+        "offer_knowledge_sharing_code",
+        DiplomaticAction::OfferKnowledgeSharing,
+    ),
+    (
+        "can_cancel_knowledge_sharing",
+        "cancel_knowledge_sharing_code",
+        DiplomaticAction::CancelKnowledgeSharing,
     ),
 ];
 

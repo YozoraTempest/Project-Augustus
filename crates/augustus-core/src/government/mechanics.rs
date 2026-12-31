@@ -23,6 +23,7 @@ pub const DEFAULT_MODIFIER_END_MILLI: i64 = 100 * POWER_MILLI_PER_POINT;
 
 /// 由国家实时状态缩放的静态段。传统、过扩和超容使用各自的结算精度。
 pub const COUNTRY_POWER_SOURCES: &[&str] = &[
+    "knowledge_sharing",
     "stability",
     "absolutism",
     "in_golden_era",

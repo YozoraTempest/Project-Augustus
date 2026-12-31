@@ -257,7 +257,7 @@ impl PeaceAiDecision {
         let country = self.country.clone();
         if let PeaceAiAction::DeclareWarWithAllies { defender, allies } = &action {
             return world
-                .declare_war_with_allies(&country, defender, allies, self.date, sink)
+                .declare_war_with_allies(&country, defender, allies, self.date, humans, sink)
                 .ok_or(CommandError::Unavailable);
         }
         let command = match &action {
@@ -1110,10 +1110,11 @@ impl World {
         defender: &str,
         allies: &[String],
         date: GameDate,
+        humans: Option<&[&str]>,
         mut sink: Option<&mut EventSink>,
     ) -> Option<PeaceAiAction> {
         let cb = self.preferred_casus_belli(attacker, defender)?;
-        self.execute_with_events(
+        self.execute_with_seats(
             Command::DeclareWarWithOptions {
                 attacker: attacker.to_owned(),
                 defender: defender.to_owned(),
@@ -1122,6 +1123,7 @@ impl World {
             },
             date,
             sink.as_deref_mut(),
+            humans,
         )
         .ok()?;
         let war_id = self.war_between(attacker, defender)?.id();
@@ -1164,46 +1166,6 @@ impl World {
             })
             .map(|(_, (_, power))| *power)
             .sum()
-    }
-
-    fn prospective_call_allies(
-        &self,
-        attacker: &str,
-        defender: &str,
-        date: GameDate,
-        cb: CasusBelli,
-        humans: &[&str],
-    ) -> Option<Vec<String>> {
-        let allies: Vec<_> = self
-            .diplomacy
-            .allies_of(attacker)
-            .map(str::to_owned)
-            .collect();
-        self.quote_declaration_with_humans(
-            attacker,
-            defender,
-            Some(cb),
-            &allies,
-            date,
-            Some(humans),
-        )
-        .map_or_else(
-            |_| (!matches!(cb, CasusBelli::TakeMandate { .. })).then(Vec::new),
-            |preview| {
-                Some(
-                    allies
-                        .into_iter()
-                        .filter(|ally| {
-                            preview
-                                .war
-                                .attackers()
-                                .get(ally)
-                                .is_some_and(|participant| participant.role == crate::WarRole::Ally)
-                        })
-                        .collect(),
-                )
-            },
-        )
     }
 
     fn plan_diplomacy(
@@ -1909,34 +1871,36 @@ impl World {
                 let cb = self
                     .ai_mandate_cb(tag, enemy, date, humans)
                     .or_else(|| self.preferred_casus_belli(tag, enemy))?;
-                let willing_allies = self.prospective_call_allies(tag, enemy, date, cb, humans)?;
-                let mut offensive_roots = vec![tag.to_owned()];
-                offensive_roots.extend(willing_allies.iter().cloned());
-                let offensive_power: u128 = offensive_roots
-                    .iter()
-                    .map(|root| u128::from(self.group_power(root, armies)))
-                    .sum();
-                let mut defensive_roots = vec![enemy.to_owned()];
-                if let Some(e) = self.imperial_defender(tag, enemy, cb) {
-                    defensive_roots.push(e.into());
-                }
-                defensive_roots.extend(
-                    self.countries
+                // 沿用宣战预演的实际参战名单。护教、保障与属国重叠时每国只计一次。
+                let allies: Vec<_> = self.diplomacy.allies_of(tag).map(str::to_owned).collect();
+                let war = self
+                    .quote_declaration_with_humans(
+                        tag,
+                        enemy,
+                        Some(cb),
+                        &allies,
+                        date,
+                        Some(humans),
+                    )
+                    .ok()?
+                    .war;
+                let willing_allies: Vec<_> = allies
+                    .into_iter()
+                    .filter(|ally| {
+                        war.attackers()
+                            .get(ally)
+                            .is_some_and(|p| p.role == crate::WarRole::Ally)
+                    })
+                    .collect();
+                let power = |side| {
+                    war.participants(side)
                         .keys()
-                        .filter(|ally| ally.as_str() != enemy)
-                        .filter(|ally| self.diplomacy.allied(enemy, ally))
-                        .cloned(),
-                );
-                if let Some(members) = self.diplomacy.coalition_members(enemy) {
-                    defensive_roots
-                        .extend(members.iter().filter(|member| *member != enemy).cloned());
-                }
-                defensive_roots.sort();
-                defensive_roots.dedup();
-                let defensive_power: u128 = defensive_roots
-                    .iter()
-                    .map(|root| u128::from(self.group_power(root, armies)))
-                    .sum();
+                        .filter_map(|id| armies.get(id))
+                        .map(|(_, p)| u128::from(*p))
+                        .sum::<u128>()
+                };
+                let offensive_power = power(crate::WarSide::Attacker);
+                let defensive_power = power(crate::WarSide::Defender);
                 if offensive_power * 5 < defensive_power * 8 {
                     return None;
                 }
