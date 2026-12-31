@@ -285,36 +285,14 @@ impl World {
     }
 
     /// 当前关系与条件是否允许此键使用属国段。用于结算与只读来源核对。
-    pub fn subject_nation_kind(&self, tag: &str, key: ModifierKey) -> Option<SubjectKind> {
-        use crate::script::{Evaluator, ScopeContext, ScopeTarget, TriBool, TriggerExpr};
-        use ModifierKey::{GlobalTaxIncome, LandForcelimitFlat, NavalForcelimitFlat};
-
-        let ordinary = || self.diplomacy.subject(tag).map(|tie| tie.kind);
-        if !matches!(
-            key,
-            GlobalTaxIncome | LandForcelimitFlat | NavalForcelimitFlat
-        ) {
-            return ordinary();
-        }
+    pub fn subject_nation_kind(&self, tag: &str, _key: ModifierKey) -> Option<SubjectKind> {
         let (owner, id) = self.subject_tie(tag)?;
         let Some(conditions) = self.economy_rules.subject_nation_by_type.get(id) else {
             // 手工构造且没有类型声明的普通关系沿用默认修正。
-            return ordinary();
+            return self.diplomacy.subject(tag).map(|tie| tie.kind);
         };
-        if conditions.is_empty() {
+        if !self.subject_conditions_met(tag, owner, conditions) {
             return None;
-        }
-        // 同名修正只计一次。原版的无条件声明不构造脚本作用域。
-        if !conditions.contains(&TriggerExpr::Always(true)) {
-            let mut scope = ScopeContext::country(tag);
-            scope.from = ScopeTarget::Country(owner.into());
-            let evaluator = Evaluator::new(self, self.government_eval_date(), None);
-            if !conditions
-                .iter()
-                .any(|expr| evaluator.eval_subject_modifier(&scope, expr) == TriBool::True)
-            {
-                return None;
-            }
         }
         Some(self.diplomacy_rules.subject_types.get(id)?.kind)
     }
@@ -353,6 +331,10 @@ impl World {
             for (colony, tie) in &self.diplomacy.subjects {
                 if tie.overlord != tag
                     || tie.kind != SubjectKind::Colony
+                    || self
+                        .economy_rules
+                        .subject_benefits
+                        .contains_key(tie.script_type_id())
                     || self
                         .diplomacy_rules
                         .subject_types

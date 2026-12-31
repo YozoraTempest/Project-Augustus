@@ -1284,6 +1284,9 @@ impl World {
             self.collect_age_modifiers(tag, key, modifiers);
         }
         self.collect_timed_country_modifiers(tag, key, modifiers);
+        if sources.subject {
+            self.collect_subject_benefits(tag, key, modifiers);
+        }
         if sources.subject_overlord {
             self.collect_subject_overlord_modifiers(tag, key, modifiers);
         }

@@ -2,6 +2,162 @@
 use super::*;
 
 #[test]
+fn colonial_charter_expiry_reprices_live_companies_but_preserves_signed_terms() {
+    use augustus_core::{
+        RecruitmentError, SavedGame,
+        sync::{SeatFrame, SeatSyncTarget},
+    };
+    let (mut low,_base)=layer("Cradle of Civilization",&[
+        ("history/diplomacy/charter.txt","dependency = { first = FRA second = ENG subject_type = colony start_date = 1444.11.11 }"),
+        ("common/subject_types/charter.txt","colony = {
+            has_colonial_parent = yes
+            modifier_overlord = { modifier = large_colonial_nation trigger = { num_of_cities = 4 } }
+            modifier_subject = { modifier = subsidy trigger = { FROM = { has_country_modifier = charter } } }
+        }"),
+        ("common/mercenary_companies/reed.txt","reed = { min_size = 4 cost_modifier = 0.75 }"),
+        ("common/static_modifiers/z.txt","base_values = { merc_maintenance_modifier = 0.1 }
+            low_army_professionalism = { mercenary_cost = -0.15 mercenary_manpower = 0.15 }
+            subsidy = { global_tax_income = 12 }
+            large_colonial_nation = { merc_maintenance_modifier = 0.5 mercenary_cost = 1 }"),
+        ("common/event_modifiers/charter.txt","charter = { prestige = 1 }"),
+        ("decisions/charter.txt","country_decisions = {
+            sign = { effect = { add_country_modifier = { name = charter duration = 20 } } }
+        }"),
+    ]);
+    low.kind = LayerKind::Dlc;
+    let (high, _override) = layer(
+        "charter",
+        &[
+            (
+                "common/subject_types/a.txt",
+                "colony = {
+            modifier_overlord = clear
+            modifier_overlord = { modifier = large_colonial_nation trigger = {
+                num_of_cities = 3 FROM = { has_country_modifier = charter }
+            } }
+        }",
+            ),
+            (
+                "common/static_modifiers/a.txt",
+                "large_colonial_nation = { merc_maintenance_modifier = -0.2 }",
+            ),
+        ],
+    );
+    let game = opening(&stack(&[low, high])).unwrap();
+    let date = game.start_date();
+    let mut w = game.state().clone();
+    let quote = |w: &World| w.quote_mercenary("FRA", "reed", 2, date).unwrap();
+    let ordinary = quote(&w);
+    assert_eq!(ordinary.cost, Money::new(1683, 2));
+    let frame = || SeatFrame {
+        date,
+        humans: &["FRA", "ENG"],
+        events: &[],
+    };
+    let seat = |tag: &str| {
+        w.extract_seat_baseline(
+            SeatSyncTarget::Country(tag.into()),
+            &w.visibility_for(Some(tag)),
+            frame(),
+        )
+        .1
+    };
+    let (mut owner, mut subject) = (seat("FRA"), seat("ENG"));
+    w.take_change_log();
+    w.execute(enact("sign"), date).unwrap();
+    let update = w.extract_seat_delta(&mut owner, frame(), w.change_log(), None);
+    let other = w.extract_seat_delta(&mut subject, frame(), w.change_log(), None);
+    assert!(
+        update
+            .extensions()
+            .unwrap()
+            .mercenary_quote_version
+            .contains_key("FRA")
+    );
+    assert!(
+        other
+            .extensions()
+            .is_none_or(|e| !e.mercenary_quote_version.contains_key("FRA"))
+    );
+    assert_eq!(other.budget.unwrap().tax, Money::from(3));
+    assert_eq!(
+        w.hire_mercenary("FRA", &ordinary, date),
+        Err(RecruitmentError::StaleQuote)
+    );
+    let signed = quote(&w);
+    assert_eq!(
+        (signed.monthly, signed.cost, signed.capacity),
+        (Money::new(3375, 4), Money::new(1377, 2), 9200)
+    );
+    let start = cash(&w);
+    let id = w.hire_mercenary("FRA", &signed, date).unwrap();
+    assert_eq!(start - cash(&w), signed.cost);
+    let mut sim = Simulation::new(date);
+    sim.advance_days(&mut w, 19, None);
+    assert!(w.armies().contains_key(&id));
+    let maintenance = |w: &World| {
+        w.country_monthly_budget("FRA")
+            .unwrap()
+            .base_army_maintenance
+    };
+    let discounted = maintenance(&w);
+    let mut resumed = SavedGame::capture(&w, &sim, "FRA")
+        .restore(game.state())
+        .unwrap();
+    sim.advance_days(&mut w, 1, None);
+    resumed.simulation.advance_days(&mut resumed.world, 1, None);
+    for world in [&w, &resumed.world] {
+        assert!(!world.subject_benefit_active("ENG", true, "large_colonial_nation"));
+        assert_eq!(world.capture_mercenaries().contracts[&id].quote, signed);
+        assert_eq!(maintenance(world) - discounted, Money::new(75, 3));
+        let bill = world
+            .country("FRA")
+            .unwrap()
+            .finances
+            .last_settlement()
+            .unwrap();
+        // 首月结算至千分位，余下的 0.0005 留给次月。
+        assert_eq!(maintenance(world), Money::new(10375, 4));
+        assert_eq!(bill.army_maintenance, Money::new(1037, 3));
+        assert_eq!(cash(world), start - signed.cost + bill.balance());
+        assert_eq!(
+            world
+                .country("ENG")
+                .unwrap()
+                .finances
+                .last_settlement()
+                .unwrap()
+                .tax,
+            Money::from(2)
+        );
+    }
+    let update = w.extract_seat_delta(
+        &mut subject,
+        SeatFrame {
+            date: sim.clock().date(),
+            ..frame()
+        },
+        w.change_log(),
+        None,
+    );
+    assert_eq!(update.budget.unwrap().tax, Money::from(2));
+    sim.advance_days(&mut w, 31, None);
+    resumed
+        .simulation
+        .advance_days(&mut resumed.world, 31, None);
+    assert_eq!(cash(&w), cash(&resumed.world));
+    assert_eq!(
+        w.country("FRA")
+            .unwrap()
+            .finances
+            .last_settlement()
+            .unwrap()
+            .army_maintenance,
+        Money::new(1038, 3)
+    );
+}
+
+#[test]
 fn company_professionalism_reprices_unsigned_terms_and_live_upkeep() {
     use augustus_core::{RecruitmentError, SavedGame};
     let (mut rules, _tmp) = layer(
