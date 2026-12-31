@@ -959,6 +959,9 @@ impl World {
         if !catalog.leader_traits.entries.is_empty() {
             target.field("leader_traits", &catalog.leader_traits)?;
         }
+        if let Some(removal) = &catalog.pasha_removal {
+            target.field("pasha_removal", removal)?;
+        }
         if !catalog.on_actions.is_empty() {
             target.field("on_actions", &catalog.on_actions)?;
         }

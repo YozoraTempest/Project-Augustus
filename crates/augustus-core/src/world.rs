@@ -1183,6 +1183,7 @@ impl World {
         self.collect_settlement(id, key, &mut modifiers);
         self.collect_local_yields(id, key, &mut modifiers);
         self.collect_infrastructure(id, province, key, &mut modifiers);
+        self.collect_state_actions(id, province.owner.as_deref(), key, &mut modifiers);
         if sources.land_goods {
             self.collect_land_goods(id, province, &mut modifiers, context.production_month);
         }

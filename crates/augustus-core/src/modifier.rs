@@ -784,6 +784,8 @@ pub enum ModifierSource {
     DaimyoAtPeace {
         count: usize,
     },
+    CentralizedState,
+    Pasha,
 }
 
 pub type ModifierValue = modifier::ModifierValue<Money>;

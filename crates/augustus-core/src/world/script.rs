@@ -316,6 +316,22 @@ impl World {
         }
     }
 
+    // The removal hook grants an ordinary, owner-bound province modifier.
+    pub(super) fn clear_pasha_removal_on_transfer(&mut self, id: u32) {
+        let Some((name, _)) = &self.script_catalog.pasha_removal else {
+            return;
+        };
+        if self
+            .script_state
+            .province_modifiers
+            .get(&id)
+            .is_some_and(|rows| rows.iter().any(|m| m.id == *name && m.expires_on.is_some()))
+            && remove_modifier(&mut self.script_state.province_modifiers, &id, name)
+        {
+            self.modifiers_changed(&ScopeTarget::Province(id));
+        }
+    }
+
     fn modifiers_changed(&mut self, t: &ScopeTarget) {
         let domains = D::SCRIPT
             | D::MODIFIERS

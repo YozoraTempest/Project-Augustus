@@ -611,7 +611,9 @@ impl World {
             if !at_war && self.countries[&tag].finances.bankrupt_until().is_none() {
                 if date.day() == 1 {
                     if date.month() == assessment_month
-                        && let Some(cmd) = self.ai_infrastructure(&tag, humans)
+                        && let Some(cmd) = self
+                            .ai_centralize_state(&tag, date, humans)
+                            .or_else(|| self.ai_infrastructure(&tag, humans))
                     {
                         let _ =
                             self.execute_with_seats(cmd, date, sink.as_deref_mut(), Some(humans));

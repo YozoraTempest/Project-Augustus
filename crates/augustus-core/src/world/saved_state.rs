@@ -1111,7 +1111,7 @@ impl World {
         restored.restore_hre(script.hre)?;
         restored = restored.restore_papacy(self, script.papacy)?;
         restored.restore_celestial(script.celestial, date)?;
-        restored.restore_land_conditions(script.land_conditions)?;
+        restored.restore_land_conditions(script.land_conditions, script.opening_date)?;
         restored.restore_administration(administration)?;
         let invalid_company = |e| {
             SaveError::InvalidDomain(format!(
@@ -1228,6 +1228,9 @@ impl World {
             }
         }
         // 传教士和议题还可能受信仰守护者、教会及贸易政策影响。
+        if restored.invalid_pasha_assignments(date) {
+            return Err(SaveError::InvalidScript);
+        }
         restored.validate_saved_capacities(date)?;
         // Rebuilding projections does not constitute a simulation tick.
         restored.change_log = Default::default();
