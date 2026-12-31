@@ -151,6 +151,13 @@ pub(super) fn invalidation_domain(req: &QueryRequest) -> DirtyDomains {
                 | DirtyDomains::GOVERNMENT
                 | DirtyDomains::MODIFIERS
                 | DirtyDomains::SCRIPT
+                | DirtyDomains::COURT
+                | DirtyDomains::FAITH
+                | DirtyDomains::PROVINCE_ECO
+                | DirtyDomains::DIPLOMACY
+                | DirtyDomains::MILITARY
+                | DirtyDomains::MAP_CONTROL
+                | DirtyDomains::CLOCK
         }
         QueryRequest::FaithResources => {
             DirtyDomains::COURT

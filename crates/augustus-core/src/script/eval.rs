@@ -1897,6 +1897,13 @@ impl<'a> Evaluator<'a> {
             ),
             CultureGroup(x) => w.script_culture_group(culture()?)? == x,
             PrimaryCulture(x) => country()?.primary_culture.as_ref()? == x,
+            SamePrimaryCulture(reference) => {
+                country()?.primary_culture.as_ref()?
+                    == self
+                        .country_at(other(reference)?)?
+                        .primary_culture
+                        .as_ref()?
+            }
             AcceptedCulture(x) => {
                 country()?.accepted_cultures.contains(x)
                     || country()?.primary_culture.as_ref() == Some(x)
@@ -2565,6 +2572,7 @@ fn subject_modifier_fact(expr: &TriggerExpr) -> bool {
         | Religion(_)
         | ReligionGroup(_)
         | PrimaryCulture(_)
+        | SamePrimaryCulture(_)
         | CultureGroup(_)
         | TechnologyGroup(_)
         | IsSubject

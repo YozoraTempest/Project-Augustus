@@ -4911,8 +4911,16 @@ fn real_eu4_government_mechanics_assembly_counts() {
             .any(|v| v.power_id == "militarized_society" && v.amount == -1_000_000)
     );
     check_static_power_sources(&ContentStack::single_base(&root), &catalog);
-    assert_eq!(modifiers_with_power_values, 53);
-    assert_eq!(modifier_power_values, 107);
+    // 新增九个静态段共十个生成键，其中平均自治同时影响两种资源。
+    let added = catalog
+        .country_power_bases
+        .keys()
+        .map(|id| catalog.modifiers[id].power_values.len())
+        .filter(|n| *n > 0)
+        .collect::<Vec<_>>();
+    assert_eq!((added.len(), added.iter().sum::<usize>()), (9, 10));
+    assert_eq!(modifiers_with_power_values, 62);
+    assert_eq!(modifier_power_values, 117);
     for (id, power, amount) in [
         ("army_tradition", "militarized_society", 100_000),
         ("navy_tradition", "arabic_trade_influence_power", 200_000),
@@ -5030,7 +5038,22 @@ fn real_eu4_government_mechanics_assembly_counts() {
     );
     let councils =
         catalog.interaction_support("system_of_councils_mechanic", "royal_council_interaction");
-    assert_eq!(councils.first_block, Some(SupportGapCode::UnverifiedSource));
+    // 资源来源齐备，交互仍缺冷却语义。
+    assert!(
+        catalog
+            .power_support("system_of_councils_mechanic", "council_consensus")
+            .supported
+    );
+    assert_eq!(
+        councils.first_block,
+        Some(SupportGapCode::MissingCooldownSemantics)
+    );
+    assert!(
+        !councils
+            .gaps
+            .iter()
+            .any(|gap| gap.code == SupportGapCode::UnverifiedSource)
+    );
     assert!(
         councils
             .gaps
@@ -16321,6 +16344,29 @@ fn country_power_links_respect_layer_order_invalid_amounts_and_event_names() {
     );
     assert!(!event.country_power_modifiers.contains("war_exhaustion"));
     assert!(!event.tradition_modifiers.contains("navy_tradition"));
+    let (both, _) = layered_declaration_catalog(&[
+        &[
+            mechanics,
+            (
+                "common/event_modifiers/market.txt",
+                "religious_unity = { monthly_credit = 0.03 }",
+            ),
+        ],
+        &[(
+            "common/static_modifiers/market.txt",
+            "religious_unity = { monthly_credit = 0.07 }",
+        )],
+    ]);
+    assert!(both.ambiguous_modifiers.contains("religious_unity"));
+    assert!(!both.country_power_modifiers.contains("religious_unity"));
+    assert_eq!(
+        both.modifiers["religious_unity"].power_values[0].amount,
+        30_000
+    );
+    assert_eq!(
+        both.power_support("guild", "credit").first_block,
+        Some(SupportGapCode::UnverifiedSource)
+    );
 }
 
 #[test]
@@ -16405,6 +16451,48 @@ fn political_rates_follow_layer_replacement_and_reject_unknown_power_conditions(
     );
 }
 
+#[test]
+fn final_unknown_power_sections_block_independently_of_decay_and_temporary_sources() {
+    use augustus_core::SupportGapCode;
+    let ledger = [
+        (
+            "common/government_mechanics/iron.txt",
+            "forge = { available = { always = yes } powers = { militarized_society = { max = 40 scaled_modifier = { modifier = { monthly_militarized_society = -0.4 } } } tokens = { max = 10 } } }",
+        ),
+        (
+            "common/static_modifiers/z.txt",
+            "slag = { monthly_militarized_society = 0.2 } doom = { tokens_gain_modifier = 0.25 }",
+        ),
+        (
+            "common/event_modifiers/coins.txt",
+            "festival = { monthly_tokens = 0.04 }",
+        ),
+        (
+            "common/advisortypes/z.txt",
+            "porter = { skill_scaled_modifier = { trigger = { always = yes } modifier = { monthly_tokens = 0.2 } } }",
+        ),
+    ];
+    let (bad, _) = layered_declaration_catalog(&[&ledger]);
+    let report = bad.power_support("forge", "militarized_society");
+    assert_eq!(report.first_block, Some(SupportGapCode::UnverifiedSource));
+    assert!(report.gaps.iter().any(|gap| gap.path.ends_with(".slag")));
+    let clear = [("common/static_modifiers/a.txt", "slag = {} doom = {}")];
+    let (partial, _) = layered_declaration_catalog(&[&ledger, &clear]);
+    assert!(
+        partial
+            .power_support("forge", "militarized_society")
+            .supported
+    );
+    assert!(!partial.power_support("forge", "tokens").supported);
+    let (live, _) = layered_declaration_catalog(&[
+        &ledger,
+        &clear,
+        &[("common/advisortypes/a.txt", "porter = {}")],
+    ]);
+    assert!(live.power_support("forge", "tokens").supported);
+    assert_eq!(live.modifiers["festival"].power_values[0].amount, 40_000);
+}
+
 fn check_static_power_sources(
     stack: &ContentStack,
     catalog: &augustus_core::script::ScriptCatalog,
@@ -16450,7 +16538,8 @@ fn check_static_power_sources(
         },
     );
     println!("resources {groups:?} gain {gain}");
-    assert_eq!(groups, [13, 26, 6, 39]);
+    // 新装配十项：五项仍受阻、两项受全局抑制、三项支持；议事会三项君主能力解除阻断。
+    assert_eq!(groups, [3, 28, 8, 45]);
     assert_eq!(groups.iter().sum::<usize>(), 84);
     assert_eq!(gain, 2);
 }
