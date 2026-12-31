@@ -68,6 +68,7 @@ fn load_relation_modifiers(
                 match root.key.as_str() {
                     "num_of_marriages" => rules.marriage_modifiers.clear(),
                     "trade_refusal" => rules.trade_refusal_permille = 0,
+                    "total_occupation" => rules.occupation_exhaustion_per_percent = Money::ZERO,
                     _ => continue,
                 }
                 for field in root.fields {
@@ -86,6 +87,8 @@ fn load_relation_modifiers(
                             rules.marriage_modifiers.insert(key, value);
                         } else if let ModifierValue::Permille(rate) = value {
                             rules.trade_refusal_permille = rate;
+                        } else if let ModifierValue::Flat(amount) = value {
+                            rules.occupation_exhaustion_per_percent = amount;
                         }
                     } else {
                         diagnostics.push(field.invalid(path.to_owned()));
@@ -108,6 +111,9 @@ pub(super) fn rules(
         ..Default::default()
     };
     load_relation_modifiers(stack, diagnostics, &mut rules);
+    rules.dishonoured_alliance_days = defines
+        .u32("NCountry", "DISHONOURED_ALLIANCE_DURATION")?
+        .unwrap_or(rules.dishonoured_alliance_days);
     rules.normal_trust_equilibrium = scaled_define_or(
         defines,
         "NDiplomacy",

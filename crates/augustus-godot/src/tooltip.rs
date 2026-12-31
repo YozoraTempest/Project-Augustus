@@ -281,6 +281,7 @@ impl<'a> Text<'a> {
                     ("seat_in_parliament".into(), String::new())
                 }
                 ModifierSource::Policy { policy_id } => (policy_id, String::new()),
+                ModifierSource::TotalOccupation => ("total_occupation".into(), String::new()),
                 ModifierSource::RoyalMarriages { count } => {
                     ("num_of_marriages".into(), format!(" ×{count}"))
                 }

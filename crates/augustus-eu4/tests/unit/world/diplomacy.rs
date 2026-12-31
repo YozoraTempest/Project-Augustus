@@ -40,6 +40,15 @@ fn real_1444_marriages_and_unions() {
         assert_eq!(rows, [value]);
     }
     assert_eq!(w.diplomacy_rules().trade_refusal_permille, -50);
+    assert_eq!(
+        w.diplomacy_rules().occupation_exhaustion_per_percent,
+        Money::new(5, 3)
+    );
+    assert_eq!(w.diplomacy_rules().dishonoured_alliance_days, 1800);
+    assert_eq!(
+        w.script_catalog().modifiers["dishonoured_alliance"].values[&DiplomaticReputation],
+        Flat(-Money::ONE)
+    );
     let unions = w
         .country_tags()
         .filter(|t| {

@@ -204,6 +204,7 @@ pub fn resolve_binding(block: &str, field: &str, scope: ModifierScope) -> Option
             "num_of_marriages",
             "legitimacy" | "heir_chance" | "improve_relation_modifier"
         ) | ("trade_refusal", "trade_efficiency")
+            | ("total_occupation", "war_exhaustion")
             | (
                 "total_blockaded",
                 "war_exhaustion" | "global_trade_power" | "trade_steering"

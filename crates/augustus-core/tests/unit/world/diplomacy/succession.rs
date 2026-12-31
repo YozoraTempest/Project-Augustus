@@ -398,3 +398,65 @@ fn m7c_weak_heir_and_regency() {
             .contains("BBB")
     );
 }
+
+#[test]
+fn dishonour_applies_only_to_the_refusing_defensive_ally() {
+    let id = "dishonoured_alliance";
+    let key = ModifierKey::DiplomaticReputation;
+    let mut w = realm().with_covert_modifiers(std::collections::BTreeMap::from([(
+        id.into(),
+        script::ModifierDef {
+            id: id.into(),
+            values: std::collections::BTreeMap::from([(key, ModifierValue::Flat(-Money::ONE))]),
+            power_values: vec![],
+            unsupported_keys: vec![],
+            invalid_keys: vec![],
+        },
+    )]));
+    w.diplomacy.add_alliance("BBB", "CCC");
+    w.diplomacy.add_opinion_modifier(
+        "CCC",
+        "BBB",
+        crate::diplomacy::OpinionModifier {
+            kind: crate::diplomacy::OpinionModifierKind::Insulted,
+            value_milli: -200000,
+            yearly_decay_milli: 0,
+            max_abs_milli: 200000,
+        },
+    );
+    let date = day(1510);
+    let before = w.country_flat("CCC", key);
+    let plan = w.quote_declaration("AAA", "BBB", None, &[], date).unwrap();
+    assert_eq!(plan.defender_refusals, ["CCC"]);
+    assert_eq!(w.country_flat("CCC", key), before);
+    w.declare_war("AAA", "BBB", date).unwrap();
+    assert!(!w.diplomacy.allied("BBB", "CCC"));
+    assert_eq!(w.country_flat("CCC", key), before - Money::ONE);
+    for tag in ["AAA", "BBB"] {
+        assert!(!w.script_state().country_modifiers.contains_key(tag));
+    }
+    let end = date.checked_add_days(1800).unwrap();
+    w.expire_script_modifiers(end.previous_day().unwrap(), None);
+    assert_eq!(w.country_flat("CCC", key), before - Money::ONE);
+    w.expire_script_modifiers(end, None);
+    assert_eq!(w.country_flat("CCC", key), before);
+}
+
+#[test]
+fn occupation_exhaustion_follows_the_owner_until_liberation() {
+    let mut w = realm().with_diplomacy_rules(DiplomacyRules {
+        occupation_exhaustion_per_percent: Money::new(5, 3),
+        ..Default::default()
+    });
+    w.declare_war("AAA", "BBB", day(1510)).unwrap();
+    w.set_province_controller(2, "CCC");
+    w.settle_monthly_politics();
+    assert_eq!(w.country("BBB").unwrap().war_exhaustion_milli, 0);
+    w.set_province_controller(2, "AAA");
+    w.settle_monthly_politics();
+    assert_eq!(w.country("BBB").unwrap().war_exhaustion_milli, 500);
+    assert_eq!(w.country("AAA").unwrap().war_exhaustion_milli, 0);
+    w.set_province_controller(2, "BBB");
+    w.settle_monthly_politics();
+    assert_eq!(w.country("BBB").unwrap().war_exhaustion_milli, 500);
+}
