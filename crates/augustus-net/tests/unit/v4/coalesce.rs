@@ -693,14 +693,14 @@ fn policy_and_fervor_focus_events_keep_order_and_resume_ring_does_not_cross_view
         let mut queue = ClientSyncQueue::default();
         let mut fra = delta(target.clone(), date);
         queue.begin_baseline(1, None, &mut fra);
-        assert!(fra.events.is_empty());
+        assert!(fra.events.is_empty(), "{id}");
         let mut remembered = [make_event(date, id, true)];
         queue.remember(&mut remembered);
         assert_eq!(remembered[0].seq, 1);
         let replay = queue.begin(2, Some(0));
         assert_eq!(replay, remembered);
         assert_eq!(replay[0].kind, enable.kind);
-        assert!(queue.begin(3, Some(1)).is_empty());
+        assert!(queue.begin(3, Some(1)).is_empty(), "{id}");
 
         let mut second_ring = [make_event(date, id, false)];
         queue.remember(&mut second_ring);
