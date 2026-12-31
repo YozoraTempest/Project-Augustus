@@ -306,6 +306,17 @@ impl<'a> Text<'a> {
                 ),
                 ModifierSource::CentralizedState => ("centralize_state".into(), String::new()),
                 ModifierSource::Pasha => ("PASHA".into(), String::new()),
+                ModifierSource::DaimyoIsolationism {
+                    same,
+                    different,
+                    incomplete,
+                } => (
+                    "overlord_daimyo_same_isolationism".into(),
+                    format!(
+                        " (= ×{same}, ≠ ×{different}){}",
+                        if incomplete { " + ?" } else { "" }
+                    ),
+                ),
                 ModifierSource::DaimyoAtPeace { count } => {
                     ("overlord_daimyo_at_peace".into(), format!(" ×{count}"))
                 }

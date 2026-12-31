@@ -1566,6 +1566,7 @@ impl World {
         self.country_religion_changed(tag);
         self.court_hook(crate::script::OnAction::ReligionChange, tag, date);
         self.change_log.country(domains, tag);
+        self.invalidate_daimyo_overlord(tag);
         self.clamp_country_army_morale(tag);
         for focus_id in old_state.active_foci {
             let country = tag.to_owned();
@@ -2158,6 +2159,9 @@ impl World {
         };
         let domains = self.faith_change_domains(&old_state, &new_state);
         self.change_log.country(domains, tag);
+        if old_state.isolation != new_state.isolation {
+            self.invalidate_daimyo_overlord(tag);
+        }
         self.clamp_country_army_morale(tag);
         true
     }

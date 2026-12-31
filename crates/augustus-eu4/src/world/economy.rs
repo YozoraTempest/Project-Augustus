@@ -107,7 +107,7 @@ fn load_layered_modifiers(
                     | "prosperity"
             );
             let weather = static_modifiers::weather_block(&block);
-            let daimyo = static_modifiers::daimyo_peace_block(&block);
+            let daimyo = static_modifiers::daimyo_modifiers_block(&block);
             if !daimyo && !ordinary_block && !weather && yield_source.is_none() {
                 continue;
             }
@@ -119,7 +119,7 @@ fn load_layered_modifiers(
                 let values = filtered_modifier_values(&file, &object, |field, key| {
                     static_modifiers::country(&block, field) == Some(StaticBinding::Settlement(key))
                 })?;
-                rules.daimyo_peace.insert(block.into_owned(), values);
+                rules.daimyo_modifiers.insert(block.into_owned(), values);
                 continue;
             }
             if block == "in_capital_state" {

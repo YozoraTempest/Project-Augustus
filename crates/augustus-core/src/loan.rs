@@ -134,7 +134,7 @@ pub struct EconomyRules {
     pub league_leader: BTreeMap<ModifierKey, crate::ModifierValue>,
     pub league_member: BTreeMap<ModifierKey, crate::ModifierValue>,
     pub league_goods_permille: i64,
-    pub daimyo_peace: BTreeMap<String, BTreeMap<ModifierKey, crate::ModifierValue>>,
+    pub daimyo_modifiers: BTreeMap<String, BTreeMap<ModifierKey, crate::ModifierValue>>,
     pub subject_benefits: BTreeMap<String, SubjectBenefits>,
     pub base_modifiers: BTreeMap<ModifierKey, crate::ModifierValue>,
     pub opening_modifiers:
@@ -234,7 +234,7 @@ impl Default for EconomyRules {
             league_leader: BTreeMap::new(),
             league_member: BTreeMap::new(),
             league_goods_permille: 0,
-            daimyo_peace: BTreeMap::new(),
+            daimyo_modifiers: BTreeMap::new(),
             subject_benefits: BTreeMap::new(),
             base_modifiers: BTreeMap::from([
                 (

@@ -110,6 +110,8 @@ pub(crate) fn parse_modifier_key(key: &str) -> Option<ModifierKey> {
         "church_loyalty_modifier" => ChurchLoyaltyModifier,
         "nobles_loyalty_modifier" => NoblesLoyaltyModifier,
         "local_prosperity_growth" => LocalProsperityGrowth,
+        "global_prosperity_growth" => GlobalProsperityGrowth,
+        "promote_culture_cost" => PromoteCultureCost,
         "local_monthly_devastation" => LocalMonthlyDevastation,
         "development_cost_in_primary_culture" => DevelopmentCostInPrimaryCulture,
         "imperial_authority" => ImperialAuthority,
@@ -451,6 +453,7 @@ pub(crate) fn modifier_value(
         | HostileAttrition
         | LocalMonthlyDevastation
         | LocalProsperityGrowth
+        | GlobalProsperityGrowth
         | GoverningCapacity
         | MinLocalAutonomy
         | LocalGoverningCostIncrease

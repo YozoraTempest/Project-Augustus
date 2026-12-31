@@ -10,13 +10,19 @@ use serde_json::json;
 fn scenario() -> OpeningWorld {
     let (mut land,_files)=layer("Leviathan",&[
         linked_policy::TERMS,
+        ("common/defines/temple.lua","NDefines.NReligion.INITIAL_ISOLATIONISM = 0"),
+        ("common/isolationism/temple.txt","local_trade={isolation_value=0 modifier={promote_culture_cost=-0.2}} other={isolation_value=1 modifier={culture_conversion_cost=-0.15}} gardens={isolation_value=2 modifier={global_prosperity_growth=0.5}}"),
+        ("decisions/temple.txt","country_decisions={
+            temple_start={ effect={change_religion=temple add_dip_power=500} ai_will_do={factor=0} }
+            temple_next={ effect={add_isolationism=1} ai_will_do={factor=0} }
+        }"),
         ("common/policies/terms.txt","budget = { monarch_power = ADM potential = { always = yes } allow = { always = yes } state_maintenance_modifier = -0.2 effect = {} removed_effect = {} ai_will_do = { factor = 0 } }"),
         ("map/area.txt","delta = { 1 3 } island = { 2 } coast = { 4 5 6 }"),
         ("common/governments/council.txt","monarchy = { basic_reform = seal } republic = { basic_reform = council }"),
         ("common/government_reforms/council.txt","seal = { basic_reform = yes monarchy = yes has_pashas = yes } council = { basic_reform = yes republic = yes has_pashas = no }"),
-        ("common/religions/temple.txt","sun = { day = { icon = 1 color = { 1 2 3 } } } moon = { night = { icon = 2 color = { 2 3 4 } } }"),
+        ("common/religions/temple.txt","sun = { temple = { icon = 3 uses_isolationism = yes } day = { icon = 1 color = { 1 2 3 } } } moon = { night = { icon = 2 color = { 2 3 4 } } }"),
         ("history/countries/FRA - Fen.txt","capital = 2 technology_group = belt government = monarchy religion = day"),
-        ("history/provinces/1 - Dawn.txt","owner = FRA controller = FRA add_core = FRA base_tax = 8 base_production = 6 base_manpower = 5 trade_goods = reed religion = night"),
+        ("history/provinces/1 - Dawn.txt","owner = FRA controller = FRA add_core = FRA base_tax = 8 base_production = 6 base_manpower = 5 trade_goods = reed religion = night culture = creek"),
         ("history/provinces/3 - Gale.txt","owner = FRA controller = FRA add_core = FRA base_tax = 9 base_production = 6 base_manpower = 5 trade_goods = reed religion = day"),
         ("common/defines/sites.lua","NDefines.NGovernment = { GOVERNMENT_REFORM_COST_CENTRALIZE_STATE = 12.5, CENTRALIZE_STATE_ADM_COST = 37, CENTRALIZE_STATE_STATE_COST_LIMIT = 25, CENTRALIZE_STATE_YEARS = 1, EXPAND_INFRASTRUCTURE_ADM_COST = 20 }
         NDefines.NCountry.EXPAND_INFRASTRUCTURE_DEV_LIMIT = 15
@@ -980,4 +986,54 @@ fn loss_of_government_ability_clears_assignments_without_manual_removal() {
             .execute(order(candidate, d, AssignPasha), d)
             .unwrap();
     }
+}
+
+#[test]
+fn isolationism_promote_and_state_growth() {
+    let g = scenario();
+    let d = g.start_date();
+    let mut w = g
+        .state()
+        .clone()
+        .with_culture_rules(augustus_core::CultureRules {
+            promote_cost_dip: 100,
+            demote_cost_dip: 50,
+            base_max_accepted_cultures: 2,
+            ..Default::default()
+        });
+    act(&mut w, d, "temple_start");
+    for cost in [80, 100] {
+        let mut trial = w.clone();
+        assert_eq!(trial.culture_rank_cost_dip("FRA", true), Some(cost));
+        assert_eq!(trial.culture_rank_cost_dip("FRA", false), Some(50));
+        let dip = |w: &World| w.country("FRA").unwrap().monarch_power.dip;
+        let before = dip(&trial);
+        trial
+            .execute(
+                Command::PromoteCulture {
+                    country: "FRA".into(),
+                    culture: "creek".into(),
+                },
+                d,
+            )
+            .unwrap();
+        assert_eq!(before - dip(&trial), cost);
+        if cost == 80 {
+            act(&mut w, d, "temple_next");
+        }
+    }
+    act(&mut w, d, "fund");
+    w.execute(order(&w, d, Centralize), d).unwrap();
+    let finish = d.checked_add_months(12).unwrap();
+    Simulation::new(d).advance_days(&mut w, d.days_until(finish) as u32, Some("FRA"));
+    let mut control = w.clone();
+    act(&mut w, finish, "temple_next");
+    for world in [&mut w, &mut control] {
+        Simulation::new(finish).advance_days(world, 20, Some("FRA"));
+    }
+    assert_eq!(
+        w.state_prosperity("FRA", "delta").unwrap()
+            - control.state_prosperity("FRA", "delta").unwrap(),
+        Money::new(5, 1)
+    );
 }

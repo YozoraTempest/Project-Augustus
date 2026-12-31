@@ -36,12 +36,16 @@ pub(crate) fn campaign_block(block: &str) -> bool {
     )
 }
 
-pub(super) fn daimyo_peace_block(block: &str) -> bool {
+pub(super) fn daimyo_modifiers_block(block: &str) -> bool {
     matches!(
         block,
         "overlord_daimyo_at_peace"
             | "overlord_daimyo_at_peace_max"
             | "overlord_daimyo_at_peace_min"
+            | "overlord_daimyo_same_isolationism"
+            | "overlord_daimyo_different_isolationism"
+            | "overlord_daimyo_isolationism_max"
+            | "overlord_daimyo_isolationism_min"
     )
 }
 
@@ -225,7 +229,13 @@ pub fn resolve_binding(block: &str, field: &str, scope: ModifierScope) -> Option
     if scope != ModifierScope::Country {
         return None;
     }
-    if daimyo_peace_block(block) && matches!(field, "legitimacy" | "stability_cost_modifier") {
+    if daimyo_modifiers_block(block)
+        && if block.contains("isolationism") {
+            field == "prestige"
+        } else {
+            matches!(field, "legitimacy" | "stability_cost_modifier")
+        }
+    {
         return Some(Settlement(script::parse_modifier_key(field)?));
     }
     if matches!(

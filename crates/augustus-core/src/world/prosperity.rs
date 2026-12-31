@@ -419,6 +419,7 @@ impl World {
             .filter(|id| self.provinces[id].owner.as_deref() == Some(tag))
             .map(|&id| self.land_flat(id, crate::ModifierKey::LocalProsperityGrowth, national))
             .sum::<Money>()
+            + self.country_flat(tag, crate::ModifierKey::GlobalProsperityGrowth)
             + match self.centralized_effect(tag, area, crate::ModifierKey::LocalProsperityGrowth) {
                 Some(crate::ModifierValue::Flat(amount)) => amount,
                 _ => Money::ZERO,

@@ -56,6 +56,7 @@ impl World {
             use crate::DirtyDomains as D;
             self.change_log
                 .country(D::FAITH | D::SCRIPT | D::MODIFIERS | D::DIPLOMACY, tag);
+            self.invalidate_daimyo_overlord(tag);
         }
     }
     pub(super) fn uses_isolationism(&self, religion: &str) -> bool {

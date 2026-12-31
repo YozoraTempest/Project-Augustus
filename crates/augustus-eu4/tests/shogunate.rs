@@ -265,6 +265,27 @@ fn scenario(charge: i32, extra: &str) -> OpeningWorld {
     for (path, text) in [
         linked_policy::TERMS,
         (
+            "common/religions/leaf.txt",
+            "ink = { reed = { icon = 1 uses_isolationism = yes } chalk = { icon = 2 } }",
+        ),
+        (
+            "common/defines/leaf.lua",
+            "NDefines.NReligion.INITIAL_ISOLATIONISM = 2",
+        ),
+        (
+            "common/isolationism/a.txt",
+            "a={ isolation_value=0 } b={ isolation_value=1 } c={ isolation_value=2 } d={ isolation_value=3 } e={ isolation_value=4 }",
+        ),
+        (
+            "decisions/isolation.txt",
+            "country_decisions = {
+            enter = { effect = { change_religion = reed } ai_will_do = { factor = 0 } }
+            leave = { effect = { change_religion = chalk } ai_will_do = { factor = 0 } }
+            open = { effect = { add_isolationism = -4 } ai_will_do = { factor = 0 } }
+            close = { effect = { add_isolationism = 4 } ai_will_do = { factor = 0 } }
+        }",
+        ),
+        (
             "common/policies/terms.txt",
             "court_policy = { monarch_power = DIP potential = { always = yes } allow = { always = yes } reduced_liberty_desire_on_same_continent = 10 effect = {} removed_effect = {} ai_will_do = { factor = 0 } }",
         ),
@@ -294,6 +315,10 @@ fn scenario(charge: i32, extra: &str) -> OpeningWorld {
             "overlord_daimyo_at_peace = { stability_cost_modifier = -0.35 legitimacy = 6 }
         overlord_daimyo_at_peace_min = { stability_cost_modifier = -0.13 }
         overlord_daimyo_at_peace_max = { legitimacy = 3 }
+        overlord_daimyo_same_isolationism = { prestige = 0.1 }
+        overlord_daimyo_different_isolationism = { prestige = -0.05 }
+        overlord_daimyo_isolationism_min = { prestige = -1 }
+        overlord_daimyo_isolationism_max = { prestige = 1 }
         overlord_expel_ronin = { global_unrest = -2 }
         subject_expel_ronin = { liberty_desire = -7 }",
         ),
@@ -313,8 +338,8 @@ fn scenario(charge: i32, extra: &str) -> OpeningWorld {
     .layers()
     .to_vec();
     layers.push(ContentLayer {
-        id: "council".into(),
-        kind: LayerKind::Mod,
+        id: "Mandate of Heaven".into(),
+        kind: LayerKind::Dlc,
         source: MountSource::Directory(dir.path().into()),
         replace_paths: vec![],
     });
@@ -484,6 +509,10 @@ fn checkpoint_crosses_expiry_with_ai_subject() {
     let day = game.start_date();
     let mut sim = Simulation::new(day);
     use_action(&mut w, "FRA", day, "expel_ronin");
+    for tag in ["FRA", "ENG"] {
+        decide(&mut w, day, tag, "enter");
+    }
+    assert_eq!(prestige(&w, "FRA"), Some((1, 0, false, Money::new(1, 1))));
     let seats = [(
         1,
         Seat {
@@ -507,6 +536,7 @@ fn checkpoint_crosses_expiry_with_ai_subject() {
         .unwrap()
         .restore(game.state(), 8)
         .unwrap();
+    assert_eq!(prestige(&copy, "FRA"), prestige(&w, "FRA"));
     for turn in 2..=21 {
         let controls = if turn == 20 {
             vec![Control::Assign {
@@ -658,41 +688,101 @@ fn explicit_isolation_levels_are_a_control_only() {
     let lower = aggregate(changed, Known(4), &group).0.unwrap();
     assert_eq!(lower, Money::new(-12, 1));
     assert_ne!(lower, changed[2] + changed[0] * Money::TWO);
+    assert_eq!(max, Money::ONE);
+    assert_eq!(min, -Money::ONE);
+}
+
+fn prestige(w: &World, tag: &str) -> Option<(usize, usize, bool, Money)> {
+    let mut rows = w
+        .country_modifier_breakdown(tag, K::YearlyPrestige)?
+        .entries
+        .into_iter()
+        .filter_map(|e| match (e.source, e.value) {
+            (
+                ModifierSource::DaimyoIsolationism {
+                    same,
+                    different,
+                    incomplete,
+                },
+                ModifierValue::Flat(amount),
+            ) => Some((same, different, incomplete, amount)),
+            _ => None,
+        });
+    let result = rows.next();
+    assert!(rows.next().is_none());
+    result
+}
+
+fn decide(w: &mut World, d: GameDate, country: &str, id: &str) {
+    w.execute(
+        Command::EnactDecision {
+            country: country.into(),
+            decision_id: id.into(),
+        },
+        d,
+    )
+    .unwrap();
+}
+
+#[test]
+fn isolationism_changes_monthly_prestige_without_requiring_peace() {
     let game = scenario(35, "");
-    for (amount, expected) in [
-        (annual(Known(1), &[Known(1); 32]).0.unwrap(), max),
-        (annual(Known(2), &[Known(1); 32]).0.unwrap(), min),
-        (upper, Money::ONE),
-        (lower, Money::new(-12, 1)),
-    ] {
-        assert_eq!(amount, expected);
-        let mut catalog = game.state().script_catalog().clone();
-        let id = "control";
-        catalog.modifiers.insert(
-            id.into(),
-            augustus_core::script::ModifierDef {
-                id: id.into(),
-                values: [(K::YearlyPrestige, ModifierValue::Flat(amount))].into(),
-                power_values: vec![],
-                unsupported_keys: vec![],
-                invalid_keys: vec![],
-            },
-        );
-        let mut w = game
-            .state()
-            .clone()
-            .with_script_catalog(catalog)
-            .with_initial_country_modifiers([("FRA".into(), vec![(id.into(), None)])].into());
-        let before = w.country("FRA").unwrap().prestige_milli;
-        let delta = w.political_changes("FRA").unwrap().1;
-        Simulation::new(game.start_date()).advance_days(&mut w, 20, None);
-        assert_eq!(w.country("FRA").unwrap().prestige_milli, before + delta);
-        assert_eq!(
-            delta,
-            i32::try_from((amount * Money::from(1000) / Money::from(12)).round()).unwrap()
-        );
-        println!("controlled prestige {amount} -> {delta}");
+    let d = game.start_date();
+    let mut w = game.state().clone();
+    for tag in ["FRA", "ENG"] {
+        decide(&mut w, d, tag, "enter");
+        decide(&mut w, d, tag, "open");
+        assert_eq!(w.isolationism(tag), augustus_core::Isolationism::Known(0));
     }
+    assert_eq!(prestige(&w, "FRA"), Some((1, 0, false, Money::new(1, 1))));
+    for (id, amount, delta) in [
+        ("open", Money::new(1, 1), 8),
+        ("close", Money::new(-5, 2), -4),
+    ] {
+        decide(&mut w, d, "ENG", id);
+        let same = usize::from(delta > 0);
+        assert_eq!(prestige(&w, "FRA"), Some((same, 1 - same, false, amount)));
+        let start = w.country("FRA").unwrap().prestige_milli;
+        let sim = Simulation::new(d);
+        let mut resumed = SavedGame::capture(&w, &sim, "FRA")
+            .restore(game.state())
+            .unwrap();
+        assert_eq!(prestige(&resumed.world, "FRA"), prestige(&w, "FRA"));
+        assert_eq!(resumed.world.political_changes("FRA").unwrap().1, delta);
+        resumed
+            .simulation
+            .advance_days(&mut resumed.world, 20, Some("FRA"));
+        assert_eq!(
+            resumed.world.country("FRA").unwrap().prestige_milli,
+            start + delta
+        );
+    }
+    let war = w
+        .clone()
+        .with_diplomacy(Default::default())
+        .with_opening_wars(
+            vec![OpeningWarSpec {
+                started_on: d,
+                casus_belli: Default::default(),
+                attackers: vec![("ENG".into(), d)],
+                defenders: vec![("FRA".into(), d)],
+            }],
+            vec![],
+        )
+        .with_diplomacy(w.diplomacy().clone());
+    assert!(war.at_war("ENG", "FRA"));
+    assert_eq!(peace(&war, "FRA", K::YearlyLegitimacy), None);
+    assert_eq!(prestige(&war, "FRA"), prestige(&w, "FRA"));
+    assert_eq!(
+        prestige(&w.clone().with_diplomacy(Default::default()), "FRA"),
+        None
+    );
+    decide(&mut w, d, "ENG", "leave");
+    assert_eq!(prestige(&w, "FRA"), None);
+    decide(&mut w, d, "ENG", "enter");
+    assert_eq!(prestige(&w, "FRA"), Some((0, 0, true, Money::ZERO)));
+    decide(&mut w, d, "FRA", "leave");
+    assert_eq!(prestige(&w, "FRA"), None);
 }
 
 #[test]
@@ -939,4 +1029,97 @@ fn daimyo_desire_stacks_with_officers_and_same_continent_but_not_tributaries() {
     assert_eq!(w.liberty_desire("ENG"), Some(before - 12));
     w.execute(send(false), d).unwrap();
     assert_eq!(w.liberty_desire("ENG"), Some(before - 7));
+}
+
+#[test]
+#[ignore = "requires EU4_GAME_DIR with Mandate of Heaven"]
+fn installed_isolationism_uses_net_before_limits() {
+    use augustus_core::{FaithChangeOrigin, Isolationism::*};
+    let root = std::path::PathBuf::from(std::env::var_os("EU4_GAME_DIR").unwrap());
+    let mut selection = RulesPreset::Base1375Free.selection();
+    selection
+        .dlcs
+        .push("dlc/dlc066_mandate_of_heaven/dlc066.zip".into());
+    let mounted = assemble_rules(&root, &ModCatalog::default(), selection).unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::create_dir(dir.path().join("decisions")).unwrap();
+    std::fs::write(
+        dir.path().join("decisions/levels.txt"),
+        "country_decisions = {
+        move_down = { effect = { add_isolationism = -4 } ai_will_do = { factor = 0 } }
+        move_up = { effect = { add_isolationism = 4 } ai_will_do = { factor = 0 } }
+    }",
+    )
+    .unwrap();
+    let mut layers = mounted.stack.layers().to_vec();
+    layers.push(ContentLayer {
+        id: "levels".into(),
+        kind: LayerKind::Mod,
+        source: MountSource::Directory(dir.path().into()),
+        replace_paths: vec![],
+    });
+    let (opening, _) = OpeningWorld::load_requested(
+        &ContentStack::from_layers(layers),
+        Some("1444.11.11"),
+        None,
+        None,
+    )
+    .unwrap();
+    let d = opening.start_date();
+    let mut w = opening.into_world();
+    assert_eq!(w.isolationism("ASK"), Unknown);
+    assert_eq!(prestige(&w, "ASK"), Some((0, 0, true, Money::ZERO)));
+    let subjects: Vec<_> = w
+        .country_tags()
+        .filter(|tag| {
+            w.diplomacy()
+                .subject(tag)
+                .is_some_and(|tie| tie.overlord == "ASK" && tie.script_type_id() == "daimyo_vassal")
+        })
+        .cloned()
+        .collect();
+    assert!(subjects.len() > 20);
+    // 构造未启用锁国的异教起点，随后恢复实装目录。原开局无确定等级。
+    let rules = w.script_catalog().clone();
+    let mut inactive = rules.clone();
+    inactive.enabled_dlcs.remove("Mandate of Heaven");
+    w = w.with_script_catalog(inactive);
+    for tag in std::iter::once("ASK").chain(subjects.iter().map(String::as_str)) {
+        w.change_state_religion(tag, "catholic", d, FaithChangeOrigin::History, None)
+            .unwrap();
+    }
+    w = w.with_script_catalog(rules);
+    for (i, tag) in std::iter::once("ASK")
+        .chain(subjects.iter().map(String::as_str))
+        .enumerate()
+    {
+        w.change_state_religion(tag, "shinto", d, FaithChangeOrigin::Script, None)
+            .unwrap();
+        assert_eq!(w.isolationism(tag), Known(2));
+        decide(
+            &mut w,
+            d,
+            tag,
+            if i <= 11 { "move_down" } else { "move_up" },
+        );
+        if i == 13 {
+            assert_eq!(prestige(&w, "ASK"), Some((11, 2, false, Money::ONE)));
+        }
+    }
+    let n = subjects.len();
+    assert_eq!(
+        prestige(&w, "ASK"),
+        Some((11, n - 11, false, Money::new(110 - 5 * (n - 11) as i64, 2)))
+    );
+    for (id, same, amount) in [("move_up", 0, -Money::ONE), ("move_down", n, Money::ONE)] {
+        for tag in &subjects {
+            decide(&mut w, d, tag, id);
+        }
+        assert_eq!(prestige(&w, "ASK"), Some((same, n - same, false, amount)));
+        println!(
+            "ASK {same}/{} {amount}, monthly {:?}",
+            n - same,
+            w.political_changes("ASK")
+        );
+    }
 }

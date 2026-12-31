@@ -6,7 +6,16 @@ use crate::{
 };
 
 impl World {
-    pub(super) fn collect_daimyo_peace(
+    pub(super) fn invalidate_daimyo_overlord(&mut self, tag: &str) {
+        if let Some(tie) = self.diplomacy.subjects.get(tag) {
+            use crate::DirtyDomains as D;
+            self.change_log.country(
+                D::MODIFIERS | D::DIPLOMACY | D::GOVERNMENT_MECHANICS,
+                &tie.overlord,
+            );
+        }
+    }
+    pub(super) fn collect_daimyo_modifiers(
         &self,
         tag: &str,
         key: ModifierKey,
@@ -14,20 +23,25 @@ impl World {
     ) {
         if !matches!(
             key,
-            ModifierKey::YearlyLegitimacy | ModifierKey::StabilityCostModifier
+            ModifierKey::YearlyLegitimacy
+                | ModifierKey::StabilityCostModifier
+                | ModifierKey::YearlyPrestige
         ) {
             return;
         }
-        let get = |id: &str| self.economy_rules.daimyo_peace.get(id)?.get(&key).copied();
-        let Some(each) = get("overlord_daimyo_at_peace") else {
-            return;
+        let get = |id: &str| {
+            self.economy_rules
+                .daimyo_modifiers
+                .get(id)?
+                .get(&key)
+                .copied()
         };
         if self.has_government_mechanic(tag, "shogunate_mechanic") != Some(true)
             || self.owned_land_provinces(tag).next().is_none()
         {
             return;
         }
-        let count = self
+        let subjects = self
             .diplomacy
             .subjects
             .iter()
@@ -42,8 +56,66 @@ impl World {
                         .get(tie.script_type_id())
                         .is_some_and(|b| b.gives_daimyo_bonuses)
                     && self.owned_land_provinces(subject).next().is_some()
-                    && self.wars_of(subject).next().is_none()
             })
+            .map(|(subject, _)| subject.as_str());
+        if key == ModifierKey::YearlyPrestige {
+            if self.shadow_target.is_some() {
+                return;
+            }
+            use crate::Isolationism::*;
+            let lord = self.isolationism(tag);
+            if lord == Ineligible {
+                return;
+            }
+            let (
+                Some(ModifierValue::Flat(equal)),
+                Some(ModifierValue::Flat(unequal)),
+                Some(ModifierValue::Flat(low)),
+                Some(ModifierValue::Flat(high)),
+            ) = (
+                get("overlord_daimyo_same_isolationism"),
+                get("overlord_daimyo_different_isolationism"),
+                get("overlord_daimyo_isolationism_min"),
+                get("overlord_daimyo_isolationism_max"),
+            )
+            else {
+                return;
+            };
+            if low > high {
+                return;
+            }
+            let (mut same, mut different, mut incomplete) = (0usize, 0usize, false);
+            for subject in subjects {
+                match (lord, self.isolationism(subject)) {
+                    (_, Ineligible) => continue,
+                    (Known(a), Known(b)) if a == b => same += 1,
+                    (Known(_), Known(_)) => different += 1,
+                    _ => incomplete = true,
+                }
+            }
+            if same + different > 0 || incomplete {
+                let net = equal * Money::from(same) + unequal * Money::from(different);
+                out.push(ModifierEntry {
+                    scope: ModifierScope::Country,
+                    source: ModifierSource::DaimyoIsolationism {
+                        same,
+                        different,
+                        incomplete,
+                    },
+                    value: ModifierValue::Flat(if same + different == 0 {
+                        Money::ZERO
+                    } else {
+                        net.clamp(low, high)
+                    }),
+                });
+            }
+            return;
+        }
+        let Some(each) = get("overlord_daimyo_at_peace") else {
+            return;
+        };
+        let count = subjects
+            .filter(|subject| self.wars_of(subject).next().is_none())
             .count();
         if count == 0 {
             return;

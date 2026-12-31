@@ -368,6 +368,8 @@ pub enum ModifierKey {
     YearlyArmyProfessionalism,
     NativeAssimilation,
     MayBuildSupplyDepot,
+    PromoteCultureCost,
+    GlobalProsperityGrowth,
 }
 impl ModifierKey {
     /// 判断修正是否是脚本许可项。每个来源以 0 或 1 计入，合计大于零即生效。
@@ -435,6 +437,7 @@ impl ModifierKey {
         matches!(
             self,
             LandAttrition
+                | PromoteCultureCost
                 | InfantryCost
                 | MercenaryCost
                 | MercMaintenanceModifier
@@ -786,6 +789,11 @@ pub enum ModifierSource {
     },
     CentralizedState,
     Pasha,
+    DaimyoIsolationism {
+        same: usize,
+        different: usize,
+        incomplete: bool,
+    },
 }
 
 pub type ModifierValue = modifier::ModifierValue<Money>;

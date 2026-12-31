@@ -333,7 +333,15 @@ impl super::World {
         } else {
             self.culture_rules.demote_cost_dip
         };
-        Some(self.country_points(tag, crate::ModifierKey::AllPowerCost, base))
+        Some(self.culture_rank_price(tag, promote, base))
+    }
+    fn culture_rank_price(&self, tag: &str, promote: bool, base: u32) -> u32 {
+        let key = if promote {
+            crate::ModifierKey::PromoteCultureCost
+        } else {
+            crate::ModifierKey::AllPowerCost
+        };
+        self.country_points(tag, key, base)
     }
     pub fn cultural_development(&self, tag: &str) -> BTreeMap<&str, u64> {
         let mut totals = BTreeMap::new();
@@ -388,7 +396,7 @@ impl super::World {
                 ),
             )
         };
-        let cost = self.country_points(tag, crate::ModifierKey::AllPowerCost, base);
+        let cost = self.culture_rank_price(tag, promote, base);
         let c = self.countries.get_mut(tag).unwrap();
         c.monarch_power
             .spend(MonarchPowerKind::Dip, cost)

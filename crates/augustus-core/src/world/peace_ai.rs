@@ -2385,12 +2385,7 @@ impl World {
     ) {
         let c = &self.countries[tag];
         if c.accepted_cultures.len() < self.max_accepted_cultures(tag)
-            && c.monarch_power.dip
-                >= self.country_points(
-                    tag,
-                    crate::ModifierKey::AllPowerCost,
-                    self.culture_rules.promote_cost_dip,
-                ) + 100
+            && c.monarch_power.dip >= self.culture_rank_cost_dip(tag, true).unwrap() + 100
             && let Some((culture, _)) = self
                 .cultural_development(tag)
                 .into_iter()
