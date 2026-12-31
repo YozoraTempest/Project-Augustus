@@ -16,6 +16,7 @@ pub(crate) struct SeatAdministration {
     pub(in crate::world) intel: Map<u32, u32>,
     effects: Map<u64, GameDate>,
     grades: Map<u32, VisibleCoreLevel>,
+    pub(in crate::world) state_land: Map<u32, bool>,
     summary: Option<AdministrationSummary>,
     version: u64,
     revisions: Map<u32, u64>,
@@ -75,11 +76,28 @@ impl SeatAdministration {
             }
         }
         self.members = members;
-        let Some(tag) = actor else { return };
+        let Some(tag) = actor else {
+            if !self.state_land.is_empty() {
+                let removed = std::mem::take(&mut self.state_land);
+                let rows: Rows<_, bool> = removed
+                    .into_keys()
+                    .filter(|&id| view.explored(id))
+                    .map(|id| (id, None))
+                    .collect();
+                if !rows.is_empty() {
+                    patch.extensions_mut().state_land = rows;
+                }
+            }
+            return;
+        };
+        let mut state_land = Map::new();
         let mut grades = Map::new();
         let mut revisions = Map::new();
         for id in w.owned_land_provinces(tag).filter(|&id| view.explored(id)) {
             revisions.insert(id, w.provinces[&id].administration_revision);
+            if w.land_status(tag, id) == crate::script::LandStatus::State {
+                state_land.insert(id, true);
+            }
             match w.core_grade(tag, id) {
                 Some(CoreGrade::Full) => {
                     grades.insert(id, VisibleCoreLevel::Full);
@@ -92,6 +110,7 @@ impl SeatAdministration {
         }
         let mut delta = DeltaExtensions {
             core_levels: diff(&self.grades, &grades),
+            state_land: diff(&self.state_land, &state_land),
             company_regions: diff(&self.regions, &regions),
             invalidated_provinces: diff(&self.companies, &companies)
                 .into_keys()
@@ -180,6 +199,7 @@ impl SeatAdministration {
             }
             self.traditions = Some(balances);
         }
+        delta.state_land.retain(|&id, _| view.explored(id));
         delta.core_levels.retain(|&id, _| view.explored(id));
         let milli = |v: Money| u64::try_from((v * Money::from(1000)).round()).unwrap_or_default();
         let summary = w
@@ -198,6 +218,7 @@ impl SeatAdministration {
         }
         self.revisions = revisions;
         self.grades = grades;
+        self.state_land = state_land;
         self.summary = summary;
         self.regions = regions;
         self.companies = companies;
@@ -247,6 +268,12 @@ impl AuthoritativeDelta {
                 .regions
                 .get(key)
                 .is_none_or(|ids| n.is_some_and(|n| n == 0 || n as usize > ids.len()))
+        }) || e.state_land.iter().any(|(&id, row)| {
+            !w.is_active_land(id)
+                || w.area_of(id).is_none()
+                || row.is_some_and(|active| {
+                    !active || sight(id) == 0 || owner(id) != Some(tag.as_str())
+                })
         }) || e.core_levels.iter().any(|(&id, row)| {
             !w.provinces.contains_key(&id)
                 || row.is_some() && (sight(id) == 0 || owner(id) != Some(tag.as_str()))
@@ -332,12 +359,20 @@ impl World {
             }
             if v == 0 {
                 state.grades.remove(&id);
+                state.state_land.remove(&id);
             }
             if v < 2 {
                 state.members.remove(&id);
             }
         }
         for (&id, row) in &p.provinces {
+            if row
+                .owner
+                .as_ref()
+                .is_some_and(|owner| owner.as_deref() != p.target.own())
+            {
+                state.state_land.remove(&id);
+            }
             if let Some(member) = row.trade_company_member {
                 set_membership(&mut state.members, id, member);
                 self.change_log
@@ -380,6 +415,18 @@ impl World {
                     .insert(D::TRADE | D::TRADE_COMPANIES);
             }
             write_rows(&mut state.grades, &e.core_levels);
+            write_rows(&mut state.state_land, &e.state_land);
+            if !e.state_land.is_empty() {
+                self.change_log.domains.insert(
+                    D::PROVINCE_ECO
+                        | D::MANPOWER
+                        | D::TRADE
+                        | D::TREASURY
+                        | D::MODIFIERS
+                        | D::GOVERNMENT,
+                );
+                self.change_log.provinces.extend(e.state_land.keys());
+            }
             write_rows(&mut state.regions, &e.company_regions);
             if let Some(summary) = &e.administration {
                 state.summary = Some(summary.clone());

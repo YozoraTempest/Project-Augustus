@@ -161,8 +161,8 @@ pub use military::{
     Regiment, UnitKind,
 };
 pub use modifier::{
-    ModifierAccumulator, ModifierBreakdown, ModifierEntry, ModifierKey, ModifierScope,
-    ModifierSource, ModifierValue,
+    LocalYieldSource, ModifierAccumulator, ModifierBreakdown, ModifierEntry, ModifierKey,
+    ModifierScope, ModifierSource, ModifierValue,
 };
 pub use movement::{ArmyMovement, LandConnection, MovementError, MovementLeg};
 pub use organization::{ArmyDisbandQuote, ArmyOrganizationError};

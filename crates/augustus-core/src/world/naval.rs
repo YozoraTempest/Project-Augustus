@@ -79,7 +79,7 @@ impl World {
     pub fn province_sailors(&self, id: u32) -> Option<u32> {
         let p = self.province(id)?;
         p.owner.as_ref()?;
-        if self.port_sea(id).is_none() {
+        if self.port_sea(id).is_none() || !self.is_city(id) {
             return Some(0);
         }
         let factor = self.autonomy_factor(id, self.autonomy_curve(id).sailors);
@@ -123,6 +123,16 @@ impl World {
             .into_iter()
             .map(|tag| (tag.to_owned(), self.sailors(tag).0))
             .collect()
+    }
+
+    pub(super) fn stocks_before_local_changes(
+        &self,
+        ids: impl IntoIterator<Item = u32>,
+    ) -> Vec<(String, u32)> {
+        self.sailors_before_ports(ids.into_iter().filter_map(|id| {
+            self.port_sea(id)?;
+            self.provinces[&id].owner.as_deref()
+        }))
     }
 
     pub(super) fn settle_port_stocks(&mut self, stocks: Vec<(String, u32)>) {
@@ -170,6 +180,14 @@ impl World {
             crate::ModifierKey::LocalSailorsModifier,
         ];
         let mut affected = BTreeSet::new();
+        if self.economy_rules.local_yields != next.local_yields {
+            affected.extend(
+                self.naval_rules
+                    .ports
+                    .keys()
+                    .filter_map(|id| self.provinces.get(id)?.owner.as_ref()),
+            );
+        }
         for rules in [self.economy_rules(), next] {
             let key = crate::ModifierKey::LocalSailorsModifier;
             if rules.occupied_modifiers.contains_key(&key)

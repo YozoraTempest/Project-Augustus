@@ -43,6 +43,8 @@ pub struct SubjectBenefit {
 
 #[derive(Debug, Clone, Serialize)]
 pub struct EconomyRules {
+    pub local_yields:
+        BTreeMap<crate::LocalYieldSource, BTreeMap<ModifierKey, crate::ModifierValue>>,
     pub war_taxes_monthly_mil: u32,
     pub war_taxes_min_mil: u32,
     pub goods_produced_per_dev: Money,
@@ -127,6 +129,7 @@ pub struct EconomyRules {
 impl Default for EconomyRules {
     fn default() -> Self {
         Self {
+            local_yields: BTreeMap::new(),
             war_taxes_monthly_mil: 2,
             war_taxes_min_mil: 0,
             goods_produced_per_dev: Money::new(20, 2),

@@ -179,6 +179,10 @@ fn merge_private(
             fields.trade_centers.remove(&id);
             fields.invalidated_provinces.remove(&id);
             fields.core_levels.remove(&id);
+            fields.state_land.remove(&id);
+        }
+        if sent.is_some_and(|s| s.has_state_land(id)) {
+            incoming.get_or_insert_default().state_land.insert(id, None);
         }
         if sent.is_some_and(|s| s.has_core(id)) {
             incoming

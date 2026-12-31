@@ -1738,14 +1738,7 @@ impl World {
                 domains.insert(D::TRADE | D::MILITARY)
             }
             AddLocalAutonomy(n) => {
-                if let Some(t) = &p.owner
-                    && self.countries[t].capital != Some(id)
-                {
-                    p.local_autonomy_milli = p
-                        .local_autonomy_milli
-                        .saturating_add_signed(*n)
-                        .min(crate::MAX_AUTONOMY_MILLI)
-                }
+                self.adjust_local_autonomy_no_authority(id, *n);
             }
             ChangeCulture(x) => {
                 let change = |w: &mut Self| {
