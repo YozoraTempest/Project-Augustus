@@ -61,6 +61,19 @@ fn dedicated_readers_keep_layer_path_and_key_precedence_separate() {
 #[test]
 fn timed_sources_expire_per_scope_and_do_not_borrow_event_definitions() {
     use augustus_core::{Simulation, script::TimedModifier};
+    let (low, _base) = layer(
+        "older",
+        &[
+            (
+                "common/on_actions/policy.txt",
+                "on_old = { add_country_modifier = { name = army_tradition duration = 99 } }",
+            ),
+            (
+                "common/static_modifiers/z.txt",
+                "army_tradition = { local_tax_modifier = 0.1 }",
+            ),
+        ],
+    );
     let (extra, _dir) = layer(
         "policy",
         &[
@@ -69,6 +82,16 @@ fn timed_sources_expire_per_scope_and_do_not_borrow_event_definitions() {
                 "
             army_tradition = { local_tax_modifier = 0.1 }
             unrelated = { local_tax_modifier = 0.1 }
+            unlinked = { local_tax_modifier = 0.1 }
+        ",
+            ),
+            ("common/on_actions/policy.txt", "
+                on_test = {
+                    if = { limit = { always = yes } add_country_modifier = { name = army_tradition duration = 2 } }
+                    capital_scope = { remove_province_modifier = army_tradition }
+                    remove_country_modifier = unrelated
+                    remove_country_modifier = unlinked
+                }
         ",
             ),
             (
@@ -77,7 +100,7 @@ fn timed_sources_expire_per_scope_and_do_not_borrow_event_definitions() {
             ),
         ],
     );
-    let content = stack(&[extra]);
+    let content = stack(&[low, extra]);
     let game = opening(&content).unwrap();
     let blocks = scan::scan(&content).unwrap();
     let date = game.start_date();
@@ -112,8 +135,23 @@ fn timed_sources_expire_per_scope_and_do_not_borrow_event_definitions() {
             sim.advance_days(&mut w, 1, None);
         }
         let rows = audit::report(&blocks, Some(&w));
-        let trace =
-            |id: &str| rows.iter().find(|r| r["name"] == id).unwrap()["fields"][0]["trace"].clone();
+        let winner = |id: &str| {
+            rows.iter()
+                .find(|r| r["name"] == id && r["last_layer_block"] == true)
+                .unwrap()
+        };
+        let trace = |id: &str| winner(id)["fields"][0]["trace"].clone();
+        let refs = &winner("army_tradition")["script"]["references"];
+        assert_eq!(refs.as_array().unwrap().len(), 2, "{refs}");
+        assert_eq!(refs[0]["origin"], "hook/on_test");
+        assert_eq!(refs[0]["op"], "add");
+        assert_eq!(refs[0]["days"], 2);
+        assert_eq!(refs[1]["op"], "remove");
+        assert_eq!(refs[1]["scope"], "嵌套作用域待查");
+        assert_eq!(winner("unrelated")["script"]["collision"], true);
+        assert_eq!(winner("unlinked")["script"]["registered"], false);
+        assert!(trace("unlinked")["consumer"].is_null());
+        assert!(rows.iter().find(|r| r["layer_id"] == "older").unwrap()["script"].is_null());
         let timed = trace("army_tradition")["timed"].clone();
         assert_eq!(timed["province"]["entries"] == 1, day == 0);
         assert_eq!(timed["country"]["entries"] == 1, day < 2);

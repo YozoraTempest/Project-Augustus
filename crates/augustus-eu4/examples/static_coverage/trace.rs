@@ -7,6 +7,8 @@ use super::{
 use augustus_core::GameDate;
 #[path = "conditions.rs"]
 mod conditions;
+#[path = "dynamic.rs"]
+mod dynamic;
 #[path = "infrastructure.rs"]
 mod infrastructure;
 #[path = "live.rs"]
@@ -74,6 +76,7 @@ pub(super) fn annotate(
     world: Option<&World>,
     date: Option<GameDate>,
 ) {
+    let refs = world.map(|w| dynamic::index(w, date, blocks));
     let mut accounts = std::collections::BTreeMap::new();
     let mut units = std::collections::BTreeMap::new();
     let mut groups = std::collections::BTreeMap::new();
@@ -84,6 +87,11 @@ pub(super) fn annotate(
         let ids = &groups[&b.name];
         let last = *ids.iter().max_by_key(|&&j| (blocks[j].layer, j)).unwrap();
         row["last_layer_block"] = json!(i == last);
+        if i == last
+            && let (Some(w), Some(refs)) = (world, &refs)
+        {
+            dynamic::annotate(w, b, refs, row);
+        }
         for (f, out) in b.fields.iter().zip(row["fields"].as_array_mut().unwrap()) {
             let mut t = json!({"selection":"未知","assembly":"未知","provider":null,"scope":null,"consumer":null,
                 "eligibility":"未检查","observation":"未检查","blocker":null,"reason":"未定位此来源的读取器"});
