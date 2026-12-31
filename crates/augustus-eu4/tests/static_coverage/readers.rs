@@ -270,8 +270,11 @@ fn status_trace_keeps_signed_sources_and_the_combined_estate_target_separate() {
         assert_eq!(sample["estate"]["equilibrium_milli"], 50800);
     }
     assert_eq!(trace("prestige", 1)["target"], "accrue_heir_claim");
-    assert_eq!(trace("navy_tradition", 0)["blocker"], "明确未支持");
-    assert!(trace("navy_tradition", 0)["consumer"].is_null());
+    assert_eq!(trace("navy_tradition", 0)["blocker"], "当前规则未启用私掠");
+    assert_eq!(
+        trace("navy_tradition", 0)["consumer"],
+        "collect_tradition_modifiers"
+    );
     assert_eq!(
         trace("positive_stability", 0)["observation"],
         "同源分量无法区分"
@@ -437,13 +440,9 @@ fn privateering_aggregate_does_not_imply_a_payout() {
         .unwrap();
         let t = trace(&w, "navy_tradition");
         assert_eq!(t["assembly"], "一致", "{t}");
-        assert_eq!(
-            t["sample"]["entry"]["value"]["permille"].as_i64(),
-            rate,
-            "{t}"
-        );
+        assert_eq!(t["sample"]["value"]["permille"].as_i64(), rate, "{t}");
         assert_eq!(t["aggregate_reader"], "collect_tradition_modifiers");
-        assert_eq!(t["consumption"], "明确未支持");
+        assert_eq!(t["consumption"], "受限");
         assert_eq!(t["settlement"], "未执行");
     }
     assert_eq!(trace(&w, "defender_of_faith")["consumption"], "未消费");

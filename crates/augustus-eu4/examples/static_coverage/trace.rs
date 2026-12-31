@@ -90,10 +90,7 @@ pub(super) fn annotate(
                         .clone();
                 }
                 let unsupported = super::binding(b, f) == Some(super::StaticBinding::Unsupported);
-                let privateer = b.name == "navy_tradition"
-                    && f.raw_key == "privateer_efficiency"
-                    && w.script_catalog().tradition_modifiers.contains(&b.name);
-                if (!unsupported || privateer)
+                if !unsupported
                     && let Some(r) = scalars::read(w, &b.name, f).or_else(|| tables::read(w, b, f))
                 {
                     let winner = selected(blocks, ids, i, f, r.order);
@@ -143,11 +140,15 @@ pub(super) fn annotate(
                 subjects::observe(w, b, f, i == last, ids.last() == Some(&i), &mut t);
                 if t["assembly"] == "一致" {
                     match (b.name.as_str(), f.raw_key.as_str()) {
-                        ("navy_tradition", "privateer_efficiency") if privateer => {
+                        ("navy_tradition", "privateer_efficiency") => {
                             t["aggregate_reader"] = json!("collect_tradition_modifiers");
-                            t["blocker"] = json!("明确未支持");
-                            t["reason"] = json!("传统系数进入国家汇总，未定位收入分配");
-                            t["consumption"] = json!("明确未支持");
+                            if w.economy_rules().privateering.is_some() {
+                                t["target"] = json!("privateer_weights");
+                                t["reason"] = json!("私掠效率参与舰队权重计算，未核对实际分账");
+                            } else {
+                                t["blocker"] = json!("当前规则未启用私掠");
+                                t["reason"] = json!("传统系数进入国家汇总，但当前规则没有私掠分账");
+                            }
                         }
                         ("defender_of_faith", _) => {
                             t["blocker"] = json!("护教资格使用分级规则");
