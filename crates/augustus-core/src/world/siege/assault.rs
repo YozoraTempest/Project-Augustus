@@ -57,11 +57,10 @@ impl World {
         Ok(())
     }
 
-    pub(in crate::world) fn direct_assault(&mut self, tag: &str, date: GameDate) {
-        let target = self
-            .army_rows()
-            .values()
-            .filter(|a| a.country == tag)
+    pub(in crate::world) fn direct_assault(&mut self, tag: &str, date: GameDate, armies: &[u32]) {
+        let target = armies
+            .iter()
+            .filter_map(|id| self.army_rows().get(id))
             .map(|a| a.province)
             .find(|&id| {
                 self.quote_assault(tag, id).is_some()

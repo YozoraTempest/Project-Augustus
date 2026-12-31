@@ -1379,8 +1379,25 @@ fn breached_assault_spends_once_and_only_participating_infantry_deal_damage() {
     w.provinces.get_mut(&2).unwrap().garrison = Some(800);
     assert_eq!(w.quote_assault("BBB", 2), None);
     let mut ai = w.clone();
-    ai.direct_assault("AAA", date());
+    ai.direct_assault("AAA", date(), &[1]);
     assert!(ai.province_siege(2).unwrap().assault.is_some());
+    let mut failed = ai.clone();
+    for r in &mut failed.military.armies.get_mut(&1).unwrap().regiments[..4] {
+        r.strength = 1;
+    }
+    failed.tick_sieges(date().checked_add_days(1).unwrap(), None);
+    assert_eq!(failed.armies()[&1].regiments.len(), 2);
+    assert!(failed.province_siege(2).unwrap().assault.is_none());
+    assert!(failed.quote_assault("AAA", 2).is_none());
+    let mut won = ai.clone();
+    won.provinces.get_mut(&2).unwrap().garrison = Some(99);
+    won.tick_sieges(date().checked_add_days(1).unwrap(), None);
+    assert_eq!(won.province(2).unwrap().controller.as_deref(), Some("AAA"));
+    assert!(won.province_siege(2).is_none());
+    let mut lost = ai.clone();
+    lost.set_fort_mothballed(2, true).unwrap();
+    assert!(lost.province_siege(2).unwrap().assault.is_none());
+    assert!(lost.quote_assault("AAA", 2).is_none());
     let mut losses = Vec::new();
     for (count, rate) in [(0, 500), (4, 0), (2, 500), (4, 500)] {
         let mut x = w.clone();
