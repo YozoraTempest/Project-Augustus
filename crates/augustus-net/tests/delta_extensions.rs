@@ -1284,6 +1284,21 @@ fn sharing_wire_preserves_seat_bills_and_explicit_last_relation_removal() {
         } else {
             Money::ZERO
         };
+        d.tables.fleets.insert(
+            42,
+            row.as_ref().map(|_| augustus_core::Fleet {
+                country: "FRA".into(),
+                province: 2,
+                ships: [(11, "light".into())].into(),
+                mission: None,
+                condition: Default::default(),
+                movement: None,
+                admiral: None,
+                retreating: false,
+                explorer: false,
+                flagships: [(11, "ENG".into())].into(),
+            }),
+        );
         d.tables.knowledge_sharing.insert("FRA".into(), row);
         assert_ne!(raw(&dict, &d)[FLAGS] & 128, 0);
         assert_eq!(
@@ -1302,5 +1317,6 @@ fn sharing_wire_preserves_seat_bills_and_explicit_last_relation_removal() {
         assert_eq!(codec::decode_baseline(&dict, &bytes).unwrap().initial, d);
     }
     d.tables.knowledge_sharing.clear();
+    d.tables.fleets.clear();
     assert_eq!(raw(&dict, &d), initial);
 }
