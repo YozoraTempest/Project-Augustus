@@ -645,6 +645,7 @@ impl World {
     }
 
     fn start_voyage(&mut self, id: u32, voyage: Voyage) {
+        self.abort_landings(id);
         self.naval.fleets.get_mut(&id).unwrap().movement = Some(voyage);
         self.change_log
             .country(D::MILITARY | D::BLOCKADES, &self.naval.fleets[&id].country);
@@ -663,6 +664,7 @@ impl World {
         if left.explorer && right.explorer {
             return Err(E::ExplorerAssigned);
         }
+        self.abort_landings(other);
         if let Some(cargo) = self.naval.cargo.remove(&other) {
             self.naval.cargo.entry(id).or_default().extend(cargo);
         }
@@ -1378,7 +1380,14 @@ impl World {
             let Some(fleet) = state.fleets.get(&id) else {
                 return Err(crate::SaveError::InvalidNaval);
             };
-            if armies.is_empty()
+            if armies.values().any(|a| {
+                a.landing.is_some_and(|l| {
+                    fleet.movement.is_some()
+                        || l.task.started_on > date
+                        || l.task.is_complete(date)
+                        || !self.landing_coast(fleet.province, l.destination)
+                })
+            }) || armies.is_empty()
                 || armies
                     .values()
                     .map(|army| army.regiments.len())

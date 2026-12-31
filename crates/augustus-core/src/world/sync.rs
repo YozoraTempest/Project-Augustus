@@ -2750,6 +2750,7 @@ impl AuthoritativeDelta {
         };
         for (id, a) in projected_rows(baseline, w.army_rows().iter(), &t.armies) {
             if id == 0
+                || a.landing.is_some()
                 || a.id() != id
                 || !w.provinces.contains_key(&a.province)
                 || !visible(&a.country, a.province)
@@ -2775,6 +2776,11 @@ impl AuthoritativeDelta {
                 if key == 0
                     || army.id() != key
                     || army.country != fleet.country
+                    || army.landing.is_some_and(|l| {
+                        fleet.movement.is_some()
+                            || l.task.started_on >= l.task.completes_on
+                            || !w.landing_coast(fleet.province, l.destination)
+                    })
                     || army.province != 0
                 {
                     return Err(InvalidPatch);

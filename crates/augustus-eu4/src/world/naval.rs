@@ -104,6 +104,8 @@ pub(super) fn load(
         }
         rules.coastal_supply = Some(supply);
     }
+    rules.unload_friendly = defines.u32("NMilitary", "UNLOAD_COST_FRIENDLY")?;
+    rules.unload_enemy = defines.u32("NMilitary", "UNLOAD_COST_ENEMY")?;
     rules.exploration_travel_time = defines.u32("NMilitary", "EXPLORATION_TRAVEL_TIME")?;
     rules.open_sea_path_penalty = defines
         .u32("NMilitary", "OPEN_SEA_PATHFIND_PENALTY")?

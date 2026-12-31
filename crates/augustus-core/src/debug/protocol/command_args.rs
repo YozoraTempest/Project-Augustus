@@ -457,6 +457,12 @@ pub fn decode(kind: &str, values: &Map<String, Value>, country: &str) -> Result<
             fleet: id("fleet_id")?,
             army: id("army_id")?,
         },
+        "cancel_landing" => Command::CancelLanding {
+            country,
+            fleet: id("fleet_id")?,
+            army: id("army_id")?,
+            destination: id("destination")?,
+        },
         "land_army" => Command::LandArmy {
             country,
             fleet: id("fleet_id")?,

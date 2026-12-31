@@ -109,6 +109,13 @@ impl Regiment {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Landing {
+    pub destination: u32,
+    pub task: crate::TimedTask,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Army {
     pub(crate) id: u32,
@@ -121,6 +128,8 @@ pub struct Army {
     pub home_province: u32,
     pub province: u32,
     pub regiments: Vec<Regiment>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub landing: Option<Landing>,
     pub movement: Option<ArmyMovement>,
     /// 进行中的战斗。一支军队同时只属于一场战斗。
     #[serde(default)]

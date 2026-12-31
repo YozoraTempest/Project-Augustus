@@ -1233,3 +1233,113 @@ fn wartime_recruitment_keeps_blockaded_ai_terms_until_delivery_or_refund() {
     assert_eq!(size(&w), before + 1);
     assert!(w.recruitment_queue(1).is_empty());
 }
+
+#[test]
+fn landing_uses_slowest_living_regiment_and_rechecks_transport() {
+    use crate::revolution::guard::RegimentClass::{Marine, Regular};
+    use crate::{Command, SavedGame};
+    let mut ship = cutter();
+    ship.kind = ShipKind::Transport;
+    let mut w = war().with_naval_rules(NavalRules {
+        ships: [(ship.id.clone(), ship)].into(),
+        ports: [(1, 5), (2, 5)].into(),
+        sea_edges: [(5, BTreeMap::new())].into(),
+        ..Default::default()
+    });
+    w.guard_rules_mut().special_construction.insert(
+        Marine.id().into(),
+        crate::revolution::guard::ConstructionTerms {
+            cost: Money::ONE,
+            personnel: Money::ONE,
+            strength: Money::ONE,
+            morale: Money::ONE,
+        },
+    );
+    w.guard_rules_mut()
+        .unit_effects
+        .regiments
+        .entry(Marine)
+        .or_default()
+        .disembark_speed = 2000;
+    let a = w.military.armies.get_mut(&1).unwrap();
+    a.regiments.truncate(2);
+    for r in &mut a.regiments {
+        r.kind = crate::UnitKind::Infantry;
+        r.class = Marine;
+    }
+    w.naval.last_id = 2;
+    w.naval.fleets.insert(
+        1,
+        Fleet {
+            country: "AAA".into(),
+            admiral: None,
+            explorer: false,
+            mission: None,
+            province: 1,
+            ships: [(1, "cutter".into()), (2, "cutter".into())].into(),
+            movement: None,
+            condition: Default::default(),
+            retreating: false,
+        },
+    );
+    let content = w.clone();
+    w.embark_army("AAA", 1, 1).unwrap();
+    w.naval.fleets.get_mut(&1).unwrap().province = 5;
+    assert_eq!(w.landing_days("AAA", 1, 1, 1), Ok(4));
+    assert_eq!(w.landing_days("AAA", 1, 1, 2), Ok(12));
+    w.naval
+        .cargo
+        .get_mut(&1)
+        .unwrap()
+        .get_mut(&1)
+        .unwrap()
+        .regiments[1]
+        .class = Regular;
+    assert_eq!(w.landing_days("AAA", 1, 1, 2), Ok(36));
+    let land = Command::LandArmy {
+        country: "AAA".into(),
+        fleet: 1,
+        army: 1,
+        destination: 2,
+    };
+    let cancel = Command::CancelLanding {
+        country: "AAA".into(),
+        fleet: 1,
+        army: 1,
+        destination: 2,
+    };
+    w.execute(land.clone(), date()).unwrap();
+    assert!(w.execute(land.clone(), date()).is_err());
+    assert!(w.landing_days("BBB", 1, 1, 2).is_err());
+    w.execute(cancel.clone(), date()).unwrap();
+    assert!(w.execute(cancel, date()).is_err());
+    w.execute(land, date()).unwrap();
+    let mut moved = w.clone();
+    moved.move_fleet("AAA", 1, 1, date()).unwrap();
+    assert!(moved.embarked_armies(1).next().unwrap().landing.is_none());
+    let mut sunk = w.clone();
+    sunk.naval.fleets.get_mut(&1).unwrap().ships.clear();
+    sunk.settle_transport_losses(1);
+    assert_eq!(sunk.embarked_armies(1).count(), 0);
+    let sim = Simulation::new(date());
+    let saved = SavedGame::capture(&w, &sim, "AAA");
+    let mut bad = serde_json::to_value(&saved).unwrap();
+    bad["naval"]["cargo"]["1"]["1"]["landing"]["destination"] = 1.into();
+    assert!(
+        serde_json::from_value::<SavedGame>(bad)
+            .unwrap()
+            .restore(&content)
+            .is_err()
+    );
+    let mut resumed = saved.restore(&content).unwrap().world;
+    for world in [&mut w, &mut resumed] {
+        for day in 1..36 {
+            world.advance_landings(date().checked_add_days(day).unwrap(), None);
+            assert!(!world.armies().contains_key(&1));
+        }
+        world.advance_landings(date().checked_add_days(36).unwrap(), None);
+        assert_eq!(world.armies()[&1].province, 2);
+        assert_eq!(world.armies()[&1].regiments[0].class, Marine);
+        assert_eq!(world.transport_load(1).unwrap().loaded, 0);
+    }
+}

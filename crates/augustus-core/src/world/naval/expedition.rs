@@ -240,6 +240,13 @@ impl World {
             if fleet.retreating || self.fleet_engaged(task.carrier) {
                 return true;
             }
+            if let Some(l) = army.landing {
+                if !task.returning {
+                    return true;
+                }
+                let _ = self.cancel_landing(tag, task.carrier, task.army, l.destination);
+                return true;
+            }
             if task.returning {
                 return self.return_expedition(tag, task, date, &threats);
             }
@@ -251,7 +258,8 @@ impl World {
                     .quote_landing(tag, task.carrier, task.army, task.target)
                     .is_ok()
             {
-                return !self.expedition_land(tag, task, task.target, date);
+                self.expedition_land(tag, task, task.target, date);
+                return true;
             }
             self.expedition_sail(tag, task.carrier, task.sea, date, &threats);
             return true;

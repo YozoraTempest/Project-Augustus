@@ -8635,6 +8635,12 @@ fn parse_player_command(
             fleet: id("fleet_id")?,
             army: id("army_id")?,
         },
+        "cancel_landing" => Command::CancelLanding {
+            country,
+            fleet: id("fleet_id")?,
+            army: id("army_id")?,
+            destination: id("destination")?,
+        },
         "land_army" => Command::LandArmy {
             country,
             fleet: id("fleet_id")?,

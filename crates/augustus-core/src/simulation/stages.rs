@@ -484,7 +484,10 @@ pub(super) fn run_day(
             ArmyReinforcement => world.reinforce_armies(),
             GarrisonReinforcement => world.reinforce_garrisons(),
             Recruitment => world.complete_recruitments(date, sink.as_deref_mut()),
-            NavalOperations => world.advance_navy(date),
+            NavalOperations => {
+                world.advance_navy(date);
+                world.advance_landings(date, sink.as_deref_mut());
+            }
             Battles => world.resolve_battles(date, sink.as_deref_mut()),
             Occupation => world.tick_occupations(date),
             Sieges => world.tick_sieges(date, sink.as_deref_mut()),

@@ -58,6 +58,8 @@ pub struct NavalRules {
     /// 贸易商品定义的 `province.naval_forcelimit` 固定省份加成。
     pub goods_naval_forcelimit: BTreeMap<String, Money>,
     pub ports: BTreeMap<u32, u32>,
+    pub unload_friendly: Option<u32>,
+    pub unload_enemy: Option<u32>,
     pub landing_coasts: BTreeMap<u32, BTreeSet<u32>>,
     pub port_anchors: BTreeMap<u32, [u32; 2]>,
     pub port_distances: BTreeMap<u32, u32>,

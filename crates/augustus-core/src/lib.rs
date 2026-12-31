@@ -158,6 +158,7 @@ pub use loan::{
     SubjectBenefits,
 };
 pub use manpower::{ManpowerPool, ManpowerRules, ManpowerSummary};
+pub use military::Landing;
 pub use military::{
     Army, ArmyRows, Leader, LeaderError, LeaderHistory, LeaderKind, MilitaryRules, MilitaryState,
     REGIMENT_STRENGTH, Recruitment, RecruitmentError, RecruitmentQuote, RecruitmentRefund,

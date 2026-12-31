@@ -10,6 +10,13 @@ use serde::{Deserialize, Serialize};
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case", deny_unknown_fields)]
 pub(crate) enum SpecialBinding {
+    Landing {
+        fleet: u32,
+        army: u32,
+        country: String,
+        origin: u32,
+        landing: crate::Landing,
+    },
     Recruitment {
         id: u32,
         class: RegimentClass,
@@ -63,6 +70,7 @@ pub(crate) enum SpecialBinding {
 impl SpecialBinding {
     fn key(&self) -> (u8, u32, usize) {
         match self {
+            Self::Landing { army, .. } => (5, *army, 0),
             Self::Recruitment { id, .. } => (0, *id, 0),
             Self::Construction { order, .. } => (1, order.id, 0),
             Self::Regiment { army, slot, .. } => (2, *army, *slot),
@@ -103,6 +111,19 @@ impl World {
                         country: army.country.clone(),
                         kind: r.kind,
                         unit: r.unit.clone(),
+                    });
+                }
+            }
+        }
+        for (&fleet, cargo) in &self.naval.cargo {
+            for (&army, a) in cargo {
+                if let Some(landing) = a.landing {
+                    rows.push(SpecialBinding::Landing {
+                        fleet,
+                        army,
+                        country: a.country.clone(),
+                        origin: self.naval.fleets[&fleet].province,
+                        landing,
                     });
                 }
             }
