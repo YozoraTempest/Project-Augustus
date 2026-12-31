@@ -276,6 +276,7 @@ fn resolve(
                 presentation.diplomacy_subject_sprite = value()?.to_owned()
             }
             "restoration_cb" => rules.restoration_cb = Some(value()?.to_owned()),
+            "gives_daimyo_bonuses" => benefits.gives_daimyo_bonuses = boolean()?,
             "has_overlords_ruler" => rules.has_overlords_ruler = boolean()?,
             "has_colonial_parent" => rules.has_colonial_parent = boolean()?,
             "is_colony_subtype" => rules.is_colony_subtype = boolean()?,

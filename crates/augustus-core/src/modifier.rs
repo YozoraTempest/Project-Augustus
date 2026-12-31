@@ -736,6 +736,9 @@ pub enum ModifierSource {
     Infrastructure {
         levels: u32,
     },
+    DaimyoAtPeace {
+        count: usize,
+    },
 }
 
 pub type ModifierValue = modifier::ModifierValue<Money>;

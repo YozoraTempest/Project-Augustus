@@ -29,6 +29,7 @@ pub struct BankruptcyState {
 /// 同一直属关系的同名条件取并集，双方各自独立。
 #[derive(Debug, Clone, Default, Serialize)]
 pub struct SubjectBenefits {
+    pub gives_daimyo_bonuses: bool,
     pub subject: BTreeMap<String, SubjectBenefit>,
     pub overlord: BTreeMap<String, SubjectBenefit>,
 }
@@ -123,6 +124,7 @@ pub struct EconomyRules {
     pub occupied_modifiers: BTreeMap<ModifierKey, crate::ModifierValue>,
     /// 由生效属国类型重建，不随存档中的外交规则冻结。
     pub subject_nation_by_type: BTreeMap<String, Vec<crate::script::TriggerExpr>>,
+    pub daimyo_peace: BTreeMap<String, BTreeMap<ModifierKey, crate::ModifierValue>>,
     pub subject_benefits: BTreeMap<String, SubjectBenefits>,
     pub base_modifiers: BTreeMap<ModifierKey, crate::ModifierValue>,
     pub opening_modifiers:
@@ -214,6 +216,7 @@ impl Default for EconomyRules {
             prosperity_modifiers: BTreeMap::new(),
             occupied_modifiers: BTreeMap::new(),
             subject_nation_by_type: BTreeMap::new(),
+            daimyo_peace: BTreeMap::new(),
             subject_benefits: BTreeMap::new(),
             base_modifiers: BTreeMap::from([
                 (
