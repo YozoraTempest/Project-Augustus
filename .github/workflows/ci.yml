@@ -82,48 +82,115 @@ jobs:
     if: needs.changes.outputs.code == 'true'
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v7
+      - &checkout
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
       - name: Set up Python
         uses: actions/setup-python@v6
         with:
           python-version: "3.x"
-      - name: Install the repository toolchain
+      - &toolchain
+        name: Install the repository toolchain
         run: rustup show active-toolchain
       - name: Architecture guard
         run: python scripts/check_architecture.py
       - name: Check formatting
         run: cargo fmt --all -- --check
 
+  clippy:
+    name: Clippy (${{ matrix.os }})
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
+    runs-on: ${{ matrix.os }}
+    strategy: &platforms
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    steps:
+      - *checkout
+      - *toolchain
+      - &cache
+        uses: Swatinem/rust-cache@v2
+      - run: cargo clippy --workspace --all-targets --locked -- -D warnings
+
+  # Cargo test inherits the dev profile. Keep debug assertions and overflow checks.
+  simulation:
+    name: Simulation and engine
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
+    runs-on: ubuntu-latest
+    env: &test-profile
+      CARGO_PROFILE_DEV_DEBUG: "0"
+    steps:
+      - *checkout
+      - *toolchain
+      - *cache
+      - run: cargo test --locked -p augustus-core -p augustus-engine -p augustus-sample-module
+
+  content:
+    name: EU4 content and plugin
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
+    runs-on: ubuntu-latest
+    env: *test-profile
+    steps:
+      - *checkout
+      - *toolchain
+      - *cache
+      - run: cargo test --locked -p augustus-eu4 -p augustus-godot
+
+  applications:
+    name: Applications and network
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
+    runs-on: ubuntu-latest
+    env: *test-profile
+    steps:
+      - *checkout
+      - *toolchain
+      - *cache
+      # New workspace members run here unless explicitly assigned elsewhere.
+      - run: >-
+          cargo test --workspace --locked
+          --exclude augustus-core --exclude augustus-engine --exclude augustus-sample-module
+          --exclude augustus-eu4 --exclude augustus-godot
+
+  windows:
+    name: Windows CLI, files, visibility and transport
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
+    runs-on: windows-latest
+    env: *test-profile
+    steps:
+      - *checkout
+      - *toolchain
+      - *cache
+      - run: >-
+          cargo test --locked -p augustus-engine -p augustus-net -p augustus-server -p augustus-cli
+          --lib --bins --test mini_eu4_multiplayer_privacy --test relay_transport --test mini_eu4_simulation
+
   check:
     name: Check (${{ matrix.os }})
     needs: changes
     if: needs.changes.outputs.code == 'true'
     runs-on: ${{ matrix.os }}
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [ubuntu-latest, windows-latest]
+    strategy: *platforms
     defaults:
       run:
         shell: bash
     steps:
-      - uses: actions/checkout@v7
+      - *checkout
       - name: Set up Python
         uses: actions/setup-python@v6
         with:
           python-version: "3.x"
-      - name: Install the repository toolchain
-        run: rustup show active-toolchain
-      - name: Rust cache
-        uses: Swatinem/rust-cache@v2
-      - name: Build
-        run: cargo build --workspace --locked
-      - name: Clippy
-        run: cargo clippy --workspace --all-targets --locked -- -D warnings
-      - name: Run workspace tests
-        run: cargo test --workspace --locked
+      - *toolchain
+      - *cache
+      - name: Build workspace and native plugin
+        run: cargo build --config .github/ci.toml --workspace --locked
       - name: Run sample module self-check
-        run: cargo run --locked -p augustus-sample-module --bin augustus-sample
+        run: ./target/debug/augustus-sample
       - name: Cache Godot
         uses: actions/cache@v6
         with:
@@ -177,7 +244,7 @@ jobs:
 
   ci-gate:
     name: CI Gate
-    needs: [changes, lint, check]
+    needs: [changes, lint, clippy, simulation, content, applications, windows, check]
     if: always()
     runs-on: ubuntu-latest
     steps:
@@ -186,20 +253,22 @@ jobs:
           CHANGES_RESULT: ${{ needs.changes.result }}
           CODE_CHANGED: ${{ needs.changes.outputs.code }}
           LINT_RESULT: ${{ needs.lint.result }}
+          CLIPPY_RESULT: ${{ needs.clippy.result }}
+          SIMULATION_RESULT: ${{ needs.simulation.result }}
+          CONTENT_RESULT: ${{ needs.content.result }}
+          APPLICATIONS_RESULT: ${{ needs.applications.result }}
+          WINDOWS_RESULT: ${{ needs.windows.result }}
           CHECK_RESULT: ${{ needs.check.result }}
         run: |
-          if [[ "$CHANGES_RESULT" != "success" ]]; then
-            echo "::error::Detect Changes returned $CHANGES_RESULT"
-            exit 1
-          fi
-          if [[ "$CODE_CHANGED" == "false" ]]; then
-            if [[ "$LINT_RESULT" == "skipped" && "$CHECK_RESULT" == "skipped" ]]; then
-              echo "Documentation-only changes. Lint and platform checks skipped."
-              exit 0
+          case "$CHANGES_RESULT/$CODE_CHANGED" in
+            success/true) expected=success ;;
+            success/false) expected=skipped ;;
+            *) echo "::error::Invalid change detection: $CHANGES_RESULT/$CODE_CHANGED"; exit 1 ;;
+          esac
+          for job in LINT CLIPPY SIMULATION CONTENT APPLICATIONS WINDOWS CHECK; do
+            result="${job}_RESULT"
+            if [[ "${!result}" != "$expected" ]]; then
+              echo "::error::$job returned ${!result}, expected $expected"
+              exit 1
             fi
-          elif [[ "$CODE_CHANGED" == "true" && "$LINT_RESULT" == "success" && "$CHECK_RESULT" == "success" ]]; then
-            echo "Lint and both platform checks passed."
-            exit 0
-          fi
-          echo "::error::Unexpected results: code=$CODE_CHANGED lint=$LINT_RESULT check=$CHECK_RESULT"
-          exit 1
+          done

@@ -494,57 +494,6 @@ fn coalesced_own_faith_replace_whole_row_without_accumulating() {
 }
 
 #[test]
-fn fervor_focus_events_keep_order_and_resume_ring_stays_own_scoped() {
-    let date = GameDate::new(1444, 11, 11).unwrap();
-    let target = SeatSyncTarget::Country("FRA".into());
-    let mut enable = focus_event(date, "fervor_trade", true);
-    enable.seq = 1;
-    let mut disable = focus_event(date, "fervor_trade", false);
-    disable.seq = 2;
-    let mut first = delta(target.clone(), date);
-    first.events = vec![enable.clone()];
-    let mut second = delta(target.clone(), date);
-    second.events = vec![disable.clone()];
-    let mut merged = CoalescedDelta {
-        server_tick: 1,
-        clock: ClockState::default(),
-        delta: first,
-    };
-    merged.merge(second);
-    assert_eq!(merged.delta.events, vec![enable.clone(), disable.clone()]);
-
-    let mut queue = ClientSyncQueue::default();
-    let mut fra_baseline = delta(target.clone(), date);
-    queue.begin_baseline(1, None, &mut fra_baseline);
-    assert!(fra_baseline.events.is_empty());
-    let mut remembered = [focus_event(date, "fervor_trade", true)];
-    queue.remember(&mut remembered);
-    assert_eq!(remembered[0].seq, 1);
-    let replay = queue.begin(2, Some(0));
-    assert_eq!(replay, remembered);
-    assert_eq!(replay[0].kind, enable.kind);
-    assert!(queue.begin(3, Some(1)).is_empty());
-
-    // 切到观察焦点后旧环清空，不能重放旧席事件。
-    let mut second_ring = [focus_event(date, "fervor_trade", false)];
-    queue.remember(&mut second_ring);
-    assert_eq!(second_ring[0].seq, 2);
-    let mut observer = delta(SeatSyncTarget::Observer { focus: None }, date);
-    queue.begin_baseline(4, Some(1), &mut observer);
-    assert!(observer.events.is_empty());
-    let mut observer_ring = [focus_event(date, "fervor_trade", true)];
-    queue.remember(&mut observer_ring);
-    assert_eq!(observer_ring[0].seq, 3);
-    let mut observer_resume = delta(SeatSyncTarget::Observer { focus: None }, date);
-    queue.begin_baseline(5, Some(1), &mut observer_resume);
-    assert_eq!(observer_resume.events, observer_ring);
-
-    let mut fra_back = delta(target, date);
-    queue.begin_baseline(6, Some(2), &mut fra_back);
-    assert!(fra_back.events.is_empty());
-}
-
-#[test]
 fn coalesced_focus_events_stay_ordered_and_never_cross_targets_or_seats() {
     let date = GameDate::new(1444, 11, 11).unwrap();
     let target = SeatSyncTarget::Country("FRA".into());
@@ -712,60 +661,63 @@ fn coalesced_own_policies_replace_whole_row_without_union_or_event_mutation() {
 }
 
 #[test]
-fn policy_events_keep_order_and_resume_ring_does_not_cross_views() {
+fn policy_and_fervor_focus_events_keep_order_and_resume_ring_does_not_cross_views() {
     let date = GameDate::new(1444, 11, 11).unwrap();
-    let target = SeatSyncTarget::Country("FRA".into());
-    let mut enable = policy_event(date, "adm_a", true);
-    enable.seq = 1;
-    let mut stop = policy_event(date, "adm_a", false);
-    stop.seq = 2;
-    let mut first = delta(target.clone(), date);
-    first.events = vec![enable.clone()];
-    let mut second = delta(target.clone(), date);
-    second.events = vec![stop.clone()];
-    let mut merged = CoalescedDelta {
-        server_tick: 1,
-        clock: ClockState::default(),
-        delta: first,
-    };
-    merged.merge(second);
-    assert_eq!(merged.delta.events, vec![enable.clone(), stop.clone()]);
+    let focus: fn(GameDate, &str, bool) -> SimulationEvent = focus_event;
+    for (make_event, id) in [(focus, "fervor_trade"), (policy_event, "adm_a")] {
+        let target = SeatSyncTarget::Country("FRA".into());
+        let mut enable = make_event(date, id, true);
+        enable.seq = 1;
+        let mut stop = make_event(date, id, false);
+        stop.seq = 2;
+        let mut first = delta(target.clone(), date);
+        first.events = vec![enable.clone()];
+        let mut second = delta(target.clone(), date);
+        second.events = vec![stop.clone()];
+        let mut merged = CoalescedDelta {
+            server_tick: 1,
+            clock: ClockState::default(),
+            delta: first,
+        };
+        merged.merge(second);
+        assert_eq!(merged.delta.events, vec![enable.clone(), stop.clone()]);
 
-    // 跨目标不合批，外席政策事件不得混入保留目标。
-    let mut foreign = delta(SeatSyncTarget::Country("ENG".into()), date);
-    foreign.events = vec![policy_event(date, "dip_a", true)];
-    let before = merged.delta.clone();
-    merged.merge(foreign);
-    assert_eq!(merged.delta, before);
+        // 跨目标不合批，外席政策事件不得混入保留目标。
+        let mut foreign = delta(SeatSyncTarget::Country("ENG".into()), date);
+        foreign.events = vec![policy_event(date, "dip_a", true)];
+        let before = merged.delta.clone();
+        merged.merge(foreign);
+        assert_eq!(merged.delta, before);
 
-    // Resume 重放按独立序号保序；切席换目标清空事件环，不跨视图重放。
-    let mut queue = ClientSyncQueue::default();
-    let mut fra = delta(target.clone(), date);
-    queue.begin_baseline(1, None, &mut fra);
-    assert!(fra.events.is_empty());
-    let mut remembered = [policy_event(date, "adm_a", true)];
-    queue.remember(&mut remembered);
-    assert_eq!(remembered[0].seq, 1);
-    let replay = queue.begin(2, Some(0));
-    assert_eq!(replay, remembered);
-    assert_eq!(replay[0].kind, enable.kind);
-    assert!(queue.begin(3, Some(1)).is_empty());
+        // Resume 重放按独立序号保序；切席换目标清空事件环，不跨视图重放。
+        let mut queue = ClientSyncQueue::default();
+        let mut fra = delta(target.clone(), date);
+        queue.begin_baseline(1, None, &mut fra);
+        assert!(fra.events.is_empty(), "{id}");
+        let mut remembered = [make_event(date, id, true)];
+        queue.remember(&mut remembered);
+        assert_eq!(remembered[0].seq, 1);
+        let replay = queue.begin(2, Some(0));
+        assert_eq!(replay, remembered);
+        assert_eq!(replay[0].kind, enable.kind);
+        assert!(queue.begin(3, Some(1)).is_empty(), "{id}");
 
-    let mut second_ring = [policy_event(date, "adm_a", false)];
-    queue.remember(&mut second_ring);
-    assert_eq!(second_ring[0].seq, 2);
-    let mut observer = delta(SeatSyncTarget::Observer { focus: None }, date);
-    queue.begin_baseline(4, Some(1), &mut observer);
-    assert!(observer.events.is_empty());
-    let mut observer_ring = [policy_event(date, "adm_a", true)];
-    queue.remember(&mut observer_ring);
-    assert_eq!(observer_ring[0].seq, 3);
-    let mut observer_resume = delta(SeatSyncTarget::Observer { focus: None }, date);
-    queue.begin_baseline(5, Some(1), &mut observer_resume);
-    assert_eq!(observer_resume.events, observer_ring);
-    let mut fra_back = delta(target, date);
-    queue.begin_baseline(6, Some(2), &mut fra_back);
-    assert!(fra_back.events.is_empty());
+        let mut second_ring = [make_event(date, id, false)];
+        queue.remember(&mut second_ring);
+        assert_eq!(second_ring[0].seq, 2);
+        let mut observer = delta(SeatSyncTarget::Observer { focus: None }, date);
+        queue.begin_baseline(4, Some(1), &mut observer);
+        assert!(observer.events.is_empty(), "{id}");
+        let mut observer_ring = [make_event(date, id, true)];
+        queue.remember(&mut observer_ring);
+        assert_eq!(observer_ring[0].seq, 3);
+        let mut observer_resume = delta(SeatSyncTarget::Observer { focus: None }, date);
+        queue.begin_baseline(5, Some(1), &mut observer_resume);
+        assert_eq!(observer_resume.events, observer_ring);
+        let mut fra_back = delta(target, date);
+        queue.begin_baseline(6, Some(2), &mut fra_back);
+        assert!(fra_back.events.is_empty(), "{id}");
+    }
 }
 
 #[test]
