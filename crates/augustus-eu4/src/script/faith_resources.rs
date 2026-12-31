@@ -2901,6 +2901,83 @@ pub(crate) fn static_modifier_references(rules: &FaithResourceRules) -> BTreeSet
     names
 }
 
+fn compile_isolationism(
+    stack: &ContentStack,
+    macros: &Macros,
+    defines: &Defines,
+    diagnostics: &mut Vec<ScriptDiagnostic>,
+    rules: &mut FaithResourceRules,
+) {
+    let mut entries = BTreeMap::new();
+    let mut ordinal = 0;
+    each_file(
+        stack,
+        "common/isolationism",
+        macros,
+        diagnostics,
+        |_, c, field, _, _| {
+            ordinal += 1;
+            entries.remove(&field.key);
+            let mut values = field.fields.iter().filter(|v| v.key == "isolation_value");
+            let Some(value) = values
+                .next()
+                .filter(|v| v.op == Operator::Equal)
+                .and_then(|v| v.value.as_deref())
+                .and_then(|v| v.parse::<i64>().ok())
+                .filter(|_| {
+                    values.next().is_none() && field.op == Operator::Equal && !field.non_object
+                })
+            else {
+                push_invalid(c, "isolationism", field);
+                return;
+            };
+            if value < 0 {
+                return;
+            }
+            let mut modifiers = Vec::new();
+            if let Some(block) = field.fields.iter().rev().find(|v| v.key == "modifier") {
+                if block.non_object || block.op != Operator::Equal {
+                    push_invalid(c, "isolationism", block);
+                } else {
+                    let mut seen = BTreeSet::new();
+                    for item in &block.fields {
+                        if item.op == Operator::Equal
+                            && seen.insert(&item.key)
+                            && let Some(pair) = item
+                                .value
+                                .as_deref()
+                                .and_then(|v| parse_modifier_value(&item.key, v))
+                        {
+                            modifiers.push(pair);
+                        } else {
+                            push_invalid(c, "isolationism.modifier", item);
+                        }
+                    }
+                }
+            }
+            entries.insert(
+                field.key.clone(),
+                (
+                    value,
+                    ordinal,
+                    augustus_core::IsolationLevel {
+                        id: field.key.clone(),
+                        modifiers,
+                    },
+                ),
+            );
+        },
+    );
+    let mut levels: Vec<_> = entries.into_values().collect();
+    levels.sort_by_key(|(key, order, _)| (*key, *order));
+    rules.isolationism = levels.into_iter().map(|(_, _, level)| level).collect();
+    rules.initial_isolationism = defines
+        .u32("NReligion", "INITIAL_ISOLATIONISM")
+        .ok()
+        .flatten()
+        .filter(|&v| (v as usize) < rules.isolationism.len());
+}
+
 pub(crate) fn compile(
     stack: &ContentStack,
     macros: &Macros,
@@ -2911,6 +2988,7 @@ pub(crate) fn compile(
     let mut report = FaithAssemblyReport::default();
     compile_religions(stack, macros, diagnostics, &mut rules, &mut report);
     super::church_aspects::compile(stack, macros, defines, diagnostics, &mut rules);
+    compile_isolationism(stack, macros, defines, diagnostics, &mut rules);
     compile_propagation(stack, macros, &mut rules, &mut report, diagnostics);
     audit_deferred(stack, &mut rules, &mut report, diagnostics);
     read_params(defines, &mut rules, &mut report, diagnostics);

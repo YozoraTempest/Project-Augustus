@@ -521,7 +521,17 @@ fn faith_balance_tag(kind: FaithResourceKind) -> u8 {
 impl Record for FaithResourceState {
     fn encode(&self, w: &mut Writer) -> Result<()> {
         w.var(self.revision());
-        if let Some(value) = self.doom_twelfths() {
+        if let Some(level) = self.isolation_level() {
+            if self.revision() == 0
+                || self.doom_twelfths().is_some()
+                || self.balance().is_some()
+                || !self.active_foci().is_empty()
+            {
+                return Err(invalid());
+            }
+            w.bytes.push(7);
+            w.var(level.into());
+        } else if let Some(value) = self.doom_twelfths() {
             if self.balance().is_some()
                 || !self.active_foci().is_empty()
                 || Self::new_doom(self.revision(), value).is_none()
@@ -552,6 +562,13 @@ impl Record for FaithResourceState {
     fn decode(r: &mut Reader) -> Result<Self> {
         let revision = r.var()?;
         let balance = match r.byte()? {
+            7 => {
+                let level = read_canonical_var(r)?.try_into().map_err(|_| invalid())?;
+                if read_canonical_var(r)? != 0 {
+                    return Err(invalid());
+                }
+                return Self::new_isolation(revision, level).ok_or_else(invalid);
+            }
             6 => {
                 let value = read_canonical_var(r)?.try_into().map_err(|_| invalid())?;
                 if read_canonical_var(r)? != 0 {

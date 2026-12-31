@@ -4316,3 +4316,6 @@ mod officers;
 mod recruitment;
 #[path = "static_coverage/settlement.rs"]
 mod settlement;
+
+#[path = "static_coverage/isolationism.rs"]
+mod isolationism;

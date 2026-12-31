@@ -935,9 +935,20 @@ impl PropagationBranch {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct IsolationLevel {
+    pub id: String,
+    pub modifiers: Vec<(ModifierKey, ModifierValue)>,
+}
+
 /// 归一化后的全部信仰资源声明。
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FaithResourceRules {
+    /// 按有效声明的排序值稳定排列，运行等级为下标。
+    #[serde(default)]
+    pub isolationism: Vec<IsolationLevel>,
+    #[serde(default)]
+    pub initial_isolationism: Option<u32>,
     #[serde(default)]
     pub church: ChurchRules,
     #[serde(default)]

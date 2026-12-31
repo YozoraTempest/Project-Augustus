@@ -112,7 +112,7 @@ pub(crate) use faith::FaithRulerChange;
 pub use faith::{
     FaithBalance, FaithBalanceSource, FaithBalanceView, FaithBlock, FaithChangeOrigin,
     FaithHistoryIssue, FaithHistoryIssueCode, FaithHistoryOp, FaithMonthlyBreakdown,
-    FaithMonthlySource, FaithResourceState, FervorFocusQuote, FervorFocusStop,
+    FaithMonthlySource, FaithResourceState, FervorFocusQuote, FervorFocusStop, Isolationism,
 };
 pub use government::{
     ExpandAdministrationQuote, GovernmentDiagnostic, GovernmentError, GovernmentHistory,

@@ -587,6 +587,7 @@ impl Compiler<'_> {
             return compare(f, Metric::InstitutionProgress(k.into()), 1000);
         }
         if let Some(metric) = faith_metric(k).map(Metric::FaithResource).or(match k {
+            "isolationism" => Some(Metric::Isolationism),
             "doom" => Some(Metric::Doom),
             "corruption" => Some(Metric::Corruption),
             "army_tradition" => Some(Metric::ArmyTradition),

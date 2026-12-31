@@ -23,6 +23,12 @@ pub struct IdentityHistory {
     generations: BTreeMap<String, u64>,
 }
 
+impl IdentityHistory {
+    pub(crate) fn generation(&self, tag: &str) -> u64 {
+        self.generations.get(tag).copied().unwrap_or(1)
+    }
+}
+
 impl World {
     pub fn country_instance(&self, tag: &str) -> CountryInstance {
         CountryInstance {
@@ -30,7 +36,7 @@ impl World {
             generation: if self.shadow_target.is_some() {
                 self.projected_generation(tag).unwrap_or(1)
             } else {
-                self.identity.generations.get(tag).copied().unwrap_or(1)
+                self.identity.generation(tag)
             },
         }
     }
@@ -50,6 +56,7 @@ impl World {
             }
             self.end_country_sharing(tag);
             self.campaign.retire(tag);
+            self.retire_isolationism(tag);
             self.retire_rivalries(tag);
             self.reassign_depots(tag, None);
             self.lineage.countries.remove(tag);

@@ -10260,7 +10260,7 @@ country_event = {
     id = audit.mixed
     is_triggered_only = yes
     trigger = { piety = 0.5 }
-    immediate = { add_piety = 0.1 add_isolationism = 25 }
+    immediate = { add_piety = 0.1 add_harmonization_progress = 25 }
     option = { name = ok }
 }
 country_event = {
@@ -10268,13 +10268,13 @@ country_event = {
     is_triggered_only = yes
     trigger = { uses_fervor = yes }
     option = { name = first effect = { some_future_effect = yes } }
-    option = { name = second effect = { add_isolationism = 5 } }
+    option = { name = second effect = { add_harmonization_progress = 5 } }
 }
 country_event = {
     id = audit.mixed_options
     is_triggered_only = yes
     trigger = { uses_fervor = yes }
-    option = { name = bad effect = { add_isolationism = 5 } }
+    option = { name = bad effect = { add_harmonization_progress = 5 } }
     option = { name = good effect = { add_piety = 0.1 } }
 }
 country_event = {
@@ -10341,7 +10341,7 @@ country_event = {
     is_triggered_only = yes
     trigger = { uses_piety = yes }
     immediate = {
-        if = { limit = { always = no } add_isolationism = 5 }
+        if = { limit = { always = no } add_harmonization_progress = 5 }
         add_piety = 0.1
     }
     option = { name = ok }
@@ -10351,7 +10351,7 @@ country_event = {
     is_triggered_only = yes
     trigger = { uses_piety = yes }
     immediate = {
-        if = { limit = { uses_piety = yes } add_isolationism = 5 }
+        if = { limit = { uses_piety = yes } add_harmonization_progress = 5 }
         add_piety = 0.1
     }
     option = { name = ok }
@@ -10426,7 +10426,7 @@ faith_mix_mechanic = {
                     add_fervor = 20
                 }
                 else = {
-                    add_isolationism = 25
+                    add_harmonization_progress = 25
                     add_patriarch_authority = 0.1
                 }
             }
@@ -10475,7 +10475,7 @@ faith_mix_mechanic = {
     assert!(!mixed.is_supported());
     assert!(mixed.immediate.gaps.iter().any(|gap| {
         gap.code == ScriptSupportCode::UnsupportedFaithEffect
-            && gap.key.as_deref() == Some("add_isolationism")
+            && gap.key.as_deref() == Some("add_harmonization_progress")
             && gap.section == ScriptSection::Immediate
             && gap.path.contains("events/audit.mixed.immediate[1]")
     }));
@@ -10484,7 +10484,7 @@ faith_mix_mechanic = {
         .immediate
         .faith_writes
         .iter()
-        .any(|write| matches!(write, augustus_core::script::FaithWriteRef::Unsupported(key) if key == "add_isolationism")));
+        .any(|write| matches!(write, augustus_core::script::FaithWriteRef::Unsupported(key) if key == "add_harmonization_progress")));
 
     let all_bad = catalog.audit_event("audit.all_bad").unwrap();
     assert!(all_bad.all_options_blocked());
@@ -10629,7 +10629,7 @@ faith_mix_mechanic = {
     assert!(!invite.supported, "{invite:?}");
     assert!(invite.gaps.iter().any(|gap| {
         gap.code == SupportGapCode::UnsupportedEffect
-            && gap.detail.as_deref() == Some("add_isolationism")
+            && gap.detail.as_deref() == Some("add_harmonization_progress")
     }));
     assert!(invite.gaps.iter().any(|gap| {
         gap.code == SupportGapCode::UnsupportedEffect

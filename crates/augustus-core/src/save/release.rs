@@ -189,6 +189,7 @@ impl<'de> Visitor<'de> for Check<'_> {
                     | "game.land_conditions.devastation"
             ) {
                 let valid = match field {
+                    "isolation" => parent == "game.countries.faith_resources",
                     "government_balances" => parent == "game.countries",
                     "devotion_milli" | "republican_tradition_milli" | "horde_unity_milli" => false,
                     "rules_selection" => parent.is_empty(),
