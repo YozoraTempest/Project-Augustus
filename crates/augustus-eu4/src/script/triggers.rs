@@ -1230,6 +1230,9 @@ impl Compiler<'_> {
             "has_religious_school_of" if f.op == Operator::Equal => {
                 T::HasReligiousSchoolOf(country_scope(scalar_id(f)?)?)
             }
+            "primary_culture" if matches!(v, Some("prev" | "PREV")) && f.op == Operator::Equal => {
+                T::SamePrimaryCulture(ScopeRef::Prev)
+            }
             "primary_culture" => T::PrimaryCulture(v?.into()),
             "culture_group" => T::CultureGroup(v?.into()),
             "accepted_culture" => T::AcceptedCulture(v?.into()),

@@ -939,7 +939,7 @@ impl World {
         use ModifierSource as S;
         let c = self.country(tag)?;
         if let Some(&basis) = self.script_catalog.country_power_bases.get(id) {
-            let ratio = self.live_power_ratio(tag, basis)?;
+            let ratio = self.live_power_ratio(tag, id, basis)?;
             return (!ratio.is_zero()).then(|| (ratio, S::GovernmentBasis { id: id.into() }));
         }
         let level = c.stability;
@@ -1030,6 +1030,7 @@ impl World {
     fn live_power_ratio(
         &self,
         tag: &str,
+        id: &str,
         basis: crate::script::CountryPowerBasis,
     ) -> Option<Money> {
         use crate::script::CountryPowerBasis::*;
@@ -1037,6 +1038,7 @@ impl World {
             ReligiousUnity => Some(Money::new(self.religious_unity_permille(tag)?.into(), 3)),
             DefenderOfFaith => self.is_defender_of_faith(tag).ok()?.then_some(Money::ONE),
             ToleranceOwn => self.country_tolerances(tag)[0],
+            OverlordBenefit => Some(Money::from(self.overlord_benefit_count(tag, id))),
             TradeLeagueMembers => Some(Money::from(
                 self.diplomacy.trade_league_members(tag).count(),
             )),

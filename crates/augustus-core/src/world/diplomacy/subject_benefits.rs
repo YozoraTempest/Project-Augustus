@@ -48,6 +48,28 @@ impl World {
             .is_some_and(|bonus| self.benefit_count(subject, owner, bonus) > 0)
     }
 
+    pub(in crate::world) fn overlord_benefit_count(&self, tag: &str, name: &str) -> usize {
+        let count = |subject: &str| {
+            let (owner, ty) = self.subject_tie(subject)?;
+            if owner != tag {
+                return None;
+            }
+            let bonus = self
+                .economy_rules
+                .subject_benefits
+                .get(ty)?
+                .overlord
+                .get(name)?;
+            Some(self.benefit_count(subject, owner, bonus))
+        };
+        self.diplomacy
+            .subjects
+            .keys()
+            .chain(self.diplomacy.tributary_overlords.keys())
+            .filter_map(|subject| count(subject))
+            .sum()
+    }
+
     pub(in crate::world) fn collect_subject_benefits(
         &self,
         subject: &str,

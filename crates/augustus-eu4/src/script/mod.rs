@@ -370,6 +370,7 @@ fn country_power_basis(id: &str) -> Option<augustus_core::script::CountryPowerBa
         "religious_unity" => ReligiousUnity,
         "defender_of_faith" => DefenderOfFaith,
         "tolerance_own" => ToleranceOwn,
+        "culturally_influencing_countries" => OverlordBenefit,
         "scaled_trade_league_leader" => TradeLeagueMembers,
         "average_global_autonomy" => AverageAutonomy,
         "reverse_average_global_autonomy" => InverseAverageAutonomy,

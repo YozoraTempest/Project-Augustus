@@ -4911,8 +4911,16 @@ fn real_eu4_government_mechanics_assembly_counts() {
             .any(|v| v.power_id == "militarized_society" && v.amount == -1_000_000)
     );
     check_static_power_sources(&ContentStack::single_base(&root), &catalog);
-    assert_eq!(modifiers_with_power_values, 53);
-    assert_eq!(modifier_power_values, 107);
+    // 新增九个静态段共十个生成键，其中平均自治同时影响两种资源。
+    let added = catalog
+        .country_power_bases
+        .keys()
+        .map(|id| catalog.modifiers[id].power_values.len())
+        .filter(|n| *n > 0)
+        .collect::<Vec<_>>();
+    assert_eq!((added.len(), added.iter().sum::<usize>()), (9, 10));
+    assert_eq!(modifiers_with_power_values, 62);
+    assert_eq!(modifier_power_values, 117);
     for (id, power, amount) in [
         ("army_tradition", "militarized_society", 100_000),
         ("navy_tradition", "arabic_trade_influence_power", 200_000),
@@ -5030,7 +5038,22 @@ fn real_eu4_government_mechanics_assembly_counts() {
     );
     let councils =
         catalog.interaction_support("system_of_councils_mechanic", "royal_council_interaction");
-    assert_eq!(councils.first_block, Some(SupportGapCode::UnverifiedSource));
+    // 资源来源齐备，交互仍缺冷却语义。
+    assert!(
+        catalog
+            .power_support("system_of_councils_mechanic", "council_consensus")
+            .supported
+    );
+    assert_eq!(
+        councils.first_block,
+        Some(SupportGapCode::MissingCooldownSemantics)
+    );
+    assert!(
+        !councils
+            .gaps
+            .iter()
+            .any(|gap| gap.code == SupportGapCode::UnverifiedSource)
+    );
     assert!(
         councils
             .gaps
@@ -16450,8 +16473,8 @@ fn check_static_power_sources(
         },
     );
     println!("resources {groups:?} gain {gain}");
-    // 新装配九项：四项仍受阻、两项受全局抑制、三项支持；议事会三项君主能力解除阻断。
-    assert_eq!(groups, [4, 27, 8, 45]);
+    // 新装配十项：五项仍受阻、两项受全局抑制、三项支持；议事会三项君主能力解除阻断。
+    assert_eq!(groups, [3, 28, 8, 45]);
     assert_eq!(groups.iter().sum::<usize>(), 84);
     assert_eq!(gain, 2);
 }

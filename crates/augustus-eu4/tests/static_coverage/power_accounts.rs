@@ -104,6 +104,82 @@ fn conditional_ledger_uses_live_unity_and_expires_only_the_timed_entry() {
     );
 }
 
+#[test]
+fn cultural_subject_power_requires_different_known_cultures_and_a_live_tie() {
+    for (culture, expected) in [
+        ("primary_culture = dune", -25_123),
+        ("primary_culture = fern", 0),
+        ("", 0),
+    ] {
+        let (extra, _dir) = layer(
+            "weavers",
+            &[
+                (
+                    "common/governments/loom.txt",
+                    "monarchy = { basic_reform = loom }",
+                ),
+                (
+                    "common/government_reforms/loom.txt",
+                    "loom = { basic_reform = yes monarchy = yes government_abilities = { weaving } }",
+                ),
+                (
+                    "common/government_mechanics/loom.txt",
+                    "weaving = { available = { always = yes } powers = { cloth = { max = 5 } } }",
+                ),
+                (
+                    "common/subject_types/loom.txt",
+                    "vassal = { modifier_overlord = { modifier = culturally_influencing_countries trigger = { overlord = { NOT = { primary_culture = PREV } } } } }",
+                ),
+                (
+                    "common/static_modifiers/loom.txt",
+                    "culturally_influencing_countries = { monthly_cloth = -0.025123 }",
+                ),
+                (
+                    "history/countries/FRA - Fen.txt",
+                    "capital = 2 technology_group = belt primary_culture = fern government = monarchy",
+                ),
+                (
+                    "history/countries/ENG - Ember.txt",
+                    &format!("capital = 5 technology_group = belt {culture}"),
+                ),
+                (
+                    "history/diplomacy/weaving.txt",
+                    "vassal = { first = FRA second = ENG start_date = 1444.11.11 }",
+                ),
+            ],
+        );
+        let game = opening(&stack(&[extra])).unwrap();
+        let mut w = game.state().clone();
+        let date = game.start_date();
+        let read = |w: &World| {
+            w.power_monthly_breakdown("FRA", "weaving", "cloth", date, None)
+                .unwrap()
+                .monthly_micro
+        };
+        w.change_government_power(
+            "FRA",
+            "weaving",
+            "cloth",
+            PowerChange::SetMilli(1000),
+            date,
+            None,
+            None,
+        )
+        .unwrap();
+        assert_eq!(read(&w), expected, "{culture}");
+        assert_eq!(read(&w.clone().with_diplomacy(Default::default())), 0);
+        let mut sim = Simulation::new(date);
+        sim.advance_days(&mut w, 20, Some("FRA"));
+        let b = w
+            .power_balance("FRA", "weaving", "cloth", sim.clock().date(), None)
+            .unwrap();
+        assert_eq!(
+            b.value_milli * 1000 + i64::from(b.remainder_micro),
+            1_000_000 + expected
+        );
+    }
+}
+
 // 实际目录与独立国家。只撤下一个自动来源，保留同名脚本、其他修正及国家状态。
 #[test]
 #[ignore = "requires EU4_GAME_DIR with Domination"]

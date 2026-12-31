@@ -602,6 +602,7 @@ pub enum TriggerExpr {
     DevelopmentOfOverlordFraction(CompareOp, i64),
     IsInWar(Box<WarFilter>),
     HasReligiousSchoolOf(ScopeRef),
+    SamePrimaryCulture(ScopeRef),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -2219,6 +2220,7 @@ pub enum CountryPowerBasis {
     InverseAverageAutonomy,
     AverageSubjectLibertyDesire,
     InverseOverseasSubjectLibertyDesire,
+    OverlordBenefit,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
