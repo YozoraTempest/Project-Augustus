@@ -944,6 +944,20 @@ impl World {
             province.terrain_defence = self.provinces[id].terrain_defence;
             province.terrain_building_slots = self.provinces[id].terrain_building_slots;
         }
+        // Earlier v28 worlds gave capitals a garrison even when the content
+        // declared no capital fort. An absent fort has no stock row. Keep
+        // siege and mothball validation strict, as for any other absent fort.
+        if self.military_rules.war_costs.capital_level.is_none() {
+            for country in &countries {
+                if let Some(id) = country.capital
+                    && let Some(p) = provinces.get_mut(&id)
+                    && p.owner.as_deref() == Some(country.tag())
+                    && self.preview_fort_level(id, p, country) == 0
+                {
+                    p.garrison = None;
+                }
+            }
+        }
         // Construction clamps to the opening cap. Restore saved men against the
         // actual cap after attaching ideas, religion and institution modifiers.
         let garrisons: Vec<_> = provinces

@@ -396,3 +396,30 @@ fn war_taxes_replay_after_checkpoint_and_reject_another_country() {
         w.country("FRA").unwrap().finances
     );
 }
+
+#[test]
+fn v28_capital_stock_obeys_current_fort_capacity_without_hiding_an_invalid_siege() {
+    let game = opening(&stack(&[])).unwrap();
+    let w = game.state();
+    assert_eq!(w.country("FRA").unwrap().capital, Some(2));
+    assert_eq!(w.military_rules().war_costs.capital_level, None);
+    let sim = Simulation::new(game.start_date());
+    let mut data = serde_json::to_value(SavedGame::capture(w, &sim, "FRA")).unwrap();
+    data["provinces"]["2"]["garrison"] = serde_json::json!(1000);
+    let restore = |data| {
+        serde_json::from_value::<SavedGame>(data)
+            .unwrap()
+            .restore(w)
+    };
+    let restored = restore(data.clone()).unwrap().world;
+    assert_eq!(restored.province_garrison(2), None);
+    let again = SavedGame::capture(&restored, &sim, "FRA")
+        .restore(w)
+        .unwrap();
+    assert_eq!(again.world.province_garrison(2), None);
+    let mut foreign = data.clone();
+    foreign["provinces"]["1"]["garrison"] = serde_json::json!(1000);
+    assert!(restore(foreign).is_err());
+    data["provinces"]["2"]["fort_mothballed"] = serde_json::json!(true);
+    assert!(restore(data).is_err());
+}
