@@ -22,6 +22,13 @@ pub(super) fn load(stack: &ContentStack) -> Result<LandSupplyRules, Error> {
         for (key, operator, value) in tape.eu4_reader().fields() {
             let name = key.read_str();
             let target = match name.as_ref() {
+                "land_province" => {
+                    script::equal(&file, operator, &name)?;
+                    if let Some(cap) = modifier(&file, &value, "max_attrition")? {
+                        rules.max_attrition = cap;
+                    }
+                    continue;
+                }
                 "coastal" => &mut rules.coastal_permille,
                 "non_coastal" => &mut rules.non_coastal_permille,
                 "development" => &mut rules.development_permille,

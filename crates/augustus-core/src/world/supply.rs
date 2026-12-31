@@ -12,6 +12,7 @@ use super::World;
 /// 补给的静态内容规则。省份修正用千分比；军科表保留每一档声明的原始数值。
 #[derive(Debug, Clone)]
 pub struct LandSupplyRules {
+    pub max_attrition: Money,
     pub coastal_permille: i64,
     pub non_coastal_permille: i64,
     pub development_permille: i64,
@@ -21,6 +22,7 @@ pub struct LandSupplyRules {
 impl Default for LandSupplyRules {
     fn default() -> Self {
         Self {
+            max_attrition: Money::from(5),
             coastal_permille: 0,
             non_coastal_permille: 0,
             development_permille: 20,
@@ -108,7 +110,7 @@ impl World {
         army: &Army,
         province: u32,
         on: Option<GameDate>,
-    ) -> (i64, crate::Money, i64) {
+    ) -> (i64, Money, i64, Money) {
         let tag = &army.country;
         let local = self.leader_rate(army.general, "land_attrition")
             + self.country_rate(tag, crate::ModifierKey::LandAttrition);
@@ -132,6 +134,7 @@ impl World {
             hostile,
             self.regiment_effects(super::revolution::guard::RegimentClass::Cawa)
                 .attrition,
+            self.land_supply_rules.max_attrition,
         )
     }
 
@@ -323,7 +326,7 @@ fn army_loss(
     occupation: u32,
     limit: u32,
     modifier: crate::Money,
-    local: (i64, crate::Money, i64),
+    local: (i64, Money, i64, Money),
 ) -> u32 {
     army.regiments.iter().fold(0u32, |total, regiment| {
         total.saturating_add(scoped_regiment_loss(
@@ -337,9 +340,9 @@ pub(super) fn scoped_regiment_loss(
     occupation: u32,
     limit: u32,
     guard: crate::Money,
-    local: (i64, crate::Money, i64),
+    local: (i64, Money, i64, Money),
 ) -> u32 {
-    let (local, hostile, cawa) = local;
+    let (local, hostile, cawa, cap) = local;
     let local = if regiment.class == super::revolution::guard::RegimentClass::Cawa {
         local + cawa
     } else {
@@ -349,16 +352,17 @@ pub(super) fn scoped_regiment_loss(
         (crate::Money::from(regiment.strength) * hostile / crate::Money::from(100)).floor(),
     )
     .unwrap_or_default();
-    let base = i64::from(regiment_loss(regiment, occupation, limit, guard)) + extra;
+    let base = i64::from(regiment_loss(regiment, occupation, limit, guard, cap)) + extra;
     (base * (1000 + local) / 1000).clamp(0, i64::from(regiment.strength)) as u32
 }
 
-/// 超出上限时百分比为 min(5, 超出团数 × 10 / 上限)，每人损失按这个比例向下取整。
-pub(super) fn regiment_loss(
+/// 超出上限时百分比为 min(陆地上限, 超出团数 × 10 / 上限)，每人损失按这个比例向下取整。
+fn regiment_loss(
     regiment: &crate::Regiment,
     occupation: u32,
     limit: u32,
-    modifier: crate::Money,
+    modifier: Money,
+    cap: Money,
 ) -> u32 {
     let strength = regiment.strength;
     if occupation <= limit {
@@ -367,10 +371,16 @@ pub(super) fn regiment_loss(
     let strength = u128::from(strength);
     let excess = u128::from(occupation - limit);
     let limit = u128::from(limit);
-    let loss = if limit == 0 || excess.saturating_mul(2) >= limit {
-        strength * 5 / 100
+    let ceiling = u128::try_from(
+        (Money::from(regiment.strength) * cap.clamp(Money::ZERO, Money::from(100))
+            / Money::from(100))
+        .floor(),
+    )
+    .unwrap_or_default();
+    let loss = if limit == 0 {
+        ceiling
     } else {
-        strength * excess * 10 / (limit * 100)
+        ceiling.min(strength * excess * 10 / (limit * 100))
     };
     let loss = u32::try_from(loss).unwrap_or(u32::MAX);
     if regiment.class != super::revolution::guard::RegimentClass::RevolutionaryGuard {
