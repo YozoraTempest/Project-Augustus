@@ -208,6 +208,12 @@ impl<'a> Text<'a> {
                     format!(" {}%", Money::new(i64::from(permille), 1)),
                 ),
                 ModifierSource::WarExhaustion => ("war_exhaustion".into(), String::new()),
+                ModifierSource::CapitalCity => ("capital_city".into(), String::new()),
+                ModifierSource::City => ("city".into(), String::new()),
+                ModifierSource::BaseManpower => ("manpower".into(), String::new()),
+                ModifierSource::Blockaded => ("blockaded".into(), String::new()),
+                ModifierSource::TotalBlockaded => ("total_blockaded".into(), String::new()),
+                ModifierSource::WarTaxes => ("war_taxes".into(), String::new()),
                 ModifierSource::Overextension { permille } => (
                     "GOVSC_OVEREXTENSION".into(),
                     format!(" {}%", Money::new(i64::from(permille), 1)),
