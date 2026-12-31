@@ -466,6 +466,9 @@ impl World {
             .values()
             .filter_map(|(old, _)| old.as_deref())
             .collect();
+        for tag in &tags {
+            self.reconcile_league_land(tag);
+        }
         for tag in former_owners {
             self.retire_landless_country(tag);
         }

@@ -1006,6 +1006,7 @@ pub enum EffectStmt {
     PreviewEffects(Vec<Self>),
     /// 当前国家的腐败增量，单位百万分之一。
     AddCorruption(i64),
+    JoinTradeLeague(ScopeRef),
 }
 
 /// 与当前国家有关系的国家范围，作用域会改变当前国家及 PREV。
@@ -1301,6 +1302,7 @@ impl EffectStmt {
             AddMercantilism(_) => push(out, "add_mercantilism"),
             AddCasusBelli { .. } => push(out, "add_casus_belli"),
             DeclareWarWithCb(..) => push(out, "declare_war_with_cb"),
+            JoinTradeLeague(_) => push(out, "join_trade_league"),
             AddHistoricalFriend(_) => push(out, "add_historical_friend"),
             ChangeSkill(power, _) => push(
                 out,

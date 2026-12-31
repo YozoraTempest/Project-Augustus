@@ -123,6 +123,9 @@ pub struct EconomyRules {
     pub occupied_modifiers: BTreeMap<ModifierKey, crate::ModifierValue>,
     /// 由生效属国类型重建，不随存档中的外交规则冻结。
     pub subject_nation_by_type: BTreeMap<String, Vec<crate::script::TriggerExpr>>,
+    pub league_leader: BTreeMap<ModifierKey, crate::ModifierValue>,
+    pub league_member: BTreeMap<ModifierKey, crate::ModifierValue>,
+    pub league_goods_permille: i64,
     pub subject_benefits: BTreeMap<String, SubjectBenefits>,
     pub base_modifiers: BTreeMap<ModifierKey, crate::ModifierValue>,
     pub opening_modifiers:
@@ -214,6 +217,9 @@ impl Default for EconomyRules {
             prosperity_modifiers: BTreeMap::new(),
             occupied_modifiers: BTreeMap::new(),
             subject_nation_by_type: BTreeMap::new(),
+            league_leader: BTreeMap::new(),
+            league_member: BTreeMap::new(),
+            league_goods_permille: 0,
             subject_benefits: BTreeMap::new(),
             base_modifiers: BTreeMap::from([
                 (

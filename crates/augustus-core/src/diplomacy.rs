@@ -607,6 +607,33 @@ impl DiplomacyState {
             == leader
     }
 
+    /// Remove a participant. A departing leader dissolves the league unless a
+    /// successor has first been selected from its own members.
+    pub fn leave_trade_league(&mut self, tag: &str) {
+        self.trade_league_leaders
+            .retain(|member, leader| member != tag && leader != tag);
+    }
+
+    pub fn change_trade_league_leader(&mut self, old: &str, new: &str) -> bool {
+        if self
+            .trade_league_leaders
+            .get(new)
+            .is_none_or(|leader| leader != old)
+        {
+            return false;
+        }
+        self.trade_league_leaders.remove(new);
+        for leader in self
+            .trade_league_leaders
+            .values_mut()
+            .filter(|id| *id == old)
+        {
+            new.clone_into(leader);
+        }
+        self.trade_league_leaders.insert(old.into(), new.into());
+        true
+    }
+
     /// Returns the country's league leader, including the country itself if it leads a league.
     pub fn trade_league_leader(&self, country: &str) -> Option<&str> {
         self.trade_league_leaders

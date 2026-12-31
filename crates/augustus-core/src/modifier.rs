@@ -736,6 +736,12 @@ pub enum ModifierSource {
     Infrastructure {
         levels: u32,
     },
+    TradeLeagueLeader {
+        members: usize,
+    },
+    TradeLeagueMember {
+        leader: String,
+    },
 }
 
 pub type ModifierValue = modifier::ModifierValue<Money>;

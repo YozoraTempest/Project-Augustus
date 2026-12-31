@@ -26,6 +26,7 @@ mod subject_benefits;
 mod subject_permissions;
 mod subject_upgrades;
 mod succession;
+mod trade_leagues;
 mod tributaries;
 pub use annexation::AbsorptionCause;
 pub use marriage::*;

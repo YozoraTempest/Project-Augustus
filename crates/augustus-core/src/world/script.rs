@@ -393,6 +393,15 @@ impl World {
                 self.script_war(tag, &other, *cb, date, sink.as_deref_mut())
                     .map_err(|_| ScriptError::Unavailable)?;
             }
+            JoinTradeLeague(r) => {
+                let leader = c.current.country().ok_or(ScriptError::InvalidScope)?;
+                let Some(ScopeTarget::Country(member)) = c.resolve(self, r) else {
+                    return Err(ScriptError::InvalidScope);
+                };
+                if !self.join_trade_league(leader, &member) {
+                    return Err(ScriptError::Unavailable);
+                }
+            }
             AddHistoricalFriend(r) => {
                 let tag = c.current.country().ok_or(ScriptError::InvalidScope)?;
                 let Some(ScopeTarget::Country(other)) = c.resolve(self, r) else {

@@ -107,6 +107,11 @@ pub fn resolve_binding(block: &str, field: &str, scope: ModifierScope) -> Option
     use ModifierKey::*;
     use StaticBinding::*;
     if scope == ModifierScope::Province {
+        if block == "bonus_from_merchant_republics_for_trade_league_member"
+            && field == "trade_goods_size_modifier"
+        {
+            return Some(Modifier(GoodsProducedModifier));
+        }
         if weather_block(block) {
             return match field {
                 "supply_limit_modifier" if !block.ends_with("_monsoon") => {
@@ -225,6 +230,12 @@ pub fn resolve_binding(block: &str, field: &str, scope: ModifierScope) -> Option
         return Some(Modifier(key));
     }
     Some(match (block, key) {
+        (
+            "scaled_trade_league_leader",
+            TradeSteering | NavalForcelimitFlat | GlobalSailors | LandForcelimitFlat
+            | GlobalManpower,
+        )
+        | ("in_trade_league", GlobalShipTradePower | DiplomaticUpkeep) => Modifier(key),
         (
             "army_tradition",
             LandMoraleModifier

@@ -6,6 +6,7 @@ use super::{ModifierKey, World};
 #[derive(Debug, Clone, Copy, Default)]
 pub(super) struct Sources {
     pub age: bool,
+    pub league: bool,
     pub campaign: bool,
     pub institution: bool,
     pub center_province: bool,
@@ -47,6 +48,14 @@ impl World {
             }
             mark(&mut entries[i]);
         };
+        for &key in self
+            .economy_rules
+            .league_leader
+            .keys()
+            .chain(self.economy_rules.league_member.keys())
+        {
+            include(key, |s| s.league = true);
+        }
         for values in self.campaign_rules.modifiers.values() {
             for &key in values.keys() {
                 include(key, |s| s.campaign = true)
