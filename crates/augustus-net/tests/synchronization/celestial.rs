@@ -16,11 +16,7 @@ use augustus_net::v4::{
 use std::fs;
 use std::sync::LazyLock;
 
-static OPENING: LazyLock<OpeningWorld> = LazyLock::new(opening);
-
-fn opening() -> OpeningWorld {
-    opening_with(&[])
-}
+static OPENING: LazyLock<OpeningWorld> = LazyLock::new(|| opening_with(&[]));
 
 fn opening_with(extra: &[(&str, &str)]) -> OpeningWorld {
     let base = ContentStack::single_base(concat!(

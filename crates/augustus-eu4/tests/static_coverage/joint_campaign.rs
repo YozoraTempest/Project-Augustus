@@ -7,11 +7,7 @@ use augustus_core::{
 use serde_json::{Value, json};
 use std::sync::LazyLock;
 
-static CAMPAIGN: LazyLock<OpeningWorld> = LazyLock::new(campaign);
-
-fn campaign() -> OpeningWorld {
-    campaign_with(&[])
-}
+static CAMPAIGN: LazyLock<OpeningWorld> = LazyLock::new(|| campaign_with(&[]));
 
 fn campaign_with(extra: &[ContentLayer]) -> OpeningWorld {
     let (mut land, _dir) = layer("Mandate of Heaven", &[

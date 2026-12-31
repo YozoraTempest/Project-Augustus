@@ -539,11 +539,7 @@ fn room_query(
 
 const EDUCATION: &str = "fund_new_centers_of_education_decree";
 
-static CELESTIAL_OPENING: LazyLock<OpeningWorld> = LazyLock::new(celestial_opening);
-
-fn celestial_opening() -> OpeningWorld {
-    celestial_with(&[])
-}
+static CELESTIAL_OPENING: LazyLock<OpeningWorld> = LazyLock::new(|| celestial_with(&[]));
 
 fn celestial_with(extra: &[(&str, &str)]) -> OpeningWorld {
     use augustus_eu4::content::{ContentLayer, LayerKind, MountSource};
@@ -7203,11 +7199,8 @@ fn policy_test_opening_with_technologies(tech: &str) -> OpeningWorld {
     .0
 }
 
-static POLICY_TEST_OPENING: LazyLock<OpeningWorld> = LazyLock::new(policy_test_opening);
-
-fn policy_test_opening() -> OpeningWorld {
-    policy_test_opening_with_technologies(POLICY_TEST_TECH)
-}
+static POLICY_TEST_OPENING: LazyLock<OpeningWorld> =
+    LazyLock::new(|| policy_test_opening_with_technologies(POLICY_TEST_TECH));
 
 fn policy_test_complete_groups(world: &mut World, date: GameDate, tag: &str) {
     use augustus_core::{
