@@ -995,6 +995,13 @@ impl World {
                 Money::new(self.power_projection(tag).into(), 2),
                 S::PowerProjection,
             ),
+            "non_accepted_culture" => {
+                let count = self
+                    .owned_land_provinces(tag)
+                    .filter(|&id| self.culture_status(id) == Some(crate::CultureStatus::OtherGroup))
+                    .count();
+                (Money::from(count), S::CulturalDifference)
+            }
             "devotion" => (
                 Money::new(self.devotion_offset_milli(tag)?, 5),
                 S::GovernmentBasis { id: id.into() },

@@ -42,6 +42,7 @@ pub const COUNTRY_POWER_SOURCES: &[&str] = &[
     "republican_tradition",
     "inverse_republican_tradition",
     "devotion",
+    "non_accepted_culture",
     "power_projection",
 ];
 

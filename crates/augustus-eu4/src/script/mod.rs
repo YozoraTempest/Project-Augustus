@@ -244,7 +244,10 @@ pub(crate) fn compile_with_macros(
                 });
                 return;
             }
-            if is_country_power_source(name) && !referenced_static.contains(name) {
+            if is_country_power_source(name)
+                && name != "non_accepted_culture"
+                && !referenced_static.contains(name)
+            {
                 compile_power_fields(c, f, &mut catalog, &government_rules);
             } else {
                 event_modifiers::compile(c, f, &mut catalog, &government_rules);
@@ -452,6 +455,7 @@ pub(crate) fn compile_static_power_sources(
                 || matches!(
                     f.key.as_str(),
                     "over_extension"
+                        | "non_accepted_culture"
                         | "over_governing_capacity_modifier"
                         | "merchants_slandered"
                         | "trade_company_strong"
