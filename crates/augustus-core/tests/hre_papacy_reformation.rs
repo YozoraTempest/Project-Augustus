@@ -567,3 +567,6 @@ fn reformation_center_trigger_and_enabled_religion_switch_follow_state() {
         0
     );
 }
+
+#[path = "hre_papacy_reformation/benefits.rs"]
+mod benefits;
