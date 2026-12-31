@@ -94,6 +94,17 @@ pub(super) fn load(content: &ContentRoot, opening: &OpeningWorld) -> Result<Colo
                     .and_then(|h| h.native_aggressiveness)
                     .unwrap_or_default(),
                 ferocity: history.and_then(|h| h.native_ferocity).unwrap_or_default(),
+                placement_penalty_bp: match geo
+                    .province_view
+                    .geography
+                    .climates
+                    .get(&id)
+                    .map(String::as_str)
+                {
+                    Some("arctic") => 200,
+                    Some("arid" | "tropical") => 100,
+                    _ => 0,
+                },
                 climate: geo.province_view.geography.climates.get(&id).cloned(),
                 goods,
                 original_good: p.trade_good.clone(),

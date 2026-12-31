@@ -26,12 +26,12 @@ impl World {
         {
             return Some(0);
         }
-        // Each point of climate growth penalty also costs 0.1 percentage points.
+        // Placement is a separate probability, not annual population.
         let climate = self
             .colony_rules
             .sites
             .get(&id)
-            .map_or(0, |s| s.growth_penalty() * 10);
+            .map_or(0, |s| s.placement_penalty_bp);
         Some(
             (500 + i64::from(c.population) * 5
                 + self.country_rate(&c.owner, K::ColonistPlacementChance) * 10

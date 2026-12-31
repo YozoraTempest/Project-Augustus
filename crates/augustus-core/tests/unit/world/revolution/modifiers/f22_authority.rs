@@ -43,3 +43,68 @@ fn zealous_government_suspends_absolutism_and_pays_for_each_strengthening_once()
     assert_eq!(w.revolutionary_zeal("FRA").unwrap().0, 5000);
     assert_eq!(rate(&w), before - 58);
 }
+
+#[test]
+fn golden_era_reprices_and_clips_zeal_on_the_exact_day() {
+    use crate::{AgeObjectiveDef, Command, SavedGame, Simulation, revolution_types::MilliPoints};
+    for bonus in [None, Some(0), Some(-12500), Some(10000), Some(200000)] {
+        let rules = AgeRules {
+            golden_era_years: 1,
+            golden_era_zeal_milli: bonus,
+            definitions: vec![AgeDef {
+                id: "age_of_revolutions".into(),
+                start_year: 1700,
+                can_start: TriggerExpr::Always(true),
+                religious_conflicts: false,
+                papacy_factor_permille: 0,
+                absolutism_actions: Default::default(),
+                objectives: ["bay", "city", "river"]
+                    .map(|id| AgeObjectiveDef {
+                        id: id.into(),
+                        allow: TriggerExpr::Always(true),
+                        condition: TriggerExpr::Always(true),
+                    })
+                    .into(),
+                abilities: vec![],
+            }],
+            ..Default::default()
+        };
+        let initial = world().with_age_rules(rules, date());
+        let mut w = initial.clone();
+        assert_eq!(w.max_revolutionary_zeal("FRA"), None);
+        embrace(&mut w, "FRA");
+        for id in [1, 2] {
+            w.set_revolution_in_province(id, false, None);
+        }
+        let base = w.max_revolutionary_zeal("FRA").unwrap().0;
+        assert!(base < 100000);
+        w.execute(
+            Command::StartGoldenAge {
+                country: "FRA".into(),
+            },
+            date(),
+        )
+        .unwrap();
+        let cap = (base + bonus.unwrap_or_default()).clamp(0, 100000);
+        assert_eq!(w.max_revolutionary_zeal("FRA"), Some(MilliPoints(cap)));
+        w.add_revolutionary_zeal("FRA", MilliPoints(200000))
+            .unwrap();
+        assert_eq!(w.revolutionary_zeal("FRA"), Some(MilliPoints(cap)));
+        // The revolution helper seeds enlightenment without an institution definition.
+        // Once the reform is active, use the empty institution catalog for both sides.
+        w = w.with_institution_rules(Default::default(), date());
+        let mut resumed = SavedGame::capture(&w, &Simulation::new(date()), "FRA")
+            .restore(&initial)
+            .unwrap();
+        let end = w.ages().countries["FRA"].golden_age_until.unwrap();
+        for state in [&mut w, &mut resumed.world] {
+            assert_eq!(state.max_revolutionary_zeal("FRA"), Some(MilliPoints(cap)));
+            state.advance_age_dates(end);
+            assert_eq!(state.max_revolutionary_zeal("FRA"), Some(MilliPoints(base)));
+            assert_eq!(
+                state.revolutionary_zeal("FRA"),
+                Some(MilliPoints(base.min(cap)))
+            );
+        }
+    }
+}

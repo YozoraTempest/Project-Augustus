@@ -834,21 +834,26 @@ impl World {
                 value: ModifierValue::Flat(Money::new(unrest, 3)),
             });
         }
-        for (source, amount) in [
+        for (source, rate, basis) in [
             (
                 ModifierSource::Separatism,
-                i64::from(self.separatism_milli(id) / 2),
+                self.rebel_rules.unrest_per_year,
+                Self::separatism_milli as fn(&Self, u32) -> u32,
             ),
             (
                 ModifierSource::RebelSuppression,
-                -i64::from(self.suppression_milli(id)),
+                self.rebel_rules.unrest_per_suppression,
+                Self::suppression_milli,
             ),
         ] {
-            if amount != 0 {
+            if let Some(rate) = rate.filter(|v| !v.is_zero())
+                && let points = basis(self, id)
+                && points > 0
+            {
                 modifiers.push(ModifierEntry {
                     scope: ModifierScope::Province,
                     source,
-                    value: ModifierValue::Flat(Money::new(amount, 3)),
+                    value: ModifierValue::Flat(rate * Money::new(points.into(), 3)),
                 });
             }
         }

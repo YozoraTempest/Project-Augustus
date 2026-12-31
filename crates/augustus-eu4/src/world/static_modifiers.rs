@@ -288,3 +288,47 @@ pub fn loyalty_key(field: &str) -> Option<ModifierKey> {
         _ => return None,
     })
 }
+
+/// 可见末段整体替换，段内末项胜出。缺项与显式零在规则表中可区分。
+pub(super) fn local_rates(
+    stack: &crate::content::ContentStack,
+    rebels: &mut augustus_core::RebelRules,
+    diagnostics: &mut Vec<script::ScriptDiagnostic>,
+) -> std::collections::BTreeMap<String, augustus_core::Money> {
+    let mut climate = std::collections::BTreeMap::new();
+    script::for_file(
+        stack,
+        "common/static_modifiers",
+        diagnostics,
+        |path, fields, diagnostics| {
+            for block in fields {
+                let mut value = |key: &str| {
+                    let field = block.fields.iter().rev().find(|v| v.key == key)?;
+                    let amount = field
+                        .value
+                        .as_deref()
+                        .filter(|_| field.op == jomini::text::Operator::Equal)
+                        .and_then(|v| v.parse::<augustus_core::Money>().ok())
+                        .filter(|v| v.abs() <= augustus_core::Money::from(1_000_000));
+                    if amount.is_none() {
+                        diagnostics.push(field.invalid(path.clone()));
+                    }
+                    amount
+                };
+                match block.key.as_str() {
+                    "nationalism" => rebels.unrest_per_year = value("local_unrest"),
+                    "friendly_regiments" => rebels.unrest_per_suppression = value("local_unrest"),
+                    "arctic" | "tropical" | "arid" => {
+                        if let Some(amount) = value("local_colonial_growth") {
+                            climate.insert(block.key, amount);
+                        } else {
+                            climate.remove(&block.key);
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        },
+    );
+    climate
+}
