@@ -388,6 +388,57 @@ fn comparison(op: Operator) -> Option<CompareOp> {
     })
 }
 
+// Fold two local exports into one live comparison. No writes to persistent script variables.
+fn exported_comparison(f: &Field) -> Option<T> {
+    let object =
+        |field: &Field| field.op == Operator::Equal && !field.non_object && field.value.is_none();
+    let [a, b, test] = f.fields.as_slice() else {
+        return None;
+    };
+    if !object(f) {
+        return None;
+    }
+    let mut exports = std::collections::BTreeMap::new();
+    for export in [a, b] {
+        if !object(export)
+            || export.key != "export_to_variable"
+            || export.fields.len() != 2
+            || export.fields.iter().any(|v| v.op != Operator::Equal)
+        {
+            return None;
+        }
+        let name = scalar_id(export.get("variable_name")?)?;
+        let key = parse_modifier_key(scalar_id(export.get("value")?)?.strip_prefix("modifier:")?)?;
+        if exports.insert(name, key).is_some() {
+            return None;
+        }
+    }
+    let negated = test.key.eq_ignore_ascii_case("not");
+    let check = if negated && object(test) && test.fields.len() == 1 {
+        &test.fields[0]
+    } else {
+        test
+    };
+    if check.key != "check_variable" || !object(check) {
+        return None;
+    }
+    let [left, right] = check.fields.as_slice() else {
+        return None;
+    };
+    let resolve = |v: &Field| {
+        if v.key != "which" || v.op != Operator::Equal {
+            return None;
+        }
+        exports.get(scalar_id(v)?).copied()
+    };
+    let expr = T::CompareModifiers(resolve(left)?, resolve(right)?);
+    Some(if negated {
+        T::Not(Box::new(expr))
+    } else {
+        expr
+    })
+}
+
 fn global_modifier_condition(f: &Field) -> Option<T> {
     if f.non_object || f.op != Operator::Equal || f.fields.len() != 2 {
         return None;
@@ -1062,6 +1113,7 @@ impl Compiler<'_> {
             }
             "senior_union_with" => T::SeniorUnionWith(scope(scalar_id(f)?)?),
             "overlord_of" => T::OverlordOf(scope(v?)?),
+            "variable_arithmetic_trigger" => return exported_comparison(f),
             "check_variable" => {
                 let (name, rhs, op) = f.variable()?;
                 return Some(T::CheckVariable(

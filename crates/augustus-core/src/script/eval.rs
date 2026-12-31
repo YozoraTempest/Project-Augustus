@@ -1379,6 +1379,11 @@ impl<'a> Evaluator<'a> {
                 let rhs = Target::Country(other(r)?);
                 op.matches(self.metric(c, m, c.current)?, self.metric(c, m, rhs)?)
             }
+            CompareModifiers(left, right) => {
+                country()?;
+                let read = |key| self.metric(c, &Metric::GlobalModifierValue(key), c.current);
+                read(*left)? >= read(*right)?
+            }
             CheckVariable(name, op, rhs) => {
                 let target = c.current.owned()?;
                 op.matches(s.variable(&target, name), s.operand(&target, rhs))

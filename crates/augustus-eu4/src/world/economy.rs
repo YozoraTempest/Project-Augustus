@@ -437,6 +437,14 @@ pub(super) fn load(
                     rules.mercantilism_modifiers.clear();
                     "global_prov_trade_power_modifier"
                 }
+                "land_forcelimit" => {
+                    rules.pronoiars_per_hundred = Money::ZERO;
+                    "num_of_pronoiars"
+                }
+                "diplomatic_reputation" => {
+                    rules.soyurghals_per_reputation = Money::ZERO;
+                    "num_of_soyurghals"
+                }
                 "legitimacy" => "",
                 _ => continue,
             };
@@ -484,6 +492,8 @@ pub(super) fn load(
                 }
                 let amount = parse_money(&raw, &file.path, field)?;
                 match field {
+                    "num_of_pronoiars" => rules.pronoiars_per_hundred = amount,
+                    "num_of_soyurghals" => rules.soyurghals_per_reputation = amount,
                     "province_trade_power_value" => rules.trade_power_per_dev = Some(amount),
                     "global_prov_trade_power_modifier" => rules.mercantilism_trade_power = amount,
                     "trade_goods_size" if amount >= Money::ZERO => {

@@ -602,6 +602,7 @@ pub enum TriggerExpr {
     DevelopmentOfOverlordFraction(CompareOp, i64),
     IsInWar(Box<WarFilter>),
     HasReligiousSchoolOf(ScopeRef),
+    CompareModifiers(ModifierKey, ModifierKey),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
