@@ -4303,3 +4303,6 @@ mod local_rates;
 mod local_yields;
 #[path = "static_coverage/war_costs.rs"]
 mod war_costs;
+
+#[path = "static_coverage/officers.rs"]
+mod officers;

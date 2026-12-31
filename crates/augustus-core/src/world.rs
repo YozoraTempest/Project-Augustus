@@ -1234,6 +1234,11 @@ impl World {
             });
         }
         self.collect_center_modifiers(id, key, &mut modifiers);
+        if key == ModifierKey::GoodsProducedModifier
+            && let Some(owner) = province.owner.as_deref()
+        {
+            self.collect_league_goods(id, owner, &mut modifiers);
+        }
         self.collect_company_modifiers(id, key, &mut modifiers, context.regions);
         if province.hre && !self.hre.dissolved {
             for r in self.enacted() {
@@ -1337,6 +1342,9 @@ impl World {
         self.collect_government_modifiers(tag, key, modifiers);
         self.collect_mechanic_modifiers(tag, key, modifiers);
         let sources = self.modifier_sources(key);
+        if sources.league {
+            self.collect_league_modifiers(tag, key, modifiers);
+        }
         if sources.campaign {
             self.collect_campaign(tag, key, modifiers);
         }

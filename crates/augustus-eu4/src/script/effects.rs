@@ -835,6 +835,7 @@ impl Compiler<'_> {
             "add_war_exhaustion" => E::AddWarExhaustion(f.number(1000)?),
             "add_corruption" => E::AddCorruption(effect_micro(f)?),
             "create_alliance" | "break_alliance" => E::Alliance(scope(v?)?, k == "create_alliance"),
+            "join_trade_league" => E::JoinTradeLeague(country_scope(scalar_arg(f)?)?),
             "add_historical_friend" | "remove_historical_friend" => {
                 E::HistoricalFriend(country_scope(scalar_arg(f)?)?, k == "add_historical_friend")
             }

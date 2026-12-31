@@ -1016,6 +1016,14 @@ impl World {
                 *incoming.entry(treaty.recipient.as_str()).or_default() += moved;
             }
         }
+        // League dues use the same pre-merchant weights as compulsory trade transfers.
+        for (member, leader) in &self.diplomacy.trade_league_leaders {
+            if let Some(own) = power.get_mut(member.as_str()) {
+                let moved = *own / 2;
+                *own -= moved;
+                *incoming.entry(leader.as_str()).or_default() += moved;
+            }
+        }
         for (actor, value) in incoming {
             *power.entry(actor).or_default() += value;
         }

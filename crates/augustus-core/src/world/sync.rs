@@ -2256,6 +2256,17 @@ impl AuthoritativeDelta {
         }) {
             return Err(InvalidPatch);
         }
+        for (tag, tie) in &self.tables.subjects {
+            if let Some(tie) = tie
+                && tie.officers
+                && (tag == &tie.overlord
+                    || !registered(tag)
+                    || !registered(&tie.overlord)
+                    || !w.valid_officers(tie))
+            {
+                return Err(InvalidPatch);
+            }
+        }
         for (tag, owner) in self
             .tables
             .tributary_overlords

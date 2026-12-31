@@ -77,7 +77,16 @@ pub(super) fn load(
                 let values = super::economy::read_modifier_values(
                     &file,
                     &object,
-                    super::static_modifiers::parse_value,
+                    |field, raw| {
+                        if field == "liberty_desire" {
+                            Some((
+                                augustus_core::ModifierKey::SubjectLibertyDesire,
+                                augustus_core::ModifierValue::Flat(raw.parse().ok()?),
+                            ))
+                        } else {
+                            super::static_modifiers::parse_value(field, raw)
+                        }
+                    },
                     |_, _| true,
                 )?;
                 modifiers.insert(name.into_owned(), values);
@@ -279,6 +288,7 @@ fn resolve(
             "has_overlords_ruler" => rules.has_overlords_ruler = boolean()?,
             "has_colonial_parent" => rules.has_colonial_parent = boolean()?,
             "is_colony_subtype" => rules.is_colony_subtype = boolean()?,
+            "send_officers" => rules.send_officers = boolean()?,
             "is_march" => rules.is_march = boolean()?,
             "takes_diplo_slot" => rules.takes_diplo_slot = boolean()?,
             "can_be_annexed" => rules.can_be_annexed = boolean()?,

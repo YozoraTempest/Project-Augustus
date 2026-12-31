@@ -375,3 +375,55 @@ fn paid_levels_and_wartime_state_survive_save_and_checkpoint_together() {
     bad["game"]["infrastructure_payments"]["1"]["charges"][0]["paid"] = serde_json::json!(49);
     assert!(restore(bad).is_err());
 }
+
+#[test]
+fn member_patrol_splits_boosted_power_once_then_stops_on_exit() {
+    let date = GameDate::new(1450, 1, 2).unwrap();
+    let world = coast(date, 200);
+    let mut rules = world.economy_rules().clone();
+    rules.league_member.insert(
+        ModifierKey::GlobalShipTradePower,
+        ModifierValue::Permille(200),
+    );
+    let mut ties = world.diplomacy().clone();
+    assert!(ties.add_opening_trade_league_member("CCC", "AAA"));
+    let mut world = world.with_economy_rules(rules).with_diplomacy(ties);
+    world
+        .execute(
+            Command::BuildShip {
+                country: "AAA".into(),
+                province: 1,
+                kind: ShipKind::Light,
+            },
+            date,
+        )
+        .unwrap();
+    let mut sim = Simulation::new(date);
+    sim.advance_days(&mut world, 2, None);
+    let fleet_id = *world.fleets().keys().next().unwrap();
+    let power = |w: &World| w.trade_projection().nodes["home"].powers.clone();
+    let start = power(&world);
+    let mut without = world.clone();
+    assert!(without.leave_trade_league("AAA"));
+    let solo = power(&without);
+    for w in [&mut world, &mut without] {
+        w.execute(
+            Command::AssignFleetProtectTrade {
+                country: "AAA".into(),
+                fleet_id,
+                node_id: "home".into(),
+            },
+            sim.clock().date(),
+        )
+        .unwrap();
+    }
+    sim.clone().advance_days(&mut world, 1, None);
+    sim.advance_days(&mut without, 1, None);
+    let patrolled = power(&world);
+    for country in ["AAA", "CCC"] {
+        assert_eq!(patrolled[country] - start[country], Money::new(12, 1));
+    }
+    assert_eq!(power(&without)["AAA"] - solo["AAA"], Money::from(2));
+    assert!(world.leave_trade_league("AAA"));
+    assert_eq!(power(&world), power(&without));
+}

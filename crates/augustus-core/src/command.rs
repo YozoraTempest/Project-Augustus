@@ -856,6 +856,11 @@ pub enum Command {
         province: u32,
         kind: crate::ShipKind,
     },
+    SetSendOfficers {
+        actor: String,
+        subject: String,
+        enabled: bool,
+    },
 }
 
 /// 交互报价锁定的支付快照；无付费动作必须显式声明 `None`。
@@ -1093,6 +1098,7 @@ impl Command {
             | Self::DiplomaticMission { actor, .. }
             | Self::SendScriptedAction { actor, .. }
             | Self::RespondDiplomaticOffer { actor, .. }
+            | Self::SetSendOfficers { actor, .. }
             | Self::UpgradeSubject { actor, .. }
             | Self::RespondPeace { actor, .. }
             | Self::DynasticAction { actor, .. }
@@ -2397,6 +2403,14 @@ impl World {
             } => {
                 self.change_rival(&actor, &current, &next, date)
                     .map_err(CommandError::Rival)?;
+                Ok(CommandOutcome::Applied)
+            }
+            Command::SetSendOfficers {
+                actor,
+                subject,
+                enabled,
+            } => {
+                self.set_send_officers(&actor, &subject, enabled)?;
                 Ok(CommandOutcome::Applied)
             }
             Command::UpgradeSubject {

@@ -80,7 +80,11 @@ fn load_layered_modifiers(
             let yield_source = static_modifiers::yield_source(&block);
             let ordinary_block = matches!(
                 block.as_ref(),
-                "bankruptcy"
+                "send_officers"
+                    | "scaled_trade_league_leader"
+                    | "in_trade_league"
+                    | "bonus_from_merchant_republics_for_trade_league_member"
+                    | "bankruptcy"
                     | "peace"
                     | "autonomy_increased"
                     | "autonomy_decreased"
@@ -147,7 +151,20 @@ fn load_layered_modifiers(
                 }
                 continue;
             }
+            if block == "bonus_from_merchant_republics_for_trade_league_member" {
+                let rates = filtered_modifier_values(&file, &object, |field, _| {
+                    field == "trade_goods_size_modifier"
+                })?;
+                rules.league_goods_permille = match rates.get(&ModifierKey::GoodsProducedModifier) {
+                    Some(ModifierValue::Permille(rate)) => *rate,
+                    _ => 0,
+                };
+                continue;
+            }
             if let Some(target) = match block.as_ref() {
+                "send_officers" => Some(&mut rules.officers),
+                "scaled_trade_league_leader" => Some(&mut rules.league_leader),
+                "in_trade_league" => Some(&mut rules.league_member),
                 "peace" => {
                     rules.peace_declared = true;
                     Some(&mut rules.peace_modifiers)
@@ -382,6 +399,12 @@ pub(super) fn load(
     let mut rules = EconomyRules {
         weather,
         overextension_modifiers: BTreeMap::new(),
+        officer_maintenance: defines
+            .money("NCountry", "SEND_OFFICERS_MAINTENANCE_MULTIPLIER")?
+            .unwrap_or_default(),
+        officer_liberty: defines
+            .money("NCountry", "SEND_OFFICERS_LIBERTY")?
+            .unwrap_or_default(),
         war_taxes_monthly_mil: defines.u32("NCountry", "PS_RAISE_WAR_TAXES")?.unwrap_or(2),
         war_taxes_min_mil: defines
             .u32("NCountry", "PS_WAR_TAXES_LIMIT_MIN")?

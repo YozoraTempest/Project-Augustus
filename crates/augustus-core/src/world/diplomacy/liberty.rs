@@ -111,7 +111,20 @@ impl World {
             Money::from(dev) * per_dev * Money::new(factor, 3)
         };
         let reduction = self.country_flat(overlord, ModifierKey::ReducedLibertyDesire);
-        let upgrade = self.subject_upgrade_liberty_desire(subject);
+        let mut direct = crate::ModifierAccumulator::new(ModifierKey::SubjectLibertyDesire);
+        if self
+            .modifier_sources(ModifierKey::SubjectLibertyDesire)
+            .subject
+        {
+            self.collect_subject_benefits(subject, ModifierKey::SubjectLibertyDesire, &mut direct);
+        }
+        let upgrade = self.subject_upgrade_liberty_desire(subject)
+            + direct.finish().flat_total
+            + if tie.officers {
+                self.economy_rules.officer_liberty
+            } else {
+                Money::ZERO
+            };
         let base = if let Some(rules) = rules {
             let liberty = &self.diplomacy_rules.liberty;
             let subject_country = self.country(subject)?;

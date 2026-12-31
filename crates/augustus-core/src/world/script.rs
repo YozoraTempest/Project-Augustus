@@ -393,6 +393,15 @@ impl World {
                 self.script_war(tag, &other, *cb, date, sink.as_deref_mut())
                     .map_err(|_| ScriptError::Unavailable)?;
             }
+            JoinTradeLeague(r) => {
+                let leader = c.current.country().ok_or(ScriptError::InvalidScope)?;
+                let Some(ScopeTarget::Country(member)) = c.resolve(self, r) else {
+                    return Err(ScriptError::InvalidScope);
+                };
+                if !self.join_trade_league(leader, &member) {
+                    return Err(ScriptError::Unavailable);
+                }
+            }
             AddHistoricalFriend(r) => {
                 let tag = c.current.country().ok_or(ScriptError::InvalidScope)?;
                 let Some(ScopeTarget::Country(other)) = c.resolve(self, r) else {
@@ -859,6 +868,7 @@ impl World {
                         return Ok(());
                     }
                     self.mark_colonial_independence(subject);
+                    self.recall_officers(subject);
                     self.diplomacy.subjects.remove(subject);
                     self.diplomacy.tributary_overlords.remove(subject);
                     self.diplomacy.annexations.remove(subject);
@@ -1505,6 +1515,10 @@ impl World {
         {
             return Ok(());
         }
+        let had_officers = self
+            .diplomacy
+            .subject(subject)
+            .is_some_and(|tie| tie.officers);
         if type_id == "tributary_state" {
             let previous = self.diplomacy.subjects.remove(subject);
             if !self.diplomacy.add_opening_tributary(overlord, subject) {
@@ -1527,6 +1541,11 @@ impl World {
         }
         self.diplomacy.annexations.remove(subject);
         self.reconcile_subject_missionaries(subject);
+        if had_officers {
+            self.clamp_country_army_morale(subject);
+            self.change_log.country(D::MILITARY | D::MODIFIERS, subject);
+            self.change_log.country(D::TREASURY, overlord);
+        }
         if let Some(previous) = previous_desire {
             self.restore_script_liberty(subject, previous);
         }

@@ -226,7 +226,15 @@ impl Batch {
                     } else {
                         OnceLock::new()
                     },
-                    dynamic: power.iter().any(|&(actor, _)| self.scripted(world, actor)),
+                    // Member output depends on all competitors, patrols and one-hop propagation.
+                    dynamic: power.iter().any(|&(actor, _)| {
+                        self.scripted(world, actor)
+                            || (world.economy_rules.league_goods_permille != 0
+                                && world
+                                    .diplomacy
+                                    .trade_league_leaders
+                                    .contains_key(world.countries.at(actor).tag()))
+                    }),
                     power,
                 }
             })
