@@ -12996,9 +12996,9 @@ fn real_eu4_policy_declarations_and_idea_classification() {
         assert!(!def.effect_declared && !def.removed_effect_declared);
     }
     assert_eq!(report.counts.modifier_entries, 387);
-    assert_eq!(report.counts.mapped_modifiers, 321);
-    assert_eq!(report.counts.unmapped_modifiers, 66);
-    assert_eq!(report.counts.distinct_unmapped_modifier_keys, 58);
+    assert_eq!(report.counts.mapped_modifiers, 323);
+    assert_eq!(report.counts.unmapped_modifiers, 64);
+    assert_eq!(report.counts.distinct_unmapped_modifier_keys, 56);
     for id in [
         "maritime_expertise_act",
         "the_recruiting_act",
@@ -13031,8 +13031,8 @@ fn real_eu4_policy_declarations_and_idea_classification() {
         .filter(|modifier| modifier.state == PolicyModifierState::UnmappedKey)
         .map(|modifier| modifier.key.as_str())
         .collect();
-    assert_eq!(unmapped_occurrences, 66);
-    assert_eq!(unmapped_keys.len(), 58);
+    assert_eq!(unmapped_occurrences, 64);
+    assert_eq!(unmapped_keys.len(), 56);
     let first_batch_modifiers: BTreeSet<ModifierKey> = rules
         .definitions
         .values()
@@ -13407,7 +13407,7 @@ fn real_eu4_policy_declarations_and_idea_classification() {
         );
     }
     assert_eq!(consumed_occurrences, 100);
-    assert_eq!(report.counts.missing_consumer_modifiers, 221);
+    assert_eq!(report.counts.missing_consumer_modifiers, 223);
     let press = rules.definition("the_licensing_of_the_press_act").unwrap();
     assert_eq!(press.class, PolicyClass::MissingIdeaGroup);
     assert_eq!(press.support.status, PolicySupportStatus::Blocked);
@@ -16707,4 +16707,90 @@ fn real_power_sources_with_default_and_all_packs() {
             augustus_core::Money::new(1, 1)
         );
     }
+}
+
+#[test]
+#[ignore = "requires local EU4 1.37.5 runtime and POLICY_CSV"]
+fn real_eu4_export_policy_rows() {
+    let root = std::path::PathBuf::from(std::env::var_os("EU4_GAME_DIR").unwrap());
+    let stack = ContentStack::single_base(&root);
+    let (mut catalog, _) = crate::compile_script_catalog(&stack);
+    let mut rules = std::mem::take(&mut catalog.policy_rules);
+    let mut report = std::mem::take(&mut catalog.policy_report);
+    let ideas = policy_idea_rules_from_stack(&stack);
+    super::policies::link(&mut rules, &mut report, Some(&catalog), Some(&ideas));
+    let mut csv = csv::Writer::from_path(std::env::var_os("POLICY_CSV").unwrap()).unwrap();
+    csv.write_record([
+        "policy",
+        "file",
+        "line",
+        "key",
+        "occurrence",
+        "unit",
+        "raw",
+        "target",
+        "state",
+        "power",
+        "class",
+        "executable",
+        "gaps",
+    ])
+    .unwrap();
+    let mut total = 0;
+    for (id, def) in &rules.definitions {
+        let path = &report.effective_sources[id].path;
+        let bytes = fs::read(root.join(path)).unwrap();
+        let source = String::from_utf8_lossy(&bytes);
+        // Only locate lines in vanilla files. The compiler determines membership and order.
+        let mut assignments = source.lines().enumerate().filter_map(|(i, line)| {
+            let (key, value) = line.split('#').next()?.split_once('=')?;
+            Some((i + 1, key.trim(), value.trim()))
+        });
+        assignments.find(|(_, k, _)| *k == id).unwrap();
+        let mut counts = std::collections::BTreeMap::new();
+        for m in &def.modifiers {
+            let (line, _, raw) = assignments.find(|(_, k, _)| *k == m.key).unwrap();
+            assert!(
+                matches!(raw, "yes" | "no") || raw.parse::<f64>().is_ok(),
+                "{id} {line}"
+            );
+            let n = counts.entry(&m.key).or_insert(0);
+            *n += 1;
+            let unit = match m.value {
+                Some(augustus_core::ModifierValue::Flat(_)) => "Flat",
+                Some(augustus_core::ModifierValue::Permille(_)) => "Permille",
+                None => "Unknown",
+            };
+            csv.serialize((
+                id,
+                path,
+                line,
+                &m.key,
+                *n,
+                unit,
+                raw,
+                m.target,
+                format!("{:?}", m.state),
+                def.power,
+                format!("{:?}", def.class),
+                def.is_executable(),
+                def.support
+                    .gaps
+                    .iter()
+                    .map(|g| {
+                        format!(
+                            "{}={}",
+                            g.code.as_str(),
+                            g.key.as_deref().unwrap_or_default()
+                        )
+                    })
+                    .collect::<Vec<_>>()
+                    .join("|"),
+            ))
+            .unwrap();
+            total += 1;
+        }
+    }
+    csv.flush().unwrap();
+    assert_eq!(total, 387);
 }
