@@ -1155,3 +1155,46 @@ fn slot_exports_compare_fractional_capacity_and_mission_claims_separately() {
     assert_eq!(removed["eligible_count"], 0);
     assert!(removed["comparison"].is_null());
 }
+
+#[test]
+fn special_unit_observation_separates_contracts_from_unimplemented_actions() {
+    let (rules, _dir) = layer(
+        "horizon",
+        &[(
+            "common/static_modifiers/z.txt",
+            "
+        samurai_regiment = { discipline = 0.25 }
+        voc_indiamen_ship = { ship_trade_power_modifier = 0.2 }
+        marine_regiment = { regiment_disembark_speed = 0.5 }
+        janissary_regiment = { assault_fort_ability = 0.5 }
+    ",
+        )],
+    );
+    let content = stack(&[rules]);
+    let game = opening(&content).unwrap();
+    let rows = audit::report(&scan::scan(&content).unwrap(), Some(game.state()));
+    for (id, key, endpoint, value) in [
+        ("samurai_regiment", "discipline", "regiment_effects", 250),
+        (
+            "voc_indiamen_ship",
+            "ship_trade_power_modifier",
+            "ship_effects",
+            200,
+        ),
+    ] {
+        let t = current_trace(&rows, id, key);
+        assert_eq!(t["actual"]["permille"], value, "{t}");
+        assert_eq!(t["consumer"], endpoint);
+        assert!(t["blocker"].is_string());
+        assert!(t["sample"].is_null());
+        assert_eq!(t["settlement"], "未执行");
+    }
+    for (id, key) in [
+        ("marine_regiment", "regiment_disembark_speed"),
+        ("janissary_regiment", "assault_fort_ability"),
+    ] {
+        let t = current_trace(&rows, id, key);
+        assert!(t["consumer"].is_null());
+        assert_eq!(t["consumption"], "未消费");
+    }
+}

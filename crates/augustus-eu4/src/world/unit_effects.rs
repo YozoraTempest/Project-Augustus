@@ -6,7 +6,7 @@ use augustus_core::{
 };
 
 #[derive(Clone, Copy)]
-pub(super) enum Block {
+pub enum Block {
     Land(Land),
     Ship(Ship),
     Province,
@@ -21,7 +21,7 @@ enum Slot<'a> {
 }
 
 impl Block {
-    pub(super) fn identify(name: &str) -> Option<Self> {
+    pub fn identify(name: &str) -> Option<Self> {
         Some(match name {
             "mamluks_regiment" => Self::Land(Land::Mamluks),
             "qizilbash_regiment" => Self::Land(Land::Qizilbash),
@@ -374,4 +374,27 @@ pub(super) fn install_levies(
         );
     }
     Ok(())
+}
+
+impl Block {
+    /// The offline reader uses the same typed slot and precision as installation.
+    pub fn effect_value(
+        self,
+        rules: &UnitEffects,
+        key: &str,
+    ) -> Option<augustus_core::ModifierValue> {
+        use augustus_core::ModifierValue;
+        let mut values = rules.clone();
+        Some(match self.slot(&mut values, key)? {
+            Slot::Rate(v) => ModifierValue::Permille(*v),
+            Slot::Flat(v) => ModifierValue::Flat(*v),
+            Slot::Flag(v) => ModifierValue::Flat(Money::from(u32::from(*v))),
+        })
+    }
+
+    pub fn declared_effect(self, key: &str, raw: &str) -> Option<augustus_core::ModifierValue> {
+        let mut rules = UnitEffects::default();
+        self.assign(&mut rules, key, Some(raw))?;
+        self.effect_value(&rules, key)
+    }
 }

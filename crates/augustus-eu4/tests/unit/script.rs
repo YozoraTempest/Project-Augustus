@@ -12932,9 +12932,22 @@ fn real_eu4_policy_declarations_and_idea_classification() {
         assert!(!def.effect_declared && !def.removed_effect_declared);
     }
     assert_eq!(report.counts.modifier_entries, 387);
-    assert_eq!(report.counts.mapped_modifiers, 313);
-    assert_eq!(report.counts.unmapped_modifiers, 74);
-    assert_eq!(report.counts.distinct_unmapped_modifier_keys, 63);
+    assert_eq!(report.counts.mapped_modifiers, 321);
+    assert_eq!(report.counts.unmapped_modifiers, 66);
+    assert_eq!(report.counts.distinct_unmapped_modifier_keys, 58);
+    for id in [
+        "maritime_expertise_act",
+        "the_recruiting_act",
+        "trained_marines_act",
+    ] {
+        let entry = rules.definitions[id]
+            .modifiers
+            .iter()
+            .find(|m| m.key == "allowed_marine_fraction")
+            .unwrap();
+        assert_eq!(entry.target, Some(ModifierKey::AllowedMarineFraction));
+        assert_eq!(entry.state, PolicyModifierState::MissingConsumer);
+    }
     assert_eq!(report.counts.has_idea_group_references, 406);
     assert_eq!(report.counts.full_idea_group_references, 406);
     assert_eq!(report.counts.unresolved_gate_references, 812);
@@ -12954,8 +12967,8 @@ fn real_eu4_policy_declarations_and_idea_classification() {
         .filter(|modifier| modifier.state == PolicyModifierState::UnmappedKey)
         .map(|modifier| modifier.key.as_str())
         .collect();
-    assert_eq!(unmapped_occurrences, 74);
-    assert_eq!(unmapped_keys.len(), 63);
+    assert_eq!(unmapped_occurrences, 66);
+    assert_eq!(unmapped_keys.len(), 58);
     let first_batch_modifiers: BTreeSet<ModifierKey> = rules
         .definitions
         .values()
@@ -13218,13 +13231,13 @@ fn real_eu4_policy_declarations_and_idea_classification() {
     assert_eq!(report.class_counts.adm.p, 4);
     assert_eq!(report.class_counts.adm.total(), 67);
     assert_eq!(report.class_counts.dip.g, 35);
-    assert_eq!(report.class_counts.dip.u, 8);
-    assert_eq!(report.class_counts.dip.c, 26);
+    assert_eq!(report.class_counts.dip.u, 7);
+    assert_eq!(report.class_counts.dip.c, 27);
     assert_eq!(report.class_counts.dip.p, 2);
     assert_eq!(report.class_counts.dip.total(), 71);
     assert_eq!(report.class_counts.mil.g, 28);
-    assert_eq!(report.class_counts.mil.u, 15);
-    assert_eq!(report.class_counts.mil.c, 16);
+    assert_eq!(report.class_counts.mil.u, 13);
+    assert_eq!(report.class_counts.mil.c, 18);
     assert_eq!(report.class_counts.mil.p, 6);
     assert_eq!(report.class_counts.mil.total(), 65);
     let first_batch: BTreeSet<&str> = rules
@@ -13330,7 +13343,7 @@ fn real_eu4_policy_declarations_and_idea_classification() {
         );
     }
     assert_eq!(consumed_occurrences, 100);
-    assert_eq!(report.counts.missing_consumer_modifiers, 213);
+    assert_eq!(report.counts.missing_consumer_modifiers, 221);
     let press = rules.definition("the_licensing_of_the_press_act").unwrap();
     assert_eq!(press.class, PolicyClass::MissingIdeaGroup);
     assert_eq!(press.support.status, PolicySupportStatus::Blocked);

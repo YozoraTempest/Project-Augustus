@@ -2,7 +2,7 @@
 
 //! 静态声明的装配归属。调用方在各自的覆盖顺序中处理声明，保留独立来源。
 
-pub use super::unit_effects::supports_unit_effect;
+pub use super::unit_effects::{Block as UnitEffectSource, supports_unit_effect};
 use crate::script;
 use augustus_core::{ModifierKey, ModifierScope, ModifierValue};
 

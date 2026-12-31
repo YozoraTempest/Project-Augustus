@@ -78,6 +78,61 @@ fn ship_trade_power_and_transport_follow_captured_light_ship() {
     assert_eq!(w.transport_load(10).unwrap().capacity, 1);
     let power = |w: &World, id| w.protection_power(&w.fleets()[&id]);
     assert_eq!(power(&w, 10), Money::from(11));
+    let mut raiders = w.clone();
+    raiders.economy_rules.privateering = Some(crate::PrivateeringRules {
+        power: Money::ONE,
+        monopoly: Money::ZERO,
+        collection: Money::new(5, 1),
+        truce_threshold: Money::ONE,
+    });
+    let raid = |w: &mut World, fleet_id| {
+        w.execute(
+            crate::Command::AssignFleetPrivateer {
+                country: "BBB".into(),
+                fleet_id,
+                node_id: "bay".into(),
+            },
+            date(),
+        )
+        .unwrap();
+    };
+    raid(&mut raiders, 10);
+    assert_eq!(raiders.blockade_coverage(1), Money::ZERO);
+    let projection = raiders.trade_projection();
+    let flow = &projection.nodes["bay"];
+    assert_eq!(flow.privateer_power["BBB"], Money::from(11));
+    assert_eq!(
+        flow.local + flow.incoming,
+        flow.outgoing
+            .values()
+            .chain(flow.collected.values())
+            .chain(flow.privateer_income.values())
+            .copied()
+            .sum::<Money>()
+            + flow.unclaimed
+    );
+    let split = raiders.split_fleet("BBB", 10, vec![21]).unwrap();
+    raid(&mut raiders, split);
+    raid(&mut raiders, 10);
+    assert_eq!(
+        raiders.trade_projection().nodes["bay"].privateer_power["BBB"],
+        Money::from(11)
+    );
+    raiders
+        .execute(
+            crate::Command::AssignFleetProtectTrade {
+                country: "BBB".into(),
+                fleet_id: split,
+                node_id: "bay".into(),
+            },
+            date(),
+        )
+        .unwrap();
+    assert_eq!(
+        raiders.trade_projection().nodes["bay"].privateer_power["BBB"],
+        Money::from(5)
+    );
+    assert!(raiders.blockade_coverage(1) > Money::ZERO);
     let other = w.split_fleet("BBB", 10, vec![21]).unwrap();
     assert_eq!(power(&w, 10), Money::from(5));
     assert_eq!(power(&w, other), Money::from(6));

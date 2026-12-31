@@ -988,6 +988,35 @@ fn marine_orders_bind_the_sailor_payment_and_refund_only_the_original_pool() {
     let before = pool(&w);
     let q = quote(&w).unwrap();
     assert_eq!((q.sailors, q.manpower), (Some(1000), 0));
+    let mut ships_first = w.clone();
+    ships_first
+        .execute(
+            Command::BuildShip {
+                country: tag.into(),
+                province: 1,
+                kind: ShipKind::Galley,
+            },
+            date,
+        )
+        .unwrap();
+    assert_eq!(ships_first.sailors(tag).0, 999);
+    assert!(quote(&ships_first).is_err());
+    assert!(
+        ships_first
+            .execute(
+                Command::StartRecruitment {
+                    country: tag.into(),
+                    province: 1,
+                    kind: q.kind,
+                    class: Marine,
+                    expected: Some(Box::new(q.clone()))
+                },
+                date
+            )
+            .is_err()
+    );
+    assert!(ships_first.recruitment_queue(1).is_empty());
+    assert_eq!(ships_first.sailors(tag).0, 999);
     assert_eq!(
         q.cost,
         w.quote_recruitment(tag, 1, UnitKind::Infantry, date)
@@ -1020,6 +1049,25 @@ fn marine_orders_bind_the_sailor_payment_and_refund_only_the_original_pool() {
         *bad.pointer_mut(path).unwrap() = serde_json::json!(333);
         assert!(
             serde_json::from_value::<SavedGame>(bad)
+                .unwrap()
+                .restore(&content)
+                .is_err()
+        );
+    }
+    for path in [
+        "/military/recruitments/1/0",
+        "/special_bindings/0/recruitment",
+    ] {
+        let mut missing = saved.clone();
+        missing
+            .pointer_mut(path)
+            .unwrap()
+            .as_object_mut()
+            .unwrap()
+            .remove("paid_sailors")
+            .unwrap();
+        assert!(
+            serde_json::from_value::<SavedGame>(missing)
                 .unwrap()
                 .restore(&content)
                 .is_err()

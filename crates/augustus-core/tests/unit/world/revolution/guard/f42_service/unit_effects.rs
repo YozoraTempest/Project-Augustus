@@ -239,6 +239,33 @@ fn local_permits_control_cavalry_and_mixed_maintenance_training_and_replacements
             .army_maintenance,
         Money::new(371875, 6)
     );
+    let mut taxed = w.clone();
+    taxed.war_state.insert(crate::War::new(
+        1,
+        TAG,
+        "BBB",
+        day(3),
+        crate::CasusBelli::NoCb,
+    ));
+    taxed
+        .military_rules
+        .war_costs
+        .war_taxes
+        .insert(LandMaintenanceModifier, ModifierValue::Permille(-150));
+    taxed.country_mut(TAG).unwrap().monarch_power.mil = 2;
+    taxed.set_war_taxes(TAG, true, 2).unwrap();
+    assert_eq!(
+        taxed.country_monthly_budget(TAG).unwrap().army_maintenance,
+        Money::new(371875, 6)
+    );
+    taxed.settle_war_taxes();
+    assert_eq!(taxed.country(TAG).unwrap().monarch_power.mil, 0);
+    taxed.settle_war_taxes();
+    assert!(!taxed.war_taxes_enabled(TAG));
+    assert_eq!(
+        taxed.country_monthly_budget(TAG).unwrap().army_maintenance,
+        monthly
+    );
     let rows = &w.army_rows()[&1].regiments;
     assert_eq!(rows[0].morale, rows[1].morale);
     train(&mut w);

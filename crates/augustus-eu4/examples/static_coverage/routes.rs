@@ -7,6 +7,7 @@ pub(super) fn annotate(b: &Block, f: &Field, t: &mut Value) {
     let k = f.raw_key.as_str();
     let provider = t["provider"].as_str().unwrap_or_default();
     let gameplay = provider.starts_with("military_rules.war_costs.")
+        || provider.starts_with("guard_rules.unit_effects")
         || matches!(
             provider,
             "economy_rules.infrastructure.effects"

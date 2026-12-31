@@ -25,6 +25,8 @@ mod scalars;
 mod subjects;
 #[path = "tables.rs"]
 mod tables;
+#[path = "units.rs"]
+mod units;
 
 #[derive(Clone, Copy, Debug)]
 enum Order {
@@ -73,6 +75,7 @@ pub(super) fn annotate(
     date: Option<GameDate>,
 ) {
     let mut accounts = std::collections::BTreeMap::new();
+    let mut units = std::collections::BTreeMap::new();
     let mut groups = std::collections::BTreeMap::new();
     for (i, b) in blocks.iter().enumerate() {
         groups.entry(&b.name).or_insert_with(Vec::new).push(i);
@@ -139,6 +142,15 @@ pub(super) fn annotate(
                         powers::observe(w, b, out, date, &mut t);
                     }
                 }
+                units::observe(
+                    w,
+                    b,
+                    f,
+                    date,
+                    selected(blocks, ids, i, f, Order::LayerBlockLast),
+                    &mut units,
+                    &mut t,
+                );
                 live::observe(
                     w,
                     b,
