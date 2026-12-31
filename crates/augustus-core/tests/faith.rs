@@ -5708,3 +5708,108 @@ fn piety_direction_and_conditional_loyalty_follow_the_current_balance() {
         }
     }
 }
+
+#[test]
+fn changing_government_revokes_devotion_tax_and_fervor_after_checkpoint() {
+    let mut rules = base_rules();
+    rules.static_income.insert(
+        "devotion".into(),
+        static_income(
+            "devotion",
+            Some(FaithIncomeCondition::Devotion),
+            &[(FaithResourceKind::Fervor, 2_000_000)],
+            FaithSupportStatus::Supported,
+        ),
+    );
+    rules.passive.insert(
+        "devotion".into(),
+        passive_segment(
+            "devotion",
+            FaithSupportStatus::Supported,
+            vec![(ModifierKey::GlobalTaxModifier, ModifierValue::Permille(500))],
+        ),
+    );
+    let world = configured_faith_world(
+        "reformed",
+        rules,
+        |c| {
+            c.government = Some(augustus_core::GovernmentPublic {
+                kind: "theocracy".into(),
+                base_rank: 1,
+                slots: vec![],
+                legacy: None,
+            })
+        },
+        |p| p.development.tax = Some(12),
+    );
+    let mut catalog = world.script_catalog().clone();
+    for kind in ["theocracy", "republic"] {
+        catalog.government_rules.governments.insert(
+            kind.into(),
+            augustus_core::GovernmentDef {
+                id: kind.into(),
+                ..Default::default()
+            },
+        );
+    }
+    let base = attach_script_decisions(
+        world.with_script_catalog(catalog),
+        vec![(
+            "secularize",
+            vec![EffectStmt::ChangeGovernment("republic".into())],
+        )],
+    );
+    let mut world = base.clone();
+    let mut sim = Simulation::new(opening());
+    let host = Host::local(&mut world, 1, Some("AAA")).unwrap();
+    sim.advance_days(&mut world, 20, None);
+    let tax = |w: &World| {
+        w.country("AAA")
+            .unwrap()
+            .finances
+            .last_settlement()
+            .unwrap()
+            .tax
+    };
+    let first = tax(&world);
+    let (mut copy, mut clock, _) = host
+        .checkpoint(&world, &sim)
+        .unwrap()
+        .restore(&base, 8)
+        .unwrap();
+    let mut saved = restore(&base, save_json(&world, &sim));
+    for (w, s) in [
+        (&mut world, &mut sim),
+        (&mut copy, &mut clock),
+        (&mut saved.world, &mut saved.simulation),
+    ] {
+        let before = w.province_monthly_tax(1).unwrap();
+        assert_eq!(
+            w.faith_resource("AAA", FaithResourceKind::Fervor)
+                .unwrap()
+                .value_micro,
+            2_000_000
+        );
+        w.execute(
+            Command::EnactDecision {
+                country: "AAA".into(),
+                decision_id: "secularize".into(),
+            },
+            s.clock().date(),
+        )
+        .unwrap();
+        assert_eq!(w.government("AAA").unwrap().kind, "republic");
+        assert_eq!(
+            before - w.province_monthly_tax(1).unwrap(),
+            Money::new(25, 2)
+        );
+        s.advance_days(w, 31, None);
+        assert_eq!(first - tax(w), Money::new(25, 2));
+        assert_eq!(
+            w.faith_resource("AAA", FaithResourceKind::Fervor)
+                .unwrap()
+                .value_micro,
+            3_000_000
+        );
+    }
+}
