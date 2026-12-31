@@ -359,6 +359,8 @@ impl War {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Truce {
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) victor: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) trade: Option<crate::TradeObligation>,
     countries: [String; 2],
     until: GameDate,
@@ -367,10 +369,22 @@ pub struct Truce {
 impl Truce {
     pub(crate) fn new(countries: [String; 2], until: GameDate) -> Self {
         Self {
+            victor: None,
             countries,
             until,
             trade: None,
         }
+    }
+
+    pub fn valid_terms(&self) -> bool {
+        self.victor
+            .as_ref()
+            .is_none_or(|v| self.countries.contains(v))
+            && self.trade.as_ref().is_none_or(|t| {
+                self.countries.contains(&t.recipient)
+                    && t.share_permille <= 1000
+                    && (t.steer || t.share_permille > 0)
+            })
     }
 
     pub fn trade_obligation(&self) -> Option<&crate::TradeObligation> {
@@ -709,6 +723,7 @@ impl WarState {
                 m.tag(c)
             }
             t.countries.sort();
+            m.opt(&mut t.victor);
             if let Some(o) = &mut t.trade {
                 m.tag(&mut o.recipient)
             }

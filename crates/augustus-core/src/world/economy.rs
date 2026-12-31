@@ -217,6 +217,36 @@ impl World {
         key: ModifierKey,
         modifiers: &mut ModifierAccumulator,
     ) {
+        let capacity = match key {
+            ModifierKey::NumOfPronoiars if !self.economy_rules.pronoiars_per_hundred.is_zero() => {
+                Some((
+                    ModifierKey::LandForcelimitFlat,
+                    Money::from(self.force_limit(tag, ForceLimit::Land)) / Money::from(100)
+                        * self.economy_rules.pronoiars_per_hundred,
+                ))
+            }
+            ModifierKey::NumOfSoyurghals
+                if !self.economy_rules.soyurghals_per_reputation.is_zero() =>
+            {
+                Some((
+                    ModifierKey::DiplomaticReputation,
+                    self.country_flat(tag, ModifierKey::DiplomaticReputation)
+                        * self.economy_rules.soyurghals_per_reputation,
+                ))
+            }
+            _ => None,
+        };
+        if let Some((basis, value)) = capacity
+            && !value.is_zero()
+        {
+            modifiers.push(ModifierEntry {
+                scope: ModifierScope::Country,
+                source: ModifierSource::GovernmentBasis {
+                    id: format!("{basis:?}"),
+                },
+                value: ModifierValue::Flat(value),
+            });
+        }
         let per_point = match key {
             ModifierKey::AdvisorCost => Some(self.economy_rules.advisor_cost_per_inflation),
             ModifierKey::ColonyCostModifier => self.economy_rules.colony_cost_per_inflation,

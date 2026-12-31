@@ -9098,3 +9098,6 @@ fn faction_support_uses_opening_tradition_while_samurai_quota_tracks_decayed_bal
     assert_eq!(decaying, (flat.0, 0, 99_250_000));
     assert!(next_decay < next_flat);
 }
+
+#[path = "government/privateering.rs"]
+mod privateering;

@@ -1180,7 +1180,7 @@ impl World {
             (offerer, target),
             transferred,
             (date, humans),
-            quote.truce_until,
+            (quote.truce_until, (!quote.white_peace).then_some(recipient)),
             sink.as_deref_mut(),
         )?;
         if !terms.covert.is_empty() {
@@ -1757,7 +1757,7 @@ impl World {
             (left, right),
             BTreeMap::new(),
             (date, None),
-            until,
+            (until, None),
             None,
         )?;
         Ok(until)
@@ -1935,7 +1935,7 @@ impl World {
                 (junior, &other),
                 BTreeMap::new(),
                 (date, None),
-                until,
+                (until, None),
                 None,
             )?;
             if separate.is_none() {
@@ -1950,7 +1950,7 @@ impl World {
         (offerer, target): (&str, &str),
         transferred: BTreeMap<u32, &str>,
         (date, humans): (GameDate, Option<&[&str]>),
-        until: GameDate,
+        (until, victor): (GameDate, Option<&str>),
         mut sink: Option<&mut EventSink>,
     ) -> Result<Option<BTreeSet<String>>, PeaceError> {
         let previous: Vec<_> = transferred
@@ -2105,6 +2105,14 @@ impl World {
         for attacker in &attackers {
             for defender in &defenders {
                 self.upsert_truce(attacker, defender, until);
+                if let Some(winner) = victor {
+                    let side_winner = if attackers.contains(winner) {
+                        attacker
+                    } else {
+                        defender
+                    };
+                    self.war_state.truces.last_mut().unwrap().victor = Some(side_winner.clone());
+                }
             }
         }
         for tag in participants {

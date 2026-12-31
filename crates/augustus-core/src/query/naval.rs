@@ -4,7 +4,18 @@ use super::*;
 use crate::world::TradeLedger;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PrivateerQuote {
+    pub current_power: Money,
+    pub added_power: Money,
+    pub current_share_permille: i64,
+    pub projected_share_permille: i64,
+    pub income_delta: Money,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ProtectTradeNodeQuote {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub privateer: Option<PrivateerQuote>,
     pub node_id: String,
     pub has_merchant: bool,
     pub current_node_power: Money,

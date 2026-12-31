@@ -5906,7 +5906,12 @@ impl AugustusSession {
             };
             let total_value = flow.local + flow.incoming;
             let own_power = flow.powers.get(player).copied().unwrap_or_default();
-            let total_power: Money = flow.powers.values().copied().sum();
+            let total_power: Money = flow
+                .powers
+                .values()
+                .chain(flow.privateer_power.values())
+                .copied()
+                .sum();
             let collected = flow.collected.get(player).copied().unwrap_or_default();
             let potential = if total_value > Money::ZERO {
                 (collected / total_value * Money::from(100))
@@ -8411,6 +8416,11 @@ fn parse_player_command(
         "call_crusade" => Command::CallCrusade {
             country,
             target: text("target")?,
+        },
+        "assign_fleet_privateer" => Command::AssignFleetPrivateer {
+            country,
+            fleet_id: id("fleet_id")?,
+            node_id: text("node_id")?,
         },
         "assign_fleet_protect_trade" => Command::AssignFleetProtectTrade {
             country,

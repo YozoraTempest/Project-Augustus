@@ -173,6 +173,8 @@ pub struct TradeFlow {
     pub incoming: Money,
     pub outgoing: BTreeMap<String, Money>,
     pub collected: BTreeMap<String, Money>,
+    pub privateer_power: BTreeMap<String, Money>,
+    pub privateer_income: BTreeMap<String, Money>,
     pub unclaimed: Money,
 }
 

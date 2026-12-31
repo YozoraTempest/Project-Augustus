@@ -152,7 +152,8 @@ pub use dirty::{DirtyDomains, WorldChangeLog};
 pub use economy::{CountryFinances, MonthlyBudget, MonthlySettlement};
 pub use events::{EventKind, EventSink, EventType, FervorFocusChangeReason, SimulationEvent};
 pub use loan::{
-    BankruptcyState, EconomyError, EconomyRules, Loan, SubjectBenefit, SubjectBenefits,
+    BankruptcyState, EconomyError, EconomyRules, Loan, PrivateeringRules, SubjectBenefit,
+    SubjectBenefits,
 };
 pub use manpower::{ManpowerPool, ManpowerRules, ManpowerSummary};
 pub use military::{

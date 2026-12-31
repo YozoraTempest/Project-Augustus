@@ -596,6 +596,22 @@ impl World {
     ) -> bool {
         use crate::Command::*;
         let q = match command {
+            AssignFleetPrivateer {
+                country,
+                fleet_id,
+                node_id,
+            } => {
+                return actor == country
+                    && self
+                        .fleets()
+                        .get(fleet_id)
+                        .is_some_and(|f| f.country == actor)
+                    && self.trade_graph().nodes().get(node_id).is_some_and(|node| {
+                        node.members
+                            .iter()
+                            .any(|&id| visibility.get(id as usize).is_some_and(|&v| v > 0))
+                    });
+            }
             ConcludeRevolutionPeace {
                 proposer,
                 target,

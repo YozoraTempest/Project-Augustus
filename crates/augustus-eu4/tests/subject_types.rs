@@ -663,3 +663,75 @@ fn historical_march_uses_the_opening_development() {
         );
     }
 }
+
+#[test]
+fn exported_slot_limits_compare_live_overlord_totals_in_action_conditions() {
+    use ModifierKey::*;
+    use augustus_core::{
+        DiplomacyState,
+        script::{Evaluator, ScopeContext, TriBool},
+    };
+    let game = relationship("charter",
+        "charter = { modifier_overlord = { modifier = register } }",
+        "register = { pronoia_amount_check_influence = 1 soyurghals_amount_check_influence = 1 diplomatic_reputation = 1 num_of_soyurghals = 0.5 }
+         land_forcelimit = { num_of_pronoiars = 100 }",
+        &[("common/static_modifiers/zz_slots.txt","land_forcelimit = { num_of_pronoiars = 10 }
+           diplomatic_reputation = { num_of_soyurghals = 0.5 }"),
+        ("common/scripted_triggers/slots.txt","has_room = { variable_arithmetic_trigger = {
+          export_to_variable = { variable_name = used value = modifier:pronoia_amount_check_influence }
+          export_to_variable = { variable_name = cap value = modifier:num_of_pronoiars }
+          NOT = { check_variable = { which = used which = cap } }
+        } }"),
+        ("common/new_diplomatic_actions/slots.txt","grant = {
+          category = influence require_acceptance = no
+          is_visible = { has_room = yes }
+          is_allowed = { variable_arithmetic_trigger = {
+            export_to_variable = { variable_name = total value = modifier:num_of_soyurghals }
+            export_to_variable = { variable_name = active value = modifier:soyurghals_amount_check_influence }
+            check_variable = { which = active which = total }
+          } }
+          on_accept = {}
+        }")]);
+    let w = game.state();
+    let check = |world: &augustus_core::World, tag: &str, used: i32| {
+        let amount = |key| {
+            world
+                .country_modifier_breakdown(tag, key)
+                .unwrap()
+                .flat_total
+        };
+        assert_eq!(amount(PronoiaAmountCheckInfluence), Money::from(used));
+        assert_eq!(amount(SoyurghalsAmountCheckInfluence), Money::from(used));
+        let limit = Money::from(world.country_land_force_limit(tag).unwrap()) / Money::TEN;
+        assert_eq!(amount(NumOfPronoiars), limit);
+        assert_eq!(
+            amount(NumOfSoyurghals),
+            (amount(DiplomaticReputation) + Money::from(used)) / Money::TWO
+        );
+        let action = &world.script_catalog().scripted_diplomatic_actions["grant"];
+        let eval = Evaluator::new(world, game.start_date(), None);
+        let scope = ScopeContext::country(tag);
+        let truth = |v| if v { TriBool::True } else { TriBool::False };
+        assert_eq!(
+            eval.eval_tri(&scope, &action.is_visible),
+            truth(Money::from(used) < limit)
+        );
+        assert_eq!(
+            eval.eval_tri(&scope, &action.is_allowed),
+            truth(Money::from(used) >= amount(NumOfSoyurghals))
+        );
+    };
+    check(w, "FRA", 1);
+    check(w, "ENG", 0);
+    let mut ties = DiplomacyState::default();
+    ties.add_subject_type_since(
+        "ENG",
+        "FRA",
+        &w.diplomacy_rules().subject_types["charter"],
+        None,
+    );
+    let swapped = w.clone().with_diplomacy(ties);
+    check(&swapped, "FRA", 0);
+    check(&swapped, "ENG", 1);
+    check(&swapped.with_diplomacy(Default::default()), "ENG", 0);
+}

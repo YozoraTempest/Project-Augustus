@@ -194,6 +194,8 @@ pub(super) fn invalidation_domain(req: &QueryRequest) -> DirtyDomains {
         QueryRequest::PapacyOverview => DirtyDomains::PAPACY | DirtyDomains::AGES,
         QueryRequest::FleetTradeMissionQuote { .. } => {
             DirtyDomains::TRADE
+                | DirtyDomains::DIPLOMACY
+                | DirtyDomains::MODIFIERS
                 | DirtyDomains::MILITARY
                 | DirtyDomains::LEADERS
                 | DirtyDomains::BLOCKADES

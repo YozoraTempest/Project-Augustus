@@ -968,7 +968,7 @@ impl World {
                 &catalog.enabled_dlcs,
                 &catalog.modifiers,
                 &catalog.faction_effects,
-                &catalog.political_rates,
+                (&catalog.political_rates, &catalog.privateering_source),
                 (&catalog.culture_permits, &catalog.port_permits),
                 &catalog.modernization_advisors,
                 &catalog.trade_advisors,

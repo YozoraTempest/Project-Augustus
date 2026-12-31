@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-only
 use super::{BTreeMap, BTreeSet, D, E, Fleet, GameDate, Money, ShipKind, Voyage, World};
-use crate::{FleetMission::ProtectTrade, ModifierKey};
+use crate::{FleetMission, ModifierKey};
 
 impl World {
     pub(in crate::world) fn has_light(&self, id: u32) -> bool {
@@ -49,25 +49,39 @@ impl World {
         let avoid = self.hostile_fleet_seas(&f.country);
         self.route_to_sea(f.province, &avoid, |sea| seas.contains(&sea))
     }
+    pub(in crate::world) fn valid_fleet_mission(&self, fleet: &Fleet) -> bool {
+        fleet.mission.as_ref().is_none_or(|mission| {
+            let node = mission.node_id();
+            !fleet.retreating
+                && self.fleet_has_light(fleet)
+                && self.trade_graph.nodes().contains_key(node)
+                && !self.trade_seas(node).is_empty()
+                && (!matches!(mission, FleetMission::Privateer { .. })
+                    || (self.economy_rules.privateering.is_some()
+                        && !self.trade_graph.is_inland(node)))
+        })
+    }
+
     pub(super) fn clear_protection(&mut self, id: u32) {
         if self.fleets()[&id].mission.is_some() {
             let f = self.naval.fleets.get_mut(&id).unwrap();
             f.mission = None;
             f.movement = None;
-            self.change_log.country(D::TRADE | D::MILITARY, &f.country);
+            self.change_log
+                .country(D::TRADE | D::MILITARY | D::BLOCKADES, &f.country);
         }
     }
-    pub(crate) fn set_protection(
+    pub(crate) fn set_trade_mission(
         &mut self,
         tag: &str,
         id: u32,
-        node: Option<&str>,
+        mission: Option<FleetMission>,
         date: GameDate,
     ) -> Result<(), E> {
         let f = self
             .fleet(tag, id)
             .map_err(|e| if e == E::Engaged { E::FleetInCombat } else { e })?;
-        let Some(node) = node else {
+        let Some(order) = &mission else {
             if f.mission.is_none() {
                 return Err(E::NoActiveMission);
             }
@@ -80,7 +94,13 @@ impl World {
         if !self.has_light(id) {
             return Err(E::NoLightShips);
         }
+        let node = order.node_id();
         let path = self.protection_route(f, node)?;
+        if matches!(order, FleetMission::Privateer { .. })
+            && !self.privateer_allowed(tag, node, date)
+        {
+            return Err(E::PrivateeringUnavailable);
+        }
         let movement = if let Some(&first) = path.first() {
             Some(Voyage {
                 leg: self.naval_leg(f, first, date)?,
@@ -91,10 +111,9 @@ impl World {
         };
         let f = self.naval.fleets.get_mut(&id).unwrap();
         f.movement = movement;
-        f.mission = Some(ProtectTrade {
-            node_id: node.into(),
-        });
-        self.change_log.country(D::MILITARY | D::TRADE, tag);
+        f.mission = mission;
+        self.change_log
+            .country(D::MILITARY | D::TRADE | D::BLOCKADES, tag);
         Ok(())
     }
     pub(super) fn patrol_trade(&mut self, date: GameDate) {
@@ -105,7 +124,7 @@ impl World {
             .fleets()
             .iter()
             .filter_map(|(&id, f)| {
-                let ProtectTrade { node_id } = f.mission.as_ref()?;
+                let node_id = f.mission.as_ref()?.node_id();
                 if f.movement.is_some() || f.retreating || self.fleet_engaged(id) {
                     return None;
                 }

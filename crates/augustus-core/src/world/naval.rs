@@ -1224,12 +1224,8 @@ impl World {
             {
                 return Err(crate::SaveError::InvalidNaval);
             }
-            if let Some(crate::FleetMission::ProtectTrade { node_id }) = &fleet.mission
-                && (fleet.retreating
-                    || state.cargo.contains_key(&id)
-                    || !self.fleet_has_light(fleet)
-                    || !self.trade_graph.nodes().contains_key(node_id)
-                    || self.trade_seas(node_id).is_empty())
+            if !self.valid_fleet_mission(fleet)
+                || (fleet.mission.is_some() && state.cargo.contains_key(&id))
             {
                 return Err(crate::SaveError::InvalidNaval);
             }

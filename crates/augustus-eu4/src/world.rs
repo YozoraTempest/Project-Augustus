@@ -1091,6 +1091,31 @@ impl OpeningWorld {
         diplomacy_rules.war_goals = war_goals::load(stack, &mut script_diagnostics)?;
         diplomacy_rules.rivals = rivals::load(defines)?;
         let subjects = subject_types::load(stack, &macros, &catalog, &mut script_diagnostics)?;
+        if [
+            "Wealth of Nations",
+            "El Dorado",
+            "Mare Nostrum",
+            "Golden Century",
+            "Lions of the North",
+        ]
+        .iter()
+        .any(|name| dlcs.contains(*name))
+            && let (Some(power), Some(collection)) = (
+                defines.money("NEconomy", "PIRATES_TRADE_POWER_FACTOR")?,
+                defines.money("NEconomy", "PRIVATEER_INCOME_COLLECTION_EFF")?,
+            )
+        {
+            economy_rules.privateering = Some(augustus_core::PrivateeringRules {
+                power,
+                collection: collection.clamp(augustus_core::Money::ZERO, augustus_core::Money::ONE),
+                monopoly: defines
+                    .money("NEconomy", "PIRATES_MONOPOLY_BONUS")?
+                    .unwrap_or_default(),
+                truce_threshold: defines
+                    .money("NDiplomacy", "MINIMUM_TRADE_POWER_TO_PREVENT_PRIVATEER")?
+                    .unwrap_or(augustus_core::Money::new(2, 1)),
+            });
+        }
         economy_rules.subject_nation_by_type = subjects.subject_nation;
         economy_rules.subject_benefits = subjects.benefits;
         diplomacy_rules.subject_types = subjects.rules;

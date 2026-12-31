@@ -42,9 +42,19 @@ pub struct SubjectBenefit {
 }
 
 #[derive(Debug, Clone, Serialize)]
+pub struct PrivateeringRules {
+    pub power: Money,
+    pub monopoly: Money,
+    pub collection: Money,
+    pub truce_threshold: Money,
+}
+
+#[derive(Debug, Clone, Serialize)]
 pub struct EconomyRules {
     pub local_yields:
         BTreeMap<crate::LocalYieldSource, BTreeMap<ModifierKey, crate::ModifierValue>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub privateering: Option<PrivateeringRules>,
     pub war_taxes_monthly_mil: u32,
     pub war_taxes_min_mil: u32,
     pub goods_produced_per_dev: Money,
@@ -52,6 +62,8 @@ pub struct EconomyRules {
     pub merchant_speed_milli: Option<std::num::NonZeroU32>,
     /// 缺少发展度系数的微世界按每省一点计算；显式零值保留。
     pub trade_power_per_dev: Option<Money>,
+    pub pronoiars_per_hundred: Money,
+    pub soyurghals_per_reputation: Money,
     pub coastal_trade_power_permille: i64,
     pub mercantilism_trade_power: Money,
     pub trade_propagate_divider: Money,
@@ -136,6 +148,9 @@ impl Default for EconomyRules {
             base_merchants: 2,
             merchant_speed_milli: None,
             trade_power_per_dev: None,
+            privateering: None,
+            pronoiars_per_hundred: Money::ZERO,
+            soyurghals_per_reputation: Money::ZERO,
             coastal_trade_power_permille: 0,
             mercantilism_trade_power: Money::TWO,
             trade_propagate_divider: Money::ZERO,

@@ -31,92 +31,123 @@ impl TradeLedger {
         if destinations.is_empty() {
             return Vec::new();
         }
-        let nodes = world.trade_income_nodes(tag, None);
-        let forecast = self.forecast(world, tag, &nodes);
-        let current_income = forecast.income();
-        let graph = world.trade_graph();
         let selected = &world.fleets()[&fleet];
-        let can_patrol =
-            world.has_light(fleet) && !selected.retreating && !world.fleet_engaged(fleet);
-        let source = match &selected.mission {
-            Some(FleetMission::ProtectTrade { node_id })
-                if can_patrol
-                    && graph.position.contains_key(node_id)
-                    && world.trade_seas(node_id).contains(&selected.province) =>
-            {
-                let i = graph.position[node_id];
-                let powers = forecast.patrol_powers(node_id, fleet, false);
-                let own = powers.get(tag).copied().unwrap_or_default();
-                let weights = forecast.nodes[i].map(|_| forecast.patrol_weights(node_id, &powers));
-                Some((i, own, weights))
-            }
-            _ => None,
+        let can_patrol = world.has_light(fleet)
+            && !selected.retreating
+            && !world.fleet_engaged(fleet)
+            && world.embarked_armies(fleet).next().is_none();
+        let privateering = if can_patrol && world.economy_rules.privateering.is_some() {
+            world.privateer_destinations(selected)
+        } else {
+            Default::default()
         };
-        let departure = source.as_ref().and_then(|(i, _, weights)| {
-            Some((*i, weights.as_ref()?, forecast.nodes[*i]?.assignment))
+        let nodes = world.trade_income_nodes(
+            tag,
+            destinations
+                .iter()
+                .copied()
+                .filter(|id| privateering.contains(id)),
+        );
+        let forecast = self.forecast(world, tag, &nodes);
+        let graph = world.trade_graph();
+        let current_income = forecast.income();
+        let source = selected
+            .mission
+            .as_ref()
+            .map(FleetMission::node_id)
+            .filter(|id| can_patrol && world.trade_seas(id).contains(&selected.province))
+            .map(|id| graph.position[id]);
+        let departure = source.and_then(|i| {
+            let id = &graph.order[i];
+            let node = forecast.nodes[i]?;
+            let powers = forecast.patrol_powers(id, fleet, false);
+            Some((
+                i,
+                forecast.mission_weights(id, &powers, fleet, false),
+                node.assignment,
+            ))
         });
-        let departed_income = departure.map_or(current_income, |(i, weights, assignment)| {
-            forecast.replace_one(i, weights.clone(), assignment)
-        });
-
-        let share = |own: i128, total| (own * 1_000).checked_div(total).unwrap_or_default() as i64;
+        let share = |own: i128, total| (own * 1000).checked_div(total).unwrap_or_default() as i64;
         destinations
             .iter()
             .map(|&id| {
                 let i = graph.position[id];
                 let price = forecast.batch.price(world, i);
-                let (current, total) =
-                    price
-                        .effective
+                let own = |pairs: &[(usize, i128)]| {
+                    pairs
                         .iter()
-                        .fold((0, 0), |(own, total), &(actor, power)| {
-                            (
-                                own + if actor == forecast.actor { power } else { 0 },
-                                total + power,
-                            )
-                        });
-                let (added, projected_share, income) = if !can_patrol {
-                    (0, share(current, total), current_income)
-                } else if let Some((_, without_fleet, _)) =
-                    source.as_ref().filter(|(s, _, _)| *s == i)
-                {
-                    (
-                        current - *without_fleet,
-                        share(current, total),
-                        current_income,
-                    )
-                } else {
-                    let powers = forecast.patrol_powers(id, fleet, true);
-                    let own = powers.get(tag).copied().unwrap_or_default();
-                    let mut income = departed_income;
-                    if let Some(node) = forecast.nodes[i] {
-                        let mut arrival =
-                            Some((forecast.patrol_weights(id, &powers), node.assignment));
-                        let mut pending = BTreeMap::from([(i, 0)]);
-                        if let Some((source, _, _)) = departure {
-                            pending.insert(source, 0);
-                        }
-                        income = forecast.replace_income(pending, |changed| {
-                            if changed == i {
-                                arrival.take()
-                            } else {
-                                departure
-                                    .filter(|(source, _, _)| *source == changed)
-                                    .map(|(_, weights, assignment)| (weights.clone(), assignment))
-                            }
-                        });
-                    }
-                    (own - current, share(own, powers.values().sum()), income)
+                        .find(|(a, _)| *a == forecast.actor)
+                        .map_or(0, |x| x.1)
                 };
-                ProtectTradeNodeQuote {
-                    node_id: id.to_owned(),
+                let total = |pairs: &[(usize, i128)]| pairs.iter().map(|x| x.1).sum::<i128>();
+                let current = own(&price.effective);
+                let denominator = total(&price.effective) + total(&price.weights.pirates);
+                let evaluate = |weights: TradeWeights<usize>| {
+                    let mut pending = BTreeMap::new();
+                    if let Some((s, _, _)) = departure {
+                        pending.insert(s, 0);
+                    }
+                    let mut arrival = forecast.nodes[i].map(|node| {
+                        pending.insert(i, 0);
+                        (weights, node.assignment)
+                    });
+                    forecast.replace_income(pending, |changed| {
+                        if changed == i {
+                            arrival.take()
+                        } else {
+                            departure
+                                .as_ref()
+                                .filter(|(s, _, _)| *s == changed)
+                                .map(|(_, w, a)| (w.clone(), *a))
+                        }
+                    }) - current_income
+                };
+                let mut quote = ProtectTradeNodeQuote {
+                    node_id: id.into(),
                     has_merchant: world.countries[tag].merchants.contains_key(id),
                     current_node_power: money(current) / Money::TWO,
-                    fleet_added_power: money(added) / Money::TWO,
-                    current_share_permille: share(current, total),
-                    projected_share_permille: projected_share,
-                    projected_monthly_income_delta: income - current_income,
+                    current_share_permille: share(current, denominator),
+                    projected_share_permille: share(current, denominator),
+                    fleet_added_power: Money::ZERO,
+                    projected_monthly_income_delta: Money::ZERO,
+                    privateer: None,
+                };
+                if can_patrol {
+                    let without = forecast.patrol_powers(id, fleet, false);
+                    let powers = forecast.patrol_powers(id, fleet, true);
+                    let added = powers.get(tag).copied().unwrap_or_default();
+                    let weights = forecast.mission_weights(id, &powers, fleet, false);
+                    quote.fleet_added_power =
+                        money(added - without.get(tag).copied().unwrap_or_default()) / Money::TWO;
+                    quote.projected_share_permille = share(
+                        added,
+                        powers.values().sum::<i128>() + total(&weights.pirates),
+                    );
+                    quote.projected_monthly_income_delta = evaluate(weights);
+                    if privateering.contains(id)
+                        && world.privateering_permitted_by_truce(
+                            tag,
+                            id,
+                            world.government_eval_date(),
+                        )
+                    {
+                        let weights = forecast.mission_weights(id, &without, fleet, true);
+                        let power = own(&weights.pirates);
+                        let prior = own(&price.weights.pirates);
+                        let absent = forecast.mission_weights(id, &without, fleet, false);
+                        quote.privateer = Some(crate::query::PrivateerQuote {
+                            current_power: money(prior) / Money::TWO,
+                            added_power: money(power - own(&absent.pirates)) / Money::TWO,
+                            current_share_permille: share(prior, denominator),
+                            projected_share_permille: share(
+                                power,
+                                without.values().sum::<i128>() + total(&weights.pirates),
+                            ),
+                            income_delta: evaluate(weights),
+                        });
+                    }
                 }
+                quote
             })
             .collect()
     }
@@ -243,7 +274,8 @@ impl<'a> TradeForecast<'a> {
             let price = batch.price(world, i);
             let flow = batch.settle(world, i);
             let assignment = assignments.get(id);
-            let income = forecast.collected(id, &flow.shares, assignment);
+            let income = forecast.collected(id, &flow.shares, assignment)
+                + world.privateer_receipt(&flow.spoils, forecast.actor);
             if income != Money::ZERO {
                 forecast.income.insert(i, income);
             }
@@ -272,10 +304,18 @@ impl<'a> TradeForecast<'a> {
                 let &i = self.world.trade_graph().position.get(id)?;
                 let node = self.nodes[i]?;
                 let amount = match order {
-                    MerchantAssignment::Collect => self.income.get(&i).copied().unwrap_or_default(),
+                    MerchantAssignment::Collect => {
+                        self.collected(id, &node.flow.shares, Some(order))
+                    }
                     MerchantAssignment::Steer { .. } if home == Some(id.as_str()) => Money::ZERO,
                     MerchantAssignment::Steer { .. } => {
-                        let mut total = 0;
+                        let mut total: i128 = node
+                            .price
+                            .weights
+                            .pirates
+                            .iter()
+                            .map(|(_, power)| *power)
+                            .sum();
                         let mut own = 0;
                         for &(actor, power) in &node.price.effective {
                             total += power;
@@ -466,6 +506,37 @@ impl<'a> TradeForecast<'a> {
         powers
     }
 
+    fn mission_weights(
+        &self,
+        id: &str,
+        powers: &BTreeMap<&'a str, i128>,
+        fleet: u32,
+        raid: bool,
+    ) -> TradeWeights<usize> {
+        let mut weights = self.patrol_weights(id, powers);
+        if raid
+            || matches!(
+                self.world.fleets()[&fleet].mission,
+                Some(FleetMission::Privateer { .. })
+            )
+        {
+            let raiders = self
+                .world
+                .trade_patrol_fleets(&self.batch.patrols, id)
+                .filter_map(|(i, f)| {
+                    (i != fleet && self.world.active_privateer(i, f, id)).then_some(f)
+                })
+                .chain(raid.then(|| &self.world.fleets()[&fleet]));
+            weights.pirates = self
+                .world
+                .privateer_weights(powers, raiders)
+                .into_iter()
+                .map(|(tag, p)| (self.world.countries.offset(tag).unwrap(), p))
+                .collect();
+        }
+        weights
+    }
+
     fn patrol_weights(&self, id: &str, powers: &BTreeMap<&'a str, i128>) -> TradeWeights<usize> {
         self.batch.weights(self.world, id, powers, |tag| {
             self.world.countries[tag].merchants.get(id)
@@ -527,8 +598,13 @@ impl<'a> TradeForecast<'a> {
             } else {
                 continue;
             };
-            let (shares, outgoing) = weights.distribute(node.flow.available + delta);
-            let income = self.collected(&self.world.trade_graph().order[i], &shares, assignment);
+            let super::Distribution {
+                shares,
+                outgoing,
+                spoils,
+            } = weights.distribute(node.flow.available + delta);
+            let income = self.collected(&self.world.trade_graph().order[i], &shares, assignment)
+                + self.world.privateer_receipt(&spoils, self.actor);
             if income == Money::ZERO {
                 incomes.remove(&i);
             } else {

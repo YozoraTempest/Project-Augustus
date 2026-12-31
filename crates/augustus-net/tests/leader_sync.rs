@@ -310,3 +310,113 @@ fn war_targets_follow_discovery_in_snapshots_deltas_and_ledger() {
         }
     }
 }
+
+#[test]
+fn privateer_orders_round_trip_and_invalid_destinations_do_not_apply() {
+    use augustus_core::{Command, FleetMission, PrivateeringRules, TradeGraph, TradeNode};
+    let game = opening();
+    let date = game.start_date();
+    let mut economy = game.state().economy_rules().clone();
+    economy.privateering = Some(PrivateeringRules {
+        power: Money::ONE,
+        monopoly: Money::ZERO,
+        collection: Money::ONE,
+        truce_threshold: Money::ONE,
+    });
+    let ship = ShipDefinition {
+        id: "brig".into(),
+        kind: ShipKind::Light,
+        dip_tech: 0,
+        cost: Money::ONE,
+        days: 1,
+        sailors: 1,
+        speed: Money::ONE,
+        annual_maintenance: Money::ZERO,
+        hull: 1,
+        cannons: 1,
+        trade_power: Money::ONE,
+    };
+    let mut host = game
+        .state()
+        .clone()
+        .with_economy_rules(economy)
+        .with_trade_graph(
+            TradeGraph::new(
+                [(
+                    "sound".into(),
+                    TradeNode {
+                        members: [5].into(),
+                        ..Default::default()
+                    },
+                )]
+                .into(),
+            )
+            .unwrap(),
+        )
+        .with_naval_rules(NavalRules {
+            ships: [(ship.id.clone(), ship)].into(),
+            ports: [(5, 6)].into(),
+            sea_edges: [(6, Default::default())].into(),
+            goods_naval_forcelimit: [("reed".into(), Money::TWO)].into(),
+            ..Default::default()
+        });
+    host.spawn_scenario_fleets(Money::ONE, Money::ZERO, Money::ZERO, None);
+    let fleet_id = *host.fleets().keys().next().unwrap();
+    let opening = host.clone();
+    let dict = WireDictionary::new(&host).unwrap();
+    let frame = || SeatFrame {
+        date,
+        humans: &["ENG"],
+        events: &[],
+    };
+    host.execute(
+        Command::AssignFleetPrivateer {
+            country: "ENG".into(),
+            fleet_id,
+            node_id: "sound".into(),
+        },
+        date,
+    )
+    .unwrap();
+    let (base, mut cursor) =
+        host.extract_seat_baseline(SeatSyncTarget::Country("ENG".into()), &[2; 7], frame());
+    let mut received = decode_baseline(&dict, &encode_baseline(&dict, &base).unwrap()).unwrap();
+    let mut client = opening.clone();
+    client
+        .apply_authoritative_baseline(&opening, &received)
+        .unwrap();
+    assert_eq!(
+        client.fleets()[&fleet_id].mission,
+        Some(FleetMission::Privateer {
+            node_id: "sound".into()
+        })
+    );
+    received
+        .initial
+        .tables
+        .fleets
+        .get_mut(&fleet_id)
+        .unwrap()
+        .as_mut()
+        .unwrap()
+        .mission = Some(FleetMission::Privateer {
+        node_id: "missing".into(),
+    });
+    assert!(
+        client
+            .apply_authoritative_baseline(&opening, &received)
+            .is_err()
+    );
+    host.execute(
+        Command::CancelFleetMission {
+            country: "ENG".into(),
+            fleet_id,
+        },
+        date,
+    )
+    .unwrap();
+    let delta = host.extract_seat_delta(&mut cursor, frame(), host.change_log(), None);
+    let patch = decode_delta(&dict, &encode_delta(&dict, &delta).unwrap()).unwrap();
+    client.apply_authoritative_patch(&opening, &patch).unwrap();
+    assert!(client.fleets()[&fleet_id].mission.is_none());
+}

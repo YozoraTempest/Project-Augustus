@@ -1230,6 +1230,10 @@ impl Record for CountryEstateState {
 impl Record for FleetMission {
     fn encode(&self, w: &mut Writer) -> Result<()> {
         match self {
+            Self::Privateer { node_id } => {
+                w.bytes.push(1);
+                w.name(node_id);
+            }
             Self::ProtectTrade { node_id } => {
                 w.bytes.push(0);
                 w.name(node_id);
@@ -1240,6 +1244,7 @@ impl Record for FleetMission {
 
     fn decode(r: &mut Reader) -> Result<Self> {
         match r.byte()? {
+            1 => Ok(Self::Privateer { node_id: r.name()? }),
             0 => Ok(Self::ProtectTrade { node_id: r.name()? }),
             _ => Err(invalid()),
         }
@@ -2068,13 +2073,7 @@ impl Record for AuthoritativeDelta {
 fn validate_policy_dictionary(dict: &WireDictionary, d: &AuthoritativeDelta) -> Result<()> {
     // Truces use the existing bit 4 serde field. Validate both directions before applying.
     if let Some(truces) = &d.lists.truces
-        && truces.iter().any(|truce| {
-            truce.trade_obligation().is_some_and(|t| {
-                !truce.countries().contains(&t.recipient)
-                    || t.share_permille > 1000
-                    || (!t.steer && t.share_permille == 0)
-            })
-        })
+        && truces.iter().any(|truce| !truce.valid_terms())
     {
         return Err(invalid());
     }

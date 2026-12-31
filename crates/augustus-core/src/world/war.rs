@@ -1657,11 +1657,8 @@ impl World {
             let [left, right] = truce.countries();
             let mut pair = [left.clone(), right.clone()];
             pair.sort();
-            if truce.trade.as_ref().is_some_and(|t| {
-                !truce.countries().contains(&t.recipient)
-                    || (!t.steer && t.share_permille == 0)
-                    || t.share_permille > 1000
-            }) || left == right
+            if !truce.valid_terms()
+                || left == right
                 || self.country(left).is_none()
                 || self.country(right).is_none()
                 || !truce_pairs.insert((pair[0].clone(), pair[1].clone()))

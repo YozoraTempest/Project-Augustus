@@ -17,6 +17,7 @@ fn patrol_reassignment_quotes_income_and_power_with_merchant_and_trade_treaty() 
     a.dip_tech = Some(1);
     let mut b = Country::new("BBB");
     b.capital = Some(4);
+    b.dip_tech = Some(1);
     let mut c = Country::new("CCC");
     c.capital = Some(6);
     let mut provinces: std::collections::BTreeMap<_, _> = [
@@ -72,12 +73,18 @@ fn patrol_reassignment_quotes_income_and_power_with_merchant_and_trade_treaty() 
     .with_age_rules(common::age_rules(), start)
     .with_trade_graph(graph)
     .with_economy_rules(EconomyRules {
+        privateering: Some(PrivateeringRules {
+            power: Money::ONE,
+            monopoly: Money::ZERO,
+            collection: Money::ONE,
+            truce_threshold: Money::new(2, 1),
+        }),
         merchant_power: Money::from(3),
         home_merchant_income_bonus: Money::new(5, 1),
         ..Default::default()
     })
     .with_naval_rules(NavalRules {
-        ports: [(1, 5), (2, 5)].into(),
+        ports: [(1, 5), (2, 5), (4, 5)].into(),
         sea_edges: [(5, Default::default())].into(),
         ships: [(
             light.clone(),
@@ -160,9 +167,38 @@ fn patrol_reassignment_quotes_income_and_power_with_merchant_and_trade_treaty() 
             start,
         )
         .unwrap();
+    world
+        .execute(
+            Command::BuildShip {
+                country: "BBB".into(),
+                province: 4,
+                kind: ShipKind::Light,
+            },
+            start,
+        )
+        .unwrap();
     let mut simulation = Simulation::new(start);
     simulation.advance_days(&mut world, 2, None);
     let fleet_id = *world.fleets().keys().next().unwrap();
+    let defeated = *world
+        .fleets()
+        .iter()
+        .find(|(_, f)| f.country == "BBB")
+        .unwrap()
+        .0;
+    let raid = |tag: &str, id| Command::AssignFleetPrivateer {
+        country: tag.into(),
+        fleet_id: id,
+        node_id: "outer".into(),
+    };
+    assert!(matches!(
+        world.execute(raid("BBB", defeated), simulation.clock().date()),
+        Err(CommandError::Naval(NavalError::PrivateeringUnavailable))
+    ));
+    world
+        .clone()
+        .execute(raid("AAA", fleet_id), simulation.clock().date())
+        .unwrap();
     let assign = |node: &str| Command::AssignFleetProtectTrade {
         country: "AAA".into(),
         fleet_id,

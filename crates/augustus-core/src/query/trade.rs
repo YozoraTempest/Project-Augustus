@@ -31,6 +31,10 @@ pub struct TradeOverviewNode {
     pub home: bool,
     pub mission: Option<MerchantAssignment>,
     pub collection: Money,
+    #[serde(default, skip_serializing_if = "Money::is_zero")]
+    pub privateer_income: Money,
+    #[serde(default, skip_serializing_if = "Money::is_zero")]
+    pub privateer_power: Money,
     pub transferred: Money,
     pub propagating: Money,
     pub toward_collection: bool,
@@ -190,6 +194,14 @@ impl View<'_> {
                 }
                 TradeOverviewNode {
                     home: own.is_some_and(|t| s.main_trade_node(t) == Some(id)),
+                    privateer_income: own
+                        .and_then(|tag| flow.privateer_income.get(tag))
+                        .copied()
+                        .unwrap_or_default(),
+                    privateer_power: own
+                        .and_then(|tag| flow.privateer_power.get(tag))
+                        .copied()
+                        .unwrap_or_default(),
                     collection: own.map_or(Money::ZERO, |tag| {
                         let base = flow.collected.get(tag).copied().unwrap_or_default();
                         s.trade_collection_income(tag, id, base, mission.as_ref())
@@ -203,7 +215,11 @@ impl View<'_> {
                             own.and_then(|tag| flow.powers.get(tag))
                                 .copied()
                                 .unwrap_or_default(),
-                            flow.powers.values().copied().sum(),
+                            flow.powers
+                                .values()
+                                .chain(flow.privateer_power.values())
+                                .copied()
+                                .sum(),
                             flow.outgoing.values().copied().sum(),
                         )
                     } else {
@@ -275,7 +291,16 @@ impl View<'_> {
                 .filter(|(tag, _)| complete && (local_panel || self.known(tag)))
                 .map(|(tag, &power)| (tag.as_str(), power))
                 .collect();
-            let power: Money = powers.values().copied().sum();
+            let power: Money = powers
+                .values()
+                .chain(
+                    flow.privateer_power
+                        .iter()
+                        .filter(|(tag, _)| complete && (local_panel || self.known(tag)))
+                        .map(|(_, p)| p),
+                )
+                .copied()
+                .sum();
             let leader = powers.iter().max_by_key(|(_, p)| *p).map(|(&tag, _)| tag);
 
             let summary = TradeSummary {

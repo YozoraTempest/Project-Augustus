@@ -210,6 +210,34 @@ impl SessionRead<'_> {
                     actions.push(row);
                 }
             }
+        } else if scope == "fleet_missions" {
+            let fleet_id = args.required("fleet_id")?;
+            let crate::QueryResponse::FleetTradeMissionQuote(rows) = world.execute_query(
+                &crate::sync::SeatSyncTarget::Country(country.into()),
+                &world.visibility_for(Some(country)),
+                crate::LedgerPolicy::Limited,
+                date,
+                &crate::QueryRequest::FleetTradeMissionQuote { fleet_id },
+            ) else {
+                return Err(args.invalid("fleet_id"));
+            };
+            let fleet = &world.fleets()[&fleet_id];
+            if fleet.mission.is_some() && !fleet.retreating && !world.fleet_engaged(fleet_id) {
+                actions.push(action(
+                    "cancel_fleet_mission",
+                    json!({"fleet_id":fleet_id}),
+                    Ok(json!(fleet.mission)),
+                ));
+            }
+            for row in rows {
+                if let Some(quote) = row.privateer {
+                    actions.push(action(
+                        "assign_fleet_privateer",
+                        json!({"fleet_id":fleet_id,"node_id":row.node_id}),
+                        Ok(json!(quote)),
+                    ));
+                }
+            }
         } else if scope == "admirals" {
             actions.push(action(
                 "recruit_admiral",

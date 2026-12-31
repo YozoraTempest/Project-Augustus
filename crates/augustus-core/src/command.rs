@@ -832,6 +832,11 @@ pub enum Command {
         active: bool,
         monthly_mil: i64,
     },
+    AssignFleetPrivateer {
+        country: String,
+        fleet_id: u32,
+        node_id: String,
+    },
 }
 
 /// 交互报价锁定的支付快照；无付费动作必须显式声明 `None`。
@@ -982,6 +987,7 @@ impl Command {
             | Self::DemoteCulture { country, .. }
             | Self::PromoteCulture { country, .. }
             | Self::CancelFleetMission { country, .. }
+            | Self::AssignFleetPrivateer { country, .. }
             | Self::AssignFleetProtectTrade { country, .. }
             | Self::SelectEstateAgenda { country, .. }
             | Self::TriggerCrownLandInteraction { country, .. }
@@ -1933,11 +1939,31 @@ impl World {
                 Ok(CommandOutcome::Applied)
             }
             Command::CancelFleetMission { country, fleet_id } => {
-                self.set_protection(&country, fleet_id, None, date)?;
+                self.set_trade_mission(&country, fleet_id, None, date)?;
                 emit(sink, date, || EventKind::FleetMissionChanged {
                     country,
                     fleet_id,
                     node_id: None,
+                });
+                Ok(CommandOutcome::Applied)
+            }
+            Command::AssignFleetPrivateer {
+                country,
+                fleet_id,
+                node_id,
+            } => {
+                self.set_trade_mission(
+                    &country,
+                    fleet_id,
+                    Some(crate::FleetMission::Privateer {
+                        node_id: node_id.clone(),
+                    }),
+                    date,
+                )?;
+                emit(sink, date, || EventKind::FleetMissionChanged {
+                    country,
+                    fleet_id,
+                    node_id: Some(node_id),
                 });
                 Ok(CommandOutcome::Applied)
             }
@@ -1946,7 +1972,14 @@ impl World {
                 fleet_id,
                 node_id,
             } => {
-                self.set_protection(&country, fleet_id, Some(&node_id), date)?;
+                self.set_trade_mission(
+                    &country,
+                    fleet_id,
+                    Some(crate::FleetMission::ProtectTrade {
+                        node_id: node_id.clone(),
+                    }),
+                    date,
+                )?;
                 emit(sink, date, || EventKind::FleetMissionChanged {
                     country,
                     fleet_id,
