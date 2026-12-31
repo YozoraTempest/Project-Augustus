@@ -76,10 +76,12 @@ pub(crate) mod religion;
 pub mod revolution;
 pub(crate) mod rows;
 pub use culture::{CultureConversion, CultureError, CultureStatus};
+mod land_orders;
 mod rebels;
 mod rule_views;
 mod saved_state;
 mod script;
+mod shogunate;
 mod siege;
 pub(crate) mod snapshot;
 mod sources;
@@ -110,7 +112,7 @@ pub(crate) use faith::FaithRulerChange;
 pub use faith::{
     FaithBalance, FaithBalanceSource, FaithBalanceView, FaithBlock, FaithChangeOrigin,
     FaithHistoryIssue, FaithHistoryIssueCode, FaithHistoryOp, FaithMonthlyBreakdown,
-    FaithMonthlySource, FaithResourceState, FervorFocusQuote, FervorFocusStop,
+    FaithMonthlySource, FaithResourceState, FervorFocusQuote, FervorFocusStop, Isolationism,
 };
 pub use government::{
     ExpandAdministrationQuote, GovernmentDiagnostic, GovernmentError, GovernmentHistory,
@@ -1178,8 +1180,10 @@ impl World {
         self.collect_blockaded(id, key, &mut modifiers);
         self.collect_fort_modifiers(id, province, key, &mut modifiers);
         let sources = self.modifier_sources(key);
+        self.collect_settlement(id, key, &mut modifiers);
         self.collect_local_yields(id, key, &mut modifiers);
         self.collect_infrastructure(id, province, key, &mut modifiers);
+        self.collect_state_actions(id, province.owner.as_deref(), key, &mut modifiers);
         if sources.land_goods {
             self.collect_land_goods(id, province, &mut modifiers, context.production_month);
         }
@@ -1234,6 +1238,11 @@ impl World {
             });
         }
         self.collect_center_modifiers(id, key, &mut modifiers);
+        if key == ModifierKey::GoodsProducedModifier
+            && let Some(owner) = province.owner.as_deref()
+        {
+            self.collect_league_goods(id, owner, &mut modifiers);
+        }
         self.collect_company_modifiers(id, key, &mut modifiers, context.regions);
         if province.hre && !self.hre.dissolved {
             for r in self.enacted() {
@@ -1275,6 +1284,20 @@ impl World {
         ) {
             self.collect_culture_modifier(id, key, &mut modifiers);
         }
+        if key == ModifierKey::LocalManpowerModifier
+            && let Some(owner) = province.owner.as_deref()
+        {
+            let conditional = match self.culture_status(id) {
+                Some(CultureStatus::Primary) => Some(ModifierKey::ManpowerInOwnCultureProvinces),
+                Some(CultureStatus::Accepted) => {
+                    Some(ModifierKey::ManpowerInAcceptedCultureProvinces)
+                }
+                _ => None,
+            };
+            if let Some(conditional) = conditional {
+                self.collect_mechanic_modifiers(owner, conditional, &mut modifiers);
+            }
+        }
         if matches!(
             key,
             ModifierKey::LocalManpowerModifier | ModifierKey::LocalInstitutionSpread
@@ -1290,6 +1313,9 @@ impl World {
                 ModifierKey::InstitutionSpreadFromTrueFaith
             };
             self.collect_timed_country_modifiers(tag, conditional, &mut modifiers);
+            if conditional == ModifierKey::ManpowerInTrueFaithProvinces {
+                self.collect_policy_modifiers(tag, conditional, &mut modifiers);
+            }
         }
         if matches!(
             key,
@@ -1324,6 +1350,10 @@ impl World {
         }
         self.collect_center_global(tag, key, modifiers);
         self.collect_total_blockaded(tag, key, modifiers);
+        if key == ModifierKey::WarExhaustion {
+            self.collect_total_occupation(tag, modifiers);
+        }
+        self.collect_recruitment(tag, key, modifiers);
         self.collect_war_taxes(tag, key, modifiers);
         self.collect_faction_modifiers(tag, key, modifiers);
         self.collect_tradition_modifiers(tag, key, modifiers);
@@ -1331,12 +1361,18 @@ impl World {
         self.collect_capacity_penalty(tag, key, modifiers);
         self.collect_imperial_modifiers(tag, key, modifiers);
         self.collect_papal_modifiers(tag, key, modifiers);
+        self.collect_marriage_modifiers(tag, key, modifiers);
         self.collect_rival_modifiers(tag, key, modifiers);
         self.collect_great_power_modifiers(tag, key, modifiers);
         self.collect_estate_modifiers(tag, key, modifiers);
         self.collect_government_modifiers(tag, key, modifiers);
+        self.collect_government_balance_modifiers(tag, key, modifiers);
         self.collect_mechanic_modifiers(tag, key, modifiers);
+        self.collect_daimyo_modifiers(tag, key, modifiers);
         let sources = self.modifier_sources(key);
+        if sources.league {
+            self.collect_league_modifiers(tag, key, modifiers);
+        }
         if sources.campaign {
             self.collect_campaign(tag, key, modifiers);
         }
@@ -1520,6 +1556,7 @@ impl World {
             s.assault = None;
         }
         province.controller = Some(controller.to_owned());
+        self.lose_hostile_depots(id, controller);
         self.control_changed = true;
         self.visibility.invalidate_territory();
         self.remember_lockstep_control(controller, id);

@@ -36,6 +36,19 @@ pub(crate) fn campaign_block(block: &str) -> bool {
     )
 }
 
+pub(super) fn daimyo_modifiers_block(block: &str) -> bool {
+    matches!(
+        block,
+        "overlord_daimyo_at_peace"
+            | "overlord_daimyo_at_peace_max"
+            | "overlord_daimyo_at_peace_min"
+            | "overlord_daimyo_same_isolationism"
+            | "overlord_daimyo_different_isolationism"
+            | "overlord_daimyo_isolationism_max"
+            | "overlord_daimyo_isolationism_min"
+    )
+}
+
 pub fn weather_block(block: &str) -> bool {
     matches!(
         block,
@@ -57,6 +70,10 @@ pub fn yield_source(block: &str) -> Option<augustus_core::LocalYieldSource> {
         "city" => City,
         "port" => Port,
         "active_missionary" => ActiveMissionary,
+        "national_defense" => NationalDefense,
+        "unrest" => Unrest,
+        "development_scaled" => DevelopmentScaled,
+        "provincial_production_size" => ProvincialProductionSize,
         "in_state" => InState,
         "in_capital_state" => InCapitalState,
         "provincial_tax_income" => ProvincialTaxIncome,
@@ -107,6 +124,11 @@ pub fn resolve_binding(block: &str, field: &str, scope: ModifierScope) -> Option
     use ModifierKey::*;
     use StaticBinding::*;
     if scope == ModifierScope::Province {
+        if block == "bonus_from_merchant_republics_for_trade_league_member"
+            && field == "trade_goods_size_modifier"
+        {
+            return Some(Modifier(GoodsProducedModifier));
+        }
         if weather_block(block) {
             return match field {
                 "supply_limit_modifier" if !block.ends_with("_monsoon") => {
@@ -127,6 +149,15 @@ pub fn resolve_binding(block: &str, field: &str, scope: ModifierScope) -> Option
             return Some(Settlement(AllowedNumOfManufactories));
         }
         return match (block, field) {
+            ("provincial_production_size" | "unrest", "ship_recruit_speed") => {
+                Some(Modifier(ShipRecruitSpeed))
+            }
+            ("unrest", "regiment_recruit_speed") => Some(Modifier(RegimentRecruitSpeed)),
+            ("unrest", "local_tax_modifier") => Some(Modifier(LocalTaxModifier)),
+            ("development_scaled", "local_development_cost") => {
+                Some(Modifier(LocalDevelopmentCost))
+            }
+            ("national_defense", "local_unrest") => Some(Modifier(LocalUnrest)),
             ("active_missionary", "local_unrest" | "local_institution_spread") => {
                 Some(Modifier(script::parse_modifier_key(field)?))
             }
@@ -198,19 +229,47 @@ pub fn resolve_binding(block: &str, field: &str, scope: ModifierScope) -> Option
     if scope != ModifierScope::Country {
         return None;
     }
+    if daimyo_modifiers_block(block)
+        && if block.contains("isolationism") {
+            field == "prestige"
+        } else {
+            matches!(field, "legitimacy" | "stability_cost_modifier")
+        }
+    {
+        return Some(Settlement(script::parse_modifier_key(field)?));
+    }
     if matches!(
         (block, field),
         (
-            "total_blockaded",
-            "war_exhaustion" | "global_trade_power" | "trade_steering"
-        ) | (
-            "war_taxes",
-            "land_maintenance_modifier"
-                | "naval_maintenance_modifier"
-                | "merc_maintenance_modifier"
-        )
+            "num_of_marriages",
+            "legitimacy" | "heir_chance" | "improve_relation_modifier"
+        ) | ("trade_refusal", "trade_efficiency")
+            | ("total_occupation", "war_exhaustion")
+            | (
+                "total_blockaded",
+                "war_exhaustion" | "global_trade_power" | "trade_steering"
+            )
+            | (
+                "war_taxes",
+                "land_maintenance_modifier"
+                    | "naval_maintenance_modifier"
+                    | "merc_maintenance_modifier"
+            )
     ) {
         return Some(Modifier(script::parse_modifier_key(field)?));
+    }
+    match (block, field) {
+        ("maintained_forts", "army_tradition") => return Some(Settlement(ArmyTradition)),
+        ("maintained_forts", "nobles_loyalty_modifier_forts") => {
+            return Some(Settlement(NoblesLoyaltyModifier));
+        }
+        ("slackening_modifier", "yearly_army_professionalism") => {
+            return Some(Settlement(YearlyArmyProfessionalism));
+        }
+        ("slackening_modifier", "manpower_recovery_speed") => {
+            return Some(Settlement(ManpowerRecoverySpeed));
+        }
+        _ => {}
     }
     if block == "corruption" && field == "min_autonomy" {
         return Some(Modifier(MinLocalAutonomy));
@@ -221,10 +280,25 @@ pub fn resolve_binding(block: &str, field: &str, scope: ModifierScope) -> Option
         return Some(Modifier(MonthlyHeirClaimIncrease));
     }
     let key = loyalty_key(field).or_else(|| script::parse_modifier_key(field))?;
+    if augustus_core::government::mechanics::GOVERNMENT_BALANCE_RATES.contains(&(block, field, key))
+        || matches!(
+            (block, key),
+            ("doom", TechnologyCost | IdeaCost | AeImpact) | ("devotion", YearlyDoomReduction)
+        )
+    {
+        return Some(Modifier(key));
+    }
     if campaign_block(block) {
         return Some(Modifier(key));
     }
     Some(match (block, key) {
+        ("send_officers", Discipline | LandMoraleModifier) => Modifier(key),
+        (
+            "scaled_trade_league_leader",
+            TradeSteering | NavalForcelimitFlat | GlobalSailors | LandForcelimitFlat
+            | GlobalManpower,
+        )
+        | ("in_trade_league", GlobalShipTradePower | DiplomaticUpkeep) => Modifier(key),
         (
             "army_tradition",
             LandMoraleModifier
@@ -450,9 +524,11 @@ pub fn loyalty_key(field: &str) -> Option<ModifierKey> {
 pub(super) fn local_rates(
     stack: &crate::content::ContentStack,
     rebels: &mut augustus_core::RebelRules,
+    settlement: &mut augustus_core::SettlementRules,
     diagnostics: &mut Vec<script::ScriptDiagnostic>,
 ) -> std::collections::BTreeMap<String, augustus_core::Money> {
     let mut climate = std::collections::BTreeMap::new();
+    let mut uprising_declared = false;
     script::for_file(
         stack,
         "common/static_modifiers",
@@ -473,6 +549,34 @@ pub(super) fn local_rates(
                     amount
                 };
                 match block.key.as_str() {
+                    "recent_uprising" => uprising_declared = value("local_unrest").is_some(),
+                    "no_adjacent_controlled" => {
+                        settlement.isolated_growth = value("local_colonial_growth")
+                    }
+                    "colony_level" => {
+                        settlement.level_declared = true;
+                        settlement.level_tax = value("local_tax_modifier");
+                        settlement.level_placement = value("local_colonist_placement_chance");
+                    }
+                    "native_aggressiveness" => {
+                        settlement.aggressive_placement = value("local_colonist_placement_chance")
+                    }
+                    "production_efficiency" => {
+                        settlement.efficiency_placement = value("colonist_placement_chance")
+                    }
+                    "native_assimilation" => {
+                        settlement.assimilated_goods = value("trade_goods_size")
+                    }
+                    "native_policy_trade" => {
+                        settlement.trade_assimilation = value("native_assimilation");
+                        settlement.trade_uprising = value("native_uprising_chance");
+                    }
+                    "native_policy_coexist" => {
+                        settlement.coexist_uprising = value("native_uprising_chance")
+                    }
+                    "native_policy_hostile" => {
+                        settlement.hostile_growth = value("global_colonial_growth")
+                    }
                     "nationalism" => rebels.unrest_per_year = value("local_unrest"),
                     "friendly_regiments" => rebels.unrest_per_suppression = value("local_unrest"),
                     "arctic" | "tropical" | "arid" => {
@@ -487,5 +591,8 @@ pub(super) fn local_rates(
             }
         },
     );
+    if !uprising_declared {
+        rebels.recent_uprising_months = 0;
+    }
     climate
 }

@@ -11,11 +11,17 @@ use crate::{
 
 use super::forcelimit;
 
+#[path = "recruitment.rs"]
+mod recruitment;
 #[path = "supply_rules.rs"]
 mod supply_rules;
 
-pub(super) fn install_supply_rules(world: &mut World, stack: &ContentStack) -> Result<(), Error> {
-    world.install_land_supply_rules(supply_rules::load(stack)?);
+pub(super) fn install_supply_rules(
+    world: &mut World,
+    stack: &ContentStack,
+    defines: &crate::Defines,
+) -> Result<(), Error> {
+    world.install_land_supply_rules(supply_rules::load(stack, defines)?);
     Ok(())
 }
 
@@ -65,6 +71,8 @@ pub(super) fn seed_opening_forces(
             if matches!(
                 name.as_ref(),
                 "revolutionary_guard_regiment"
+                    | "maintained_forts"
+                    | "slackening_modifier"
                     | "drilling_armies"
                     | "regiment_drill_modifier"
                     | "army_drill_modifier"
@@ -141,6 +149,7 @@ pub(super) fn seed_opening_forces(
         Some(Money::ONE),
     )?;
     install_guard_rules(world, defines, &guard)?;
+    recruitment::install(world, content, defines, &guard)?;
     world.guard_rules_mut().unit_effects = effects;
     install_special_construction(world, defines)?;
     super::unit_effects::install_enlistment(world, defines)?;

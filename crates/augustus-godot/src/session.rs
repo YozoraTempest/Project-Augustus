@@ -8331,6 +8331,15 @@ fn parse_player_command(
             country,
             reform_id: text("reform_id")?,
         },
+        "state_action" => Command::StateAction {
+            country,
+            expected: serde_json::from_str(&text("expected")?)
+                .map_err(|_| InvalidArgument("expected"))?,
+        },
+        "revoke_imperial_reform" => Command::RevokeImperialReform {
+            country,
+            reform_id: text("reform_id")?,
+        },
         "upgrade_government_rank" => {
             let expected: augustus_core::GovernmentRankQuote =
                 serde_json::from_str(&text("expected")?)
@@ -8439,6 +8448,14 @@ fn parse_player_command(
             country,
             culture: text("culture")?,
         },
+        "set_native_policy" => {
+            let key = text("policy")?;
+            let policy = augustus_core::NativePolicy::ALL
+                .into_iter()
+                .find(|p| p.key() == key)
+                .ok_or(InvalidArgument("policy"))?;
+            Command::SetNativePolicy { country, policy }
+        }
         "send_colonist" => Command::SendColonist {
             country,
             province: province()?,
@@ -8690,6 +8707,23 @@ fn parse_player_command(
                 money: text("refund")?
                     .parse()
                     .map_err(|_| InvalidArgument("refund"))?,
+            },
+        },
+        "scorch_earth" => Command::ScorchEarth {
+            country,
+            army_id: army()?,
+            province: province()?,
+        },
+        "build_supply_depot" => Command::BuildSupplyDepot {
+            country,
+            army_id: army()?,
+            province: province()?,
+        },
+        "set_slacken_recruitment" => Command::SetSlackenRecruitment {
+            country,
+            enabled: match get("enabled") {
+                Some(DispatchArg::Bool(v)) => v,
+                _ => return Err(InvalidArgument("enabled")),
             },
         },
         "set_army_drill" => Command::SetArmyDrill {

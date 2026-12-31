@@ -278,6 +278,11 @@ impl World {
                 flat: local_flat + local(K::LocalGoverningCostIncrease).flat_total,
                 ..Default::default()
             };
+            let centralization = match self.centralized_effect(tag, area, K::StateGoverningCost) {
+                Some(ModifierValue::Permille(rate)) => rate,
+                _ => 0,
+            };
+            cost.area_permille += centralization;
             if let Some(buildings) = shared.get(area) {
                 for &(source, rule, bonus) in buildings.values() {
                     if details.is_some() {
@@ -298,8 +303,13 @@ impl World {
                 + cost.state_permille
                 + cost.local_permille
                 + cost.area_permille;
-            // 候选口径：先乘合计比例，再加平值，单省不产生负用量。
-            cost.used = (cost.development * Money::new(rate, 3) + cost.flat).max(Money::ZERO);
+            // 集权只能抵消比例部分，不能用多余折扣抵销扩建平值。下限仅用于集权来源。
+            cost.used = if centralization < 0 {
+                (cost.development * Money::new(rate.max(0), 3) + cost.flat)
+                    .max(cost.development * Money::new(1, 2))
+            } else {
+                (cost.development * Money::new(rate, 3) + cost.flat).max(Money::ZERO)
+            };
             used += cost.used;
             if let Some(report) = details.as_deref_mut() {
                 *report.areas.entry(area.to_owned()).or_default() += cost.used;

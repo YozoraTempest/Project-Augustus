@@ -521,12 +521,33 @@ fn faith_balance_tag(kind: FaithResourceKind) -> u8 {
 impl Record for FaithResourceState {
     fn encode(&self, w: &mut Writer) -> Result<()> {
         w.var(self.revision());
-        match self.balance() {
-            Some(balance) => {
-                w.bytes.push(faith_balance_tag(balance.kind()));
-                write_signed(w, balance.micro());
+        if let Some(level) = self.isolation_level() {
+            if self.revision() == 0
+                || self.doom_twelfths().is_some()
+                || self.balance().is_some()
+                || !self.active_foci().is_empty()
+            {
+                return Err(invalid());
             }
-            None => w.bytes.push(0),
+            w.bytes.push(7);
+            w.var(level.into());
+        } else if let Some(value) = self.doom_twelfths() {
+            if self.balance().is_some()
+                || !self.active_foci().is_empty()
+                || Self::new_doom(self.revision(), value).is_none()
+            {
+                return Err(invalid());
+            }
+            w.bytes.push(6);
+            w.var(value as u64);
+        } else {
+            match self.balance() {
+                Some(balance) => {
+                    w.bytes.push(faith_balance_tag(balance.kind()));
+                    write_signed(w, balance.micro());
+                }
+                None => w.bytes.push(0),
+            }
         }
         if self.active_foci().len() > MAX_SYNC_COLLECTION {
             return Err(invalid());
@@ -541,6 +562,20 @@ impl Record for FaithResourceState {
     fn decode(r: &mut Reader) -> Result<Self> {
         let revision = r.var()?;
         let balance = match r.byte()? {
+            7 => {
+                let level = read_canonical_var(r)?.try_into().map_err(|_| invalid())?;
+                if read_canonical_var(r)? != 0 {
+                    return Err(invalid());
+                }
+                return Self::new_isolation(revision, level).ok_or_else(invalid);
+            }
+            6 => {
+                let value = read_canonical_var(r)?.try_into().map_err(|_| invalid())?;
+                if read_canonical_var(r)? != 0 {
+                    return Err(invalid());
+                }
+                return Self::new_doom(revision, value).ok_or_else(invalid);
+            }
             0 => None,
             tag @ 1..=5 => {
                 let kind = FaithResourceKind::ALL[(tag as usize) - 1];

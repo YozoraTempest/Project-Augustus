@@ -21,16 +21,29 @@ impl World {
     /// 返回该属国可吞并或整合所需的年限；不允许时返回 `None`。
     pub fn annexation_subject_years(&self, tie: &SubjectRelation) -> Option<u16> {
         let rules = self.diplomacy_rules();
+        let integration_years = |base: u16| {
+            if tie.kind != SubjectKind::PersonalUnion {
+                return base;
+            }
+            let adjustment =
+                self.country_flat(&tie.overlord, ModifierKey::YearsToIntegratePersonalUnion);
+            u16::try_from(
+                (Money::from(base) + adjustment).clamp(Money::ZERO, Money::from(u16::MAX)),
+            )
+            .expect("bounded integration years")
+        };
         match rules.subject_types.get(tie.script_type_id()) {
             Some(subject) if subject.can_be_annexed => Some(rules.min_subject_years),
-            Some(subject) if subject.can_be_integrated => Some(rules.min_union_years),
+            Some(subject) if subject.can_be_integrated => {
+                Some(integration_years(rules.min_union_years))
+            }
             None if tie.script_type_id() == SubjectKind::Vassal.script_id() => {
                 Some(rules.min_subject_years)
             }
             None if tie.script_type_id() == SubjectKind::PersonalUnion.script_id()
                 && rules.succession.integrable =>
             {
-                Some(rules.succession.integration_years)
+                Some(integration_years(rules.succession.integration_years))
             }
             _ => None,
         }
@@ -458,6 +471,7 @@ impl World {
                 && subject != overlord
                 && !self.diplomacy.subject_group_contains(overlord, &subject)
             {
+                self.recall_officers(&subject);
                 self.diplomacy.subjects.get_mut(&subject).unwrap().overlord = overlord.to_owned();
                 if self.diplomacy.senior_union_with(overlord, &subject) {
                     self.bind_shared_monarch(overlord, &subject);

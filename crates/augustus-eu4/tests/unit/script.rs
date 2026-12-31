@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
+#[path = "script/military_policies.rs"]
+mod military_policies;
 use crate::{
     ScriptDiagnostic,
     content::{ContentLayer, ContentStack, LayerKind, MountSource},
@@ -13,6 +15,10 @@ use std::collections::BTreeSet;
 use std::fs;
 
 pub(super) fn opening(files: &[(&str, &str)], date: &str) -> OpeningWorld {
+    opening_with_dlcs(files, date, &[])
+}
+
+fn opening_with_dlcs(files: &[(&str, &str)], date: &str, dlcs: &[&str]) -> OpeningWorld {
     let overlay = tempfile::tempdir().unwrap();
     for (relative, text) in files {
         let file = overlay.path().join(relative);
@@ -30,6 +36,16 @@ pub(super) fn opening(files: &[(&str, &str)], date: &str) -> OpeningWorld {
         source: MountSource::Directory(overlay.path().into()),
         replace_paths: vec![],
     });
+    for dlc in dlcs {
+        let dir = overlay.path().join("dlc_layers").join(dlc);
+        fs::create_dir_all(&dir).unwrap();
+        layers.push(ContentLayer {
+            id: (*dlc).into(),
+            kind: LayerKind::Dlc,
+            source: MountSource::Directory(dir),
+            replace_paths: vec![],
+        });
+    }
     OpeningWorld::load_requested(&ContentStack::from_layers(layers), Some(date), None, None)
         .unwrap()
         .0
@@ -345,7 +361,7 @@ fn disaster_candidates_follow_subject_and_faith_rules_before_eruption() {
         DiplomacyState, LedgerPolicy, QueryRequest, QueryResponse, Simulation, SubjectKind,
         SubjectTypeRules, World, sync::SeatSyncTarget,
     };
-    let scenario = opening(
+    let scenario = opening_with_dlcs(
         &[
             (
                 "history/countries/FRA - Fen.txt",
@@ -357,7 +373,7 @@ fn disaster_candidates_follow_subject_and_faith_rules_before_eruption() {
             ),
             (
                 "common/religions/sky.txt",
-                "heavens = { sky = { icon = 1 } nahuatl = { icon = 2 } }",
+                "heavens = { sky = { icon = 1 } nahuatl = { icon = 2 doom = yes religious_reforms = yes } }",
             ),
             (
                 "common/disasters/weather.txt",
@@ -381,6 +397,7 @@ fn disaster_candidates_follow_subject_and_faith_rules_before_eruption() {
             ),
         ],
         "1444.11.11",
+        &["El Dorado"],
     );
     let mut world = scenario.state().clone();
     let date = scenario.start_date();
@@ -4919,8 +4936,8 @@ fn real_eu4_government_mechanics_assembly_counts() {
         .filter(|n| *n > 0)
         .collect::<Vec<_>>();
     assert_eq!((added.len(), added.iter().sum::<usize>()), (10, 11));
-    assert_eq!(modifiers_with_power_values, 64);
-    assert_eq!(modifier_power_values, 119);
+    assert_eq!(modifiers_with_power_values, 65);
+    assert_eq!(modifier_power_values, 120);
     assert_eq!(
         catalog.modifiers["knowledge_sharing"].power_values,
         [PowerModifierValue {
@@ -4955,15 +4972,19 @@ fn real_eu4_government_mechanics_assembly_counts() {
             "{report:?}"
         );
     }
-    for (mid, pid) in [
-        ("persian_influence_mechanic", "persian_influence"),
-        ("the_three_royal_fires_mechanic", "asha_vahishta"),
-    ] {
-        assert_eq!(
-            catalog.power_support(mid, pid).first_block,
-            Some(SupportGapCode::UnverifiedSource)
-        );
-    }
+    assert_eq!(
+        catalog
+            .power_support("the_three_royal_fires_mechanic", "asha_vahishta")
+            .first_block,
+        Some(SupportGapCode::UnverifiedSource)
+    );
+    assert!(
+        catalog
+            .power_support("persian_influence_mechanic", "persian_influence")
+            .gaps
+            .iter()
+            .any(|gap| gap.code == SupportGapCode::UnverifiedSource && !gap.category.is_blocking())
+    );
     assert_eq!(
         catalog.modifiers["non_accepted_culture"].power_values,
         [PowerModifierValue {
@@ -6252,6 +6273,8 @@ fn real_eu4_government_interaction_commands_apply_effects_and_cooldowns() {
         ("perfectionism_mechanic", "inward_focus"),
         ("perfectionism_mechanic", "outward_focus"),
         ("perfectionism_mechanic", "expansion_focus"),
+        ("iqta_mechanic", "efficient_tax_farming"),
+        ("iqta_mechanic", "land_acquisition"),
         ("iqta_mechanic", "lenient_taxation"),
     ] {
         let report = catalog.interaction_support(mechanic, interaction);
@@ -7007,14 +7030,91 @@ fn real_eu4_government_interaction_commands_apply_effects_and_cooldowns() {
 
     // 伊克塔：零费用无声明扣款、显式共享令牌与 20 年冷却，真实持久修正生效。
     let mut iqta = base.clone();
-    for id in ["efficient_tax_farming", "land_acquisition"] {
-        let blocked = iqta
-            .quote_government_interaction("ADE", "iqta_mechanic", id, start, humans)
-            .unwrap();
-        assert!(
-            !blocked.available && !blocked.supported && blocked.expected.is_none(),
-            "{blocked:?}"
-        );
+    for tag in ["ADE", "TIM"] {
+        let development: u64 = base
+            .country_tags()
+            .filter(|subject| {
+                base.diplomacy()
+                    .subject(subject)
+                    .is_some_and(|tie| tie.overlord == tag)
+            })
+            .flat_map(|subject| base.owned_land_provinces(subject))
+            .map(|id| base.province(id).unwrap().development.total().unwrap())
+            .sum();
+        assert_eq!(development == 0, tag == "ADE");
+        for (id, key, rate) in [
+            ("efficient_tax_farming", K::GlobalTaxModifier, 150),
+            ("land_acquisition", K::CoreCreationCost, -50),
+        ] {
+            let mut w = base.clone();
+            let quote = w
+                .quote_government_interaction(tag, "iqta_mechanic", id, start, humans)
+                .unwrap();
+            assert!(quote.available && quote.supported, "{quote:?}");
+            let expected = quote.expected.unwrap();
+            let subject = expected.subject_reward.as_ref().unwrap();
+            assert_eq!(subject.development, development as i64);
+            let reward = subject.reward.as_ref().unwrap();
+            let cash = if rate > 0 { development * 2 } else { 0 };
+            let men = if rate < 0 { development * 50 } else { 0 };
+            assert_eq!(
+                (reward.ducats_milli, reward.manpower),
+                ((cash * 1000) as i64, men as i64)
+            );
+            let command = Command::UseGovernmentInteraction {
+                country: tag.into(),
+                mechanic_id: "iqta_mechanic".into(),
+                interaction_id: id.into(),
+                expected,
+            };
+            assert_eq!(
+                w.execute(command.clone(), start).unwrap(),
+                CommandOutcome::Applied
+            );
+            assert!(w.execute(command, start).is_err());
+            let treasury = |state: &World| state.country(tag).unwrap().finances.treasury();
+            assert_eq!(
+                treasury(&w) - treasury(&base),
+                augustus_core::Money::from(cash)
+            );
+            assert_eq!(
+                w.country_manpower(tag).unwrap().available,
+                base.country_manpower(tag).unwrap().available + men
+            );
+            let name = format!("{id}_modifier");
+            let until = start.checked_add_days(7300);
+            assert_eq!(w.government_cooldown(tag, "iqta_mechanic", start), until);
+            assert_eq!(
+                w.script_state().country_modifiers[tag]
+                    .iter()
+                    .filter(|m| m.id == name && m.expires_on == until)
+                    .count(),
+                1
+            );
+            assert_eq!(
+                w.country_modifier_breakdown(tag, key)
+                    .unwrap()
+                    .entries
+                    .iter()
+                    .filter(|entry| entry.source
+                        == ModifierSource::TimedModifier { id: name.clone() }
+                        && entry.value == ModifierValue::Permille(rate))
+                    .count(),
+                1
+            );
+            assert_eq!(
+                w.quote_government_interaction(
+                    tag,
+                    "iqta_mechanic",
+                    "lenient_taxation",
+                    start,
+                    humans
+                )
+                .unwrap()
+                .block,
+                Some(MechanicBlock::Cooldown)
+            );
+        }
     }
     let quote = iqta
         .quote_government_interaction("ADE", "iqta_mechanic", "lenient_taxation", start, humans)
@@ -7561,14 +7661,23 @@ fn real_eu4_faith_resource_declarations_and_deferred_catalogs() {
         rules.feature("reformed").unwrap().active_resource(),
         Some(augustus_core::FaithResourceKind::Fervor)
     );
-    for id in ["animism", "buddhism", "vajrayana", "mahayana", "catholic"] {
+    for id in [
+        "animism",
+        "buddhism",
+        "vajrayana",
+        "mahayana",
+        "catholic",
+        "sunni",
+        "shiite",
+        "ibadi",
+    ] {
         assert_eq!(
             rules.feature(id).unwrap().support.status,
             FaithSupportStatus::Supported,
             "{id}"
         );
     }
-    for id in ["sunni", "shiite", "ibadi", "confucianism", "reformed"] {
+    for id in ["confucianism", "reformed"] {
         assert_eq!(
             rules.feature(id).unwrap().support.status,
             FaithSupportStatus::Partial,
@@ -7680,10 +7789,24 @@ fn real_eu4_faith_resource_declarations_and_deferred_catalogs() {
                 .has_code(augustus_core::FaithSupportGapCode::DeferredSource)
         );
     }
-    assert_eq!(
-        rules.passive["positive_piety"].support.status,
-        FaithSupportStatus::Partial
-    );
+    for (segment, key) in [
+        (
+            "positive_piety",
+            augustus_core::ModifierKey::PietyDhimmiLoyaltyModifier,
+        ),
+        (
+            "negative_piety",
+            augustus_core::ModifierKey::PietyChurchLoyaltyModifier,
+        ),
+    ] {
+        let passive = &rules.passive[segment];
+        assert_eq!(passive.support.status, FaithSupportStatus::Supported);
+        assert!(
+            passive
+                .modifiers
+                .contains(&(key, augustus_core::ModifierValue::Permille(-100)))
+        );
+    }
     assert_eq!(
         rules.passive["karma_just_right"].support.status,
         FaithSupportStatus::Supported
@@ -10137,7 +10260,7 @@ country_event = {
     id = audit.mixed
     is_triggered_only = yes
     trigger = { piety = 0.5 }
-    immediate = { add_piety = 0.1 add_isolationism = 25 }
+    immediate = { add_piety = 0.1 add_harmonization_progress = 25 }
     option = { name = ok }
 }
 country_event = {
@@ -10145,13 +10268,13 @@ country_event = {
     is_triggered_only = yes
     trigger = { uses_fervor = yes }
     option = { name = first effect = { some_future_effect = yes } }
-    option = { name = second effect = { add_isolationism = 5 } }
+    option = { name = second effect = { add_harmonization_progress = 5 } }
 }
 country_event = {
     id = audit.mixed_options
     is_triggered_only = yes
     trigger = { uses_fervor = yes }
-    option = { name = bad effect = { add_isolationism = 5 } }
+    option = { name = bad effect = { add_harmonization_progress = 5 } }
     option = { name = good effect = { add_piety = 0.1 } }
 }
 country_event = {
@@ -10218,7 +10341,7 @@ country_event = {
     is_triggered_only = yes
     trigger = { uses_piety = yes }
     immediate = {
-        if = { limit = { always = no } add_isolationism = 5 }
+        if = { limit = { always = no } add_harmonization_progress = 5 }
         add_piety = 0.1
     }
     option = { name = ok }
@@ -10228,7 +10351,7 @@ country_event = {
     is_triggered_only = yes
     trigger = { uses_piety = yes }
     immediate = {
-        if = { limit = { uses_piety = yes } add_isolationism = 5 }
+        if = { limit = { uses_piety = yes } add_harmonization_progress = 5 }
         add_piety = 0.1
     }
     option = { name = ok }
@@ -10303,7 +10426,7 @@ faith_mix_mechanic = {
                     add_fervor = 20
                 }
                 else = {
-                    add_isolationism = 25
+                    add_harmonization_progress = 25
                     add_patriarch_authority = 0.1
                 }
             }
@@ -10352,7 +10475,7 @@ faith_mix_mechanic = {
     assert!(!mixed.is_supported());
     assert!(mixed.immediate.gaps.iter().any(|gap| {
         gap.code == ScriptSupportCode::UnsupportedFaithEffect
-            && gap.key.as_deref() == Some("add_isolationism")
+            && gap.key.as_deref() == Some("add_harmonization_progress")
             && gap.section == ScriptSection::Immediate
             && gap.path.contains("events/audit.mixed.immediate[1]")
     }));
@@ -10361,7 +10484,7 @@ faith_mix_mechanic = {
         .immediate
         .faith_writes
         .iter()
-        .any(|write| matches!(write, augustus_core::script::FaithWriteRef::Unsupported(key) if key == "add_isolationism")));
+        .any(|write| matches!(write, augustus_core::script::FaithWriteRef::Unsupported(key) if key == "add_harmonization_progress")));
 
     let all_bad = catalog.audit_event("audit.all_bad").unwrap();
     assert!(all_bad.all_options_blocked());
@@ -10506,7 +10629,7 @@ faith_mix_mechanic = {
     assert!(!invite.supported, "{invite:?}");
     assert!(invite.gaps.iter().any(|gap| {
         gap.code == SupportGapCode::UnsupportedEffect
-            && gap.detail.as_deref() == Some("add_isolationism")
+            && gap.detail.as_deref() == Some("add_harmonization_progress")
     }));
     assert!(invite.gaps.iter().any(|gap| {
         gap.code == SupportGapCode::UnsupportedEffect
@@ -10970,7 +11093,7 @@ missing_consumer_act = {
     monarch_power = ADM
     potential = { always = yes }
     allow = { always = yes }
-    stability_cost_modifier = -0.1
+    adm_tech_cost_modifier = -0.1
     effect = {}
     removed_effect = {}
     ai_will_do = { factor = 1 }
@@ -11083,6 +11206,7 @@ fn policy_idea_rules(names: &[&str]) -> augustus_core::IdeaRules {
         rules.groups.insert(
             (*name).to_owned(),
             IdeaGroup {
+                required_government_attribute: None,
                 branch: MonarchPowerKind::Adm,
                 ideas: vec![Idea {
                     id: format!("{name}_idea"),
@@ -11369,7 +11493,7 @@ fn policy_declarations_use_declared_power_two_gates_and_three_values() {
     );
     assert_eq!(
         missing_consumer.modifiers[0].target,
-        Some(ModifierKey::StabilityCostModifier)
+        Some(ModifierKey::AdmTechCostModifier)
     );
     assert_eq!(
         missing_consumer.modifiers[0].state,
@@ -11378,7 +11502,7 @@ fn policy_declarations_use_declared_power_two_gates_and_three_values() {
     assert_eq!(missing_consumer.modifiers[0].consumer(), None);
     assert!(missing_consumer.support.has_gap(
         PolicySupportGapCode::MissingConsumer,
-        Some("stability_cost_modifier")
+        Some("adm_tech_cost_modifier")
     ));
 
     let invalid_modifier = linked_rules.definition("invalid_modifier_act").unwrap();
@@ -12416,7 +12540,7 @@ gap_act = {
     monarch_power = DIP
     potential = { always = yes }
     allow = { always = yes }
-    stability_cost_modifier = -0.1
+    adm_tech_cost_modifier = -0.1
     effect = {}
     removed_effect = {}
     ai_will_do = { factor = 1 }
@@ -12452,7 +12576,7 @@ gap_act = {
     monarch_power = DIP
     potential = { always = yes }
     allow = { always = yes }
-    stability_cost_modifier = -0.1
+    adm_tech_cost_modifier = -0.1
     effect = {}
     removed_effect = {}
     ai_will_do = { factor = 1 }
@@ -12835,81 +12959,148 @@ dlc_gate_act = {
 }
 
 fn policy_idea_rules_from_stack(stack: &ContentStack) -> augustus_core::IdeaRules {
-    use crate::encoding::Eu4Tape;
-    use augustus_core::{Idea, IdeaGroup, IdeaRules, MonarchPowerKind};
-    use jomini::text::Operator;
-    let mut rules = IdeaRules::default();
-    for file in crate::content::ordered_files(stack, "common/ideas", "txt", false) {
-        let Ok(file) = file else {
-            continue;
-        };
-        let Ok(tape) = super::parse(&file) else {
-            continue;
-        };
-        let Ok(fields) = super::compiler::Field::read(tape.eu4_reader(), 0) else {
-            continue;
-        };
-        for field in fields {
-            if field.op != Operator::Equal || field.value.is_some() || field.non_object {
-                continue;
-            }
-            let category = field
-                .fields
-                .iter()
-                .find(|child| child.key == "category")
-                .and_then(|child| child.value.as_deref())
-                .map(str::trim);
-            let Some(branch) = (match category {
-                Some("ADM") => Some(MonarchPowerKind::Adm),
-                Some("DIP") => Some(MonarchPowerKind::Dip),
-                Some("MIL") => Some(MonarchPowerKind::Mil),
-                _ => None,
-            }) else {
-                continue;
-            };
-            let free = field
-                .fields
-                .iter()
-                .any(|child| child.key == "free" && child.value.as_deref() == Some("yes"));
-            if free || field.fields.iter().any(|child| child.key == "trigger") {
-                continue;
-            }
-            let has_idea = field.fields.iter().any(|child| {
-                !matches!(
-                    child.key.as_str(),
-                    "start" | "bonus" | "trigger" | "ai_will_do" | "free" | "category"
-                ) && child.value.is_none()
-                    && !child.non_object
-            });
-            if !has_idea {
-                continue;
-            }
-            rules.groups.insert(
-                field.key.clone(),
-                IdeaGroup {
-                    branch,
-                    ideas: vec![Idea::default()],
-                    bonus: Idea::default(),
-                },
-            );
-        }
-    }
-    rules
+    crate::world::policy_test_rules(stack).0
 }
 
-const EXPECTED_REAL_EU4_POLICIES: [&str; 12] = [
-    "plentiful_materials_act",
-    "financial_miracle_act",
-    "public_road_act",
-    "guerilla_warfare",
-    "the_royal_commission_act",
-    "the_dissolution_act",
-    "the_statute_of_monopolies",
+const EXPECTED_REAL_EU4_POLICIES: [&str; 138] = [
+    "administration_of_sacred_land_policy",
+    "agricultural_cultivations",
+    "ancestor_worship_policy",
+    "anti_heresy_act",
+    "appeal_to_old_powers_policy",
+    "aristocratic_rule_act",
+    "armed_neutrality_act",
+    "beneficial_neglect",
+    "big_government_act",
+    "black_chamber_act",
+    "blessed_construction_act",
+    "bolstered_defence_act",
+    "by_the_people_for_the_people_policy",
+    "calming_the_tides_policy",
+    "centralization_power_act",
+    "church_sponsored_guilds",
+    "clan_unity_act",
     "cloth_quality_edict",
-    "production_quota_act",
+    "colonial_administration_act",
+    "colonial_companies_act",
+    "colonial_expansions",
+    "colonial_garrisons",
+    "commercial_embassies",
+    "commercial_tribes_policy",
+    "cultural_recognition_act",
+    "cultural_understanding",
+    "cultural_unity",
+    "deserteur_act",
+    "diplomatic_arms_act",
+    "diplomatic_cooperation_act",
+    "diplomatic_defence_act",
+    "disruptive_innovation_policy",
+    "dutiful_mercenaries_act",
+    "edict_of_resistance",
+    "encouragement_of_merchant_navy",
+    "enforce_religious_law",
+    "enlightened_aristocracy",
+    "esprit_de_corps_policy",
+    "exchange_of_ideas",
+    "fear_tactics_policy",
+    "field_priests",
+    "financial_miracle_act",
+    "foreign_advisors",
+    "formalized_measures",
+    "global_trade_networks_act",
+    "guerilla_warfare",
+    "hired_adventurers_act",
     "horse_artillery",
+    "humanitarian_administration_act",
+    "indigenous_development_act",
+    "indirect_approach_policy",
+    "innovative_payment_techniques_act",
+    "inspirational_leaders",
+    "kharash_policy",
+    "land_inheritance_act",
+    "letters_of_marque",
+    "local_army_organisation",
+    "loyal_conduct_act",
+    "loyalty_to_the_land_policy",
+    "manueline_architecture",
+    "mercenary_registration_act",
+    "merchants_hire_act",
+    "military_allotment_act",
+    "military_zeal_act",
+    "mobile_siege_engines_act",
     "modern_firearm_techniques",
+    "modern_siege_weapons",
+    "multilingual_diplomats",
+    "native_assimilation_act",
+    "naval_secrecy_act",
+    "noble_loyalty_act",
+    "omne_datum_optimum_policy",
+    "omnism_policy",
+    "one_and_true",
+    "ora_et_labora_policy",
+    "otto_per_mille",
+    "overseas_dominions",
+    "pen_rely_on_sword_act",
+    "plentiful_materials_act",
+    "plutocratic_ethos_act",
+    "plutocratic_rule_act",
+    "policy_of_calculate_delay",
+    "privy_council_establishment_act",
+    "production_quota_act",
+    "public_road_act",
+    "public_welfare_act",
+    "record_keeping_act",
+    "religious_spread_policy",
+    "render_unto_caesar_policy",
+    "restrictions_for_colonies",
+    "shared_land_policy",
+    "solidarity_policy",
+    "steppe_nomad_migrations_policy",
+    "steppe_supplies_policy",
+    "sturdy_argument_act",
+    "subject_obligations_act",
+    "superior_fortification_act",
+    "superior_supply_system",
+    "taxation_with_representation",
+    "the_banking_system",
+    "the_best_defense_policy",
+    "the_colonial_nobility_act",
+    "the_combination_act",
+    "the_court_of_wards_and_liveries",
+    "the_dissolution_act",
+    "the_education_act",
+    "the_espionage_act",
+    "the_foreign_aid_act",
+    "the_foreign_support_act",
+    "the_garrison_act",
+    "the_integrated_administration_act",
+    "the_liberation_act",
+    "the_liquor_act",
+    "the_loyalty_act",
+    "the_mercenary_registration_act",
+    "the_mining_act",
+    "the_provincial_taxation_system",
+    "the_royal_commission_act",
+    "the_smooth_integration_act",
+    "the_spy_discovery_act",
+    "the_spy_network_act",
+    "the_stamp_act",
+    "the_statute_of_monopolies",
+    "the_tenures_abolition_act",
+    "the_three_sisters_policy",
+    "the_witchcraft_act",
+    "trade_kontor_network",
+    "underhanded_diplomacy_act",
+    "unified_army_command",
+    "universal_serfdom_act",
+    "vassal_integration_act",
+    "vassal_obligations_act",
+    "vassal_taxation_policy",
+    "war_horses_policy",
+    "war_on_our_terms_policy",
     "weapon_quality_standards",
+    "wielders_of_the_flaming_sword_policy",
+    "zealous_court_act",
 ];
 
 #[test]
@@ -12996,9 +13187,9 @@ fn real_eu4_policy_declarations_and_idea_classification() {
         assert!(!def.effect_declared && !def.removed_effect_declared);
     }
     assert_eq!(report.counts.modifier_entries, 387);
-    assert_eq!(report.counts.mapped_modifiers, 321);
-    assert_eq!(report.counts.unmapped_modifiers, 66);
-    assert_eq!(report.counts.distinct_unmapped_modifier_keys, 58);
+    assert_eq!(report.counts.mapped_modifiers, 341);
+    assert_eq!(report.counts.unmapped_modifiers, 46);
+    assert_eq!(report.counts.distinct_unmapped_modifier_keys, 41);
     for id in [
         "maritime_expertise_act",
         "the_recruiting_act",
@@ -13010,7 +13201,7 @@ fn real_eu4_policy_declarations_and_idea_classification() {
             .find(|m| m.key == "allowed_marine_fraction")
             .unwrap();
         assert_eq!(entry.target, Some(ModifierKey::AllowedMarineFraction));
-        assert_eq!(entry.state, PolicyModifierState::MissingConsumer);
+        assert_eq!(entry.state, PolicyModifierState::Consumed);
     }
     assert_eq!(report.counts.has_idea_group_references, 406);
     assert_eq!(report.counts.full_idea_group_references, 406);
@@ -13031,8 +13222,8 @@ fn real_eu4_policy_declarations_and_idea_classification() {
         .filter(|modifier| modifier.state == PolicyModifierState::UnmappedKey)
         .map(|modifier| modifier.key.as_str())
         .collect();
-    assert_eq!(unmapped_occurrences, 66);
-    assert_eq!(unmapped_keys.len(), 58);
+    assert_eq!(unmapped_occurrences, 46);
+    assert_eq!(unmapped_keys.len(), 41);
     let first_batch_modifiers: BTreeSet<ModifierKey> = rules
         .definitions
         .values()
@@ -13043,43 +13234,144 @@ fn real_eu4_policy_declarations_and_idea_classification() {
     assert_eq!(
         first_batch_modifiers,
         [
-            ModifierKey::MovementSpeed,
-            ModifierKey::LandAttrition,
-            ModifierKey::ReinforceSpeed,
-            ModifierKey::ShockDamage,
-            ModifierKey::ShipDurability,
-            ModifierKey::CaptureShipChance,
-            ModifierKey::CavalryCost,
+            ModifierKey::AdvisorCost,
+            ModifierKey::AdvisorPool,
+            ModifierKey::AeImpact,
+            ModifierKey::AllowedMarineFraction,
+            ModifierKey::ArmyTradition,
+            ModifierKey::ArmyTraditionDecay,
             ModifierKey::ArtilleryCost,
-            ModifierKey::LightShipCost,
+            ModifierKey::ArtilleryLevelsAvailableVsFort,
+            ModifierKey::ArtilleryPower,
+            ModifierKey::BlockadeEfficiency,
+            ModifierKey::BuildCost,
+            ModifierKey::CanChainClaim,
+            ModifierKey::CaptureShipChance,
+            ModifierKey::CaravanPower,
+            ModifierKey::CavalryCost,
+            ModifierKey::CavalryPower,
+            ModifierKey::ChurchPowerModifier,
+            ModifierKey::ColonialRange,
+            ModifierKey::ColonistPlacementChance,
+            ModifierKey::CoreCreationCost,
+            ModifierKey::CultureConversionCost,
+            ModifierKey::Defensiveness,
+            ModifierKey::DevelopmentCost,
+            ModifierKey::DevelopmentCostInPrimaryCulture,
+            ModifierKey::DiplomaticAnnexationCost,
+            ModifierKey::DiplomaticReputation,
+            ModifierKey::DiplomaticUpkeep,
+            ModifierKey::Diplomats,
+            ModifierKey::Discipline,
+            ModifierKey::EmbracementCost,
+            ModifierKey::EnvoyTravelTime,
+            ModifierKey::FabricateClaimsCost,
+            ModifierKey::FireDamageReceived,
+            ModifierKey::FortMaintenanceModifier,
             ModifierKey::GalleyCost,
-            ModifierKey::InfantryCost,
+            ModifierKey::GalleyPower,
+            ModifierKey::GarrisonSizeModifier,
+            ModifierKey::GlobalAutonomy,
+            ModifierKey::GlobalColonialGrowth,
+            ModifierKey::GlobalHereticMissionaryStrength,
+            ModifierKey::GlobalInstitutionSpread,
+            ModifierKey::GlobalManpowerModifier,
+            ModifierKey::GlobalMissionaryStrength,
+            ModifierKey::GlobalOwnTradePower,
             ModifierKey::GlobalRegimentCost,
+            ModifierKey::GlobalSailorsModifier,
             ModifierKey::GlobalShipCost,
             ModifierKey::GlobalShipRecruitSpeed,
-            ModifierKey::RecoverNavyMoraleSpeed,
-            ModifierKey::SunkShipMoraleHitRecieved,
-            ModifierKey::VassalForcelimitBonus,
-            ModifierKey::HostileAttrition,
-            ModifierKey::ReligiousUnity,
-            ModifierKey::SpyOffence,
+            ModifierKey::GlobalShipTradePower,
             ModifierKey::GlobalSpyDefence,
-            ModifierKey::Missionaries,
-            ModifierKey::NoblesLoyaltyModifier,
-            ModifierKey::ChurchPowerModifier,
-            ModifierKey::DevelopmentCostInPrimaryCulture,
+            ModifierKey::GlobalTariffs,
             ModifierKey::GlobalTaxModifier,
-            ModifierKey::GlobalAutonomy,
-            ModifierKey::ProductionEfficiency,
-            ModifierKey::TradeEfficiency,
+            ModifierKey::GlobalTradePower,
+            ModifierKey::GlobalUnrest,
             ModifierKey::GoodsProducedModifier,
-            ModifierKey::ArtilleryPower,
+            ModifierKey::GoverningCapacityModifier,
+            ModifierKey::HarshTreatmentCost,
+            ModifierKey::HeavyShipPower,
+            ModifierKey::HostileAttrition,
+            ModifierKey::IdeaCost,
+            ModifierKey::ImproveRelationModifier,
+            ModifierKey::InfantryCost,
             ModifierKey::InfantryPower,
-            ModifierKey::AdvisorCost,
+            ModifierKey::InterestRate,
+            ModifierKey::LandAttrition,
+            ModifierKey::LandForcelimitModifier,
+            ModifierKey::LandMaintenanceModifier,
+            ModifierKey::LandMoraleModifier,
+            ModifierKey::LeaderLandFire,
+            ModifierKey::LeaderLandManeuver,
+            ModifierKey::LeaderLandShock,
+            ModifierKey::LeaderNavalFire,
+            ModifierKey::LeaderNavalManeuver,
+            ModifierKey::LeaderNavalShock,
+            ModifierKey::LeaderSiege,
+            ModifierKey::LibertyDesireFromSubjectDevelopment,
+            ModifierKey::LightShipCost,
+            ModifierKey::ManpowerInTrueFaithProvinces,
+            ModifierKey::ManpowerRecoverySpeed,
+            ModifierKey::MaxAbsolutism,
+            ModifierKey::MercMaintenanceModifier,
+            ModifierKey::MercenaryCost,
+            ModifierKey::MercenaryManpower,
+            ModifierKey::Merchants,
+            ModifierKey::MilTechCostModifier,
+            ModifierKey::Missionaries,
+            ModifierKey::MonthlyFervorIncrease,
+            ModifierKey::MonthlyPiety,
+            ModifierKey::MoraleDamage,
+            ModifierKey::MoraleDamageReceived,
+            ModifierKey::MovementSpeed,
+            ModifierKey::MayBuildSupplyDepot,
+            ModifierKey::NativeAssimilation,
+            ModifierKey::NativeUprisingChance,
+            ModifierKey::NavalForcelimitModifier,
+            ModifierKey::NavalMoraleModifier,
+            ModifierKey::NavyTradition,
+            ModifierKey::NavyTraditionDecay,
+            ModifierKey::NoblesLoyaltyModifier,
+            ModifierKey::NumAcceptedCultures,
+            ModifierKey::PrivateerEfficiency,
+            ModifierKey::ProductionEfficiency,
+            ModifierKey::ProvinceTradePowerModifier,
+            ModifierKey::RebelSupportEfficiency,
+            ModifierKey::RecoverArmyMoraleSpeed,
+            ModifierKey::RecoverNavyMoraleSpeed,
+            ModifierKey::ReducedLibertyDesire,
+            ModifierKey::ReducedLibertyDesireOnSameContinent,
+            ModifierKey::ReformProgressGrowth,
+            ModifierKey::ReinforceSpeed,
+            ModifierKey::ReligiousUnity,
             ModifierKey::SameCultureAdvisorCost,
-            ModifierKey::AdvisorPool,
+            ModifierKey::ShipDurability,
+            ModifierKey::ShockDamage,
+            ModifierKey::ShockDamageReceived,
+            ModifierKey::SiegeAbility,
+            ModifierKey::SpyOffence,
+            ModifierKey::StabilityCostModifier,
+            ModifierKey::StateMaintenanceModifier,
+            ModifierKey::SunkShipMoraleHitRecieved,
+            ModifierKey::ToleranceHeathen,
+            ModifierKey::ToleranceHeretic,
+            ModifierKey::ToleranceOwn,
+            ModifierKey::TradeEfficiency,
+            ModifierKey::TradeRange,
+            ModifierKey::TradeSteering,
+            ModifierKey::VassalForcelimitBonus,
+            ModifierKey::VassalIncome,
+            ModifierKey::WarscoreCostVsOtherReligion,
             ModifierKey::YearlyCorruption,
-            ModifierKey::Discipline,
+            ModifierKey::YearlyDevotion,
+            ModifierKey::YearlyHarmony,
+            ModifierKey::YearlyHordeUnity,
+            ModifierKey::YearlyLegitimacy,
+            ModifierKey::YearlyPrestige,
+            ModifierKey::YearlyRepublicanTradition,
+            ModifierKey::YearsOfNationalism,
+            ModifierKey::YearsToIntegratePersonalUnion,
         ]
         .into_iter()
         .collect()
@@ -13235,7 +13527,7 @@ fn real_eu4_policy_declarations_and_idea_classification() {
     );
 
     let idea_rules = policy_idea_rules_from_stack(&stack);
-    assert_eq!(idea_rules.groups.len(), 18);
+    assert_eq!(idea_rules.groups.len(), 23);
     for group in [
         "economic_ideas",
         "trade_ideas",
@@ -13247,15 +13539,20 @@ fn real_eu4_policy_declarations_and_idea_classification() {
     ] {
         assert!(idea_rules.groups.contains_key(group), "{group}");
     }
-    for skipped in [
+    for conditional in [
         "aristocracy_ideas",
         "plutocracy_ideas",
         "horde_gov_ideas",
         "theocracy_gov_ideas",
         "indigenous_ideas",
-        "maritime_ideas",
-        "naval_ideas",
     ] {
+        assert!(
+            idea_rules.groups[conditional]
+                .required_government_attribute
+                .is_some()
+        );
+    }
+    for skipped in ["maritime_ideas", "naval_ideas"] {
         assert!(!idea_rules.groups.contains_key(skipped), "{skipped}");
     }
     let before_definitions = catalog.policy_rules.definitions.clone();
@@ -13289,20 +13586,20 @@ fn real_eu4_policy_declarations_and_idea_classification() {
             "{id}"
         );
     }
-    assert_eq!(report.class_counts.adm.g, 33);
-    assert_eq!(report.class_counts.adm.u, 7);
-    assert_eq!(report.class_counts.adm.c, 23);
-    assert_eq!(report.class_counts.adm.p, 4);
+    assert_eq!(report.class_counts.adm.g, 4);
+    assert_eq!(report.class_counts.adm.u, 8);
+    assert_eq!(report.class_counts.adm.c, 2);
+    assert_eq!(report.class_counts.adm.p, 53);
     assert_eq!(report.class_counts.adm.total(), 67);
-    assert_eq!(report.class_counts.dip.g, 35);
-    assert_eq!(report.class_counts.dip.u, 7);
-    assert_eq!(report.class_counts.dip.c, 27);
-    assert_eq!(report.class_counts.dip.p, 2);
+    assert_eq!(report.class_counts.dip.g, 20);
+    assert_eq!(report.class_counts.dip.u, 10);
+    assert_eq!(report.class_counts.dip.c, 1);
+    assert_eq!(report.class_counts.dip.p, 40);
     assert_eq!(report.class_counts.dip.total(), 71);
-    assert_eq!(report.class_counts.mil.g, 28);
-    assert_eq!(report.class_counts.mil.u, 13);
-    assert_eq!(report.class_counts.mil.c, 18);
-    assert_eq!(report.class_counts.mil.p, 6);
+    assert_eq!(report.class_counts.mil.g, 7);
+    assert_eq!(report.class_counts.mil.u, 11);
+    assert_eq!(report.class_counts.mil.c, 2);
+    assert_eq!(report.class_counts.mil.p, 45);
     assert_eq!(report.class_counts.mil.total(), 65);
     let first_batch: BTreeSet<&str> = rules
         .definitions
@@ -13328,8 +13625,8 @@ fn real_eu4_policy_declarations_and_idea_classification() {
     }
     let coop = rules.definition("diplomatic_cooperation_act").unwrap();
     assert_eq!(coop.power, MonarchPowerKind::Dip);
-    assert_eq!(coop.class, PolicyClass::BeyondFirstBatch);
-    assert_eq!(coop.support.status, PolicySupportStatus::Blocked);
+    assert_eq!(coop.class, PolicyClass::FirstBatch);
+    assert_eq!(coop.support.status, PolicySupportStatus::Supported);
     assert!(
         coop.modifiers
             .iter()
@@ -13347,7 +13644,7 @@ fn real_eu4_policy_declarations_and_idea_classification() {
                 && m.value == Some(ModifierValue::Permille(-100)))
     );
     let spy = rules.definition("the_spy_discovery_act").unwrap();
-    assert_eq!(spy.class, PolicyClass::BeyondFirstBatch);
+    assert_eq!(spy.class, PolicyClass::FirstBatch);
     assert!(
         spy.modifiers
             .iter()
@@ -13355,18 +13652,23 @@ fn real_eu4_policy_declarations_and_idea_classification() {
                 && m.is_consumed()
                 && m.value == Some(ModifierValue::Flat(augustus_core::Money::from(2))))
     );
-    assert!(coop.support.has_gap(
+    assert!(!coop.support.has_gap(
         PolicySupportGapCode::MissingConsumer,
         Some("diplomatic_reputation")
     ));
     let mandatory = rules.definition("mandatory_service").unwrap();
     assert_eq!(mandatory.power, MonarchPowerKind::Dip);
-    assert_eq!(mandatory.class, PolicyClass::MissingIdeaGroup);
+    assert_eq!(mandatory.class, PolicyClass::UnmappedModifier);
     assert_eq!(mandatory.support.status, PolicySupportStatus::Blocked);
-    assert!(mandatory.support.has_gap(
+    assert!(!mandatory.support.has_gap(
         PolicySupportGapCode::MissingReference,
         Some("plutocracy_ideas")
     ));
+    assert!(mandatory.support.has_gap(
+        PolicySupportGapCode::UnsupportedModifier,
+        Some("reelection_cost")
+    ));
+
     assert!(!mandatory.support.has_gap(
         PolicySupportGapCode::UnsupportedTrigger,
         Some("has_active_policy")
@@ -13384,15 +13686,11 @@ fn real_eu4_policy_declarations_and_idea_classification() {
         .count();
     for (id, rate, class) in [
         ("the_royal_commission_act", -15, PolicyClass::FirstBatch),
-        (
-            "centralization_power_act",
-            -10,
-            PolicyClass::BeyondFirstBatch,
-        ),
+        ("centralization_power_act", -10, PolicyClass::FirstBatch),
         (
             "privy_council_establishment_act",
             -10,
-            PolicyClass::BeyondFirstBatch,
+            PolicyClass::FirstBatch,
         ),
     ] {
         let def = rules.definition(id).unwrap();
@@ -13406,13 +13704,13 @@ fn real_eu4_policy_declarations_and_idea_classification() {
                     && m.value == Some(ModifierValue::Flat(augustus_core::Money::new(rate, 2))))
         );
     }
-    assert_eq!(consumed_occurrences, 100);
-    assert_eq!(report.counts.missing_consumer_modifiers, 221);
+    assert_eq!(consumed_occurrences, 334);
+    assert_eq!(report.counts.missing_consumer_modifiers, 7);
     let press = rules.definition("the_licensing_of_the_press_act").unwrap();
-    assert_eq!(press.class, PolicyClass::MissingIdeaGroup);
+    assert_eq!(press.class, PolicyClass::BeyondFirstBatch);
     assert_eq!(press.support.status, PolicySupportStatus::Blocked);
     assert!(!press.is_executable());
-    assert!(press.support.has_gap(
+    assert!(!press.support.has_gap(
         PolicySupportGapCode::MissingReference,
         Some("aristocracy_ideas")
     ));
@@ -13437,8 +13735,7 @@ fn real_eu4_policy_declarations_and_idea_classification() {
         PolicySupportGapCode::UnsupportedModifier,
         Some("meritocracy")
     ));
-    // The government resource now has a typed declaration. Ordinary policies
-    // still require their own consumer, independent of timed covert modifiers.
+    // 已接入的政体资源不解除尚未支持的贤能值阻断。
     for (id, key, amount) in [
         (
             "devotion",
@@ -13459,9 +13756,9 @@ fn real_eu4_policy_declarations_and_idea_classification() {
         let row = press.modifiers.iter().find(|m| m.key == id).unwrap();
         assert_eq!(row.target, Some(key));
         assert_eq!(row.value, Some(ModifierValue::Flat(amount)));
-        assert_eq!(row.state, PolicyModifierState::MissingConsumer);
+        assert!(row.is_consumed());
         assert!(
-            press
+            !press
                 .support
                 .has_gap(PolicySupportGapCode::MissingConsumer, Some(id))
         );
@@ -13524,7 +13821,7 @@ overlay_probe_act = {
     let overlay_stack = ContentStack::from_layers(overlay_layers);
     let (overlay_catalog, _overlay_diagnostics) = crate::compile_script_catalog(&overlay_stack);
     let overlay_idea_rules = policy_idea_rules_from_stack(&overlay_stack);
-    assert_eq!(overlay_idea_rules.groups.len(), 18);
+    assert_eq!(overlay_idea_rules.groups.len(), 23);
     let mut overlay_rules = overlay_catalog.policy_rules.clone();
     let mut overlay_report = overlay_catalog.policy_report.clone();
     super::policies::link(
@@ -13667,9 +13964,7 @@ overlay_probe_act = {
         overlay_report.counts.overrides,
         overlay_report.class_counts.adm,
     );
-    let probe_path = std::env::temp_dir().join("augustus_policy_probe.txt");
-    std::fs::write(&probe_path, &out).unwrap();
-    println!("policy probe written to {}", probe_path.display());
+    println!("{out}");
 }
 
 const POLICY_SCRIPT_POLICY_DECLARATIONS: &str = r#"
@@ -14473,12 +14768,17 @@ fn real_eu4_policy_events_audit_and_active_policy_references() {
     assert!(missing_hooks.contains("indigenous_development_act"));
     assert_eq!(rules.definitions.len(), 203);
     let mandatory = rules.definition("mandatory_service").unwrap();
-    assert_eq!(mandatory.class, PolicyClass::MissingIdeaGroup);
+    assert_eq!(mandatory.class, PolicyClass::UnmappedModifier);
     assert_eq!(mandatory.support.status, PolicySupportStatus::Blocked);
-    assert!(mandatory.support.has_gap(
+    assert!(!mandatory.support.has_gap(
         PolicySupportGapCode::MissingReference,
         Some("plutocracy_ideas")
     ));
+    assert!(mandatory.support.has_gap(
+        PolicySupportGapCode::UnsupportedModifier,
+        Some("reelection_cost")
+    ));
+
     assert!(!augustus_core::script::policy_definition_executable(
         mandatory
     ));
@@ -14595,12 +14895,7 @@ fn real_eu4_policy_events_audit_and_active_policy_references() {
         mercs.dispatchable(),
         supported_prototypes
     );
-    let probe_path = std::env::temp_dir().join("augustus_policy_script_real_eu4_probe.txt");
-    std::fs::write(&probe_path, &out).unwrap();
-    println!(
-        "policy script real EU4 probe written to {}",
-        probe_path.display()
-    );
+    println!("{out}");
 }
 
 #[test]
@@ -16661,8 +16956,20 @@ fn check_static_power_sources(
         },
     );
     println!("resources {groups:?} gain {gain}");
+    for (mid, pid) in [
+        ("blood_gathering_mechanic", "blood"),
+        ("egyptian_westernization", "egyptian_westernization"),
+        ("cultural_unity_mechanic", "cultural_unity"),
+        ("persian_influence_mechanic", "persian_influence"),
+    ] {
+        println!("{pid} {:?}", catalog.power_support(mid, pid));
+    }
+    println!(
+        "letting {:?}",
+        catalog.interaction_support("blood_gathering_mechanic", "blood_letting")
+    );
     // 拒绝护教已登记限时来源，圣火账户仍有祝福等未核实来源。
-    assert_eq!(groups, [1, 29, 8, 46]);
+    assert_eq!(groups, [0, 21, 8, 55]);
     assert_eq!(groups.iter().sum::<usize>(), 84);
     assert_eq!(gain, 2);
 }
@@ -16706,5 +17013,783 @@ fn real_power_sources_with_default_and_all_packs() {
             catalog.political_rates["army_tradition"]["allowed_samurai_fraction"],
             augustus_core::Money::new(1, 1)
         );
+    }
+}
+
+#[test]
+fn faith_estate_preload_and_unity_respect_replacement_and_unsupported_conditions() {
+    use augustus_core::{ModifierKey as K, ModifierValue as V, Money};
+    let base = "religious_unity = { max_absolutism = 9 } inverse_religious_unity = { devotion = -2 } positive_piety = { piety_dhimmi_loyalty_modifier = -0.08 } devotion = { monthly_piety_accelerator = 0.013 }";
+    for (trigger, supported) in [
+        ("NOT = { has_country_flag = TIM_piety_support }", true),
+        (
+            "NOT = { has_country_flag = TIM_piety_support } always = no",
+            false,
+        ),
+    ] {
+        let preload = format!(
+            "estate_dhimmi = {{ modifier_definition = {{ type = loyalty key = piety_dhimmi_loyalty_modifier trigger = {{ {trigger} }} }} }}"
+        );
+        let (catalog, _) = declaration_catalog(
+            &[
+                ("common/estates_preload/river.txt", preload.as_str()),
+                ("common/static_modifiers/a.txt", base),
+                (
+                    "common/static_modifiers/b.txt",
+                    "religious_unity = { max_absolutism = 4 } inverse_religious_unity = { }",
+                ),
+            ],
+            &[],
+        );
+        let rows = &catalog.faith_rules.passive;
+        assert_eq!(
+            rows["religious_unity"].modifiers,
+            [(K::MaxAbsolutism, V::Flat(4.into()))]
+        );
+        assert!(rows["inverse_religious_unity"].modifiers.is_empty());
+        assert_eq!(
+            rows["devotion"].modifiers,
+            [(K::MonthlyPietyAccelerator, V::Flat(Money::new(13, 3)))]
+        );
+        assert_eq!(
+            rows["positive_piety"]
+                .modifiers
+                .contains(&(K::PietyDhimmiLoyaltyModifier, V::Permille(-80))),
+            supported
+        );
+    }
+}
+
+#[test]
+fn subject_interactions_compile_strict_multipliers_and_replace_layers() {
+    use augustus_core::script::EffectStmt as E;
+    let path = "common/government_mechanics/collections.txt";
+    let script = |factor: &str| {
+        format!(
+            "collections = {{ available = {{ always = yes }} interactions = {{ levy = {{ trigger = {{ }} cooldown_years = 0 effect = {{ add_subjects_development_ducats = {{ {factor} }} add_subjects_development_manpower = {{ multiplier = 0.075 }} }} }} }} }}"
+        )
+    };
+    let low = script("multiplier = 1");
+    for (factor, expected) in [
+        ("multiplier = 2.5", Some(2500)),
+        ("multiplier = 0", Some(0)),
+        ("", None),
+        ("multiplier = bad", None),
+        ("multiplier = -1", None),
+        ("multiplier = 4 other = 5", None),
+        ("multiplier > 2", None),
+        ("multiplier = 1 multiplier = 2", None),
+    ] {
+        let high = script(factor);
+        let (catalog, _) = layered_declaration_catalog(&[&[(path, &low)], &[(path, &high)]]);
+        let body = &catalog
+            .government_rules
+            .mechanic("collections")
+            .unwrap()
+            .interaction("levy")
+            .unwrap()
+            .effect;
+        assert_eq!(body[1], E::AddSubjectsDevelopmentManpower(75));
+        assert_eq!(
+            catalog.interaction_support("collections", "levy").supported,
+            expected.is_some(),
+            "{factor} {body:?}"
+        );
+        assert_eq!(
+            body[0],
+            expected.map_or_else(
+                || E::UnsupportedNamed("add_subjects_development_ducats".into()),
+                E::AddSubjectsDevelopmentDucats
+            )
+        );
+    }
+    let (catalog, _) = layered_declaration_catalog(&[&[(path, &low)], &[(path, "")]]);
+    assert!(catalog.government_rules.mechanic("collections").is_none());
+}
+
+#[test]
+fn subject_interactions_use_selected_mod_rules_for_real_payments() {
+    use augustus_core::{Command, DiplomacyState, Money, SubjectKind};
+    let files = [
+        (
+            "common/governments/council.txt",
+            "monarchy = { basic_reform = council }",
+        ),
+        (
+            "common/government_reforms/council.txt",
+            "council = { basic_reform = yes monarchy = yes government_abilities = { collection } }",
+        ),
+        (
+            "history/countries/FRA - Fen.txt",
+            "government = monarchy capital = 2 technology_group = belt",
+        ),
+        (
+            "common/government_mechanics/collection.txt",
+            r#"
+            collection = {
+                available = { always = yes }
+                interactions = {
+                    levy = {
+                        cooldown_years = 1
+                        trigger = { }
+                        effect = {
+                            add_country_modifier = { name = market duration = 10 }
+                            add_subjects_development_ducats = { multiplier = 2.5 }
+                            random = { chance = 100 add_subjects_development_manpower = { multiplier = 0.075 } }
+                        }
+                    }
+                }
+            }"#,
+        ),
+        (
+            "common/static_modifiers/00_market.txt",
+            "market = { global_tax_modifier = 0.10 }",
+        ),
+    ];
+    for (override_text, rate) in [
+        ("market = { global_tax_modifier = 0.25 }", Some(250)),
+        ("market = { }", None),
+        ("market = { global_tax_modifier = invalid }", None),
+    ] {
+        let mut input = files.to_vec();
+        input.push(("common/static_modifiers/99_market.txt", override_text));
+        let opening = opening(&input, "1444.11.11");
+        let date = opening.start_date();
+        let mut ties = DiplomacyState::default();
+        ties.add_subject("FRA", "ENG", SubjectKind::March);
+        let mut world = opening.state().clone().with_diplomacy(ties);
+        let dev: u64 = world
+            .owned_land_provinces("ENG")
+            .map(|id| world.province(id).unwrap().development.total().unwrap())
+            .sum();
+        assert!(dev > 0);
+        let q = world
+            .quote_government_interaction("FRA", "collection", "levy", date, None)
+            .unwrap();
+        assert_eq!(q.available, rate.is_some(), "{q:?}");
+        let Some(rate) = rate else {
+            assert!(q.expected.is_none());
+            continue;
+        };
+        let cash = world.country("FRA").unwrap().finances.treasury();
+        let men = world.country_manpower("FRA").unwrap().available;
+        let tax = world.province_annual_tax(2).unwrap();
+        world
+            .execute(
+                Command::UseGovernmentInteraction {
+                    country: "FRA".into(),
+                    mechanic_id: "collection".into(),
+                    interaction_id: "levy".into(),
+                    expected: q.expected.unwrap(),
+                },
+                date,
+            )
+            .unwrap();
+        assert_eq!(
+            world.country("FRA").unwrap().finances.treasury() - cash,
+            Money::from(dev) * Money::new(25, 1)
+        );
+        assert_eq!(
+            world.country_manpower("FRA").unwrap().available,
+            men + dev * 75
+        );
+        assert_eq!(
+            world.province_annual_tax(2).unwrap() - tax,
+            Money::from(8) * Money::new(rate, 3)
+        );
+    }
+}
+
+#[test]
+fn economic_policy_overlay_replaces_values_and_blocks_partial_effects() {
+    use augustus_core::{Command, GameDate};
+    let date = GameDate::new(1444, 11, 11).unwrap();
+    for (effect, added) in [
+        ("diplomats = 1", Some(1)),
+        ("diplomats = 2", Some(2)),
+        ("", Some(0)),
+        ("diplomats = 2 unknown_charter = 1", None),
+        ("diplomats = 0.5", None),
+    ] {
+        let body = format!(
+            "charter = {{ monarch_power = MIL potential = {{ always = yes }} allow = {{ always = yes }} {effect} effect = {{}} removed_effect = {{}} ai_will_do = {{ factor = 1 }} }}"
+        );
+        let mut w = opening(
+            &[
+                (POLICY_DEFINES_PATCH_PATH, POLICY_DEFINES_PATCH),
+                ("common/policies/charter.txt", &body),
+            ],
+            "1444.11.11",
+        )
+        .into_world();
+        let before = w.diplomat_capacity("FRA");
+        let quote = w.quote_policy("FRA", "charter", true, date, None);
+        assert_eq!(
+            quote.available,
+            added.is_some(),
+            "{effect}: {:?}",
+            quote.block
+        );
+        if let Some(n) = added {
+            w.execute(
+                Command::SetPolicy {
+                    country: "FRA".into(),
+                    policy_id: "charter".into(),
+                    active: true,
+                    expected: quote.expected.unwrap(),
+                },
+                date,
+            )
+            .unwrap();
+            assert_eq!(w.diplomat_capacity("FRA"), before + n);
+        }
+    }
+}
+
+#[test]
+#[ignore = "requires local EU4 1.37.5 runtime"]
+fn real_economic_policy_effects() {
+    use augustus_core::{ModifierKey, ModifierValue};
+    let root = std::path::PathBuf::from(std::env::var_os("EU4_GAME_DIR").unwrap());
+    let stack = ContentStack::single_base(&root);
+    let (mut catalog, _) = crate::compile_script_catalog(&stack);
+    let ideas = policy_idea_rules_from_stack(&stack);
+    let mut rules = std::mem::take(&mut catalog.policy_rules);
+    let mut report = std::mem::take(&mut catalog.policy_report);
+    super::policies::link(&mut rules, &mut report, Some(&catalog), Some(&ideas));
+    for (id, key, value) in [
+        ("commercial_tribes_policy", ModifierKey::TradeRange, 150),
+        ("the_banking_system", ModifierKey::InterestRate, -2),
+        (
+            "plutocratic_rule_act",
+            ModifierKey::ProvinceTradePowerModifier,
+            250,
+        ),
+    ] {
+        assert!(
+            rules.definitions[id]
+                .modifiers
+                .iter()
+                .any(|m| m.target == Some(key)
+                    && m.value == Some(ModifierValue::Permille(value))
+                    && m.is_consumed())
+        );
+    }
+    for (id, key, value) in [
+        (
+            "the_smooth_integration_act",
+            ModifierKey::YearsToIntegratePersonalUnion,
+            -10,
+        ),
+        (
+            "vassal_taxation_policy",
+            ModifierKey::ReducedLibertyDesireOnSameContinent,
+            10,
+        ),
+    ] {
+        assert!(
+            rules.definitions[id]
+                .modifiers
+                .iter()
+                .any(|m| m.target == Some(key)
+                    && m.value == Some(ModifierValue::Flat(value.into()))
+                    && m.is_consumed())
+        );
+    }
+    assert!(!rules.definitions["diplomatic_consolidation_act"].is_executable());
+
+    // 贷款合同由下方真实理念组逐项启停场景验证。
+    assert!(rules.definitions["the_banking_system"].is_executable());
+}
+
+#[test]
+#[ignore = "requires local EU4 1.37.5 runtime, optional POLICY_CSV"]
+fn real_eu4_export_policy_rows() {
+    let root = std::path::PathBuf::from(std::env::var_os("EU4_GAME_DIR").unwrap());
+    let stack = ContentStack::single_base(&root);
+    let (mut catalog, _) = crate::compile_script_catalog(&stack);
+    let mut rules = std::mem::take(&mut catalog.policy_rules);
+    let mut report = std::mem::take(&mut catalog.policy_report);
+    let ideas = policy_idea_rules_from_stack(&stack);
+    super::policies::link(&mut rules, &mut report, Some(&catalog), Some(&ideas));
+    let output = match std::env::var_os("POLICY_CSV") {
+        Some(path) => fs::File::create_new(path).unwrap(),
+        None => tempfile::tempfile().unwrap(),
+    };
+    let mut csv = csv::Writer::from_writer(output);
+    csv.write_record([
+        "policy",
+        "file",
+        "line",
+        "key",
+        "occurrence",
+        "unit",
+        "raw",
+        "target",
+        "state",
+        "power",
+        "class",
+        "executable",
+        "gaps",
+    ])
+    .unwrap();
+    let mut total = 0;
+    for (id, def) in &rules.definitions {
+        let path = &report.effective_sources[id].path;
+        let bytes = fs::read(root.join(path)).unwrap();
+        let source = String::from_utf8_lossy(&bytes);
+        // Only locate lines in vanilla files. The compiler determines membership and order.
+        let mut depth = 0;
+        let mut assignments = source.lines().enumerate().filter_map(|(i, line)| {
+            let line = line.split('#').next()?;
+            let previous = depth;
+            depth += line.matches('{').count() as i32 - line.matches('}').count() as i32;
+            let (key, value) = line.split_once('=')?;
+            Some((previous, i + 1, key.trim(), value.trim()))
+        });
+        assignments
+            .find(|(d, _, k, _)| *d == 0 && *k == id)
+            .unwrap();
+        let mut assignments = assignments
+            .take_while(|(d, ..)| *d > 0)
+            .filter(|(d, ..)| *d == 1);
+        let mut counts = std::collections::BTreeMap::new();
+        for m in &def.modifiers {
+            let (_, line, _, raw) = assignments.find(|(_, _, k, _)| *k == m.key).unwrap();
+            assert!(
+                matches!(raw, "yes" | "no") || raw.parse::<f64>().is_ok(),
+                "{id} {line}"
+            );
+            let n = counts.entry(&m.key).or_insert(0);
+            *n += 1;
+            let unit = match m.value {
+                Some(augustus_core::ModifierValue::Flat(_)) => "Flat",
+                Some(augustus_core::ModifierValue::Permille(_)) => "Permille",
+                None => "Unknown",
+            };
+            csv.serialize((
+                id,
+                path,
+                line,
+                &m.key,
+                *n,
+                unit,
+                raw,
+                m.target,
+                format!("{:?}", m.state),
+                def.power,
+                format!("{:?}", def.class),
+                def.is_executable(),
+                def.support
+                    .gaps
+                    .iter()
+                    .map(|g| {
+                        format!(
+                            "{}={}",
+                            g.code.as_str(),
+                            g.key.as_deref().unwrap_or_default()
+                        )
+                    })
+                    .collect::<Vec<_>>()
+                    .join("|"),
+            ))
+            .unwrap();
+            total += 1;
+        }
+    }
+    csv.flush().unwrap();
+    assert_eq!(total, 387);
+}
+
+#[test]
+#[ignore = "requires local EU4 1.37.5 runtime"]
+fn real_eu4_policy_commands_buy_both_groups_and_enable_every_supported_definition() {
+    use augustus_core::{
+        Command, Country, MonarchPowerPool, PolicyBlock, PolicyReferenceKind, Province,
+        ProvinceKind, World,
+    };
+    let stack = ContentStack::single_base(std::path::PathBuf::from(
+        std::env::var_os("EU4_GAME_DIR").unwrap(),
+    ));
+    let (ideas, tech) = crate::world::policy_test_rules(&stack);
+    let (mut catalog, _) = crate::compile_script_catalog(&stack);
+    let mut rules = std::mem::take(&mut catalog.policy_rules);
+    let mut report = std::mem::take(&mut catalog.policy_report);
+    super::policies::link(&mut rules, &mut report, Some(&catalog), Some(&ideas));
+    let level = tech.levels[0]
+        .iter()
+        .position(|l| l.idea_slots >= 2)
+        .unwrap();
+    assert_eq!(level, 7);
+    let mut a = Country::new("AAA");
+    a.capital = Some(1);
+    a.adm_tech = Some(level as u32);
+    a.primary_culture = Some("home".into());
+    a.religion = Some("faith".into());
+    a.monarch_power = MonarchPowerPool {
+        adm: 10000,
+        dip: 10000,
+        mil: 10000,
+        cap: 10000,
+    };
+    let mut p = Province::new(ProvinceKind::Land);
+    p.owner = Some("AAA".into());
+    p.controller = p.owner.clone();
+    p.cores.insert("AAA".into());
+    p.culture = Some("other".into());
+    p.religion = Some("faith".into());
+    p.development.tax = Some(10);
+    p.development.production = Some(5);
+    p.development.manpower = Some(5);
+    let base = opening(&[], "1444.11.30");
+    let date = base.start_date();
+    let country_world = |kind: &str, reform: Option<&str>| {
+        let mut a = a.clone();
+        let government = catalog.government_rules.government(kind).unwrap();
+        let mut slots = vec![None; government.tiers.len()];
+        if let Some(id) = reform {
+            slots[government.reform_tiers[id]] = Some(id.to_owned());
+        }
+        a.government = Some(augustus_core::GovernmentPublic {
+            kind: kind.to_owned(),
+            base_rank: 1,
+            slots,
+            legacy: None,
+        });
+        military_policies::battle_world(base.state().military_rules().clone(), Some((a, p.clone())))
+            .with_culture_groups(
+                [
+                    ("home".into(), "group".into()),
+                    ("other".into(), "group".into()),
+                ]
+                .into(),
+            )
+            .with_culture_rules(augustus_core::CultureRules {
+                base_max_accepted_cultures: 0,
+                min_dev_to_promote: 20,
+                promote_cost_dip: 100,
+                ..Default::default()
+            })
+            .with_idea_rules(ideas.clone())
+            .with_technology_rules(tech.clone())
+            .with_script_catalog(augustus_core::script::ScriptCatalog {
+                policy_rules: rules.clone(),
+                policy_report: report.clone(),
+                government_rules: catalog.government_rules.clone(),
+                ..Default::default()
+            })
+    };
+    let candidates = [
+        country_world("monarchy", None),
+        country_world("republic", None),
+        country_world("theocracy", None),
+        country_world("native", None),
+        country_world("tribal", Some("steppe_horde")),
+    ];
+    for (index, group) in [
+        "aristocracy_ideas",
+        "plutocracy_ideas",
+        "theocracy_gov_ideas",
+        "indigenous_ideas",
+        "horde_gov_ideas",
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        assert!(
+            candidates[index].quote_idea_group("AAA", group).is_ok(),
+            "{group}"
+        );
+        let mut other = candidates[(index + 1) % candidates.len()].clone();
+        assert!(
+            other
+                .execute(
+                    Command::SelectIdeaGroup {
+                        country: "AAA".into(),
+                        group: group.into()
+                    },
+                    date
+                )
+                .is_err(),
+            "{group}"
+        );
+        assert!(other.country("AAA").unwrap().idea_groups().is_empty());
+    }
+    let mut enabled = BTreeSet::new();
+    for (id, def) in &rules.definitions {
+        let groups = report
+            .references
+            .iter()
+            .filter(|r| r.source == *id && r.kind == PolicyReferenceKind::IdeaGate)
+            .map(|r| &r.target)
+            .collect::<BTreeSet<_>>();
+        assert_eq!(groups.len(), 2, "{id}");
+        let mut w = candidates
+            .iter()
+            .find(|world| {
+                groups
+                    .iter()
+                    .all(|group| world.quote_idea_group("AAA", group).is_ok())
+            })
+            .unwrap_or(&candidates[0])
+            .clone();
+        assert!(!w.quote_policy("AAA", id, true, date, None).available);
+        if !def.is_executable() {
+            assert_eq!(
+                w.quote_policy("AAA", id, true, date, None).block,
+                Some(PolicyBlock::Unsupported),
+                "{id}"
+            );
+            continue;
+        }
+        for group in groups {
+            w.execute(
+                Command::SelectIdeaGroup {
+                    country: "AAA".into(),
+                    group: group.clone(),
+                },
+                date,
+            )
+            .unwrap();
+            assert_eq!(ideas.groups[group].ideas.len(), 7);
+            for idea in &ideas.groups[group].ideas {
+                assert!(
+                    !w.quote_policy("AAA", id, true, date, None).available,
+                    "{id}"
+                );
+                let q = w.quote_idea("AAA", group, &idea.id).unwrap();
+                w.execute(
+                    Command::BuyIdea {
+                        country: "AAA".into(),
+                        group: group.clone(),
+                        idea: idea.id.clone(),
+                        quoted_cost: q.cost,
+                    },
+                    date,
+                )
+                .unwrap();
+            }
+        }
+        let q = w.quote_policy("AAA", id, true, date, None);
+        assert!(q.available, "{id} {:?}", q.block);
+        if id == "the_banking_system" {
+            w.take_loan("AAA", date).unwrap();
+        }
+        let mut control = w.clone();
+        w.execute(
+            Command::SetPolicy {
+                country: "AAA".into(),
+                policy_id: id.clone(),
+                active: true,
+                expected: q.expected.unwrap(),
+            },
+            date,
+        )
+        .unwrap();
+        assert!(
+            w.country("AAA")
+                .unwrap()
+                .policies()
+                .active()
+                .contains_key(id)
+        );
+        assert!(!w.quote_policy("AAA", id, false, date, None).available);
+        if id == "the_banking_system" {
+            w.take_loan("AAA", date).unwrap();
+            let loans = w.country("AAA").unwrap().finances.loans();
+            assert_eq!(loans[0].annual_interest_permille, 40);
+            assert_eq!(loans[1].annual_interest_permille, 38);
+        }
+        if id == "public_welfare_act" {
+            let paid = |w: &mut World| {
+                let a = w.country("AAA").unwrap().monarch_power.adm;
+                w.boost_stability("AAA").unwrap();
+                a - w.country("AAA").unwrap().monarch_power.adm
+            };
+            let (before, after) = (paid(&mut control), paid(&mut w));
+            assert_eq!(before - after, 25);
+            eprintln!("{id} ADM {before} -> {after}");
+        }
+        if id == "cultural_unity" {
+            let paid = |w: &mut World| {
+                let before = w.country("AAA").unwrap().monarch_power.dip;
+                w.execute(
+                    Command::StartCultureConversion {
+                        country: "AAA".into(),
+                        province: 1,
+                    },
+                    date,
+                )
+                .unwrap();
+                before - w.country("AAA").unwrap().monarch_power.dip
+            };
+            let (before, after) = (paid(&mut control), paid(&mut w));
+            assert_eq!(before - after, 30);
+            eprintln!("{id} DIP {before} -> {after}");
+        }
+        if id == "humanitarian_administration_act" {
+            let promote = Command::PromoteCulture {
+                country: "AAA".into(),
+                culture: "other".into(),
+            };
+            // Isolate the two policy slots from accepted cultures granted by the idea group.
+            let slots = control.max_accepted_cultures("AAA");
+            assert_eq!(w.max_accepted_cultures("AAA"), slots + 2);
+            w.execute(promote, date).unwrap();
+            assert!(
+                w.country("AAA")
+                    .unwrap()
+                    .accepted_cultures
+                    .contains("other")
+            );
+        }
+        let unlocked = date.checked_add_months(120).unwrap();
+        let new_policy_effect = |world: &World| {
+            let read = |key| world.country_modifier_breakdown("AAA", key).unwrap();
+            match id.as_str() {
+                "native_assimilation_act" => Some((
+                    read(ModifierKey::NativeAssimilation).permille_total,
+                    read(ModifierKey::GlobalColonialGrowth).flat_total,
+                )),
+                "mercenary_registration_act" => Some((
+                    read(ModifierKey::MercMaintenanceModifier).permille_total,
+                    read(ModifierKey::MayBuildSupplyDepot).flat_total,
+                )),
+                _ => None,
+            }
+        };
+        if let Some((base_rate, base_flat)) = new_policy_effect(&control) {
+            let (delta, flat) = if id == "native_assimilation_act" {
+                (500, 10)
+            } else {
+                (-200, 1)
+            };
+            assert_eq!(
+                new_policy_effect(&w),
+                Some((
+                    base_rate + delta,
+                    base_flat + augustus_core::Money::from(flat)
+                ))
+            );
+        }
+        let active_defense = (id == "the_best_defense_policy").then(|| w.clone());
+        let revoke = w.quote_policy("AAA", id, false, unlocked, None);
+        assert!(revoke.available, "{id} {:?}", revoke.block);
+        w.execute(
+            Command::SetPolicy {
+                country: "AAA".into(),
+                policy_id: id.clone(),
+                active: false,
+                expected: revoke.expected.unwrap(),
+            },
+            unlocked,
+        )
+        .unwrap();
+        assert!(w.country("AAA").unwrap().policies().active().is_empty());
+        assert_eq!(new_policy_effect(&w), new_policy_effect(&control));
+        if let Some(active) = active_defense {
+            let losses = |world| military_policies::defense_losses(world, unlocked);
+            let before = losses(control);
+            let enabled = losses(active);
+            let revoked = losses(w);
+            eprintln!("{id} losses {before:?} -> {enabled:?} -> {revoked:?}");
+            assert_eq!(before, revoked);
+            assert!(enabled[0] < before[0] && enabled[3] < before[3]);
+        }
+        enabled.insert(id.as_str());
+    }
+    assert_eq!(enabled, BTreeSet::from(EXPECTED_REAL_EU4_POLICIES));
+}
+
+#[test]
+fn policy_mod_replacement_changes_then_removes_stability_discount() {
+    use augustus_core::{Command, Country, Province, ProvinceKind, World};
+    let base = opening(&[], "1444.11.11");
+    let date = base.start_date();
+    for (body, expected) in [
+        ("stability_cost_modifier = -0.25", Some(75)),
+        ("stability_cost_modifier = -0.1", Some(90)),
+        ("", Some(100)),
+        (
+            "stability_cost_modifier = -0.25 unsupported_experiment = 1",
+            None,
+        ),
+    ] {
+        let text = format!(
+            "civic = {{ monarch_power = ADM potential = {{ always = yes }} allow = {{ always = yes }} {body} effect = {{}} removed_effect = {{}} ai_will_do = {{ factor = 1 }} }}"
+        );
+        let (catalog, _) = policy_linked_catalog(
+            &[
+                (POLICY_DEFINES_PATCH_PATH, POLICY_DEFINES_PATCH),
+                ("common/policies/civic.txt", &text),
+            ],
+            &[],
+        );
+        let mut a = Country::new("AAA");
+        a.capital = Some(1);
+        a.monarch_power.adm = 500;
+        let mut p = Province::new(ProvinceKind::Land);
+        p.owner = Some("AAA".into());
+        p.controller = p.owner.clone();
+        p.cores.insert("AAA".into());
+        p.development.tax = Some(1);
+        p.development.production = Some(1);
+        p.development.manpower = Some(1);
+        let mut w = World::new(
+            [a],
+            [(1, p)].into(),
+            [1],
+            [],
+            base.state().military_rules().clone(),
+            [],
+        )
+        .unwrap()
+        .with_script_catalog(catalog);
+        let q = w.quote_policy("AAA", "civic", true, date, None);
+        assert_eq!(q.available, expected.is_some(), "{body} {:?}", q.block);
+        if q.available {
+            w.execute(
+                Command::SetPolicy {
+                    country: "AAA".into(),
+                    policy_id: "civic".into(),
+                    active: true,
+                    expected: q.expected.unwrap(),
+                },
+                date,
+            )
+            .unwrap();
+        }
+        w.boost_stability("AAA").unwrap();
+        assert_eq!(
+            500 - w.country("AAA").unwrap().monarch_power.adm,
+            expected.unwrap_or(100),
+            "{body}"
+        );
+    }
+}
+
+#[test]
+fn policy_idea_selection_only_accepts_one_positive_attribute() {
+    let files = [(
+        "common/ideas/zz_conditional.txt",
+        r#"
+guild = { category = MIL trigger = { has_government_attribute = artisan } craft = {} }
+empty = { category = MIL trigger = {} craft = {} }
+mixed = { category = MIL trigger = { has_government_attribute = artisan always = yes } craft = {} }
+repeat = { category = MIL trigger = { has_government_attribute = artisan } trigger = {} craft = {} }
+inverse = { category = MIL trigger = { NOT = { has_government_attribute = artisan } } craft = {} }
+unknown = { category = MIL trigger = { unknown = artisan } craft = {} }
+"#,
+    )];
+    let base = opening(&files, "1444.11.11");
+    let w = base.state();
+    let groups = &w.idea_rules().groups;
+    assert_eq!(
+        groups["guild"].required_government_attribute.as_deref(),
+        Some("artisan")
+    );
+    assert!(w.quote_idea_group("FRA", "guild").is_err());
+    for id in ["empty", "mixed", "repeat", "inverse", "unknown"] {
+        assert!(!groups.contains_key(id), "{id}");
     }
 }

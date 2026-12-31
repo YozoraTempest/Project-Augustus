@@ -856,6 +856,37 @@ pub enum Command {
         province: u32,
         kind: crate::ShipKind,
     },
+    SetSendOfficers {
+        actor: String,
+        subject: String,
+        enabled: bool,
+    },
+    SetNativePolicy {
+        country: String,
+        policy: crate::NativePolicy,
+    },
+    ScorchEarth {
+        country: String,
+        army_id: u32,
+        province: u32,
+    },
+    BuildSupplyDepot {
+        country: String,
+        army_id: u32,
+        province: u32,
+    },
+    RevokeImperialReform {
+        country: String,
+        reform_id: String,
+    },
+    SetSlackenRecruitment {
+        country: String,
+        enabled: bool,
+    },
+    StateAction {
+        country: String,
+        expected: crate::StateActionQuote,
+    },
 }
 
 /// 交互报价锁定的支付快照；无付费动作必须显式声明 `None`。
@@ -869,6 +900,25 @@ pub enum InteractionPaymentExpectation {
         balance_milli: i64,
         remainder_micro: i16,
     },
+}
+
+/// 属国收益只绑定本次交互。即使总发展度相等，换掉贡献国也必须重新报价。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SubjectRewardExpectation {
+    pub country: String,
+    pub mechanic_id: String,
+    pub interaction_id: String,
+    pub contributors: Vec<String>,
+    pub development: i64,
+    pub reward: Option<SubjectReward>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SubjectReward {
+    pub ducats_milli: i64,
+    pub manpower: i64,
 }
 
 /// 提交 `UseGovernmentInteraction` 时必传的报价快照，不绑定 UI 帧或全局 tick。
@@ -885,6 +935,8 @@ pub struct InteractionExpectation {
     /// 尚未到期的绝对可用日期；已过期或未锁定时为 None。
     pub ready_on: Option<GameDate>,
     pub cooldown_years: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub subject_reward: Option<Box<SubjectRewardExpectation>>,
 }
 
 /// 提交 `SetFervorFocus` 时必传的报价快照；前两项必须与外层命令字段一致。
@@ -905,6 +957,9 @@ impl Command {
     pub fn administration_targets_visible(&self, mut visible: impl FnMut(u32) -> bool) -> bool {
         match self {
             Self::AssaultFort { province, .. } => visible(*province),
+            Self::StateAction { expected, .. } => {
+                expected.provinces.iter().all(|(id, _)| visible(*id))
+            }
             Self::ChangeInfrastructure { expected, .. } => visible(expected.province),
             Self::CoreAll { expected, .. } | Self::UpgradeCore { expected, .. } => {
                 expected.targets.iter().all(|p| visible(p.province))
@@ -933,7 +988,8 @@ impl Command {
     /// 返回实际发令国；命令目标和受益方不授予控制权。
     pub fn actor_country(&self) -> &str {
         match self {
-            Self::SendColonist { country, .. }
+            Self::SetNativePolicy { country, .. }
+            | Self::SendColonist { country, .. }
             | Self::RecallColonist { country, .. }
             | Self::AbandonColony { country, .. }
             | Self::CompleteMission { country, .. }
@@ -986,10 +1042,12 @@ impl Command {
             | Self::BuildSpecialShip { country, .. }
             | Self::SetWarTaxes { country, .. }
             | Self::ChangeInfrastructure { country, .. }
+            | Self::StateAction { country, .. }
             | Self::CancelSpecialShip { country, .. }
             | Self::BuildShip { country, .. }
             | Self::CastImperialVote { country, .. }
             | Self::EnactImperialReform { country, .. }
+            | Self::RevokeImperialReform { country, .. }
             | Self::JoinHre { country, .. }
             | Self::LeaveHre { country, .. }
             | Self::SetProvinceInHre { country, .. }
@@ -1034,6 +1092,7 @@ impl Command {
             | Self::EmbraceRevolution { country, .. }
             | Self::ClaimRevolutionTarget { country, .. }
             | Self::StrengthenRevolutionaryZeal { country, .. }
+            | Self::SetSlackenRecruitment { country, .. }
             | Self::SetArmyDrill { country, .. }
             | Self::StartRecruitment { country, .. }
             | Self::CancelRecruitment { country, .. }
@@ -1072,6 +1131,7 @@ impl Command {
             | Self::DiplomaticMission { actor, .. }
             | Self::SendScriptedAction { actor, .. }
             | Self::RespondDiplomaticOffer { actor, .. }
+            | Self::SetSendOfficers { actor, .. }
             | Self::UpgradeSubject { actor, .. }
             | Self::RespondPeace { actor, .. }
             | Self::DynasticAction { actor, .. }
@@ -1116,6 +1176,8 @@ impl Command {
             | Self::PromoteAdvisor { country, .. }
             | Self::EnactCelestialDecree { country, .. }
             | Self::StrengthenGovernment { country, .. }
+            | Self::ScorchEarth { country, .. }
+            | Self::BuildSupplyDepot { country, .. }
             | Self::SetPolicy { country, .. } => country,
         }
     }
@@ -1242,6 +1304,8 @@ pub enum CommandError {
     WarTaxes,
     #[error("infrastructure: {0}")]
     Infrastructure(&'static str),
+    #[error("state action: {0}")]
+    StateAction(&'static str),
 }
 
 impl From<crate::peace::TreatyError> for CommandError {
@@ -1292,7 +1356,7 @@ impl CommandError {
             Self::Espionage(_) => "espionage.unavailable",
             Self::Defender(_) => "faith.defender",
             Self::TradeCompany(_) => "trade.company",
-            Self::Infrastructure(code) => code,
+            Self::Infrastructure(code) | Self::StateAction(code) => code,
             Self::Construction(error) => error.error_code(),
             Self::IdentityChanged => "country.identity_changed",
             Self::Rivalry => "rivalry.unavailable",
@@ -1363,6 +1427,9 @@ impl World {
         let previous = self.change_log().revision;
         let mut ledger = ledger;
         let local = match &command {
+            Command::StateAction { expected, .. } => {
+                Some(expected.provinces.iter().map(|(id, _)| *id).collect())
+            }
             Command::ChangeInfrastructure { expected, .. } => Some(vec![expected.province]),
             Command::DevelopProvince { province, .. }
             | Command::ChangeAutonomy { province, .. } => Some(vec![*province]),
@@ -1426,6 +1493,22 @@ impl World {
     ) -> Result<CommandOutcome, CommandError> {
         use crate::DirtyDomains as D;
         match command {
+            Command::ScorchEarth {
+                country,
+                army_id,
+                province,
+            } => {
+                self.apply_land_order(&country, army_id, province, date, false)?;
+                Ok(CommandOutcome::Applied)
+            }
+            Command::BuildSupplyDepot {
+                country,
+                army_id,
+                province,
+            } => {
+                self.apply_land_order(&country, army_id, province, date, true)?;
+                Ok(CommandOutcome::Applied)
+            }
             Command::EnactCelestialReform { country, expected } => {
                 self.enact_celestial_reform(&country, expected, date)?;
                 Ok(CommandOutcome::Applied)
@@ -1496,6 +1579,10 @@ impl World {
                 Ok(CommandOutcome::Applied)
             }
 
+            Command::SetSlackenRecruitment { country, enabled } => {
+                self.set_slacken_recruitment(&country, enabled)?;
+                Ok(CommandOutcome::Applied)
+            }
             Command::SetArmyDrill {
                 country,
                 army_id,
@@ -1522,6 +1609,10 @@ impl World {
             }
             Command::StrengthenGovernment { country, expected } => {
                 self.strengthen_government(&country, expected, date)?;
+                Ok(CommandOutcome::Applied)
+            }
+            Command::SetNativePolicy { country, policy } => {
+                self.set_native_policy(&country, policy)?;
                 Ok(CommandOutcome::Applied)
             }
             Command::SendColonist { country, province } => {
@@ -1642,6 +1733,10 @@ impl World {
                 quoted_cost,
             } => {
                 self.apply_capital_action(&country, province, action, quoted_cost)?;
+                Ok(CommandOutcome::Applied)
+            }
+            Command::StateAction { country, expected } => {
+                self.perform_state_action(&country, expected, date)?;
                 Ok(CommandOutcome::Applied)
             }
             Command::ChangeInfrastructure { country, expected } => {
@@ -1933,6 +2028,7 @@ impl World {
             }
             cmd @ (Command::CastImperialVote { .. }
             | Command::EnactImperialReform { .. }
+            | Command::RevokeImperialReform { .. }
             | Command::JoinHre { .. }
             | Command::LeaveHre { .. }
             | Command::SetProvinceInHre { .. }
@@ -2376,6 +2472,14 @@ impl World {
             } => {
                 self.change_rival(&actor, &current, &next, date)
                     .map_err(CommandError::Rival)?;
+                Ok(CommandOutcome::Applied)
+            }
+            Command::SetSendOfficers {
+                actor,
+                subject,
+                enabled,
+            } => {
+                self.set_send_officers(&actor, &subject, enabled)?;
                 Ok(CommandOutcome::Applied)
             }
             Command::UpgradeSubject {

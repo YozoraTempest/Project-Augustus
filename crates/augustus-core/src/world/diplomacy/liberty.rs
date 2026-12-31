@@ -110,8 +110,32 @@ impl World {
                 self.country_factor(overlord, ModifierKey::LibertyDesireFromSubjectDevelopment);
             Money::from(dev) * per_dev * Money::new(factor, 3)
         };
-        let reduction = self.country_flat(overlord, ModifierKey::ReducedLibertyDesire);
-        let upgrade = self.subject_upgrade_liberty_desire(subject);
+        let mut direct = crate::ModifierAccumulator::new(ModifierKey::SubjectLibertyDesire);
+        if self
+            .modifier_sources(ModifierKey::SubjectLibertyDesire)
+            .subject
+        {
+            self.collect_subject_benefits(subject, ModifierKey::SubjectLibertyDesire, &mut direct);
+        }
+        let upgrade = self.subject_upgrade_liberty_desire(subject)
+            + direct.finish().flat_total
+            + if tie.officers {
+                self.economy_rules.officer_liberty
+            } else {
+                Money::ZERO
+            };
+        let mut reduction = self.country_flat(overlord, ModifierKey::ReducedLibertyDesire);
+        let continent = |tag: &str| {
+            let id = self.country(tag)?.capital?;
+            self.script_geography.get(&id)?.continent.as_deref()
+        };
+        if continent(subject)
+            .zip(continent(overlord))
+            .is_some_and(|(a, b)| a == b)
+        {
+            reduction +=
+                self.country_flat(overlord, ModifierKey::ReducedLibertyDesireOnSameContinent);
+        }
         let base = if let Some(rules) = rules {
             let liberty = &self.diplomacy_rules.liberty;
             let subject_country = self.country(subject)?;
@@ -191,6 +215,7 @@ impl World {
                 - reduction.trunc()
                 + upgrade
         };
+        let base = base + self.country_flat(subject, ModifierKey::LibertyDesire);
         let max = Money::from(100);
         let result =
             (base.clamp(Money::ZERO, max) + Money::from(tie.liberty_delta)).clamp(Money::ZERO, max);

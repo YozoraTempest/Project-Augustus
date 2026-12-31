@@ -346,6 +346,30 @@ pub enum ModifierKey {
     ShockDamageReceived,
     MaxFlagships,
     FlagshipCost,
+    MonthlyPietyAccelerator,
+    PietyChurchLoyaltyModifier,
+    PietyDhimmiLoyaltyModifier,
+    SubjectLibertyDesire,
+    YearlyDoomReduction,
+    ManpowerInOwnCultureProvinces,
+    ManpowerInAcceptedCultureProvinces,
+    YearlyInnovativeness,
+    MonthlyPersianInfluence,
+    YearsToIntegratePersonalUnion,
+    ReducedLibertyDesireOnSameContinent,
+    LeaderLandFire,
+    LeaderSiege,
+    LeaderNavalFire,
+    LeaderNavalManeuver,
+    HeavyShipPower,
+    GalleyPower,
+    MoraleDamageReceived,
+    LibertyDesire,
+    YearlyArmyProfessionalism,
+    NativeAssimilation,
+    MayBuildSupplyDepot,
+    PromoteCultureCost,
+    GlobalProsperityGrowth,
 }
 impl ModifierKey {
     /// 判断修正是否是脚本许可项。每个来源以 0 或 1 计入，合计大于零即生效。
@@ -356,6 +380,7 @@ impl ModifierKey {
             CannotDeclareWar
                 | MayExplore
                 | CanChainClaim
+                | MayBuildSupplyDepot
                 | CanClaimStates
                 | NoClaimCostIncreasement
                 | HasMarines
@@ -412,6 +437,7 @@ impl ModifierKey {
         matches!(
             self,
             LandAttrition
+                | PromoteCultureCost
                 | InfantryCost
                 | MercenaryCost
                 | MercMaintenanceModifier
@@ -431,6 +457,7 @@ impl ModifierKey {
                 | LocalMonthlyDevastation
                 | DevelopmentCostInPrimaryCulture
                 | WarTaxesCostModifier
+                | YearsToIntegratePersonalUnion
                 | WarscoreCostVsOtherReligion
                 | YearlyCorruption
                 | ColonyCostModifier
@@ -449,6 +476,7 @@ impl ModifierKey {
                 | LocalDevelopmentCost
                 | LocalBuildCost
                 | GlobalUnrest
+                | SubjectLibertyDesire
                 | LibertyDesireFromSubjectDevelopment
                 | LocalUnrest
                 | NativeUprisingChance
@@ -520,6 +548,13 @@ pub enum LocalYieldSource {
     InCapitalState,
     ProvincialTaxIncome,
     ActiveMissionary,
+    NationalDefense,
+    Unrest,
+    DevelopmentScaled,
+    ProvincialProductionSize,
+    ColonyLevel,
+    NoAdjacentControlled,
+    NativeAssimilation,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
@@ -735,6 +770,29 @@ pub enum ModifierSource {
     WarTaxes,
     Infrastructure {
         levels: u32,
+    },
+    TradeLeagueLeader {
+        members: usize,
+    },
+    TradeLeagueMember {
+        leader: String,
+    },
+    SentOfficers {
+        overlord: String,
+    },
+    RoyalMarriages {
+        count: u32,
+    },
+    TotalOccupation,
+    DaimyoAtPeace {
+        count: usize,
+    },
+    CentralizedState,
+    Pasha,
+    DaimyoIsolationism {
+        same: usize,
+        different: usize,
+        incomplete: bool,
     },
 }
 

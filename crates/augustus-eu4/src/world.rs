@@ -1142,6 +1142,14 @@ impl OpeningWorld {
         }
         if !dlcs.contains("Leviathan")
             || economy_rules
+                .centralization
+                .as_ref()
+                .is_some_and(|r| r.effects.is_empty())
+        {
+            economy_rules.centralization = None;
+        }
+        if !dlcs.contains("Leviathan")
+            || economy_rules
                 .infrastructure
                 .as_ref()
                 .is_some_and(|r| r.effects.is_empty())
@@ -1312,6 +1320,15 @@ impl OpeningWorld {
             histories.discoveries,
             &geography.province_view.geography.mainland_seeds,
         );
+        let mut rebel_rules = rebels::load(stack, defines, &macros, &mut script_diagnostics)?;
+        let mut settlement = augustus_core::SettlementRules::default();
+        let climate_growth = static_modifiers::local_rates(
+            stack,
+            &mut rebel_rules,
+            &mut settlement,
+            &mut script_diagnostics,
+        );
+        settlement.register_modifiers(&mut catalog);
         state = state.with_script_catalog(catalog);
         let idea_selector = Arc::new(idea_selector);
         idea_selector.assign(&state, opening_date, &country_history, &mut idea_rules);
@@ -1414,9 +1431,7 @@ impl OpeningWorld {
         )?;
         institutions.knowledge_sharing = institutions::knowledge_sharing(defines, sharing_growth)?;
         institutions.primitive_technology_groups = primitive_technology_groups;
-        let mut rebel_rules = rebels::load(stack, defines, &macros, &mut script_diagnostics)?;
-        let climate_growth =
-            static_modifiers::local_rates(stack, &mut rebel_rules, &mut script_diagnostics);
+
         state = state
             .with_rebel_rules(rebel_rules)
             .with_hre(hre_rules, hre)
@@ -1456,6 +1471,7 @@ impl OpeningWorld {
             technology_groups,
         };
         let mut rules = natives::load(&content, &opening)?;
+        rules.settlement = settlement;
         rules.climate_growth = climate_growth;
         colonies::configure(
             &mut rules,
@@ -1523,7 +1539,11 @@ impl OpeningWorld {
                 &mut opening.script_diagnostics,
             );
         }
-        military::install_supply_rules(&mut opening.state, stack)?;
+        military::install_supply_rules(
+            &mut opening.state,
+            stack,
+            opening.geography.defines.as_ref(),
+        )?;
         military::seed_opening_forces(
             &mut opening.state,
             &content,
@@ -2335,3 +2355,20 @@ fn assign_opening_military(
 #[cfg(test)]
 #[path = "../tests/unit/world_company_tests.rs"]
 mod company_tests;
+
+#[cfg(test)]
+pub(crate) fn policy_test_rules(
+    stack: &ContentStack,
+) -> (augustus_core::IdeaRules, augustus_core::TechnologyRules) {
+    let content = ContentRoot::from_stack(stack);
+    let defines = crate::Defines::load(stack).unwrap();
+    let ideas = ideas::catalog(&content, &defines)
+        .unwrap()
+        .compile(&Default::default(), &mut vec![])
+        .1;
+    let tech = technologies::load(&content)
+        .unwrap()
+        .into_rules(&defines, DateBounds::from_stack(stack).unwrap())
+        .unwrap();
+    (ideas, tech)
+}

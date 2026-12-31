@@ -9,6 +9,7 @@ use pathfinding::prelude::{bfs, dijkstra_all};
 use std::collections::BTreeMap;
 mod colonial_nations;
 mod growth;
+mod settlement;
 
 impl World {
     pub fn with_colony_rules(mut self, rules: ColonyRules) -> Self {
@@ -56,7 +57,7 @@ impl World {
                     }
                 })
         });
-        if invalid {
+        if invalid || !self.valid_native_modifiers(&state) {
             return Err(crate::SaveError::IncompatibleContent);
         }
         self.colonies = state;
@@ -200,6 +201,9 @@ impl World {
         if self.colonies.tasks(tag).len() >= self.colonist_capacity(tag) as usize {
             return Err(E::Capacity);
         }
+        if self.needs_native_policy(tag) {
+            return Err(E::NativePolicy);
+        }
         if self
             .visibility_for(Some(tag))
             .get(id as usize)
@@ -268,7 +272,7 @@ impl World {
                     .unwrap_or_default();
                 (
                     self.provinces[&id].development.total(),
-                    growth,
+                    growth + self.isolation_growth(tag, id).unwrap_or_default(),
                     std::cmp::Reverse((d, id)),
                 )
             })

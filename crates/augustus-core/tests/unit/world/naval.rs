@@ -320,3 +320,6 @@ fn caravel_speed_precedes_slowest_ship_selection_and_attrition_is_individual() {
     assert_eq!(w.fleets()[&1].ship_condition(1).hull, 955);
     assert_eq!(w.fleets()[&1].ship_condition(5).hull, 940);
 }
+
+#[path = "naval/sea_rules.rs"]
+mod sea_rules;

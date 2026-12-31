@@ -80,7 +80,11 @@ fn load_layered_modifiers(
             let yield_source = static_modifiers::yield_source(&block);
             let ordinary_block = matches!(
                 block.as_ref(),
-                "bankruptcy"
+                "send_officers"
+                    | "scaled_trade_league_leader"
+                    | "in_trade_league"
+                    | "bonus_from_merchant_republics_for_trade_league_member"
+                    | "bankruptcy"
                     | "peace"
                     | "autonomy_increased"
                     | "autonomy_decreased"
@@ -98,16 +102,26 @@ fn load_layered_modifiers(
                     | "under_siege"
                     | "devastation"
                     | "expanded_infrastructure"
+                    | "centralize_state"
+                    | "pasha_state"
                     | "prosperity"
             );
             let weather = static_modifiers::weather_block(&block);
-            if !ordinary_block && !weather && yield_source.is_none() {
+            let daimyo = static_modifiers::daimyo_modifiers_block(&block);
+            if !daimyo && !ordinary_block && !weather && yield_source.is_none() {
                 continue;
             }
             script::equal(&file, operator, &block)?;
             let object = value
                 .read_object()
                 .map_err(|e| Error::invalid(&file.path, e.to_string()))?;
+            if daimyo {
+                let values = filtered_modifier_values(&file, &object, |field, key| {
+                    static_modifiers::country(&block, field) == Some(StaticBinding::Settlement(key))
+                })?;
+                rules.daimyo_modifiers.insert(block.into_owned(), values);
+                continue;
+            }
             if block == "in_capital_state" {
                 // Preserve the decimal rate in the dedicated capital charge, including an empty replacement.
                 maintenance.capital_state = Money::ZERO;
@@ -125,13 +139,18 @@ fn load_layered_modifiers(
             if yield_source.is_some()
                 || matches!(block.as_ref(), "autonomy_increased" | "autonomy_decreased")
             {
-                let rates = filtered_modifier_values(&file, &object, |name, key| {
-                    static_modifiers::resolve_binding(
-                        &block,
-                        name,
-                        augustus_core::ModifierScope::Province,
-                    ) == Some(StaticBinding::Modifier(key))
-                })?;
+                let rates = read_modifier_values(
+                    &file,
+                    &object,
+                    static_modifiers::parse_value,
+                    |name, key| {
+                        static_modifiers::resolve_binding(
+                            &block,
+                            name,
+                            augustus_core::ModifierScope::Province,
+                        ) == Some(StaticBinding::Modifier(key))
+                    },
+                )?;
                 if let Some(source) = yield_source {
                     rules.local_yields.insert(source, rates);
                     continue;
@@ -147,7 +166,20 @@ fn load_layered_modifiers(
                 }
                 continue;
             }
+            if block == "bonus_from_merchant_republics_for_trade_league_member" {
+                let rates = filtered_modifier_values(&file, &object, |field, _| {
+                    field == "trade_goods_size_modifier"
+                })?;
+                rules.league_goods_permille = match rates.get(&ModifierKey::GoodsProducedModifier) {
+                    Some(ModifierValue::Permille(rate)) => *rate,
+                    _ => 0,
+                };
+                continue;
+            }
             if let Some(target) = match block.as_ref() {
+                "send_officers" => Some(&mut rules.officers),
+                "scaled_trade_league_leader" => Some(&mut rules.league_leader),
+                "in_trade_league" => Some(&mut rules.league_member),
                 "peace" => {
                     rules.peace_declared = true;
                     Some(&mut rules.peace_modifiers)
@@ -182,6 +214,48 @@ fn load_layered_modifiers(
                 subject = filtered_modifier_values(&file, &object, |name, key| {
                     static_modifiers::country(&block, name) == Some(StaticBinding::Settlement(key))
                 })?;
+                continue;
+            }
+            if block == "centralize_state" {
+                if let Some(r) = rules.centralization.as_mut() {
+                    r.effects = read_modifier_values(
+                        &file,
+                        &object,
+                        |name, raw| {
+                            static_modifiers::parse_value(
+                                match name {
+                                    "statewide_governing_cost" => "state_governing_cost",
+                                    "local_prosperity_growth"
+                                    | "local_state_maintenance_modifier" => name,
+                                    _ => return None,
+                                },
+                                raw,
+                            )
+                        },
+                        |_, _| true,
+                    )?;
+                }
+                continue;
+            }
+            if block == "pasha_state" {
+                rules.pasha = read_modifier_values(
+                    &file,
+                    &object,
+                    |name, raw| {
+                        static_modifiers::parse_value(
+                            match name {
+                                "local_tolerance_of_heathens" => "tolerance_heathen",
+                                "local_governing_cost"
+                                | "min_local_autonomy"
+                                | "local_state_maintenance_modifier"
+                                | "local_autonomy" => name,
+                                _ => return None,
+                            },
+                            raw,
+                        )
+                    },
+                    |_, _| true,
+                )?;
                 continue;
             }
             if block == "expanded_infrastructure" {
@@ -382,6 +456,12 @@ pub(super) fn load(
     let mut rules = EconomyRules {
         weather,
         overextension_modifiers: BTreeMap::new(),
+        officer_maintenance: defines
+            .money("NCountry", "SEND_OFFICERS_MAINTENANCE_MULTIPLIER")?
+            .unwrap_or_default(),
+        officer_liberty: defines
+            .money("NCountry", "SEND_OFFICERS_LIBERTY")?
+            .unwrap_or_default(),
         war_taxes_monthly_mil: defines.u32("NCountry", "PS_RAISE_WAR_TAXES")?.unwrap_or(2),
         war_taxes_min_mil: defines
             .u32("NCountry", "PS_WAR_TAXES_LIMIT_MIN")?
@@ -426,6 +506,26 @@ pub(super) fn load(
         rules.infrastructure = Some(augustus_core::InfrastructureRules {
             development_per_level,
             adm_cost,
+            effects: BTreeMap::new(),
+        });
+    }
+    if let (Some(adm), Some(reform), Some(minimum_usage), Some(years)) = (
+        defines.u32("NGovernment", "CENTRALIZE_STATE_ADM_COST")?,
+        defines.money("NGovernment", "GOVERNMENT_REFORM_COST_CENTRALIZE_STATE")?,
+        defines.money("NGovernment", "CENTRALIZE_STATE_STATE_COST_LIMIT")?,
+        defines.u32("NGovernment", "CENTRALIZE_STATE_YEARS")?,
+    ) && let Some(months) = years.checked_mul(12).filter(|m| *m > 0)
+        && let Some(milli) = reform.checked_mul(Money::from(1000))
+        && milli.fract().is_zero()
+        && let Ok(reform_milli) = i64::try_from(milli)
+        && reform_milli >= 0
+        && minimum_usage >= Money::ZERO
+    {
+        rules.centralization = Some(augustus_core::CentralizationRules {
+            adm,
+            reform_milli,
+            minimum_usage,
+            months,
             effects: BTreeMap::new(),
         });
     }

@@ -99,3 +99,35 @@ fn losing_access_stops_drill_and_only_new_men_dilute_the_marching_average() {
         Money::new(105, 2)
     );
 }
+
+#[test]
+fn recruitment_and_drill_share_one_fractional_balance() {
+    let mut account = Professionalism::restore(ProfessionalismSave {
+        ppm: 500_000,
+        slackening: true,
+        ..Default::default()
+    })
+    .unwrap();
+    for m in 1..=12 {
+        assert!(account.settle_with_recruitment(month(m), 1, 2, 10_000, Money::from(-50_000)));
+        assert!(!account.settle_month(month(m), 1, 2, 10_000));
+        let encoded = serde_json::to_value(account.capture()).unwrap();
+        assert!(serde_json::from_value::<u32>(encoded["ppm"].clone()).is_err());
+        account = Professionalism::restore(serde_json::from_value(encoded).unwrap()).unwrap();
+    }
+    assert_eq!(account.balance(), Money::new(455, 3));
+    assert_eq!(account.capture().remainder, Money::ZERO);
+    account.set_slackening(false);
+    assert_eq!(
+        serde_json::to_value(account.capture()).unwrap()["ppm"],
+        455_000
+    );
+    let mut empty = Professionalism::restore(ProfessionalismSave {
+        ppm: 50_000,
+        ..Default::default()
+    })
+    .unwrap();
+    assert!(empty.settle_with_recruitment(month(1), 0, 0, 10_000, Money::from(-50_000)));
+    assert_eq!(empty.capture().ppm, 45_833);
+    assert_eq!(empty.capture().remainder, Money::from(4));
+}

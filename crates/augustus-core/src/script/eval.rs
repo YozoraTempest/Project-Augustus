@@ -323,6 +323,40 @@ pub(super) fn subject_countries<'a>(
     subject_tags(w, tag).map(|t| ScopeTarget::Country(t.into()))
 }
 
+impl World {
+    /// 与 every_subject_country 共用直属关系列表。按现有领土计算，不追溯附庸的附庸。
+    pub(crate) fn direct_subject_development<'a>(
+        &'a self,
+        tag: &'a str,
+        date: GameDate,
+    ) -> impl Iterator<Item = (&'a str, i64)> + 'a {
+        subject_tags(self, tag)
+            .filter(move |subject| {
+                *subject != tag
+                    && self
+                        .diplomacy()
+                        .subject(subject)
+                        .and_then(|tie| tie.established_on)
+                        .is_none_or(|start| start <= date)
+            })
+            .filter_map(move |subject| {
+                let development: i64 = self
+                    .owned_land_provinces(subject)
+                    .filter(|&id| {
+                        self.shadow_target.is_none()
+                            || self
+                                .player_visibility()
+                                .get(id as usize)
+                                .is_some_and(|&v| v > 0)
+                    })
+                    .filter_map(|id| self.province(id)?.development.total())
+                    .map(|dev| dev as i64)
+                    .sum();
+                (development > 0).then_some((subject, development))
+            })
+    }
+}
+
 fn war_enemy_tags<'a>(w: &'a World, tag: &str) -> BTreeSet<&'a String> {
     w.wars_of(tag)
         .filter_map(|war| Some(war.participants(war.side_of(tag)?.opposite()).keys()))
@@ -1888,6 +1922,7 @@ impl<'a> Evaluator<'a> {
                     d.ideas.iter().take(n).any(|i| i.id == *x) || (full && d.ambition.id == *x)
                 })
             }
+            UsesDoom => w.doom_micro(tag?).is_some(),
             Religion(x) => faith()? == x,
             ReligionGroup(x) => {
                 w.religion_rules()
@@ -2211,6 +2246,11 @@ impl<'a> Evaluator<'a> {
                     .max()
                     .unwrap_or(0)
             }
+            Isolationism => match w.isolationism(t?) {
+                crate::Isolationism::Known(level) => i64::from(level) * crate::FAITH_MICRO_PER_UNIT,
+                _ => return None,
+            },
+            Doom => w.doom_micro(t?)?,
             Corruption => i64::try_from(w.corruption(t?)? * Money::from(1_000_000)).ok()?,
             Prestige => a()?.prestige_milli.into(),
             Inflation => i64::try_from(a()?.finances.inflation * crate::Money::from(1000)).ok()?,
@@ -2405,7 +2445,9 @@ impl<'a> Evaluator<'a> {
             | HasAspect(..)
             | AspectCount(_)
             | IsReformationCenter
-            | Compare(Metric::FaithResource(_), ..) => crate::FaithBlock::UnknownCondition.into(),
+            | Compare(Metric::FaithResource(_) | Metric::Isolationism, ..) => {
+                crate::FaithBlock::UnknownCondition.into()
+            }
             _ => ScriptError::Unavailable,
         }
     }

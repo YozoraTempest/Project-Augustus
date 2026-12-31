@@ -23,7 +23,6 @@ pub const KNOWN_UNSUPPORTED_FAITH_EFFECTS: &[&str] = &[
     "add_cardinal",
     "add_harmonization_progress",
     "add_harmonized_religion",
-    "add_isolationism",
     "add_patriarch_authority",
     "add_scaled_republican_tradition",
     "change_cult",
@@ -256,6 +255,8 @@ pub enum Metric {
     Trust(ScopeRef),
     /// 当前国家欠指定国家的人情，单位为千分点。
     OwesFavors(ScopeRef),
+    Isolationism,
+    Doom,
 }
 
 /// `has_active_fervor` 的选择器：空集合、非空集合或具体焦点成员。
@@ -604,6 +605,7 @@ pub enum TriggerExpr {
     HasReligiousSchoolOf(ScopeRef),
     SamePrimaryCulture(ScopeRef),
     CompareModifiers(ModifierKey, ModifierKey),
+    UsesDoom,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -1006,6 +1008,12 @@ pub enum EffectStmt {
     PreviewEffects(Vec<Self>),
     /// 当前国家的腐败增量，单位百万分之一。
     AddCorruption(i64),
+    /// 每点直属属国发展度的千分之一金币、人数（脚本以千人为单位）。
+    AddSubjectsDevelopmentDucats(i64),
+    AddSubjectsDevelopmentManpower(i64),
+    JoinTradeLeague(ScopeRef),
+    AddIsolationism(i32),
+    AddDoom(i64),
 }
 
 /// 与当前国家有关系的国家范围，作用域会改变当前国家及 PREV。
@@ -1301,6 +1309,7 @@ impl EffectStmt {
             AddMercantilism(_) => push(out, "add_mercantilism"),
             AddCasusBelli { .. } => push(out, "add_casus_belli"),
             DeclareWarWithCb(..) => push(out, "declare_war_with_cb"),
+            JoinTradeLeague(_) => push(out, "join_trade_league"),
             AddHistoricalFriend(_) => push(out, "add_historical_friend"),
             ChangeSkill(power, _) => push(
                 out,
@@ -1464,7 +1473,11 @@ impl EffectStmt {
             AddArmyProfessionalism(_) => push(out, "add_army_professionalism"),
             AddLegitimacy(_) => push(out, "add_legitimacy"),
             AddWarExhaustion(_) => push(out, "add_war_exhaustion"),
+            AddIsolationism(_) => push(out, "add_isolationism"),
+            AddDoom(_) => push(out, "add_doom"),
             AddCorruption(_) => push(out, "add_corruption"),
+            AddSubjectsDevelopmentDucats(_) => push(out, "add_subjects_development_ducats"),
+            AddSubjectsDevelopmentManpower(_) => push(out, "add_subjects_development_manpower"),
             AddManpower(_) => push(out, "add_manpower"),
             AddYearlyManpower(_) => push(out, "add_yearly_manpower"),
             Alliance(_, _) => push(out, "alliance"),
@@ -1580,6 +1593,12 @@ impl EffectStmt {
                 Some("add_army_professionalism")
             }
             AddLegitimacy(value) if *value < 0 => Some("add_legitimacy"),
+            AddSubjectsDevelopmentDucats(value) if *value < 0 => {
+                Some("add_subjects_development_ducats")
+            }
+            AddSubjectsDevelopmentManpower(value) if *value < 0 => {
+                Some("add_subjects_development_manpower")
+            }
             AddManpower(value) if *value < 0 => Some("add_manpower"),
             AddYearlyManpower(value) if *value < 0 => Some("add_yearly_manpower"),
             AddSailors(value) if *value < 0 => Some("add_sailors"),
@@ -1700,6 +1719,8 @@ impl EffectStmt {
             ChurchAspect(_)
             | AddPatriarchAuthority(_)
             | AddFaithResource { .. }
+            | AddIsolationism(_)
+            | AddDoom(_)
             | ChangeReligion(_)
             | ChangeReligionScoped(_)
             | InvalidFaithEffect(_) => true,
@@ -1745,8 +1766,8 @@ impl TriggerExpr {
         use TriggerExpr::*;
         match self {
             HasAspect(..) | AspectCount(_) | UsesFaithResource(_) | HasActiveFervor(_)
-            | IsReformationCenter => true,
-            Compare(Metric::FaithResource(_), ..) => true,
+            | IsReformationCenter | UsesDoom => true,
+            Compare(Metric::FaithResource(_) | Metric::Isolationism | Metric::Doom, ..) => true,
             And(terms) | Or(terms) => terms.iter().any(Self::references_faith_lexeme),
             FirstMatch(arms) => arms
                 .iter()
@@ -2235,6 +2256,9 @@ pub struct ScriptCatalog {
     pub mercenaries: crate::mercenaries::Catalog,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub on_actions: BTreeMap<String, Vec<super::HookAction>>,
+    /// Owned-area add-or-extend clause of the pasha removal hook.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pasha_removal: Option<(String, u32)>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub diplomatic_action_scripts: BTreeMap<String, super::DiplomaticActionScript>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
@@ -2286,6 +2310,10 @@ pub struct ScriptCatalog {
     pub culture_permits: BTreeMap<String, BTreeSet<crate::ModifierKey>>,
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     pub port_permits: BTreeSet<crate::ModifierKey>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub blood_advisors: BTreeMap<String, (String, i64)>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub persian_advisors: BTreeMap<String, i64>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub trade_advisors: BTreeMap<String, (String, i64)>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
@@ -2418,6 +2446,7 @@ pub struct ScriptSupportGap {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum FaithWriteRef {
+    AdjustIsolationism(i32),
     Aspect(crate::AspectChange),
     Adjust {
         kind: FaithResourceKind,
@@ -3105,6 +3134,9 @@ impl<'a> ScriptAuditor<'a> {
                 self.faith_writes.push(FaithWriteRef::Invalid(key.clone()));
                 self.push_unsupported_effect(key);
             }
+            AddIsolationism(delta) => self
+                .faith_writes
+                .push(FaithWriteRef::AdjustIsolationism(*delta)),
             ChurchAspect(action) => self
                 .faith_writes
                 .push(FaithWriteRef::Aspect(action.clone())),

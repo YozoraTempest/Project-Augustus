@@ -88,7 +88,9 @@ impl CovertKind {
 
 impl World {
     /// Load static effects into the normal timed-modifier directory before restoring a game.
-    pub fn with_covert_modifiers(self, modifiers: BTreeMap<String, ModifierDef>) -> Self {
+    pub fn with_covert_modifiers(mut self, modifiers: BTreeMap<String, ModifierDef>) -> Self {
+        self.espionage.modifier_ids =
+            Some(std::sync::Arc::new(modifiers.keys().cloned().collect()));
         let mut catalog = self.script_catalog.clone();
         let defs = &mut std::sync::Arc::make_mut(&mut catalog).modifiers;
         for (id, mut def) in modifiers {
@@ -565,6 +567,14 @@ impl World {
             (_, S::None) if kind.modifier().is_some() => {
                 let id = kind.modifier().unwrap();
                 if self
+                    .espionage
+                    .modifier_ids
+                    .as_ref()
+                    .is_some_and(|ids| !ids.contains(id))
+                {
+                    return Err(Error::Unavailable);
+                }
+                if self
                     .script_state
                     .country_modifiers
                     .get(target)
@@ -857,6 +867,8 @@ impl World {
             }
             (kind, E::Modifier(id)) => {
                 kind.modifier() == Some(id.as_str())
+                    && self.espionage.rules.expires_on(kind, op.started_on) == Some(op.expires_on)
+                    && op.paid_gold == Money::ZERO
                     && self
                         .script_state
                         .country_modifiers

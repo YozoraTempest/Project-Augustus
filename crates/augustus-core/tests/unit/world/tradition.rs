@@ -11,6 +11,8 @@ use std::collections::BTreeMap;
 
 #[path = "leaders/contracts.rs"]
 mod leader_contracts;
+#[path = "recruitment.rs"]
+mod recruitment;
 
 mod common {
     use crate as augustus_core;
@@ -144,6 +146,9 @@ fn toggle(w: &mut World, target: ScopeTarget, enabled: bool) {
     w.script_change(&ScopeContext::new(target), &effect, date(), None)
         .unwrap();
 }
+
+#[path = "land_orders.rs"]
+mod land_orders;
 
 #[test]
 fn supply_threshold_changes_next_month_attrition_only_in_the_target_province() {

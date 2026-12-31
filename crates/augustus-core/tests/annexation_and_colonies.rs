@@ -1559,6 +1559,32 @@ fn colonial_nation_forms_on_fifth_city_and_absorbs_subsequent_colonies() {
         colony_budget.vassal_fee,
         colony_budget.tax * Money::new(90, 3)
     );
+    {
+        let mut branch = economic_policy::with_policy(
+            world.clone(),
+            &[(K::GlobalTariffs, ModifierValue::Permille(500))],
+        );
+        let mut sim = simulation.clone();
+        economic_policy::set(&mut branch, sim.clock().date(), true);
+        let forecast = branch.country_monthly_budget("C00").unwrap().vassal_fee;
+        assert!(forecast > colony_budget.vassal_fee);
+        sim.advance_days(&mut branch, 30, None);
+        let posted = |tag: &str| {
+            branch
+                .country(tag)
+                .unwrap()
+                .finances
+                .last_settlement()
+                .unwrap()
+        };
+        assert_eq!(posted("C00").vassal_fee, posted("AAA").vassal_income);
+        assert!(posted("C00").vassal_fee > colony_budget.vassal_fee);
+        eprintln!(
+            "tariffs {} -> {}",
+            colony_budget.vassal_fee,
+            posted("C00").vassal_fee
+        );
+    }
     let formation_trade = world.trade_projection();
     let formation_powers = &formation_trade.nodes["bay"].powers;
     let formation_aaa = formation_powers["AAA"];
@@ -2489,4 +2515,194 @@ fn annexation_clears_landless_subject_policies_and_keeps_overlord_policies() {
             .iter()
             .all(|entry| !matches!(entry.source, ModifierSource::Policy { .. }))
     );
+}
+
+use augustus_core as game;
+#[path = "common/economic_policy.rs"]
+mod economic_policy;
+
+#[test]
+fn economic_policy_annexation_reprices_only_remaining_progress_and_tribute() {
+    use economic_policy::*;
+    let date = day(1500, 1, 1);
+    let base = annexation_world((2, 2, 2), day(1485, 1, 1), 115000, 6);
+    let mut w = with_policy(
+        base,
+        &[
+            (
+                K::ReducedLibertyDesire,
+                ModifierValue::Flat(Money::from(10)),
+            ),
+            (
+                K::LibertyDesireFromSubjectDevelopment,
+                ModifierValue::Permille(-500),
+            ),
+            (K::DiplomaticAnnexationCost, ModifierValue::Permille(-100)),
+            (K::DiplomaticReputation, ModifierValue::Flat(Money::ONE)),
+            (K::VassalIncome, ModifierValue::Permille(100)),
+        ],
+    );
+    let command = Command::StartAnnexation {
+        actor: "AAA".into(),
+        target: "BBB".into(),
+    };
+    let initial = w.liberty_desire("BBB").unwrap();
+    assert!(w.execute(command.clone(), date).is_err());
+    set(&mut w, date, true);
+    let loyal = w.liberty_desire("BBB").unwrap();
+    assert!(initial - loyal > 10);
+    assert!(loyal < 50);
+    w.execute(command, date).unwrap();
+    let mut sim = Simulation::new(date);
+    sim.advance_days(&mut w, 31, None);
+    let progress = &w.diplomacy().annexations()["BBB"];
+    assert_eq!(progress.total_dip_milli, 23040);
+    assert_eq!(progress.progress_dip_milli, 13000);
+    let paid = |tag: &str| w.country(tag).unwrap().finances.last_settlement().unwrap();
+    let tribute = paid("BBB").vassal_fee;
+    assert!(tribute > Money::ZERO);
+    assert_eq!(paid("AAA").vassal_income, tribute);
+    eprintln!("liberty {initial}->{loyal}, tribute {tribute}");
+    set(&mut w, sim.clock().date(), false);
+    sim.advance_days(&mut w, 28, None);
+    let progress = &w.diplomacy().annexations()["BBB"];
+    assert_eq!(progress.progress_dip_milli, 13000);
+    assert!(progress.paused);
+}
+
+#[test]
+fn economic_policy_union_anniversary_and_capital_continents_gate_actual_annexation() {
+    use augustus_core::script::ProvinceGeography;
+    use economic_policy::*;
+    let date = day(1500, 1, 1);
+    let established = day(1460, 1, 1);
+    let command = Command::StartAnnexation {
+        actor: "AAA".into(),
+        target: "BBB".into(),
+    };
+    let mut w = with_policy(
+        annexation_world((2, 2, 2), established, 115000, 6),
+        &[
+            (
+                K::YearsToIntegratePersonalUnion,
+                ModifierValue::Flat(Money::from(-10)),
+            ),
+            (
+                K::ReducedLibertyDesireOnSameContinent,
+                ModifierValue::Flat(Money::TEN),
+            ),
+        ],
+    );
+    set(&mut w, date, true);
+    assert_eq!(
+        w.annexation_subject_years(w.diplomacy().subject("BBB").unwrap()),
+        Some(10)
+    );
+    let geography = |other: &str| {
+        [(1, "home"), (2, other)]
+            .map(|(id, name)| {
+                (
+                    id,
+                    ProvinceGeography {
+                        continent: Some(name.into()),
+                        ..Default::default()
+                    },
+                )
+            })
+            .into()
+    };
+    assert_eq!(w.liberty_desire("BBB"), Some(53));
+    w = w.with_script_geography(geography("away"));
+    assert!(matches!(
+        w.execute(command.clone(), date),
+        Err(CommandError::Diplomacy(
+            DiplomacyError::LibertyDesireTooHigh
+        ))
+    ));
+    w = w.with_script_geography(geography("home"));
+    assert_eq!(w.liberty_desire("BBB"), Some(43));
+    // 令军力、好感和声誉中性，单独核对同洲政策与派遣撤销的次序。
+    let mut rules = w.diplomacy_rules().clone();
+    rules.liberty.relative_power = Money::ZERO;
+    rules.liberty.positive_opinion = Money::ZERO;
+    rules.liberty.diplomatic_reputation = Money::ZERO;
+    rules.subject_types.insert(
+        "vassal".into(),
+        augustus_core::SubjectTypeRules {
+            type_id: "vassal".into(),
+            send_officers: true,
+            base_liberty_desire: Money::from(60),
+            ..Default::default()
+        },
+    );
+    let mut economy = w.economy_rules().clone();
+    economy.officer_liberty = Money::from(-7);
+    let mut stationed = w
+        .clone()
+        .with_diplomacy_rules(rules)
+        .with_economy_rules(economy);
+    let send = |enabled| Command::SetSendOfficers {
+        actor: "AAA".into(),
+        subject: "BBB".into(),
+        enabled,
+    };
+    assert_eq!(stationed.liberty_desire("BBB"), Some(40));
+    stationed.execute(send(true), date).unwrap();
+    assert_eq!(stationed.liberty_desire("BBB"), Some(33));
+    let mut abroad = stationed.clone().with_script_geography(geography("away"));
+    assert_eq!(abroad.liberty_desire("BBB"), Some(43));
+    abroad.execute(send(false), date).unwrap();
+    assert_eq!(abroad.liberty_desire("BBB"), Some(50));
+    set(&mut stationed, date, false);
+    assert_eq!(stationed.liberty_desire("BBB"), Some(43));
+    stationed.execute(send(false), date).unwrap();
+    assert_eq!(stationed.liberty_desire("BBB"), Some(50));
+    w.clone().execute(command.clone(), date).unwrap();
+    set(&mut w, date, false);
+    let mut dip = w.diplomacy().clone();
+    dip.add_subject_since("AAA", "BBB", SubjectKind::PersonalUnion, Some(established));
+    let mut w = w.with_diplomacy(dip);
+    assert!(matches!(
+        w.execute(command.clone(), date),
+        Err(CommandError::Diplomacy(DiplomacyError::SubjectTooYoung))
+    ));
+    set(&mut w, date, true);
+    assert_eq!(
+        w.annexation_subject_years(w.diplomacy().subject("BBB").unwrap()),
+        Some(40)
+    );
+    w.execute(command, date).unwrap();
+    set(&mut w, date, false);
+    assert!(w.diplomacy().annexations().contains_key("BBB"));
+}
+
+#[test]
+fn isolationism_colony_inherits_only_religion() {
+    use augustus_core::{FaithChangeOrigin, FaithFeatures, IsolationLevel, Isolationism::*};
+    let mut catalog = faith_piety_catalog();
+    catalog.enabled_dlcs.insert("Mandate of Heaven".into());
+    catalog.faith_rules.features.insert(
+        "sunni".into(),
+        FaithFeatures {
+            religion: "sunni".into(),
+            group: "muslim".into(),
+            special_switches: [("uses_isolationism".into(), true)].into(),
+            ..Default::default()
+        },
+    );
+    catalog.faith_rules.isolationism.push(IsolationLevel {
+        id: "coast".into(),
+        modifiers: vec![],
+    });
+    catalog.faith_rules.initial_isolationism = Some(0);
+    let mut world = colonial_due_recruitment_world().with_script_catalog(catalog);
+    let start = day(1500, 1, 1);
+    world
+        .change_state_religion("AAA", "sunni", start, FaithChangeOrigin::Script, None)
+        .unwrap();
+    assert_eq!(world.isolationism("AAA"), Known(0));
+    Simulation::new(start).advance_days(&mut world, 31, None);
+    assert_eq!(world.isolationism("AAA"), Known(0));
+    assert_eq!(world.isolationism("C00"), Unknown);
+    assert!(world.faith_resources("C00").unwrap().is_empty());
 }

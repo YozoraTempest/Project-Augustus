@@ -2008,6 +2008,7 @@ fn hre_papacy_opening() -> OpeningWorld {
             r#"
             NDefines.NDiplomacy.DESIRED_NUM_OF_ELECTORS = 7
             NDefines.NDiplomacy.MAX_FREE_CITIES = 12
+            NDefines.NCountry.MAX_PROVINCES_FOR_FREE_CITY = 1
             NDefines.NDiplomacy.HRE_PRINCE_AUTHORITY_THRESHOLD = 25
             NDefines.NDiplomacy.IMPERIAL_AUTHORITY_FROM_PRINCES = 75
             NDefines.NDiplomacy.HRE_FOREIGN_CONTROL_PENALTY = -5
@@ -2459,14 +2460,10 @@ fn foreign_papal_influence_and_unexplored_hre_provinces_are_redacted_over_wire()
                 .collect::<BTreeSet<_>>(),
             expected_members
         );
-        assert_eq!(
-            scoped_hre
-                .free_cities
-                .iter()
-                .cloned()
-                .collect::<BTreeSet<_>>(),
-            expected_free_cities
-        );
+        // 同步保留可见的历史名单，概览只标示当日合格的自由市。
+        // 此处两名登记国同时为选帝侯，均不享受自由市收益。
+        assert!(scoped_hre.free_cities.is_empty());
+        assert!(scoped_hre.members.iter().all(|m| !m.is_free_city));
         let scoped_votes: BTreeMap<String, String> = scoped_hre
             .electors
             .iter()
@@ -2598,7 +2595,7 @@ fn foreign_papal_influence_and_unexplored_hre_provinces_are_redacted_over_wire()
                     .iter()
                     .any(|elector| elector.elector == "MNG")
             );
-            assert_eq!(hre_overview.free_cities, ["ENG".to_owned()]);
+            assert!(hre_overview.free_cities.is_empty());
             assert!(!hre_overview.can_dismantle && hre_overview.dismantle_error_code.is_some());
         }
 
@@ -2679,7 +2676,36 @@ fn foreign_papal_influence_and_unexplored_hre_provinces_are_redacted_over_wire()
             .iter()
             .any(|member| member.tag == "MNG")
     );
-    assert!(observer_hre.free_cities.contains(&"MNG".to_owned()));
+    assert!(observer_hre.free_cities.is_empty());
+    // 免去选帝侯后，独立的一省自由市只对本国和观察者可见。
+    let mut offices = authority.hre().clone();
+    offices.electors.remove("MNG");
+    offices.elector_votes.remove("MNG");
+    let city = authority
+        .clone()
+        .with_hre(authority.hre_rules().clone(), offices);
+    for (target, sight, visible) in [
+        (&observer, &fra_sight, true),
+        (&SeatSyncTarget::Country("MNG".into()), &mng_sight, true),
+        (&SeatSyncTarget::Country("FRA".into()), &fra_sight, false),
+    ] {
+        let QueryResponse::HreOverview(view) = city.execute_query(
+            target,
+            sight,
+            LedgerPolicy::Standard,
+            date,
+            &QueryRequest::HreOverview,
+        ) else {
+            panic!("missing city overview")
+        };
+        assert_eq!(view.free_cities.contains(&"MNG".to_owned()), visible);
+        assert_eq!(
+            view.members
+                .iter()
+                .any(|m| m.tag == "MNG" && m.is_free_city),
+            visible
+        );
+    }
     assert_eq!(
         observer_hre
             .electors
@@ -4915,6 +4941,7 @@ fn government_interaction_event_wire_is_own_scoped_and_rejects_leaks() {
     );
     // 席位绑定与实际控制国在接收侧拒绝跨国、错对端与无席位观察者提交。
     let bogus = InteractionExpectation {
+        subject_reward: None,
         government_kind: "monarchy".into(),
         serial: 1,
         payment: InteractionPaymentExpectation::None,
@@ -5865,6 +5892,7 @@ fn mechanic_state_limited_ledger_blob_and_interaction_event_patch_guard() {
                     mechanic_id: "crown_mechanics".into(),
                     interaction_id: "free_action".into(),
                     expected: InteractionExpectation {
+                        subject_reward: None,
                         government_kind: "monarchy".into(),
                         serial: 7,
                         payment: InteractionPaymentExpectation::None,
@@ -6903,6 +6931,7 @@ fn faith_dynamic_colonial_nation_never_copies_overlord_private_state_same_frame(
     patch.tables.subjects.insert(
         "C00".into(),
         Some(SubjectRelation {
+            officers: false,
             overlord: "FRA".into(),
             kind: SubjectKind::Colony,
             type_id: "colony".into(),
@@ -8017,6 +8046,7 @@ fn policy_dynamic_colonial_nation_never_copies_overlord_private_state_same_frame
     patch.tables.subjects.insert(
         "C00".into(),
         Some(SubjectRelation {
+            officers: false,
             overlord: "FRA".into(),
             kind: SubjectKind::Colony,
             type_id: "colony".into(),

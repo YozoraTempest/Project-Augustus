@@ -224,6 +224,11 @@ pub(super) fn catalog(content: &ContentRoot, defines: &crate::Defines) -> Result
             if !issues.is_empty() {
                 raw_slot_issues.insert(id.clone(), issues);
             }
+            let triggers: Vec<_> = Field::read(object.clone(), 0)
+                .map_err(|message| Error::invalid(&file.path, message))?
+                .into_iter()
+                .filter(|f| f.key == "trigger")
+                .collect();
             if !is_free(&file, &object)? {
                 let branch = match object
                     .fields()
@@ -236,13 +241,28 @@ pub(super) fn catalog(content: &ContentRoot, defines: &crate::Defines) -> Result
                     Some("MIL") => MonarchPowerKind::Mil,
                     _ => continue,
                 };
-                // Conditional government/DLC groups are not offered without a real eligibility rule.
-                if object
-                    .fields()
-                    .any(|(key, _, _)| key.read_str() == "trigger")
-                {
-                    continue;
-                }
+                // 只支持单一正向政体属性。复合、空、未知或重复门不能退化为无条件。
+                let required_government_attribute = match triggers.as_slice() {
+                    [] => None,
+                    [gate] if gate.op == jomini::text::Operator::Equal && !gate.non_object => {
+                        let [condition] = gate.fields.as_slice() else {
+                            continue;
+                        };
+                        if condition.key != "has_government_attribute"
+                            || condition.op != jomini::text::Operator::Equal
+                        {
+                            continue;
+                        }
+                        let Some(attribute) = condition.value.as_deref().filter(|id| {
+                            !matches!(*id, "" | "yes" | "no")
+                                && id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
+                        }) else {
+                            continue;
+                        };
+                        Some(attribute.to_owned())
+                    }
+                    _ => continue,
+                };
                 let ideas: Vec<_> = idea_entries(content, &file, &object)?
                     .into_iter()
                     .map(NationalIdea::into_rule)
@@ -252,6 +272,7 @@ pub(super) fn catalog(content: &ContentRoot, defines: &crate::Defines) -> Result
                     rules.groups.insert(
                         id,
                         PurchasableGroup {
+                            required_government_attribute,
                             branch,
                             ideas,
                             bonus,
@@ -261,11 +282,6 @@ pub(super) fn catalog(content: &ContentRoot, defines: &crate::Defines) -> Result
                 continue;
             }
             // 没写 trigger 的 free 组视为通过。default_ideas 因此能当最后的保底。
-            let triggers: Vec<_> = Field::read(object.clone(), 0)
-                .map_err(|message| Error::invalid(&file.path, message))?
-                .into_iter()
-                .filter(|f| f.key == "trigger")
-                .collect();
             groups[index] = Some(IdeaGroup {
                 ideas: NationalIdeas {
                     id: id.clone(),
@@ -522,7 +538,14 @@ impl NationalIdea {
 
 impl IdeaModifier {
     pub(super) fn supported(&self) -> Option<IdeaEffect> {
-        let (key, value) = script::parse_modifier_value(&self.key, &self.raw)?;
+        let (key, value) = if self.key == "monthly_persian_influence" {
+            (
+                augustus_core::ModifierKey::MonthlyPersianInfluence,
+                augustus_core::ModifierValue::Flat(self.raw.parse().ok()?),
+            )
+        } else {
+            script::parse_modifier_value(&self.key, &self.raw)?
+        };
         Some(IdeaEffect {
             key,
             script_key: self.key.clone(),

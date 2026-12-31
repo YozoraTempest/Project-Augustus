@@ -1023,7 +1023,7 @@ impl View<'_> {
             !m.hidden && self.known(tag) && !w.espionage.operations.values().any(|op|&op.target==tag && matches!(&op.effect,crate::espionage::CovertEffect::Modifier(id) if id==&m.id))
         });
         t.province_modifiers = filtered(&s.province_modifiers, |id, m| {
-            !m.hidden && self.explored(*id)
+            !m.hidden && self.explored(*id) && World::land_source_visible(m, |tag| self.known(tag))
         });
         t.global_event_targets = s
             .global_event_targets
@@ -1659,6 +1659,10 @@ impl World {
             let public = CountryPublicPatch::between(old, c);
             if view.own(tag) {
                 private = CountryOwnPatch::between(old, c);
+                // 再改入资格仅在权威端判定，不传历史。
+                if let Some(state) = private.as_mut().and_then(|p| p.faith_resources.as_mut()) {
+                    state.omit_isolation_history();
+                }
                 if controller.is_none()
                     && let Some(row) = &mut private
                 {
@@ -1666,13 +1670,22 @@ impl World {
                     if row
                         .faith_resources
                         .as_ref()
-                        .and_then(FaithResourceState::balance)
-                        .is_some_and(|b| b.kind() == FaithResourceKind::ChurchPower)
+                        .is_some_and(|s| s.isolation_level().is_some())
+                        || row
+                            .faith_resources
+                            .as_ref()
+                            .and_then(FaithResourceState::balance)
+                            .is_some_and(|b| b.kind() == FaithResourceKind::ChurchPower)
                     {
-                        row.faith_resources = if old.is_none()
-                            || old.is_some_and(|prev| prev.religion != c.religion)
-                        {
+                        row.faith_resources = if old.is_none() {
                             Some(FaithResourceState::default())
+                        } else if old.is_some_and(|prev| prev.religion != c.religion) {
+                            // 改宗仍需推进修订号，观察者只看见空行。
+                            Some(FaithResourceState::new(
+                                c.faith_resources().revision(),
+                                None,
+                                Default::default(),
+                            ))
                         } else {
                             None
                         };
@@ -1989,6 +2002,21 @@ impl AuthoritativeDelta {
     }
 
     fn validate(&self, w: &World, baseline_states: Option<&[u8]>) -> Result<(), InvalidPatch> {
+        if self
+            .tables
+            .country_modifiers
+            .values()
+            .flatten()
+            .any(|row| !w.valid_native_row(row, true))
+            || self
+                .tables
+                .province_modifiers
+                .values()
+                .flatten()
+                .any(|row| !w.valid_native_row(row, false))
+        {
+            return Err(InvalidPatch);
+        }
         let baseline = baseline_states.is_some();
         let len = baseline_states.map_or_else(|| w.player_visibility().len(), <[u8]>::len);
         let mut states =
@@ -2256,6 +2284,17 @@ impl AuthoritativeDelta {
         }) {
             return Err(InvalidPatch);
         }
+        for (tag, tie) in &self.tables.subjects {
+            if let Some(tie) = tie
+                && tie.officers
+                && (tag == &tie.overlord
+                    || !registered(tag)
+                    || !registered(&tie.overlord)
+                    || !w.valid_officers(tie))
+            {
+                return Err(InvalidPatch);
+            }
+        }
         for (tag, owner) in self
             .tables
             .tributary_overlords
@@ -2480,6 +2519,9 @@ impl AuthoritativeDelta {
                 .own
                 .as_ref()
                 .and_then(|own| own.faith_resources.as_ref());
+            if observer && own_faith.is_some_and(|state| state.has_isolation_record()) {
+                return Err(InvalidPatch);
+            }
             if observer
                 && own_faith
                     .and_then(FaithResourceState::balance)
@@ -2498,11 +2540,18 @@ impl AuthoritativeDelta {
             };
             if candidate_religion != previous_religion {
                 if let Some(state) = own_faith {
-                    if state.has_content()
-                        || (!baseline
-                            && previous_faith
-                                .is_some_and(|previous| state.revision() <= previous.revision()))
-                    {
+                    // 改宗先清旧余额，随后同帧脚本或月结可写入新教派的余额。
+                    // 下方按更新后的国教与领土检查整行，不能要求最终余额为空。
+                    // 改宗本身推进一次修订，只有锁国初值会随改宗直接写入。
+                    // 非空余额或焦点还需后续写入，重连整行没有旧修订可比。
+                    let required = if state.has_content() && state.isolation_level().is_none() {
+                        2
+                    } else {
+                        1
+                    };
+                    if previous_faith.is_some_and(|previous| {
+                        state.revision().saturating_sub(previous.revision()) < required
+                    }) {
                         return Err(InvalidPatch);
                     }
                 } else if w.country(tag).is_some() || baseline {

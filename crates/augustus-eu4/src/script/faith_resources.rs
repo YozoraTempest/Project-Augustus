@@ -22,7 +22,8 @@ use jomini::text::{ObjectReader, Operator, TextToken, ValueReader};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 
-const PASSIVE_SEGMENTS: [&str; 15] = [
+const PASSIVE_SEGMENTS: [&str; 18] = [
+    "doom",
     "positive_piety",
     "negative_piety",
     "karma",
@@ -38,6 +39,8 @@ const PASSIVE_SEGMENTS: [&str; 15] = [
     "papal_influence",
     "defender_of_faith",
     "devotion",
+    "religious_unity",
+    "inverse_religious_unity",
 ];
 
 /// 已识别但仅解析为布尔开关的特殊键（显式 yes/no 都保留）。
@@ -1110,8 +1113,17 @@ fn read_params(
         ("NDiplomacy", "DEFENDER_OF_FAITH_PENALTY_DAYS"),
     ];
     let defender = rules.defender_of_faith.is_some();
+    let doom = rules
+        .features
+        .values()
+        .any(|f| f.special_switches.get("doom") == Some(&true));
     for (section, key) in specs
         .into_iter()
+        .chain(
+            [("NReligion", "YEARLY_DOOM_INCREASE")]
+                .into_iter()
+                .filter(|_| doom),
+        )
         .chain(defender_specs.into_iter().filter(|_| defender))
     {
         if values.contains_key(key) {
@@ -1173,6 +1185,7 @@ fn read_params(
         });
     }
     let get = |key: &str| values.get(key).copied().flatten();
+    rules.params.yearly_doom_micro = get("YEARLY_DOOM_INCREASE");
     if let Some(ruleset) = &mut rules.defender_of_faith {
         match (
             get("DEFENDER_OF_FAITH_COST"),
@@ -1227,7 +1240,7 @@ fn read_params(
 fn parameter_in_range(key: &str, micro: i64) -> bool {
     match key {
         "PIETY_PERCENTAGE_AT_NEW_RULER" => (0..=FAITH_MICRO_PER_UNIT).contains(&micro),
-        "PIETY_COST" | "DEFENDER_OF_FAITH_COST" => micro >= 0,
+        "YEARLY_DOOM_INCREASE" | "PIETY_COST" | "DEFENDER_OF_FAITH_COST" => micro >= 0,
         "DEFENDER_OF_FAITH_MONTHS" | "DEFENDER_OF_FAITH_PENALTY_DAYS" => {
             micro % FAITH_MICRO_PER_UNIT == 0 && u32::try_from(micro / FAITH_MICRO_PER_UNIT).is_ok()
         }
@@ -1792,6 +1805,65 @@ fn collect_private_conditions(trigger: &TriggerExpr, path: &str, out: &mut Vec<S
     }
 }
 
+// 特殊虔诚惩罚由阶层预加载声明决定。仅链接已核对的单一否定旗标条件。
+fn piety_loyalty_keys(
+    stack: &ContentStack,
+    macros: &Macros,
+    diagnostics: &mut Vec<ScriptDiagnostic>,
+) -> BTreeMap<&'static str, augustus_core::ModifierKey> {
+    use augustus_core::ModifierKey::*;
+    let mut keys = BTreeMap::new();
+    each_file(
+        stack,
+        "common/estates_preload",
+        macros,
+        diagnostics,
+        |_, _, estate, _, _| {
+            let (name, key) = match estate.key.as_str() {
+                "estate_church" => ("piety_church_loyalty_modifier", PietyChurchLoyaltyModifier),
+                "estate_dhimmi" => ("piety_dhimmi_loyalty_modifier", PietyDhimmiLoyaltyModifier),
+                _ => return,
+            };
+            keys.remove(name);
+            let mut candidates = estate
+                .fields
+                .iter()
+                .filter(|f| f.key == "modifier_definition" && f.text("key") == Some(name));
+            let Some(def) = candidates.next() else { return };
+            if candidates.next().is_some()
+                || def.fields.len() != 3
+                || def.text("type") != Some("loyalty")
+                || def.fields.iter().any(|f| f.op != Operator::Equal)
+                || estate.op != Operator::Equal
+                || def.op != Operator::Equal
+                || def.non_object
+            {
+                return;
+            }
+            let Some(trigger) = def.get("trigger") else {
+                return;
+            };
+            let [not] = trigger.fields.as_slice() else {
+                return;
+            };
+            let [flag] = not.fields.as_slice() else {
+                return;
+            };
+            if !trigger.non_object
+                && !not.non_object
+                && not.op == Operator::Equal
+                && not.key == "NOT"
+                && flag.op == Operator::Equal
+                && flag.key == "has_country_flag"
+                && flag.value.as_deref() == Some("TIM_piety_support")
+            {
+                keys.insert(name, key);
+            }
+        },
+    );
+    keys
+}
+
 fn compile_static_segments(
     stack: &ContentStack,
     macros: &Macros,
@@ -1799,6 +1871,7 @@ fn compile_static_segments(
     rules: &mut FaithResourceRules,
     report: &mut FaithAssemblyReport,
 ) {
+    let loyalty = piety_loyalty_keys(stack, macros, diagnostics);
     let mut ordinal = 0usize;
     let mut sources: BTreeMap<String, FaithSourceRecord> = BTreeMap::new();
     each_file(
@@ -1894,8 +1967,19 @@ fn compile_static_segments(
                         if child.key == "num_of_age_rewards" {
                             continue;
                         }
-                        let key = parse_modifier_key(&child.key)
-                            .or_else(|| crate::world::static_modifiers::loyalty_key(&child.key));
+                        let key = match (segment, child.key.as_str()) {
+                            ("positive_piety" | "negative_piety", name)
+                                if loyalty.contains_key(name) =>
+                            {
+                                loyalty.get(name).copied()
+                            }
+                            ("devotion", "monthly_piety_accelerator") => {
+                                Some(augustus_core::ModifierKey::MonthlyPietyAccelerator)
+                            }
+                            _ => parse_modifier_key(&child.key).or_else(|| {
+                                crate::world::static_modifiers::loyalty_key(&child.key)
+                            }),
+                        };
                         let parsed = key.and_then(|k| {
                             super::event_modifiers::modifier_value(
                                 k,
@@ -2817,6 +2901,83 @@ pub(crate) fn static_modifier_references(rules: &FaithResourceRules) -> BTreeSet
     names
 }
 
+fn compile_isolationism(
+    stack: &ContentStack,
+    macros: &Macros,
+    defines: &Defines,
+    diagnostics: &mut Vec<ScriptDiagnostic>,
+    rules: &mut FaithResourceRules,
+) {
+    let mut entries = BTreeMap::new();
+    let mut ordinal = 0;
+    each_file(
+        stack,
+        "common/isolationism",
+        macros,
+        diagnostics,
+        |_, c, field, _, _| {
+            ordinal += 1;
+            entries.remove(&field.key);
+            let mut values = field.fields.iter().filter(|v| v.key == "isolation_value");
+            let Some(value) = values
+                .next()
+                .filter(|v| v.op == Operator::Equal)
+                .and_then(|v| v.value.as_deref())
+                .and_then(|v| v.parse::<i64>().ok())
+                .filter(|_| {
+                    values.next().is_none() && field.op == Operator::Equal && !field.non_object
+                })
+            else {
+                push_invalid(c, "isolationism", field);
+                return;
+            };
+            if value < 0 {
+                return;
+            }
+            let mut modifiers = Vec::new();
+            if let Some(block) = field.fields.iter().rev().find(|v| v.key == "modifier") {
+                if block.non_object || block.op != Operator::Equal {
+                    push_invalid(c, "isolationism", block);
+                } else {
+                    let mut seen = BTreeSet::new();
+                    for item in &block.fields {
+                        if item.op == Operator::Equal
+                            && seen.insert(&item.key)
+                            && let Some(pair) = item
+                                .value
+                                .as_deref()
+                                .and_then(|v| parse_modifier_value(&item.key, v))
+                        {
+                            modifiers.push(pair);
+                        } else {
+                            push_invalid(c, "isolationism.modifier", item);
+                        }
+                    }
+                }
+            }
+            entries.insert(
+                field.key.clone(),
+                (
+                    value,
+                    ordinal,
+                    augustus_core::IsolationLevel {
+                        id: field.key.clone(),
+                        modifiers,
+                    },
+                ),
+            );
+        },
+    );
+    let mut levels: Vec<_> = entries.into_values().collect();
+    levels.sort_by_key(|(key, order, _)| (*key, *order));
+    rules.isolationism = levels.into_iter().map(|(_, _, level)| level).collect();
+    rules.initial_isolationism = defines
+        .u32("NReligion", "INITIAL_ISOLATIONISM")
+        .ok()
+        .flatten()
+        .filter(|&v| (v as usize) < rules.isolationism.len());
+}
+
 pub(crate) fn compile(
     stack: &ContentStack,
     macros: &Macros,
@@ -2827,6 +2988,7 @@ pub(crate) fn compile(
     let mut report = FaithAssemblyReport::default();
     compile_religions(stack, macros, diagnostics, &mut rules, &mut report);
     super::church_aspects::compile(stack, macros, defines, diagnostics, &mut rules);
+    compile_isolationism(stack, macros, defines, diagnostics, &mut rules);
     compile_propagation(stack, macros, &mut rules, &mut report, diagnostics);
     audit_deferred(stack, &mut rules, &mut report, diagnostics);
     read_params(defines, &mut rules, &mut report, diagnostics);

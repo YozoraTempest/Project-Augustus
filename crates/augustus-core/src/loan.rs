@@ -29,6 +29,7 @@ pub struct BankruptcyState {
 /// 同一直属关系的同名条件取并集，双方各自独立。
 #[derive(Debug, Clone, Default, Serialize)]
 pub struct SubjectBenefits {
+    pub gives_daimyo_bonuses: bool,
     pub subject: BTreeMap<String, SubjectBenefit>,
     pub overlord: BTreeMap<String, SubjectBenefit>,
 }
@@ -58,6 +59,10 @@ pub struct EconomyRules {
     pub privateering: Option<PrivateeringRules>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub infrastructure: Option<crate::InfrastructureRules>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub centralization: Option<crate::CentralizationRules>,
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub pasha: BTreeMap<ModifierKey, crate::ModifierValue>,
     pub war_taxes_monthly_mil: u32,
     pub war_taxes_min_mil: u32,
     pub goods_produced_per_dev: Money,
@@ -123,6 +128,13 @@ pub struct EconomyRules {
     pub occupied_modifiers: BTreeMap<ModifierKey, crate::ModifierValue>,
     /// 由生效属国类型重建，不随存档中的外交规则冻结。
     pub subject_nation_by_type: BTreeMap<String, Vec<crate::script::TriggerExpr>>,
+    pub officers: BTreeMap<ModifierKey, crate::ModifierValue>,
+    pub officer_maintenance: Money,
+    pub officer_liberty: Money,
+    pub league_leader: BTreeMap<ModifierKey, crate::ModifierValue>,
+    pub league_member: BTreeMap<ModifierKey, crate::ModifierValue>,
+    pub league_goods_permille: i64,
+    pub daimyo_modifiers: BTreeMap<String, BTreeMap<ModifierKey, crate::ModifierValue>>,
     pub subject_benefits: BTreeMap<String, SubjectBenefits>,
     pub base_modifiers: BTreeMap<ModifierKey, crate::ModifierValue>,
     pub opening_modifiers:
@@ -147,6 +159,8 @@ impl Default for EconomyRules {
             weather: Default::default(),
             local_yields: BTreeMap::new(),
             infrastructure: None,
+            centralization: None,
+            pasha: BTreeMap::new(),
             war_taxes_monthly_mil: 2,
             war_taxes_min_mil: 0,
             goods_produced_per_dev: Money::new(20, 2),
@@ -214,6 +228,13 @@ impl Default for EconomyRules {
             prosperity_modifiers: BTreeMap::new(),
             occupied_modifiers: BTreeMap::new(),
             subject_nation_by_type: BTreeMap::new(),
+            officers: BTreeMap::new(),
+            officer_maintenance: Money::ZERO,
+            officer_liberty: Money::ZERO,
+            league_leader: BTreeMap::new(),
+            league_member: BTreeMap::new(),
+            league_goods_permille: 0,
+            daimyo_modifiers: BTreeMap::new(),
             subject_benefits: BTreeMap::new(),
             base_modifiers: BTreeMap::from([
                 (

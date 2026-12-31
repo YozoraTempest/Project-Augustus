@@ -2,6 +2,8 @@
 
 //! 国家政策的私有状态校验、容量/费用/报价数学、启停事务、月结续费与清理事件。
 
+mod military;
+
 use super::World;
 use crate::events::emit;
 use crate::policy::{
@@ -1260,6 +1262,7 @@ impl World {
         };
         let kind = def.power;
         let domains = Self::policy_change_domains([def]);
+        let military = military::MilitaryChange::before(self, country, std::iter::once(def));
         let revision = state
             .revision()
             .checked_add(1)
@@ -1302,6 +1305,7 @@ impl World {
             }
             self.change_log.country(domains, country);
         }
+        military.finish(self, country);
         Ok(())
     }
 
@@ -1505,10 +1509,12 @@ impl World {
         };
         let charge_total: u64 = spends.iter().map(|&value| u64::from(value)).sum();
         if state_changed || charge_total > 0 {
+            let removed = stops
+                .iter()
+                .filter_map(|stop| self.script_catalog.policy_rules.definition(&stop.policy_id));
+            let military = military::MilitaryChange::before(self, tag, removed.clone());
             let domains = if state_changed {
-                Self::policy_change_domains(stops.iter().filter_map(|stop| {
-                    self.script_catalog.policy_rules.definition(&stop.policy_id)
-                }))
+                Self::policy_change_domains(removed)
             } else {
                 D::MONARCH_PWR
             };
@@ -1530,6 +1536,7 @@ impl World {
                     }
                 }
             }
+            military.finish(self, tag);
             self.change_log.country(domains, tag);
             for stop in &stops {
                 let country = tag.to_owned();
@@ -1787,7 +1794,7 @@ impl World {
         quote
     }
 
-    /// 按当前活动集收集政策修正；只读、按目标键筛选，不重算资格或月费。
+    /// 按目标键收集当前仍符合双门条件的活动政策修正。只读，不改活动集或结算月费。
     pub fn collect_policy_modifiers(
         &self,
         tag: &str,
@@ -1808,9 +1815,18 @@ impl World {
             return;
         }
         let rules = &self.script_catalog.policy_rules;
+        let mut facts = None;
         for policy_id in state.active().keys() {
             // policy_state_structure_block 已验证整组定义和所有修正。
             let def = &rules.definitions[policy_id];
+            if !def.modifiers.iter().any(|m| m.target == Some(key)) {
+                continue;
+            }
+            // 事务中理念可能先于政策清理改变，失格来源不能参与其间的其他结算。
+            let gates = facts.get_or_insert_with(|| self.policy_gate_facts(tag));
+            if self.policy_def_gate_block(tag, def, gates).is_some() {
+                continue;
+            }
             for modifier in &def.modifiers {
                 if modifier.target == Some(key)
                     && let Some(value) = modifier.value

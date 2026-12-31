@@ -39,6 +39,8 @@ pub struct DeclarationPreview {
     pub war: War,
     pub attacker_allies: Vec<(String, bool)>,
     pub defender_refusals: Vec<String>,
+    // 无法参战沿用原有解盟处理，只有合法召唤被明确拒绝才附加限时惩罚。
+    dishonoured_allies: BTreeSet<String>,
     pub cost: DeclarationCost,
     pub manpower: [u64; 2],
 }
@@ -1005,6 +1007,7 @@ impl World {
         let defender_call =
             seats.and_then(|players| self.plan_defender_call(&mut war, date, players));
         let mut refusals = Vec::new();
+        let mut dishonoured_allies = BTreeSet::new();
         for ally in self.diplomacy.allies_of(defender) {
             if war.participants(WarSide::Defender).contains_key(ally)
                 || defender_call
@@ -1013,11 +1016,13 @@ impl World {
             {
                 continue;
             }
-            if self
+            let call = self
                 .evaluate_call(&war, defender, ally, date)
-                .map(|quote| self.apply_yesman_to_quote(quote))
-                .map_or(true, |quote| !quote.accepted)
-            {
+                .map(|quote| self.apply_yesman_to_quote(quote));
+            if call.as_ref().is_ok_and(|quote| !quote.accepted) {
+                dishonoured_allies.insert(ally.to_owned());
+            }
+            if call.is_err() || dishonoured_allies.contains(ally) {
                 refusals.push(ally.to_owned());
             } else {
                 let group = self.participant_group(ally, WarRole::Ally, date);
@@ -1100,6 +1105,7 @@ impl World {
             war,
             attacker_allies,
             defender_refusals: refusals,
+            dishonoured_allies,
             cost,
             manpower,
         })
@@ -1135,6 +1141,7 @@ impl World {
         let DeclarationPreview {
             war,
             defender_refusals,
+            dishonoured_allies,
             ..
         } = plan;
         self.end_marriage(attacker, defender, crate::MarriageEnd::War, date);
@@ -1219,6 +1226,9 @@ impl World {
                     max_abs_milli: 50_000,
                 },
             );
+            if dishonoured_allies.contains(&ally) {
+                self.apply_dishonour(&ally, date, sink.as_deref_mut());
+            }
             self.change_log.country(D::DIPLOMACY, &ally);
             self.settle_armies_after_passage_loss([defender, &ally], date);
             emit(sink.as_deref_mut(), date, || EventKind::AllianceBroken {
@@ -1227,6 +1237,32 @@ impl World {
             });
         }
         id
+    }
+
+    fn apply_dishonour(&mut self, ally: &str, date: GameDate, sink: Option<&mut EventSink>) {
+        let days = self.diplomacy_rules.dishonoured_alliance_days;
+        let id = "dishonoured_alliance";
+        if days == 0
+            || date.checked_add_days(days).is_none()
+            || !self
+                .script_catalog
+                .modifiers
+                .get(id)
+                .is_some_and(|def| def.invalid_keys.is_empty() && !def.values.is_empty())
+        {
+            return;
+        }
+        self.script_change(
+            &crate::script::ScopeContext::country(ally),
+            &crate::script::EffectStmt::AddModifier {
+                id: id.into(),
+                duration: Some(days),
+                hidden: false,
+            },
+            date,
+            sink,
+        )
+        .expect("validated country modifier and duration");
     }
 
     fn call_coalition(

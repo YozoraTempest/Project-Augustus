@@ -175,6 +175,9 @@ pub enum PeaceAiAction {
         expected_current: Option<String>,
         expected_cost_milli: Option<i64>,
     },
+    SetNativePolicy {
+        policy: crate::NativePolicy,
+    },
 }
 
 fn modifier_utility(key: crate::ModifierKey, value: crate::ModifierValue) -> i64 {
@@ -294,6 +297,10 @@ impl PeaceAiDecision {
                 group: group.clone(),
                 idea: idea.clone(),
                 quoted_cost: *quoted_cost,
+            },
+            PeaceAiAction::SetNativePolicy { policy } => Command::SetNativePolicy {
+                country,
+                policy: *policy,
             },
             PeaceAiAction::SendColonist { province } => Command::SendColonist {
                 country,
@@ -604,12 +611,25 @@ impl World {
             if !at_war && self.countries[&tag].finances.bankrupt_until().is_none() {
                 if date.day() == 1 {
                     if date.month() == assessment_month
-                        && let Some(cmd) = self.ai_infrastructure(&tag, humans)
+                        && let Some(cmd) = self
+                            .ai_centralize_state(&tag, date, humans)
+                            .or_else(|| self.ai_infrastructure(&tag, humans))
                     {
                         let _ =
                             self.execute_with_seats(cmd, date, sink.as_deref_mut(), Some(humans));
                     }
                     if let Some(province) = self.ai_colony_target(&tag, date) {
+                        if self.native_policy(&tag).is_none()
+                            && let Some(policy) = crate::NativePolicy::ALL
+                                .into_iter()
+                                .find(|&p| self.native_policy_cost(&tag, p) == Ok(0))
+                        {
+                            decision.order(
+                                self,
+                                PeaceAiAction::SetNativePolicy { policy },
+                                sink.as_deref_mut(),
+                            );
+                        }
                         decision.order(
                             self,
                             PeaceAiAction::SendColonist { province },
@@ -717,6 +737,7 @@ impl World {
                             | PeaceAiAction::StartConversion { .. }
                             | PeaceAiAction::StartCultureConversion { .. }
                             | PeaceAiAction::SetMerchant { .. }
+                            | PeaceAiAction::SetNativePolicy { .. }
                             | PeaceAiAction::SendColonist { .. }
                             | PeaceAiAction::CompleteMission { .. }
                             | PeaceAiAction::EmbraceInstitution { .. }
@@ -2364,12 +2385,7 @@ impl World {
     ) {
         let c = &self.countries[tag];
         if c.accepted_cultures.len() < self.max_accepted_cultures(tag)
-            && c.monarch_power.dip
-                >= self.country_points(
-                    tag,
-                    crate::ModifierKey::AllPowerCost,
-                    self.culture_rules.promote_cost_dip,
-                ) + 100
+            && c.monarch_power.dip >= self.culture_rank_cost_dip(tag, true).unwrap() + 100
             && let Some((culture, _)) = self
                 .cultural_development(tag)
                 .into_iter()
@@ -2530,7 +2546,7 @@ impl World {
         }
         for city in [false, true] {
             let n = if city {
-                self.hre.free_cities.len()
+                self.active_free_cities().count()
             } else {
                 self.hre.electors.len()
             };

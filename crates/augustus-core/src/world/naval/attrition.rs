@@ -78,7 +78,12 @@ impl World {
                     .attrition;
                 let damage = (u64::from(damage) * (1000 + rate).max(0) as u64)
                     .div_ceil(1000)
-                    .min(1000) as u32;
+                    .min(u64::from(
+                        self.naval_rules.sea_attrition_cap.unwrap_or(1000),
+                    )) as u32;
+                if damage == 0 {
+                    return true;
+                }
                 let health = fleet.condition.entry(*ship).or_default();
                 health.hull = health.hull.saturating_sub(damage);
                 if health.hull == 0 {

@@ -482,3 +482,42 @@ fn privateer_menu_limits_visibility_and_submits_for_its_seat() {
         );
     }
 }
+
+use augustus_core as game;
+#[path = "../common/economic_policy.rs"]
+mod economic_policy;
+
+#[test]
+fn economic_policy_privateering_posts_both_ship_power_and_efficiency() {
+    let mut receipts = Vec::new();
+    for key in [K::GlobalShipTradePower, K::PrivateerEfficiency] {
+        let (mut w, mut sim, id, _) = port_world(0, 1);
+        let mut nodes = w.trade_graph().nodes().clone();
+        nodes.get_mut("strait").unwrap().outgoing.clear();
+        w = economic_policy::with_policy(
+            w.with_trade_graph(TradeGraph::new(nodes).unwrap()),
+            &[(key, ModifierValue::Permille(500))],
+        );
+        let d = sim.clock().date();
+        w.execute(raid("AAA", id, "strait"), d).unwrap();
+        sim.advance_days(&mut w, 1, None);
+        let mut control = w.clone();
+        economic_policy::set(&mut w, sim.clock().date(), true);
+        let loot = w.trade_projection().nodes["strait"].privateer_income["AAA"];
+        assert!(loot > control.trade_projection().nodes["strait"].privateer_income["AAA"]);
+        sim.clone().advance_days(&mut control, 1, None);
+        sim.advance_days(&mut w, 1, None);
+        let posted = |game: &World| {
+            game.country("AAA")
+                .unwrap()
+                .finances
+                .last_settlement()
+                .unwrap()
+                .trade
+        };
+        assert!(posted(&w) > posted(&control));
+        eprintln!("{key:?} {}->{}", posted(&control), posted(&w));
+        receipts.push(posted(&w));
+    }
+    assert_eq!(receipts[0], receipts[1]);
+}

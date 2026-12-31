@@ -110,6 +110,8 @@ pub(crate) fn parse_modifier_key(key: &str) -> Option<ModifierKey> {
         "church_loyalty_modifier" => ChurchLoyaltyModifier,
         "nobles_loyalty_modifier" => NoblesLoyaltyModifier,
         "local_prosperity_growth" => LocalProsperityGrowth,
+        "global_prosperity_growth" => GlobalProsperityGrowth,
+        "promote_culture_cost" => PromoteCultureCost,
         "local_monthly_devastation" => LocalMonthlyDevastation,
         "development_cost_in_primary_culture" => DevelopmentCostInPrimaryCulture,
         "imperial_authority" => ImperialAuthority,
@@ -203,7 +205,7 @@ pub(crate) fn parse_modifier_key(key: &str) -> Option<ModifierKey> {
         "trade_value_modifier" => TradeValueModifier,
         "min_local_autonomy" => MinLocalAutonomy,
         "trade_company_investment_cost" => TradeCompanyInvestmentCost,
-        "trade_range" => TradeRange,
+        "trade_range" | "trade_range_modifier" => TradeRange,
         "envoy_travel_time" => EnvoyTravelTime,
         "spy_action_cost_modifier" => SpyActionCostModifier,
         "rebel_support_efficiency" => RebelSupportEfficiency,
@@ -236,6 +238,7 @@ pub(crate) fn parse_modifier_key(key: &str) -> Option<ModifierKey> {
         "war_exhaustion" => WarExhaustion,
         "prestige" => YearlyPrestige,
         "legitimacy" => YearlyLegitimacy,
+        "yearly_doom_reduction" => YearlyDoomReduction,
         "devotion" => YearlyDevotion,
         "republican_tradition" => YearlyRepublicanTradition,
         "horde_unity" => YearlyHordeUnity,
@@ -267,6 +270,8 @@ pub(crate) fn parse_modifier_key(key: &str) -> Option<ModifierKey> {
         "max_absolutism" => MaxAbsolutism,
         "yearly_absolutism" => YearlyAbsolutism,
         "monthly_splendor" => MonthlySplendor,
+        "years_to_integrate_personal_union" => YearsToIntegratePersonalUnion,
+        "reduced_liberty_desire_on_same_continent" => ReducedLibertyDesireOnSameContinent,
         "reduced_liberty_desire" => ReducedLibertyDesire,
         "rival_change_cost" => RivalChangeCost,
         "tolerance_heathen" => ToleranceHeathen,
@@ -284,6 +289,9 @@ pub(crate) fn parse_modifier_key(key: &str) -> Option<ModifierKey> {
         "same_religion_advisor_cost" => SameReligionAdvisorCost,
         "same_culture_advisor_cost" => SameCultureAdvisorCost,
         "tolerance_of_heretics_capacity" => ToleranceOfHereticsCapacity,
+        "manpower_in_own_culture_provinces" => ManpowerInOwnCultureProvinces,
+        "manpower_in_accepted_culture_provinces" => ManpowerInAcceptedCultureProvinces,
+        "yearly_innovativeness" => YearlyInnovativeness,
         "manpower_in_true_faith_provinces" => ManpowerInTrueFaithProvinces,
         "morale_damage" => MoraleDamage,
         "army_tradition_from_battle" => ArmyTraditionFromBattle,
@@ -396,6 +404,7 @@ pub(crate) fn modifier_value(
         || matches!(
             kind,
             MaxFlagships
+                | YearsToIntegratePersonalUnion
                 | Missionaries
                 | AllowedNumOfManufactories
                 | AllowedNumOfBuildings
@@ -444,6 +453,7 @@ pub(crate) fn modifier_value(
         | HostileAttrition
         | LocalMonthlyDevastation
         | LocalProsperityGrowth
+        | GlobalProsperityGrowth
         | GoverningCapacity
         | MinLocalAutonomy
         | LocalGoverningCostIncrease
@@ -477,6 +487,8 @@ pub(crate) fn modifier_value(
         | WarExhaustion
         | YearlyPrestige
         | YearlyLegitimacy
+        | YearlyInnovativeness
+        | YearlyDoomReduction
         | YearlyDevotion
         | YearlyRepublicanTradition
         | YearlyHordeUnity
@@ -500,19 +512,23 @@ pub(crate) fn modifier_value(
         | MaxAbsolutism
         | YearlyAbsolutism
         | MonthlySplendor
+        | ReducedLibertyDesireOnSameContinent
         | ReducedLibertyDesire
         | MonthlyReformProgress
         | MonthlyReformProgressBuilding
         | ToleranceHeathen
         | ToleranceOfHeathensCapacity
         | ToleranceOfHereticsCapacity
+        | MonthlyPietyAccelerator
         | MonthlyPiety
         | MonthlyKarma
         | YearlyHarmony
         | MonthlyFervorIncrease => {
             let amount = if is_fixed_faith_income_key(kind)
-                || matches!(kind, YearlyCorruption | ArmyTradition | NavyTradition)
-            {
+                || matches!(
+                    kind,
+                    MonthlyPietyAccelerator | YearlyCorruption | ArmyTradition | NavyTradition
+                ) {
                 income_micro(amount)?
             } else {
                 amount

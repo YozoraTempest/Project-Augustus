@@ -133,6 +133,226 @@ fn policy_gate_evaluation_keeps_unknown_three_valued() {
 #[test]
 fn policy_consumers_match_supported_modifier_keys() {
     let consumers = [
+        (
+            ModifierKey::YearsToIntegratePersonalUnion,
+            PolicyConsumer::YearsToIntegratePersonalUnion,
+        ),
+        (
+            ModifierKey::ReducedLibertyDesireOnSameContinent,
+            PolicyConsumer::ReducedLibertyDesireOnSameContinent,
+        ),
+        (
+            ModifierKey::WarscoreCostVsOtherReligion,
+            PolicyConsumer::WarscoreCostVsOtherReligion,
+        ),
+        (ModifierKey::CanChainClaim, PolicyConsumer::CanChainClaim),
+        (
+            ModifierKey::NativeAssimilation,
+            PolicyConsumer::NativeAssimilation,
+        ),
+        (
+            ModifierKey::MayBuildSupplyDepot,
+            PolicyConsumer::MayBuildSupplyDepot,
+        ),
+        (ModifierKey::MaxAbsolutism, PolicyConsumer::MaxAbsolutism),
+        (
+            ModifierKey::YearsOfNationalism,
+            PolicyConsumer::YearsOfNationalism,
+        ),
+        (ModifierKey::MonthlyPiety, PolicyConsumer::MonthlyPiety),
+        (ModifierKey::YearlyHarmony, PolicyConsumer::YearlyHarmony),
+        (
+            ModifierKey::MonthlyFervorIncrease,
+            PolicyConsumer::MonthlyFervorIncrease,
+        ),
+        (
+            ModifierKey::YearlyLegitimacy,
+            PolicyConsumer::YearlyLegitimacy,
+        ),
+        (
+            ModifierKey::YearlyRepublicanTradition,
+            PolicyConsumer::YearlyRepublicanTradition,
+        ),
+        (ModifierKey::YearlyDevotion, PolicyConsumer::YearlyDevotion),
+        (
+            ModifierKey::YearlyHordeUnity,
+            PolicyConsumer::YearlyHordeUnity,
+        ),
+        (
+            ModifierKey::GoverningCapacityModifier,
+            PolicyConsumer::GoverningCapacityModifier,
+        ),
+        (
+            ModifierKey::StabilityCostModifier,
+            PolicyConsumer::StabilityCostModifier,
+        ),
+        (ModifierKey::IdeaCost, PolicyConsumer::IdeaCost),
+        (
+            ModifierKey::MilTechCostModifier,
+            PolicyConsumer::MilTechCostModifier,
+        ),
+        (
+            ModifierKey::CoreCreationCost,
+            PolicyConsumer::CoreCreationCost,
+        ),
+        (
+            ModifierKey::CultureConversionCost,
+            PolicyConsumer::CultureConversionCost,
+        ),
+        (
+            ModifierKey::NumAcceptedCultures,
+            PolicyConsumer::NumAcceptedCultures,
+        ),
+        (
+            ModifierKey::ReformProgressGrowth,
+            PolicyConsumer::ReformProgressGrowth,
+        ),
+        (ModifierKey::YearlyPrestige, PolicyConsumer::YearlyPrestige),
+        (
+            ModifierKey::GlobalMissionaryStrength,
+            PolicyConsumer::GlobalMissionaryStrength,
+        ),
+        (
+            ModifierKey::GlobalHereticMissionaryStrength,
+            PolicyConsumer::GlobalHereticMissionaryStrength,
+        ),
+        (ModifierKey::GlobalUnrest, PolicyConsumer::GlobalUnrest),
+        (
+            ModifierKey::HarshTreatmentCost,
+            PolicyConsumer::HarshTreatmentCost,
+        ),
+        (ModifierKey::ToleranceOwn, PolicyConsumer::ToleranceOwn),
+        (
+            ModifierKey::ToleranceHeretic,
+            PolicyConsumer::ToleranceHeretic,
+        ),
+        (
+            ModifierKey::ToleranceHeathen,
+            PolicyConsumer::ToleranceHeathen,
+        ),
+        (
+            ModifierKey::GlobalInstitutionSpread,
+            PolicyConsumer::GlobalInstitutionSpread,
+        ),
+        (
+            ModifierKey::ManpowerInTrueFaithProvinces,
+            PolicyConsumer::ManpowerInTrueFaithProvinces,
+        ),
+        (
+            ModifierKey::AllowedMarineFraction,
+            PolicyConsumer::AllowedMarineFraction,
+        ),
+        (
+            ModifierKey::BlockadeEfficiency,
+            PolicyConsumer::BlockadeEfficiency,
+        ),
+        (
+            ModifierKey::ArtilleryLevelsAvailableVsFort,
+            PolicyConsumer::ArtilleryLevelsAvailableVsFort,
+        ),
+        (
+            ModifierKey::MercenaryManpower,
+            PolicyConsumer::MercenaryManpower,
+        ),
+        (
+            ModifierKey::MercMaintenanceModifier,
+            PolicyConsumer::MercMaintenanceModifier,
+        ),
+        (ModifierKey::MercenaryCost, PolicyConsumer::MercenaryCost),
+        (
+            ModifierKey::MoraleDamageReceived,
+            PolicyConsumer::MoraleDamageReceived,
+        ),
+        (ModifierKey::GalleyPower, PolicyConsumer::GalleyPower),
+        (ModifierKey::HeavyShipPower, PolicyConsumer::HeavyShipPower),
+        (
+            ModifierKey::LeaderNavalManeuver,
+            PolicyConsumer::LeaderNavalManeuver,
+        ),
+        (
+            ModifierKey::LeaderNavalShock,
+            PolicyConsumer::LeaderNavalShock,
+        ),
+        (
+            ModifierKey::LeaderNavalFire,
+            PolicyConsumer::LeaderNavalFire,
+        ),
+        (ModifierKey::LeaderSiege, PolicyConsumer::LeaderSiege),
+        (
+            ModifierKey::LeaderLandManeuver,
+            PolicyConsumer::LeaderLandManeuver,
+        ),
+        (
+            ModifierKey::LeaderLandShock,
+            PolicyConsumer::LeaderLandShock,
+        ),
+        (ModifierKey::LeaderLandFire, PolicyConsumer::LeaderLandFire),
+        (
+            ModifierKey::GlobalSailorsModifier,
+            PolicyConsumer::GlobalSailorsModifier,
+        ),
+        (
+            ModifierKey::ManpowerRecoverySpeed,
+            PolicyConsumer::ManpowerRecoverySpeed,
+        ),
+        (
+            ModifierKey::GlobalManpowerModifier,
+            PolicyConsumer::GlobalManpowerModifier,
+        ),
+        (
+            ModifierKey::GarrisonSizeModifier,
+            PolicyConsumer::GarrisonSizeModifier,
+        ),
+        (ModifierKey::Defensiveness, PolicyConsumer::Defensiveness),
+        (ModifierKey::SiegeAbility, PolicyConsumer::SiegeAbility),
+        (
+            ModifierKey::RecoverArmyMoraleSpeed,
+            PolicyConsumer::RecoverArmyMoraleSpeed,
+        ),
+        (
+            ModifierKey::NavalMoraleModifier,
+            PolicyConsumer::NavalMoraleModifier,
+        ),
+        (
+            ModifierKey::LandMoraleModifier,
+            PolicyConsumer::LandMoraleModifier,
+        ),
+        (ModifierKey::MoraleDamage, PolicyConsumer::MoraleDamage),
+        (ModifierKey::CavalryPower, PolicyConsumer::CavalryPower),
+        (
+            ModifierKey::NavyTraditionDecay,
+            PolicyConsumer::NavyTraditionDecay,
+        ),
+        (
+            ModifierKey::ArmyTraditionDecay,
+            PolicyConsumer::ArmyTraditionDecay,
+        ),
+        (ModifierKey::NavyTradition, PolicyConsumer::NavyTradition),
+        (ModifierKey::ArmyTradition, PolicyConsumer::ArmyTradition),
+        (
+            ModifierKey::NavalForcelimitModifier,
+            PolicyConsumer::NavalForcelimitModifier,
+        ),
+        (
+            ModifierKey::LandForcelimitModifier,
+            PolicyConsumer::LandForcelimitModifier,
+        ),
+        (
+            ModifierKey::FortMaintenanceModifier,
+            PolicyConsumer::FortMaintenanceModifier,
+        ),
+        (
+            ModifierKey::LandMaintenanceModifier,
+            PolicyConsumer::LandMaintenanceModifier,
+        ),
+        (
+            ModifierKey::ShockDamageReceived,
+            PolicyConsumer::ShockDamageReceived,
+        ),
+        (
+            ModifierKey::FireDamageReceived,
+            PolicyConsumer::FireDamageReceived,
+        ),
         (ModifierKey::MovementSpeed, PolicyConsumer::MovementSpeed),
         (ModifierKey::LandAttrition, PolicyConsumer::LandAttrition),
         (ModifierKey::ReinforceSpeed, PolicyConsumer::ReinforceSpeed),
@@ -242,6 +462,97 @@ fn policy_consumers_match_supported_modifier_keys() {
             ModifierKey::YearlyCorruption,
             PolicyConsumer::YearlyCorruption,
         ),
+        (ModifierKey::BuildCost, PolicyConsumer::BuildCost),
+        (ModifierKey::InterestRate, PolicyConsumer::InterestRate),
+        (
+            ModifierKey::StateMaintenanceModifier,
+            PolicyConsumer::StateMaintenanceModifier,
+        ),
+        (
+            ModifierKey::EmbracementCost,
+            PolicyConsumer::EmbracementCost,
+        ),
+        (
+            ModifierKey::DevelopmentCost,
+            PolicyConsumer::DevelopmentCost,
+        ),
+        (ModifierKey::Merchants, PolicyConsumer::Merchants),
+        (
+            ModifierKey::GlobalTradePower,
+            PolicyConsumer::GlobalTradePower,
+        ),
+        (
+            ModifierKey::GlobalOwnTradePower,
+            PolicyConsumer::GlobalOwnTradePower,
+        ),
+        (
+            ModifierKey::ProvinceTradePowerModifier,
+            PolicyConsumer::ProvinceTradePowerModifier,
+        ),
+        (ModifierKey::TradeSteering, PolicyConsumer::TradeSteering),
+        (ModifierKey::CaravanPower, PolicyConsumer::CaravanPower),
+        (
+            ModifierKey::PrivateerEfficiency,
+            PolicyConsumer::PrivateerEfficiency,
+        ),
+        (
+            ModifierKey::GlobalShipTradePower,
+            PolicyConsumer::GlobalShipTradePower,
+        ),
+        (ModifierKey::TradeRange, PolicyConsumer::TradeRange),
+        (
+            ModifierKey::GlobalColonialGrowth,
+            PolicyConsumer::GlobalColonialGrowth,
+        ),
+        (ModifierKey::ColonialRange, PolicyConsumer::ColonialRange),
+        (
+            ModifierKey::ColonistPlacementChance,
+            PolicyConsumer::ColonistPlacementChance,
+        ),
+        (
+            ModifierKey::NativeUprisingChance,
+            PolicyConsumer::NativeUprisingChance,
+        ),
+        (ModifierKey::Diplomats, PolicyConsumer::Diplomats),
+        (
+            ModifierKey::DiplomaticUpkeep,
+            PolicyConsumer::DiplomaticUpkeep,
+        ),
+        (ModifierKey::AeImpact, PolicyConsumer::AeImpact),
+        (
+            ModifierKey::ImproveRelationModifier,
+            PolicyConsumer::ImproveRelationModifier,
+        ),
+        (
+            ModifierKey::DiplomaticAnnexationCost,
+            PolicyConsumer::DiplomaticAnnexationCost,
+        ),
+        (
+            ModifierKey::DiplomaticReputation,
+            PolicyConsumer::DiplomaticReputation,
+        ),
+        (
+            ModifierKey::FabricateClaimsCost,
+            PolicyConsumer::FabricateClaimsCost,
+        ),
+        (
+            ModifierKey::RebelSupportEfficiency,
+            PolicyConsumer::RebelSupportEfficiency,
+        ),
+        (
+            ModifierKey::EnvoyTravelTime,
+            PolicyConsumer::EnvoyTravelTime,
+        ),
+        (ModifierKey::GlobalTariffs, PolicyConsumer::GlobalTariffs),
+        (
+            ModifierKey::ReducedLibertyDesire,
+            PolicyConsumer::ReducedLibertyDesire,
+        ),
+        (
+            ModifierKey::LibertyDesireFromSubjectDevelopment,
+            PolicyConsumer::LibertyDesireFromSubjectDevelopment,
+        ),
+        (ModifierKey::VassalIncome, PolicyConsumer::VassalIncome),
     ];
     let mut unique = BTreeSet::new();
     for (key, consumer) in consumers {
@@ -249,6 +560,78 @@ fn policy_consumers_match_supported_modifier_keys() {
         use crate::DirtyDomains as D;
         use PolicyConsumer::*;
         let expected = match consumer {
+            CanChainClaim => D::DIPLOMACY,
+            NativeAssimilation => D::COLONIES,
+            MayBuildSupplyDepot => D::MILITARY,
+            BuildCost => D::TREASURY | D::CONSTRUCTION | D::PROVINCE_ECO,
+            InterestRate | StateMaintenanceModifier => D::TREASURY,
+            EmbracementCost => D::TREASURY | D::INSTITUTIONS,
+            DevelopmentCost => D::INSTITUTIONS | D::PROVINCE_ECO | D::TRADE | D::TREASURY,
+            Merchants
+            | GlobalTradePower
+            | GlobalOwnTradePower
+            | ProvinceTradePowerModifier
+            | TradeSteering
+            | CaravanPower
+            | PrivateerEfficiency
+            | GlobalShipTradePower
+            | TradeRange => D::TRADE | D::TREASURY,
+            GlobalColonialGrowth
+            | ColonialRange
+            | ColonistPlacementChance
+            | NativeUprisingChance => D::COLONIES | D::PROVINCE_ECO | D::TREASURY,
+            Diplomats
+            | YearsToIntegratePersonalUnion
+            | DiplomaticUpkeep
+            | WarscoreCostVsOtherReligion
+            | AeImpact
+            | ImproveRelationModifier
+            | DiplomaticAnnexationCost
+            | DiplomaticReputation
+            | FabricateClaimsCost => D::DIPLOMACY,
+            RebelSupportEfficiency => D::DIPLOMACY | D::REBELS,
+            EnvoyTravelTime => D::DIPLOMACY | D::TRADE,
+            GlobalTariffs
+            | ReducedLibertyDesireOnSameContinent
+            | ReducedLibertyDesire
+            | LibertyDesireFromSubjectDevelopment
+            | VassalIncome => D::DIPLOMACY | D::TREASURY,
+            MaxAbsolutism => D::AGES,
+            YearsOfNationalism => D::REBELS,
+            MonthlyPiety | YearlyHarmony | MonthlyFervorIncrease => D::FAITH,
+            YearlyLegitimacy | YearlyRepublicanTradition | YearlyDevotion | YearlyHordeUnity => {
+                D::GOVERNMENT | D::MODIFIERS
+            }
+            GoverningCapacityModifier => {
+                D::GOVERNMENT
+                    | D::GOVERNMENT_MECHANICS
+                    | D::TREASURY
+                    | D::DIPLOMACY
+                    | D::MONARCH_PWR
+            }
+            StabilityCostModifier | IdeaCost | MilTechCostModifier | CoreCreationCost => {
+                D::MONARCH_PWR
+            }
+            CultureConversionCost | NumAcceptedCultures => D::MONARCH_PWR | D::PROVINCE_ECO,
+            ReformProgressGrowth => D::GOVERNMENT,
+            YearlyPrestige => D::MODIFIERS | D::SCRIPT,
+            GlobalMissionaryStrength | GlobalHereticMissionaryStrength => {
+                D::FAITH | D::PROVINCE_ECO
+            }
+            GlobalUnrest => D::REBELS | D::PROVINCE_ECO,
+            HarshTreatmentCost => D::REBELS | D::MONARCH_PWR,
+            ToleranceOwn | ToleranceHeretic | ToleranceHeathen => {
+                D::FAITH | D::REBELS | D::PROVINCE_ECO | D::TREASURY | D::TRADE
+            }
+            GlobalInstitutionSpread => D::INSTITUTIONS,
+
+            ManpowerInTrueFaithProvinces => D::MILITARY | D::MANPOWER | D::PROVINCE_ECO,
+            BlockadeEfficiency => {
+                D::MILITARY | D::BLOCKADES | D::TRADE | D::TREASURY | D::PROVINCE_ECO
+            }
+            MercenaryCost | MercMaintenanceModifier | MercenaryManpower => {
+                D::MILITARY | D::MERCENARIES | D::TREASURY
+            }
             GlobalTax | MonthlyAutonomy => D::TREASURY | D::PROVINCE_ECO,
             ProductionEfficiency | TradeEfficiency | GoodsProduced => {
                 D::TREASURY | D::PROVINCE_ECO | D::TRADE
@@ -257,7 +640,36 @@ fn policy_consumers_match_supported_modifier_keys() {
                 D::TREASURY | D::MODIFIERS
             }
             YearlyCorruption => D::CELESTIAL | D::SCRIPT,
+            AllowedMarineFraction | GlobalManpowerModifier | ManpowerRecoverySpeed => {
+                D::MILITARY | D::MANPOWER
+            }
+            GlobalSailorsModifier => D::MILITARY | D::MANPOWER | D::BLOCKADES,
             ArtilleryPower
+            | ArtilleryLevelsAvailableVsFort
+            | MoraleDamageReceived
+            | GalleyPower
+            | HeavyShipPower
+            | LeaderNavalManeuver
+            | LeaderNavalShock
+            | LeaderNavalFire
+            | LeaderSiege
+            | LeaderLandManeuver
+            | LeaderLandShock
+            | LeaderLandFire
+            | GarrisonSizeModifier
+            | Defensiveness
+            | SiegeAbility
+            | RecoverArmyMoraleSpeed
+            | NavalMoraleModifier
+            | LandMoraleModifier
+            | MoraleDamage
+            | CavalryPower
+            | NavyTraditionDecay
+            | ArmyTraditionDecay
+            | NavyTradition
+            | ArmyTradition
+            | ShockDamageReceived
+            | FireDamageReceived
             | InfantryPower
             | Discipline
             | MovementSpeed
@@ -271,6 +683,10 @@ fn policy_consumers_match_supported_modifier_keys() {
             | SunkShipMoraleHitRecieved
             | HostileAttrition => D::MILITARY,
             CavalryCost
+            | NavalForcelimitModifier
+            | LandForcelimitModifier
+            | FortMaintenanceModifier
+            | LandMaintenanceModifier
             | InfantryCost
             | ArtilleryCost
             | HeavyShipCost
@@ -295,7 +711,7 @@ fn policy_consumers_match_supported_modifier_keys() {
     }
     assert_eq!(unique.len(), PolicyConsumer::ALL.len());
     assert_eq!(
-        PolicyConsumer::for_modifier(ModifierKey::StabilityCostModifier),
+        PolicyConsumer::for_modifier(ModifierKey::AdmTechCostModifier),
         None
     );
     assert_eq!(

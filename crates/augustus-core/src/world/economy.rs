@@ -709,7 +709,7 @@ impl World {
     ) {
         budget.colony_maintenance = self.colony_maintenance(tag) * Money::from(12);
         budget.naval_maintenance = naval;
-        budget.base_maintenance = upkeep.base_annual;
+        budget.base_maintenance = upkeep.base_annual + self.annual_officer_cost(tag);
         budget.excess_maintenance = upkeep.excess_annual;
         budget.loan_interest = self.country_annual_interest(tag);
     }
@@ -912,7 +912,7 @@ impl World {
         RecruitBudget::Available {
             monthly_tax: (annual_tax + self.country_flat(tag, ModifierKey::GlobalTaxIncome))
                 / monthly,
-            monthly_maintenance: upkeep.total_annual() / monthly
+            monthly_maintenance: (upkeep.total_annual() + self.annual_officer_cost(tag)) / monthly
                 + self
                     .monthly_state_maintenance(tag)
                     .expect("registered owner"),
@@ -1212,7 +1212,9 @@ impl World {
     /// 有控制者时，扣除自治度后的税额全部归控制者。
     /// 控制者为空时仍归所有者。人力上限和陆军上限仍按所有者计算。
     pub fn province_tax_country(&self, id: u32) -> Option<&str> {
-        if self.colonies.active_colonies.contains_key(&id) {
+        if self.colony_rules.settlement.level_tax.is_none()
+            && self.colonies.active_colonies.contains_key(&id)
+        {
             return None;
         }
         let province = self.provinces.get(&id)?;

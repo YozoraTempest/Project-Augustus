@@ -6,6 +6,11 @@ use augustus_core::script::{
 };
 
 pub(super) fn on_action(c: &mut Compiler<'_>, f: &Field, out: &mut ScriptCatalog) {
+    if f.key == "on_remove_pasha"
+        && let Some(rule) = pasha_removal(c, f)
+    {
+        out.pasha_removal = Some(rule);
+    }
     match f.key.as_str() {
         "on_gain_great_power_status" => out.gain_great_power.extend(c.effects(f, &[])),
         "on_lose_great_power_status" => out.lose_great_power.extend(c.effects(f, &[])),
@@ -38,6 +43,50 @@ pub(super) fn on_action(c: &mut Compiler<'_>, f: &Field, out: &mut ScriptCatalog
         actions.push(HookAction::RandomEvents(table));
     }
     append_effects(c, f, start..f.fields.len(), actions);
+}
+
+// Only bind the owner-filtered province modifier. Other subscribers and
+// campaign-specific mission clauses remain in the ordinary hook catalogue.
+fn pasha_removal(c: &mut Compiler<'_>, f: &Field) -> Option<(String, u32)> {
+    let owner = f
+        .get("hidden_effect")?
+        .get("owner")?
+        .text("save_event_target_as")?;
+    let area = f.get("area")?;
+    let [limit] = area.get("limit")?.fields.as_slice() else {
+        return None;
+    };
+    if limit.key != "owned_by" || limit.value.as_deref()?.strip_prefix("event_target:")? != owner {
+        return None;
+    }
+    let call = area.get("add_or_extend_province_modifier_effect")?;
+    let definition = c.effect_definition(&call.key)?;
+    c.expand(call, definition, |_, body| {
+        let [existing, absent] = body.fields.as_slice() else {
+            return None;
+        };
+        if existing.key != "if" || absent.key != "else" {
+            return None;
+        }
+        let [condition] = existing.get("limit")?.fields.as_slice() else {
+            return None;
+        };
+        if existing.fields.len() != 2
+            || absent.fields.len() != 1
+            || condition.key != "has_province_modifier"
+        {
+            return None;
+        }
+        let id = condition.value.as_deref()?;
+        let extend = existing.get("extend_province_modifier")?;
+        let add = absent.get("add_province_modifier")?;
+        let duration = add.get("duration")?.number::<u32>(1)?;
+        (duration > 0
+            && add.text("name") == Some(id)
+            && extend.text("name") == Some(id)
+            && extend.get("duration")?.number::<u32>(1) == Some(duration))
+        .then(|| (id.to_owned(), duration))
+    })?
 }
 
 fn append_effects(

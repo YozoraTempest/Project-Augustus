@@ -279,6 +279,35 @@ fn rivalry_trade_node_value_and_forecast() {
             default_trade_good_price: Money::from(12),
             ..Default::default()
         });
+    // 保持禁运及其贸易力量转移不变，独立对照发起国效率的月账。
+    let mut embargo = w.clone();
+    order(&mut embargo, "AAA", "BBB", Action::Embargo(true), 1500);
+    let settle = |rate| {
+        let mut branch = embargo.clone();
+        branch.diplomacy_rules.trade_refusal_permille = rate;
+        let forecast = branch.trade_income("AAA");
+        let budgets = branch.prepare_monthly_budgets().0;
+        branch.settle_prepared_monthly_finances(date(1500), &budgets, vec![]);
+        let actual = branch
+            .country("AAA")
+            .unwrap()
+            .finances
+            .last_settlement()
+            .unwrap()
+            .trade;
+        assert_eq!(actual, forecast);
+        actual
+    };
+    let without = settle(0);
+    assert!(without > Money::ZERO);
+    assert_eq!(
+        settle(-50),
+        (without * Money::new(95, 2)).trunc_with_scale(3)
+    );
+    assert_eq!(
+        settle(-80),
+        (without * Money::new(92, 2)).trunc_with_scale(3)
+    );
     let before = w.trade_projection().nodes.remove("bay").unwrap();
     assert!(before.local > Money::ZERO);
     for (a, b, on) in [

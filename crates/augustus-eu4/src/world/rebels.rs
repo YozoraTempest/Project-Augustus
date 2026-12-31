@@ -37,6 +37,7 @@ pub(super) fn load(
     r.min_cost = country("MIN_HARSH_TREATMENT_COST", 1, r.min_cost)?;
     r.max_cost = country("PS_HARSH_TREATMENT_COST", 1, r.max_cost)?;
     r.harsh_reduction = country("PS_HARSH_TREATMENT_REDUCE", 1000, r.harsh_reduction)?;
+    r.recent_uprising_months = country("RECENT_UPRISING_IN_MONTHS", 1, 0)?;
     r.provoke_threshold = country("PROVOKE_REVOLT_MIN_PROGRESS", 1000, r.provoke_threshold)?;
     r.provoke_bonus = country("PROVOKE_REVOLT_SIZE_FACTOR", 1000, r.provoke_bonus)?;
     for (key, n) in ["INF_SUPPRESSION", "CAV_SUPPRESSION", "ART_SUPPRESSION"]

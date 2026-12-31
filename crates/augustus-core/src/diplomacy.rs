@@ -220,6 +220,7 @@ impl SubjectKind {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(remote = "Self", deny_unknown_fields)]
 pub struct SubjectRelation {
     pub overlord: String,
     pub kind: SubjectKind,
@@ -235,6 +236,49 @@ pub struct SubjectRelation {
     pub tariff_delta_permille: i32,
     #[serde(default)]
     pub liberty_delta: i16,
+    #[serde(skip)]
+    pub officers: bool,
+}
+
+// An active mission changes the row shape. Older readers require a top-level
+// overlord and must reject this row instead of silently dropping its expense.
+impl Serialize for SubjectRelation {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        #[derive(Serialize)]
+        struct Mission<'a> {
+            #[serde(with = "SubjectRelation")]
+            with_officers: &'a SubjectRelation,
+        }
+        if self.officers {
+            Mission {
+                with_officers: self,
+            }
+            .serialize(serializer)
+        } else {
+            Self::serialize(self, serializer)
+        }
+    }
+}
+
+impl<'de> Deserialize<'de> for SubjectRelation {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        #[derive(Deserialize)]
+        #[serde(untagged, deny_unknown_fields)]
+        enum Row {
+            Ordinary(#[serde(with = "SubjectRelation")] SubjectRelation),
+            Mission {
+                #[serde(with = "SubjectRelation")]
+                with_officers: SubjectRelation,
+            },
+        }
+        Ok(match Row::deserialize(deserializer)? {
+            Row::Ordinary(tie) => tie,
+            Row::Mission { with_officers } => Self {
+                officers: true,
+                ..with_officers
+            },
+        })
+    }
 }
 
 impl SubjectRelation {
@@ -270,6 +314,10 @@ pub enum AnnexationCancelReason {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct DiplomacyRules {
+    pub marriage_modifiers: BTreeMap<crate::ModifierKey, crate::ModifierValue>,
+    pub trade_refusal_permille: i64,
+    pub dishonoured_alliance_days: u32,
+    pub occupation_exhaustion_per_percent: crate::Money,
     pub peace: crate::PeaceRules,
     pub liberty: LibertyRules,
     pub opinions: OpinionRules,
@@ -310,6 +358,10 @@ pub struct DiplomacyRules {
 impl Default for DiplomacyRules {
     fn default() -> Self {
         Self {
+            marriage_modifiers: BTreeMap::new(),
+            trade_refusal_permille: -50,
+            dishonoured_alliance_days: 1800,
+            occupation_exhaustion_per_percent: crate::Money::ZERO,
             peace: crate::PeaceRules::default(),
             liberty: LibertyRules::default(),
             opinions: OpinionRules::default(),
@@ -607,6 +659,33 @@ impl DiplomacyState {
             == leader
     }
 
+    /// Remove a participant. A departing leader dissolves the league unless a
+    /// successor has first been selected from its own members.
+    pub fn leave_trade_league(&mut self, tag: &str) {
+        self.trade_league_leaders
+            .retain(|member, leader| member != tag && leader != tag);
+    }
+
+    pub fn change_trade_league_leader(&mut self, old: &str, new: &str) -> bool {
+        if self
+            .trade_league_leaders
+            .get(new)
+            .is_none_or(|leader| leader != old)
+        {
+            return false;
+        }
+        self.trade_league_leaders.remove(new);
+        for leader in self
+            .trade_league_leaders
+            .values_mut()
+            .filter(|id| *id == old)
+        {
+            new.clone_into(leader);
+        }
+        self.trade_league_leaders.insert(old.into(), new.into());
+        true
+    }
+
     /// Returns the country's league leader, including the country itself if it leads a league.
     pub fn trade_league_leader(&self, country: &str) -> Option<&str> {
         self.trade_league_leaders
@@ -866,6 +945,7 @@ impl DiplomacyState {
                 established_on,
                 tariff_delta_permille: 0,
                 liberty_delta: 0,
+                officers: false,
                 kind,
             },
         );

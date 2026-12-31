@@ -265,6 +265,7 @@ impl World {
         if let Some(t) = old {
             self.diplomacy.annexations.remove(b);
             self.release_annexing_diplomat(&t, b, date);
+            self.recall_officers(b);
             self.diplomacy.subjects.remove(b);
             self.sync_shared_sight(&t, b);
             self.change_log.country(D::SUCCESSION | D::DIPLOMACY, &t);
@@ -277,6 +278,7 @@ impl World {
             .map(|(tag, _)| tag.clone())
             .collect();
         for child in children {
+            self.recall_officers(&child);
             self.diplomacy.subjects.get_mut(&child).unwrap().overlord = a.into();
             self.sync_shared_sight(b, &child);
             self.sync_shared_sight(a, &child);
@@ -566,6 +568,7 @@ pub fn resolve_monarch_death_succession(
                 next.release_annexing_diplomat(t, b, date);
                 next.clear_subject_upgrade_effects(b, date, None)
                     .map_err(E::ScriptEffect)?;
+                next.recall_officers(b);
                 next.diplomacy.subjects.remove(b);
                 next.sync_shared_sight(t, b);
                 if let Some(until) =

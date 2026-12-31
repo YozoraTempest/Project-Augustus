@@ -1275,13 +1275,19 @@ fn land_goods_reprice_cached_trade_and_owner_budgets_in_the_same_month() {
         assert_eq!(batch["AAA"].monthly_trade, income);
         income
     };
+    let state = |prosperity| crate::world::prosperity::administration::actions::State {
+        prosperity,
+        ..Default::default()
+    };
     let base = read(&w, &ledger, &[]);
-    w.land_conditions
-        .states
-        .insert("BBB".into(), [("bay".into(), Money::from(100))].into());
-    w.land_conditions
-        .states
-        .insert("AAA".into(), [("bay".into(), Money::new(99999, 3))].into());
+    w.land_conditions.states.insert(
+        "BBB".into(),
+        [("bay".into(), state(Money::from(100)))].into(),
+    );
+    w.land_conditions.states.insert(
+        "AAA".into(),
+        [("bay".into(), state(Money::new(99999, 3)))].into(),
+    );
     assert_eq!(
         w.province_modifier_breakdown(1, ModifierKey::GoodsProducedModifier)
             .unwrap()
@@ -1292,7 +1298,7 @@ fn land_goods_reprice_cached_trade_and_owner_budgets_in_the_same_month() {
         .states
         .get_mut("AAA")
         .unwrap()
-        .insert("bay".into(), Money::from(100));
+        .insert("bay".into(), state(Money::from(100)));
     w.change_log.mark(DirtyDomains::MODIFIERS);
     ledger.sync(&w);
     assert!(read(&w, &ledger, &[(S::Prosperity, 312)]) > base);
@@ -1620,4 +1626,235 @@ fn income_nodes_follow_every_upstream_edge_but_skip_unrelated_branches() {
         upstream_trade_nodes(&graph, ["home", "other_market"].into()),
         ["other_source", "other_market", "source", "crossing", "home"]
     );
+}
+
+#[test]
+fn economic_policy_trading_power_reaches_settled_income() {
+    use crate::{ModifierKey::*, ModifierValue, Simulation, policy::economic_tests::*};
+    use MerchantAssignment::Steer;
+    let d = coast::date();
+    for key in [
+        GlobalTradePower,
+        GlobalOwnTradePower,
+        ProvinceTradePowerModifier,
+        TradeSteering,
+        CaravanPower,
+    ] {
+        let world = merchant_world();
+        let mut rules = world.economy_rules().clone();
+        rules.caravan_factor = Money::from(4);
+        rules.caravan_power_min = Money::ONE;
+        rules.caravan_power_max = Money::from(8);
+        let mut nodes = world.trade_graph().nodes().clone();
+        nodes.get_mut("branch_b").unwrap().members.remove(&9);
+        nodes.get_mut("branch_a").unwrap().members.insert(9);
+        let graph = TradeGraph::new(nodes)
+            .unwrap()
+            .with_inland_nodes(["branch_a".into()].into());
+        let mut w = with_policy(
+            world.with_economy_rules(rules).with_trade_graph(graph),
+            &[(key, ModifierValue::Permille(500))],
+        );
+        w.set_merchant(
+            "AAA",
+            "branch_a".into(),
+            Some(Steer {
+                target: "home".into(),
+            }),
+        )
+        .unwrap();
+        w.set_merchant(
+            "BBB",
+            "branch_a".into(),
+            Some(Steer {
+                target: "outside".into(),
+            }),
+        )
+        .unwrap();
+        let income = |w: &World| w.trade_projection().income["AAA"];
+        let base = income(&w);
+        set(&mut w, d, true);
+        let live = income(&w);
+        eprintln!("{key:?} {base}->{live}");
+        assert_ne!(base, live, "{key:?}");
+        assert_eq!(TradeLedger::default().income(&w, "AAA"), live);
+        let mut restored = w.clone();
+        set(&mut restored, d, false);
+        assert_eq!(income(&restored), base);
+        let mut sim = Simulation::new(d);
+        sim.advance_days(&mut w, 31, None);
+        assert_eq!(
+            w.country("AAA")
+                .unwrap()
+                .finances
+                .last_settlement()
+                .unwrap()
+                .trade,
+            live
+        );
+    }
+}
+
+#[test]
+fn economic_policy_envoy_duration_is_fixed_when_merchant_departs() {
+    use crate::{Command, ModifierKey::*, policy::economic_tests::*};
+    let start = coast::date();
+    let w = merchant_world();
+    let graph = w
+        .trade_graph()
+        .clone()
+        .with_locations([("source".into(), 6)].into());
+    let mut economy = w.economy_rules().clone();
+    economy.base_merchants = 0;
+    economy.merchant_speed_milli = std::num::NonZeroU32::new(10000);
+    let mut w = with_policy(
+        w.with_trade_graph(graph)
+            .with_economy_rules(economy)
+            .with_state_maintenance(
+                Default::default(),
+                200,
+                (1..=9)
+                    .map(|id| (id, [if id == 6 { 170 } else { 10 }, 0]))
+                    .collect(),
+            )
+            .unwrap(),
+        &[
+            (Merchants, crate::ModifierValue::Flat(Money::ONE)),
+            (EnvoyTravelTime, crate::ModifierValue::Permille(-250)),
+        ],
+    );
+    let send = Command::SetMerchant {
+        country: "AAA".into(),
+        node: "source".into(),
+        assignment: Some(MerchantAssignment::Collect),
+    };
+    assert!(w.execute(send.clone(), start).is_err());
+    set(&mut w, start, true);
+    w.execute(send, start).unwrap();
+    set(&mut w, start, false);
+    assert_eq!(
+        w.country("AAA").unwrap().merchant_journeys[0]
+            .travel
+            .completes_on,
+        start.checked_add_days(3).unwrap()
+    );
+}
+
+#[test]
+fn economic_policy_opens_overseas_routes_and_applies_to_settlers_until_repeal() {
+    use crate::{
+        ColonyRules, ColonySite, Country, ModifierKey::*, NavalRules, Province, TechnologyLevel,
+        TechnologyRules, policy::economic_tests::*,
+    };
+    use augustus_engine::modifier::ModifierValue::{Flat, Permille};
+    let d = coast::date();
+    let mut a = Country::new("AAA");
+    a.capital = Some(1);
+    a.dip_tech = Some(0);
+    let mut port = Province::new(ProvinceKind::Land);
+    port.development = crate::Development {
+        tax: Some(1),
+        production: Some(1),
+        manpower: Some(1),
+    };
+    let site = port.clone();
+    port.owner = Some("AAA".into());
+    port.controller = port.owner.clone();
+    port.cores.insert("AAA".into());
+    let mut tech = TechnologyRules::default();
+    tech.levels[1].push(TechnologyLevel {
+        year: 1400,
+        idea_slots: 0,
+        colonial_range: 100,
+        modifiers: Default::default(),
+        expects_institution: Default::default(),
+    });
+    let graph = TradeGraph::new(
+        [(
+            "far".into(),
+            TradeNode {
+                members: [2].into(),
+                outgoing: Default::default(),
+            },
+        )]
+        .into(),
+    )
+    .unwrap();
+    let w = World::new(
+        [a, Country::new(crate::REBEL_TAG)],
+        [
+            (1, port),
+            (2, site),
+            (3, Province::new(ProvinceKind::Sea)),
+            (4, Province::new(ProvinceKind::Sea)),
+        ]
+        .into(),
+        1..=4,
+        [],
+        military_rules(),
+        [],
+    )
+    .unwrap()
+    .with_rebel_rules(Default::default())
+    .with_technology_rules(tech)
+    .with_trade_graph(graph)
+    .with_naval_rules(NavalRules {
+        ports: [(1, 3), (2, 4)].into(),
+        sea_edges: [(3, [(4, 110)].into()), (4, [(3, 110)].into())].into(),
+        ..Default::default()
+    })
+    .with_visibility_map([], [("AAA".into(), vec![1, 2, 3, 4])].into())
+    .with_colony_rules(ColonyRules {
+        annual_growth: 24,
+        sites: [(
+            2,
+            ColonySite {
+                aggressiveness: 100,
+                native_population: 1000,
+                placement_penalty_bp: 1000,
+                ..Default::default()
+            },
+        )]
+        .into(),
+        ..Default::default()
+    })
+    .with_economy_rules(crate::EconomyRules {
+        base_merchants: 1,
+        base_modifiers: [
+            (TradeRangeFromTechnology, Flat(Money::from(100))),
+            (Colonists, Flat(Money::ONE)),
+        ]
+        .into(),
+        ..Default::default()
+    });
+    let mut w = with_policy(
+        w,
+        &[
+            (TradeRange, Permille(150)),
+            (ColonialRange, Permille(150)),
+            (GlobalColonialGrowth, Flat(Money::from(12))),
+            (ColonistPlacementChance, Permille(1100)),
+            (NativeUprisingChance, Permille(-1000)),
+        ],
+    );
+    assert!(w.quote_colonize("AAA", 2).is_err());
+    assert!(
+        w.set_merchant("AAA", "far".into(), Some(MerchantAssignment::Collect))
+            .is_err()
+    );
+    set(&mut w, d, true);
+    assert_eq!(w.quote_colonize("AAA", 2).unwrap().range, 115);
+    w.set_merchant("AAA", "far".into(), Some(MerchantAssignment::Collect))
+        .unwrap();
+    w.send_colonist("AAA".into(), 2, d).unwrap();
+    let arrival = d.checked_add_days(33).unwrap();
+    w.settle_colonist_tasks(arrival, None);
+    let mut control = w.clone();
+    set(&mut control, arrival, false);
+    for (game, population, raid) in [(&mut w, 38, false), (&mut control, 12, true)] {
+        game.settle_colonies(arrival, None);
+        let c = &game.colonies().active_colonies[&2];
+        assert_eq!(c.population, population);
+        assert_eq!(c.native_uprising_cooldown.is_some(), raid);
+    }
 }

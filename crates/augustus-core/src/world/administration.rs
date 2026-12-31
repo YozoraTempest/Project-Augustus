@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
+#[path = "administration/actions.rs"]
+pub(crate) mod actions;
 #[path = "administration/capacity.rs"]
 pub(crate) mod capacity;
 #[path = "administration/maintenance.rs"]
@@ -123,7 +125,7 @@ impl World {
                     .states
                     .entry(tag.clone())
                     .or_default()
-                    .insert(area.clone(), Money::ZERO);
+                    .insert(area.clone(), Default::default());
             }
         }
     }
@@ -339,7 +341,7 @@ impl World {
             states
                 .entry(tag.into())
                 .or_default()
-                .insert(expected.area, Money::ZERO);
+                .insert(expected.area, Default::default());
         } else if let Some(areas) = states.get_mut(tag) {
             areas.remove(&expected.area);
             if areas.is_empty() {
@@ -466,6 +468,9 @@ impl World {
             .values()
             .filter_map(|(old, _)| old.as_deref())
             .collect();
+        for tag in &tags {
+            self.reconcile_league_land(tag);
+        }
         for tag in former_owners {
             self.retire_landless_country(tag);
         }
@@ -490,6 +495,7 @@ impl World {
             }
         }
         self.reconcile_states();
+        self.cancel_split_projects();
         for tag in tags {
             if let Some(&port) = self.trade_sites.independent_trade_ports.get(tag)
                 && self.countries[tag].capital == Some(port)
@@ -506,6 +512,7 @@ impl World {
                     self.clear_conversion(id, previous);
                 }
                 self.lose_trade_site(previous, id);
+                self.clear_pasha_removal_on_transfer(id);
             }
             let target = new.as_deref().map(|tag| self.owner_core_target(tag, id));
             let p = self.provinces.get_mut(&id).unwrap();

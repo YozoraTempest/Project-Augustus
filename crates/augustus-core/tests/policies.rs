@@ -3,6 +3,9 @@
 #[allow(dead_code)]
 mod common;
 
+#[path = "policies/military.rs"]
+mod military;
+
 use std::collections::BTreeMap;
 
 use augustus_core::{
@@ -82,6 +85,7 @@ fn rules_with(params: PolicyParams, definitions: Vec<PolicyDef>) -> PolicyRules 
 
 fn group(id: &str, branch: MonarchPowerKind, ideas: &[&str]) -> IdeaGroup {
     IdeaGroup {
+        required_government_attribute: None,
         branch,
         ideas: ideas
             .iter()
@@ -2952,7 +2956,22 @@ fn timed_modifier_expiry_stops_over_capacity_policies_and_reuses_free_source_onc
                 vec![
                     allowed_def("adm_a", MonarchPowerKind::Adm),
                     allowed_def("adm_b", MonarchPowerKind::Adm),
-                    allowed_def("adm_c", MonarchPowerKind::Adm),
+                    prototype_policy_def(
+                        "adm_c",
+                        MonarchPowerKind::Adm,
+                        &[
+                            (
+                                "diplomats",
+                                ModifierKey::Diplomats,
+                                ModifierValue::Flat(Money::ONE),
+                            ),
+                            (
+                                "stability_cost_modifier",
+                                ModifierKey::StabilityCostModifier,
+                                ModifierValue::Permille(-250),
+                            ),
+                        ],
+                    ),
                 ],
             ),
             ..ScriptCatalog::default()
@@ -2998,12 +3017,28 @@ fn timed_modifier_expiry_stops_over_capacity_policies_and_reuses_free_source_onc
             ],
         ),
     );
+    assert_eq!(
+        world.diplomat_capacity("AAA"),
+        content.diplomat_capacity("AAA") + 1
+    );
+    let paid = |mut w: World| {
+        let balance = w.country("AAA").unwrap().monarch_power.adm;
+        w.boost_stability("AAA").unwrap();
+        balance - w.country("AAA").unwrap().monarch_power.adm
+    };
+    // 本场景未造核的发展度 3 另加 6 点稳定费用，到期只撤销政策的 25 点折扣。
+    assert_eq!(paid(world.clone()), 81);
     let balance_before = world.country("AAA").unwrap().monarch_power.adm;
     let mut simulation = Simulation::new(opening());
     let mut sink = EventSink::for_commit();
     // Nov 12：定时修正每日过期节点删除容量来源并立即触发政策复核。
     simulation.advance_days_with_events(&mut world, 1, None, Some(&mut sink));
     assert_eq!(simulation.clock().date(), expires);
+    assert_eq!(
+        world.diplomat_capacity("AAA"),
+        content.diplomat_capacity("AAA")
+    );
+    assert_eq!(paid(world.clone()), 106);
     let after_state = world.country("AAA").unwrap().policies().clone();
     assert_eq!(after_state.revision(), 5);
     assert_eq!(
@@ -3268,7 +3303,21 @@ fn monthly_policy_fee_combines_with_relation_slot_penalty_without_double_charge(
             ModifierValue::Flat(Money::from(-4)),
         )],
     );
-    let rules = rules_with(params, vec![allowed_def("dip_a", MonarchPowerKind::Dip)]);
+    let rules = rules_with(
+        params,
+        vec![
+            allowed_def("dip_a", MonarchPowerKind::Dip),
+            prototype_policy_def(
+                "relations",
+                MonarchPowerKind::Dip,
+                &[(
+                    "diplomatic_upkeep",
+                    ModifierKey::DiplomaticUpkeep,
+                    ModifierValue::Flat(Money::ONE),
+                )],
+            ),
+        ],
+    );
     let content = World::new(
         [aaa, bbb],
         [(1, province_one), (2, province_two)].into(),
@@ -3287,6 +3336,11 @@ fn monthly_policy_fee_combines_with_relation_slot_penalty_without_double_charge(
     .with_diplomacy(diplomacy)
     .with_economy_rules(economy);
     assert_eq!(content.relation_slot_penalty("AAA"), 1);
+    let mut extra = restored_with_power(&content, state(1, &[("relations", opening())]), 10, 4, 10);
+    assert_eq!(extra.relation_slot_penalty("AAA"), 0);
+    assert_eq!(extra.monthly_monarch_power("AAA").unwrap()[1], 5);
+    let _ = advance_to_first_month_tick(&mut extra, opening());
+    assert_eq!(extra.country("AAA").unwrap().monarch_power.dip, 9);
     let mut world = restored_with_power(&content, state(1, &[("dip_a", opening())]), 10, 4, 10);
     assert_eq!(world.relation_slot_penalty("AAA"), 1);
     let before = world.monthly_power_before_policies("AAA").unwrap();
@@ -3740,72 +3794,7 @@ fn run_policy_battle(
 }
 
 fn run_battle(mut world: World, policy_id: Option<&str>, attacker_kind: UnitKind) -> (u64, u32) {
-    let start = date(1450, 1, 2);
-    for _ in 0..4 {
-        world
-            .execute(
-                Command::StartRecruitment {
-                    class: Default::default(),
-                    expected: None,
-                    country: "AAA".into(),
-                    province: 1,
-                    kind: attacker_kind,
-                },
-                start,
-            )
-            .unwrap();
-        world
-            .execute(
-                Command::StartRecruitment {
-                    class: Default::default(),
-                    expected: None,
-                    country: "BBB".into(),
-                    province: 2,
-                    kind: UnitKind::Infantry,
-                },
-                start,
-            )
-            .unwrap();
-    }
-    if let Some(policy_id) = policy_id {
-        enable_policy_at(&mut world, policy_id, start);
-    }
-    assert_eq!(world.recruitment_queue(1).len(), 4, "AAA queue");
-    let mut simulation = Simulation::new(start);
-    simulation.advance_days(&mut world, 4, None);
-    assert_eq!(world.recruitment_queue(1).len(), 0, "AAA queue after day");
-    let action_date = simulation.clock().date();
-    assert_eq!(action_date, date(1450, 1, 6));
-    let aaa_army = world
-        .armies()
-        .iter()
-        .find(|(_, army)| army.country == "AAA" && army.province == 1)
-        .map(|(&id, _)| id)
-        .expect("AAA recruited army");
-    assert_eq!(
-        world.armies()[&aaa_army].regiments.len(),
-        4,
-        "recruits join queued regiments"
-    );
-    world
-        .execute(
-            Command::DeclareWar {
-                attacker: "AAA".into(),
-                defender: "BBB".into(),
-            },
-            action_date,
-        )
-        .unwrap();
-    world
-        .execute(
-            Command::MoveArmy {
-                country: "AAA".into(),
-                army_id: aaa_army,
-                destination: 2,
-            },
-            action_date,
-        )
-        .unwrap();
+    let mut simulation = march_to_battle(&mut world, policy_id, attacker_kind);
     let mut started = false;
     for _ in 0..10 {
         simulation.advance_days(&mut world, 1, None);
@@ -3841,6 +3830,80 @@ fn run_battle(mut world: World, policy_id: Option<&str>, attacker_kind: UnitKind
             .battle_in_province(2)
             .map(|battle| battle.elapsed_days())
     );
+}
+
+fn march_to_battle(
+    world: &mut World,
+    policy_id: Option<&str>,
+    attacker_kind: UnitKind,
+) -> Simulation {
+    let start = date(1450, 1, 2);
+    for _ in 0..4 {
+        world
+            .execute(
+                Command::StartRecruitment {
+                    class: Default::default(),
+                    expected: None,
+                    country: "AAA".into(),
+                    province: 1,
+                    kind: attacker_kind,
+                },
+                start,
+            )
+            .unwrap();
+        world
+            .execute(
+                Command::StartRecruitment {
+                    class: Default::default(),
+                    expected: None,
+                    country: "BBB".into(),
+                    province: 2,
+                    kind: UnitKind::Infantry,
+                },
+                start,
+            )
+            .unwrap();
+    }
+    if let Some(policy_id) = policy_id {
+        enable_policy_at(world, policy_id, start);
+    }
+    assert_eq!(world.recruitment_queue(1).len(), 4, "AAA queue");
+    let mut simulation = Simulation::new(start);
+    simulation.advance_days(world, 4, None);
+    assert_eq!(world.recruitment_queue(1).len(), 0, "AAA queue after day");
+    let action_date = simulation.clock().date();
+    assert_eq!(action_date, date(1450, 1, 6));
+    let aaa_army = world
+        .armies()
+        .iter()
+        .find(|(_, army)| army.country == "AAA" && army.province == 1)
+        .map(|(&id, _)| id)
+        .expect("AAA recruited army");
+    assert_eq!(
+        world.armies()[&aaa_army].regiments.len(),
+        4,
+        "recruits join queued regiments"
+    );
+    world
+        .execute(
+            Command::DeclareWar {
+                attacker: "AAA".into(),
+                defender: "BBB".into(),
+            },
+            action_date,
+        )
+        .unwrap();
+    world
+        .execute(
+            Command::MoveArmy {
+                country: "AAA".into(),
+                army_id: aaa_army,
+                destination: 2,
+            },
+            action_date,
+        )
+        .unwrap();
+    simulation
 }
 
 #[test]
@@ -4126,11 +4189,15 @@ fn government_reform_policy_world() -> (World, PolicyState) {
         unsupported_keys: Vec::new(),
     };
     let mut old = reform("old_reform");
+    old.custom_attributes
+        .push(("enables_horde_idea_group".into(), true));
     old.modifiers.push((
         ModifierKey::PossiblePolicy,
         ModifierValue::Flat(Money::from(1)),
     ));
-    let new = reform("new_reform");
+    let mut new = reform("new_reform");
+    new.custom_attributes
+        .push(("enables_horde_idea_group".into(), false));
     let mut rules = GovernmentRules::default();
     rules.reforms.insert("old_reform".into(), old);
     rules.reforms.insert("new_reform".into(), new);
@@ -4172,6 +4239,31 @@ fn government_reform_policy_world() -> (World, PolicyState) {
     province.development.manpower = Some(4);
     let mut params = default_params();
     params.possible_per_kind = Some(2);
+    let mut ideas = idea_rules(vec![
+        ("steppe", MonarchPowerKind::Adm, &["horse"]),
+        ("second", MonarchPowerKind::Adm, &["horse_two"]),
+        ("unknown", MonarchPowerKind::Adm, &["x"]),
+    ]);
+    ideas.cost = 100;
+    for (id, group) in &mut ideas.groups {
+        group.required_government_attribute = Some(
+            if id == "unknown" {
+                "unavailable_attribute"
+            } else {
+                "enables_horde_idea_group"
+            }
+            .into(),
+        );
+    }
+    let mut policy = definition_with_modifier(
+        "cavalry",
+        MonarchPowerKind::Mil,
+        "stability_cost_modifier",
+        ModifierKey::StabilityCostModifier,
+        ModifierValue::Permille(-250),
+    );
+    policy.potential = TriggerExpr::HasIdeaGroup("steppe".into());
+    policy.allow = TriggerExpr::FullIdeaGroup("steppe".into());
     let content = World::new(
         [aaa],
         [(1, province)].into(),
@@ -4182,11 +4274,12 @@ fn government_reform_policy_world() -> (World, PolicyState) {
     )
     .unwrap()
     .with_technology_rules(technology_rules())
-    .with_idea_rules(idea_rules(vec![]))
+    .with_idea_rules(ideas)
     .with_script_catalog(ScriptCatalog {
         policy_rules: rules_with(
             params,
             vec![
+                policy,
                 allowed_def("adm_a", MonarchPowerKind::Adm),
                 allowed_def("adm_b", MonarchPowerKind::Adm),
                 allowed_def("adm_c", MonarchPowerKind::Adm),
@@ -5493,3 +5586,6 @@ fn advisor_ruler_changes_refresh_seat_finances_even_without_policy_changes() {
         );
     }
 }
+
+#[path = "policies/domestic.rs"]
+mod domestic;

@@ -1271,3 +1271,47 @@ fn flagship_fleet_requires_the_ship_and_the_original_builder() {
     invalid.encode(&mut writer).unwrap();
     assert!(Fleet::decode(&mut Reader::new(&dict, &writer.bytes)).is_err());
 }
+
+#[test]
+fn faith_state_record_preserves_doom_and_rejects_an_invalid_balance() {
+    let dict = test_dict();
+    let state = FaithResourceState::new_doom(2, 5_000_001).unwrap();
+    let bytes = encode_faith_state(&dict, &state);
+    assert_eq!(bytes[1], 6);
+    let mut mixed = serde_json::to_value(&state).unwrap();
+    mixed["balance"] =
+        serde_json::to_value(FaithBalance::new(FaithResourceKind::Piety, 1)).unwrap();
+    let mixed: FaithResourceState = serde_json::from_value(mixed).unwrap();
+    assert!(mixed.encode(&mut Writer::new(&dict)).is_err());
+    assert_eq!(decode_faith_state(&dict, &bytes).unwrap(), state);
+    for (revision, value, foci) in [(0, 1, 0), (1, 0, 0), (1, 1_200_000_001, 0), (1, 1, 1)] {
+        let mut w = Writer::new(&dict);
+        w.var(revision);
+        w.bytes.push(6);
+        w.var(value);
+        w.var(foci);
+        assert!(decode_faith_state(&dict, &w.bytes).is_err());
+    }
+}
+
+#[test]
+fn isolationism_preserves_zero_and_rejects_mixed_rows() {
+    let dict = test_dict();
+    let state = FaithResourceState::new_isolation(3, 0).unwrap();
+    let bytes = encode_faith_state(&dict, &state);
+    assert_eq!(bytes, [3, 7, 0, 0]);
+    assert_eq!(decode_faith_state(&dict, &bytes).unwrap(), state);
+    for bytes in [
+        &[0, 7, 0, 0][..],
+        &[3, 7, 1, 1],
+        &[3, 7, 128, 0, 0],
+        &[3, 7],
+        &[3, 7, 255, 255, 255, 255, 16, 0],
+    ] {
+        assert!(decode_faith_state(&dict, bytes).is_err());
+    }
+    let mut mixed = serde_json::to_value(state).unwrap();
+    mixed["doom_twelfths"] = 1.into();
+    let mixed: FaithResourceState = serde_json::from_value(mixed).unwrap();
+    assert!(mixed.encode(&mut Writer::new(&dict)).is_err());
+}

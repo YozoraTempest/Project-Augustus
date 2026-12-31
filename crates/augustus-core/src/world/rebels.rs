@@ -9,6 +9,7 @@ use crate::{
 use std::collections::BTreeMap;
 mod demands;
 mod tactics;
+mod uprising;
 
 impl World {
     pub fn with_rebel_rules(mut self, mut rules: RebelRules) -> Self {
@@ -352,6 +353,7 @@ impl World {
             return false;
         };
         self.spawn_stack(id, p, scale, date);
+        self.recent_uprising(id, date);
         if self.rebels.has_army(id) {
             let mut sponsors = std::collections::BTreeSet::new();
             for op in self.espionage.operations.values_mut() {

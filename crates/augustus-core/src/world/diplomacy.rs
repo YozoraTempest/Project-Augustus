@@ -18,6 +18,7 @@ mod knowledge;
 mod liberty;
 mod marriage;
 mod offers;
+mod officers;
 mod opinions;
 mod rivals;
 mod scripted_actions;
@@ -26,6 +27,7 @@ mod subject_benefits;
 mod subject_permissions;
 mod subject_upgrades;
 mod succession;
+mod trade_leagues;
 mod tributaries;
 pub use annexation::AbsorptionCause;
 pub use marriage::*;
@@ -1016,6 +1018,7 @@ impl World {
                     Some(SubjectKind::Vassal)
                 } else {
                     self.mark_colonial_independence(target);
+                    self.recall_officers(target);
                     self.diplomacy.subjects.remove(target);
                     self.reconcile_subject_missionaries(target);
                     None

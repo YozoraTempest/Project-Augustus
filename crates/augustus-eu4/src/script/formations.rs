@@ -3,6 +3,9 @@
 use augustus_core::script::{ScriptSection, ScriptSupportCode as Code, ScriptSupportGap};
 use std::collections::BTreeSet;
 
+#[path = "../../tests/unit/script/formation_ledger.rs"]
+mod ledger;
+
 fn direct(gaps: impl IntoIterator<Item = ScriptSupportGap>) -> BTreeSet<String> {
     gaps.into_iter()
         .filter(|g| g.section != ScriptSection::NestedEvent)
@@ -28,7 +31,11 @@ fn real_zero_paid_formations_and_events() {
         dlc::{RulesPreset, assemble_rules},
         mods::ModCatalog,
     };
-    let path = std::path::PathBuf::from(std::env::var_os("EU4_GAME_DIR").unwrap());
+
+    let path = ledger::required_path("EU4_GAME_DIR", std::env::var_os("EU4_GAME_DIR"));
+    let input = ledger::required_path("M7_LEDGER", std::env::var_os("M7_LEDGER"));
+    let ledger = std::fs::read_to_string(&input)
+        .unwrap_or_else(|err| panic!("无法读取 M7_LEDGER {} {err}", input.display()));
     let rules = assemble_rules(
         &path,
         &ModCatalog::default(),
@@ -68,23 +75,83 @@ fn real_zero_paid_formations_and_events() {
         assert!(!catalog.events[id].options.is_empty(), "{id}");
     }
     real_event_effects(&catalog, &rules.stack);
-    let ledger = std::fs::read_to_string(std::env::var_os("M7_LEDGER").unwrap()).unwrap();
-    for (heading, column, total) in [("### 建国决议", 2, 150), ("### 事件逐条依赖", 1, 5519)]
-    {
-        let mut count = 0;
+    println!(
+        "定义 决议 {} 事件 {}",
+        catalog.decisions.len(),
+        catalog.events.len()
+    );
+    let candidate = |expr| ledger::candidate(expr, true, &catalog.enabled_dlcs);
+    let details = std::env::var_os("FORMATION_DETAILS").is_some();
+    let formations: BTreeSet<_> = catalog
+        .decisions
+        .values()
+        .filter(|d| {
+            let mut keys = Vec::new();
+            for e in &d.effect {
+                e.collect_effect_keys(&mut keys);
+            }
+            keys.contains(&"change_tag") && candidate(&d.potential) && candidate(&d.allow)
+        })
+        .map(|d| d.id.as_str())
+        .collect();
+    let events: BTreeSet<_> = catalog
+        .events
+        .values()
+        .filter(|e| candidate(&e.trigger))
+        .map(|e| e.id.as_str())
+        .collect();
+    for e in catalog.events.values().filter(|e| {
+        !events.contains(e.id.as_str())
+            && ledger::candidate(&e.trigger, false, &catalog.enabled_dlcs)
+    }) {
+        println!("计数条件排除 {}", e.id);
+        if details {
+            println!("{:?}", e.trigger);
+        }
+    }
+    for (heading, header, column, total, current) in [
+        (
+            "### 建国决议",
+            "|目标|ID|文件|T|E|M|未解析修正 ID|",
+            1,
+            150,
+            formations,
+        ),
+        (
+            "### 事件逐条依赖",
+            "|事件|文件|直接入口|T|E|M|未解析修正 ID|",
+            0,
+            5519,
+            events,
+        ),
+    ] {
+        let reference = ledger::table(&ledger, heading, header, column, total);
+        println!(
+            "{heading} 当前 {} 新增 {:?} 减少 {:?}",
+            current.len(),
+            current.difference(&reference).collect::<Vec<_>>(),
+            reference.difference(&current).collect::<Vec<_>>()
+        );
+        assert!(reference == current, "{heading} 候选 ID 与台账不符");
+        let count = reference.len();
         let mut clean = 0;
         let mut te = 0;
-        for line in ledger
-            .split_once(heading)
-            .unwrap()
-            .1
-            .lines()
-            .skip(3)
-            .take_while(|l| l.starts_with('|'))
-        {
-            let id = line.split('|').nth(column).unwrap();
-            let gaps = if column == 2 {
+        let mut supported = 0;
+        for &id in &reference {
+            let ok;
+            let gaps = if column == 1 {
                 let d = catalog.audit_decision(id).unwrap_or_else(|| panic!("{id}"));
+                ok = d.is_supported();
+                if details && !ok {
+                    for gap in d
+                        .potential_gaps
+                        .iter()
+                        .chain(&d.allow_gaps)
+                        .chain(&d.effect.gaps)
+                    {
+                        println!("{id} {gap:?}");
+                    }
+                }
                 direct(
                     d.potential_gaps
                         .into_iter()
@@ -94,6 +161,7 @@ fn real_zero_paid_formations_and_events() {
                 )
             } else {
                 let e = catalog.audit_event(id).unwrap_or_else(|| panic!("{id}"));
+                ok = e.is_supported();
                 direct(
                     e.trigger_gaps
                         .into_iter()
@@ -112,10 +180,17 @@ fn real_zero_paid_formations_and_events() {
                         ),
                 )
             };
-            count += 1;
+            supported += usize::from(ok);
+            if details {
+                println!(
+                    "ROW\t{heading}\t{id}\t{}\t{ok}\t{}",
+                    current.contains(id),
+                    gaps.iter().cloned().collect::<Vec<_>>().join(" ")
+                );
+            }
             clean += usize::from(gaps.is_empty());
             te += usize::from(gaps.iter().all(|k| k.starts_with("M/")));
-            if column == 2 && !gaps.is_empty()
+            if column == 1 && !gaps.is_empty()
                 || matches!(
                     id,
                     "ideagroups.1" | "flavor_fra.3106" | "flavor_eng.9104" | "flavor_spa.3716"
@@ -124,9 +199,8 @@ fn real_zero_paid_formations_and_events() {
                 println!("{id}: {gaps:?}");
             }
         }
-        println!("{heading} {count} T/E={te} T/E/M={clean}");
-        assert_eq!(count, total);
-        if column == 2 {
+        println!("{heading} {count} T/E={te} T/E/M={clean} supported={supported}");
+        if column == 1 {
             assert!(clean >= 144);
         } else {
             assert!(clean > 1330);

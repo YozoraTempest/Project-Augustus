@@ -228,6 +228,11 @@ impl View<'_> {
                 }
             })
             .collect();
+        let free_cities: Vec<_> = w
+            .active_free_cities()
+            .filter(|tag| self.known(tag))
+            .cloned()
+            .collect();
         let members = w
             .hre_members()
             .into_iter()
@@ -236,7 +241,7 @@ impl View<'_> {
                 tag: member.to_owned(),
                 is_emperor: hre.emperor.as_deref() == Some(member),
                 is_elector: hre.electors.contains(member),
-                is_free_city: hre.free_cities.contains(member),
+                is_free_city: free_cities.iter().any(|city| city == member),
                 is_heretic: w
                     .country(member)
                     .and_then(|country| country.religion.as_ref())
@@ -290,12 +295,7 @@ impl View<'_> {
             own_vote_cooldown_until: hre.vote_cooldowns.get(tag).copied(),
             electors,
             reforms,
-            free_cities: hre
-                .free_cities
-                .iter()
-                .filter(|tag| self.known(tag))
-                .cloned()
-                .collect(),
+            free_cities,
             members,
             can_join: join_error.is_none(),
             join_error_code: join_error.map(|error| error.error_code().to_owned()),

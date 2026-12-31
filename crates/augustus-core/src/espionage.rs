@@ -280,6 +280,8 @@ impl Default for SpyStreams {
 #[derive(Debug, Clone, Default)]
 pub(crate) struct EspionageState {
     pub rules: SpyRules,
+    /// None 仅供没有内容栈的独立世界使用。装配后缺段也不得回退到内建值。
+    pub modifier_ids: Option<std::sync::Arc<std::collections::BTreeSet<String>>>,
     pub serial: u64,
     pub revisions: BTreeMap<String, u64>,
     pub operations: BTreeMap<u64, CovertOperation>,

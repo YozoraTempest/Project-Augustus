@@ -357,3 +357,98 @@ fn real_special_unit_orders_distinguish_opening_permits_from_installed_rules() {
         assert_eq!(orders.special_ship_quota(tag, class).unwrap().queued, 1);
     }
 }
+
+#[test]
+#[ignore = "requires EU4_GAME_DIR (1.37.5)"]
+fn land_orders_real_content() {
+    use augustus_core::{Command, Money};
+    let stack =
+        crate::content::ContentStack::single_base(std::env::var_os("EU4_GAME_DIR").unwrap());
+    let (early, _) = crate::world::OpeningWorld::load_requested_with_scripts(
+        &stack,
+        Some("1444.11.11"),
+        None,
+        None,
+        false,
+    )
+    .unwrap();
+    let w = early.state();
+    let r = w.land_supply_rules();
+    assert_eq!(
+        (r.scorch_cost, r.scorch_months, r.scorch_impact),
+        (Some(5), Some(60), Some(Money::from(10)))
+    );
+    assert_eq!(
+        (r.scorch_speed, r.scorch_monthly),
+        (Some(-500), Some(Money::new(25, 2)))
+    );
+    assert_eq!(
+        (
+            r.depot_cost,
+            r.depot_months,
+            r.depot_supply,
+            r.depot_professionalism
+        ),
+        (Some(20), Some(60), Some(500), Some(Money::new(2, 1)))
+    );
+    assert_eq!(r.max_attrition, Money::from(5));
+    let date = augustus_core::GameDate::new(1444, 11, 11).unwrap();
+    // 在真实规则下固定两国的军事点和战况，避免依赖开局是否有军队能立即下令。
+    use augustus_core::{Country, OpeningWarSpec, Province, ProvinceKind, World};
+    let mut military = w.military_rules().clone();
+    military.base_land_forcelimit = Money::from(6);
+    military.starting_army_size = Money::ONE;
+    let mut provinces = std::collections::BTreeMap::new();
+    let countries = [("AAA", 1), ("BBB", 2)].map(|(tag, id)| {
+        let mut country = Country::new(tag);
+        country.capital = Some(id);
+        country.monarch_power.mil = 30;
+        let mut p = Province::new(ProvinceKind::Land);
+        p.owner = Some(tag.into());
+        p.controller = p.owner.clone();
+        p.cores.insert(tag.into());
+        p.development = augustus_core::Development {
+            tax: Some(2),
+            production: Some(2),
+            manpower: Some(2),
+        };
+        provinces.insert(id, p);
+        country
+    });
+    let mut controlled = World::new(countries, provinces, 1..=2, [], military, [])
+        .unwrap()
+        .with_opening_wars(
+            vec![OpeningWarSpec {
+                started_on: date,
+                casus_belli: Default::default(),
+                attackers: vec![("AAA".into(), date)],
+                defenders: vec![("BBB".into(), date)],
+            }],
+            vec![],
+        );
+    controlled.install_land_supply_rules(r.clone());
+    controlled.spawn_starting_armies();
+    let army_id = controlled
+        .armies()
+        .values()
+        .find(|a| a.country == "AAA")
+        .unwrap()
+        .id();
+    controlled
+        .execute(
+            Command::ScorchEarth {
+                country: "AAA".into(),
+                army_id,
+                province: 1,
+            },
+            date,
+        )
+        .unwrap();
+    assert_eq!(controlled.country("AAA").unwrap().monarch_power.mil, 25);
+    assert_eq!(controlled.province_devastation(1), Some(Money::from(10)));
+    assert_eq!(controlled.land_leg_days("BBB", 1, 10, Money::ONE), 20);
+    assert_eq!(
+        controlled.script_state().province_modifiers[&1][0].expires_on,
+        date.checked_add_months(60)
+    );
+}

@@ -12,6 +12,36 @@ fn power_kind(kind: LeaderKind) -> MonarchPowerKind {
 }
 
 impl World {
+    // 仅在生成新将领时叠加国家点数，不改变抽取次数或重写历史将领。
+    pub(super) fn add_officer_pips(
+        &self,
+        country: &str,
+        kind: LeaderKind,
+        pips: &mut [u8; 4],
+        cap: u8,
+    ) {
+        use ModifierKey::*;
+        let keys: &[ModifierKey] = if kind.is_naval() {
+            &[LeaderNavalFire, LeaderNavalShock, LeaderNavalManeuver]
+        } else {
+            &[
+                LeaderLandFire,
+                LeaderLandShock,
+                LeaderLandManeuver,
+                LeaderSiege,
+            ]
+        };
+        for (pip, &key) in pips.iter_mut().zip(keys) {
+            let bonus = self.country_flat(country, key).trunc();
+            *pip = u8::try_from(
+                bonus
+                    .saturating_add(crate::Money::from(*pip))
+                    .clamp(crate::Money::ZERO, crate::Money::from(cap)),
+            )
+            .unwrap();
+        }
+    }
+
     /// 按陆军、海军顺序返回需要名额的现役人数；君主和继承人不占名额。
     pub fn officer_counts(&self, tag: &str) -> [u32; 2] {
         let mut counts = [0; 2];

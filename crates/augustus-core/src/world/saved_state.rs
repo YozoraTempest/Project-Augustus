@@ -74,12 +74,21 @@ impl World {
                 .all(province)
             || s.country_modifiers
                 .values()
-                .chain(s.province_modifiers.values())
-                .any(|list| {
+                .map(|list| (true, list))
+                .chain(s.province_modifiers.values().map(|list| (false, list)))
+                .any(|(is_country, list)| {
                     let mut ids = BTreeSet::new();
-                    list.iter()
-                        .any(|m| !ids.insert(&m.id) || !catalog.modifiers.contains_key(&m.id))
+                    list.iter().any(|m| {
+                        !ids.insert(&m.id)
+                            || !(catalog.modifiers.contains_key(&m.id)
+                                || !is_country && Self::land_record(m)
+                                || is_country && self.valid_reform_revocation(m, date))
+                    })
                 })
+            || s.country_modifiers
+                .values()
+                .flatten()
+                .any(Self::land_record)
             || s.enacted_decisions
                 .values()
                 .flatten()
@@ -235,7 +244,8 @@ impl World {
                     return Err(SaveError::InvalidWar);
                 }
             }
-            if relation.liberty_delta.unsigned_abs() > 100
+            if !self.valid_officers(relation)
+                || relation.liberty_delta.unsigned_abs() > 100
                 || relation
                     .upgrades
                     .iter()
@@ -569,8 +579,7 @@ impl World {
         Ok(())
     }
 
-    fn restore_hre(&mut self, content: &World, saved: crate::HreState) -> Result<(), SaveError> {
-        self.hre_rules = content.hre_rules.clone();
+    fn restore_hre(&mut self, saved: crate::HreState) -> Result<(), SaveError> {
         // The index includes enacted reforms, which can differ from the opening.
         self.modifier_keys.imperial.take();
         self.hre = saved;
@@ -1004,6 +1013,18 @@ impl World {
             .rules
             .map_or_else(|| self.diplomacy_rules.clone(), Into::into);
         restored.diplomacy_rules.covert = self.diplomacy_rules.covert.clone();
+        // The selected content defines which types may receive officers.
+        for (id, rule) in &restored.diplomacy_rules.subject_types {
+            if rule.send_officers
+                != self
+                    .diplomacy_rules
+                    .subject_types
+                    .get(id)
+                    .is_some_and(|r| r.send_officers)
+            {
+                return Err(SaveError::InvalidWar);
+            }
+        }
         let mut ties = diplomacy.state;
         let succession = std::mem::take(&mut ties.succession);
         restored.institution_rules = self.institution_rules.clone();
@@ -1022,6 +1043,7 @@ impl World {
                 return Err(WorldError::InvalidConversion(id).into());
             }
         }
+        restored.hre_rules = self.hre_rules.clone();
         restored.restore_script_state(script.state, date)?;
         restored.naval_rules = self.naval_rules.clone();
         restored.land_supply_rules = self.land_supply_rules.clone();
@@ -1086,10 +1108,10 @@ impl World {
         restored.modifier_date = Some(date);
         restored.restore_advisors(self, script.advisors, date)?;
         restored.restore_corruption(script.corruption)?;
-        restored.restore_hre(self, script.hre)?;
+        restored.restore_hre(script.hre)?;
         restored = restored.restore_papacy(self, script.papacy)?;
         restored.restore_celestial(script.celestial, date)?;
-        restored.restore_land_conditions(script.land_conditions)?;
+        restored.restore_land_conditions(script.land_conditions, script.opening_date)?;
         restored.restore_administration(administration)?;
         let invalid_company = |e| {
             SaveError::InvalidDomain(format!(
@@ -1134,6 +1156,9 @@ impl World {
         }
         // The great-power restore validates the generations before rebuilding its scoreboard.
         restored.restore_great_powers(date, great_powers)?;
+        if !restored.valid_land_orders(date) {
+            return Err(SaveError::InvalidDomain("game.land_orders".into()));
+        }
         restored.campaign_rules = self.campaign_rules.clone();
         restored.modifier_keys.sources.take();
         restored.restore_campaign(campaign)?;
@@ -1203,6 +1228,9 @@ impl World {
             }
         }
         // 传教士和议题还可能受信仰守护者、教会及贸易政策影响。
+        if restored.invalid_pasha_assignments(date) {
+            return Err(SaveError::InvalidScript);
+        }
         restored.validate_saved_capacities(date)?;
         // Rebuilding projections does not constitute a simulation tick.
         restored.change_log = Default::default();

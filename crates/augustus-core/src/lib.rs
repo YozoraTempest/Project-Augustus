@@ -99,7 +99,7 @@ pub use religion::{
         FaithResourceBounds, FaithResourceKind, FaithResourceRules, FaithSourceRecord,
         FaithStaticIncome, FaithSupport, FaithSupportGap, FaithSupportGapCode, FaithSupportScope,
         FaithSupportStatus, FaithSwitchState, FervorFocusDef, FervorParams, HarmonyParams,
-        KarmaParams, PietyParams, merge_group_scalars,
+        IsolationLevel, KarmaParams, PietyParams, merge_group_scalars,
     },
 };
 pub mod revolution_types;
@@ -141,7 +141,7 @@ pub use augustus_engine::time::{GameClock, GameDate, GameSpeed};
 pub use celestial::*;
 pub use command::{
     Command, CommandError, CommandOutcome, FervorExpectation, InteractionExpectation,
-    InteractionPaymentExpectation,
+    InteractionPaymentExpectation, SubjectReward, SubjectRewardExpectation,
 };
 pub use diplomacy::{
     AcceptanceFactor, AcceptanceReason, AnnexationCancelReason, AnnexationProgress, BASE_DIPLOMATS,
@@ -204,6 +204,9 @@ pub use war::{
 };
 pub use world::abandon_ideas::AbandonQuote;
 pub use world::advisors::{AdvisorQuote, AdvisorRules, AdvisorType, HistoricalAdvisor};
+pub use world::prosperity::administration::actions::{
+    Centralization, CentralizationRules, StateAction, StateActionQuote,
+};
 pub use world::prosperity::administration::maintenance::{
     AreaMaintenance, ProvinceMaintenance, StateMaintenanceBreakdown, StateMaintenanceRules,
 };
@@ -221,7 +224,7 @@ pub use world::{CultureConversion, CultureError, CultureStatus, UnitSelectionErr
 pub use world::{
     FaithBalance, FaithBalanceSource, FaithBalanceView, FaithBlock, FaithChangeOrigin,
     FaithHistoryIssue, FaithHistoryIssueCode, FaithHistoryOp, FaithMonthlyBreakdown,
-    FaithMonthlySource, FaithResourceState, FervorFocusQuote, FervorFocusStop,
+    FaithMonthlySource, FaithResourceState, FervorFocusQuote, FervorFocusStop, Isolationism,
 };
 pub use world::{
     GovernmentDiagnostic, GovernmentError, GovernmentHistory, GovernmentHistoryOp,

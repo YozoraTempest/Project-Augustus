@@ -30,8 +30,10 @@ fn realm() -> World {
     );
     government.reforms.insert(
         "crown".into(),
-        serde_json::from_value(serde_json::json!({"id":"crown","flags":{"royal_marriage":true}}))
-            .unwrap(),
+        serde_json::from_value(
+            serde_json::json!({"id":"crown","flags":{"royal_marriage":true,"heir":true}}),
+        )
+        .unwrap(),
     );
     let tags = ["AAA", "BBB", "CCC"];
     let mut provinces = std::collections::BTreeMap::new();
@@ -91,12 +93,37 @@ fn act(w: &mut World, a: &str, b: &str, x: A) {
 }
 #[test]
 fn marriage_single_slot_and_trigger() {
-    let mut w = realm();
+    use ModifierKey::{HeirChance, ImproveRelationModifier, YearlyLegitimacy};
+    use augustus_engine::modifier::ModifierValue::{Flat, Permille};
+    let mut w = realm().with_diplomacy_rules(DiplomacyRules {
+        marriage_modifiers: std::collections::BTreeMap::from([
+            (YearlyLegitimacy, Flat(Money::new(1, 1))),
+            (HeirChance, Permille(50)),
+            (ImproveRelationModifier, Permille(10)),
+        ]),
+        ..Default::default()
+    });
+    let gains = |w: &World, tag: &str| {
+        (
+            w.political_changes(tag).unwrap().2,
+            w.country_rate(tag, HeirChance),
+            w.country_rate(tag, ImproveRelationModifier),
+        )
+    };
+    let base = gains(&w, "AAA");
     w.diplomacy.add_alliance("BBB", "AAA");
     act(&mut w, "AAA", "BBB", A::RoyalMarriage);
     for t in ["AAA", "BBB"] {
         assert_eq!(w.diplomacy.used_relation_slots(t), 1);
     }
+    assert_eq!(gains(&w, "AAA"), (base.0 + 8, base.1 + 50, base.2 + 10));
+    assert_eq!(gains(&w, "BBB"), gains(&w, "AAA"));
+    assert_eq!(gains(&w, "CCC"), base);
+    act(&mut w, "CCC", "AAA", A::RoyalMarriage);
+    assert_eq!(gains(&w, "AAA"), (base.0 + 17, base.1 + 100, base.2 + 20));
+    w.country_mut("AAA").unwrap().legitimacy_milli = 50000;
+    w.settle_monthly_politics();
+    assert_eq!(w.country("AAA").unwrap().legitimacy_milli, 50017);
     let expr = TriggerExpr::MarriageWith(ScopeRef::CountryTag("AAA".into()));
     let eval = |w: &World| {
         Evaluator::new(w, day(1510), None).eval_tri(&ScopeContext::country("BBB"), &expr)
@@ -106,9 +133,11 @@ fn marriage_single_slot_and_trigger() {
     let json = serde_json::to_string(&snapshot).unwrap();
     act(&mut w, "BBB", "AAA", A::BreakMarriage);
     assert_eq!(eval(&w), TriBool::False);
+    assert_eq!(gains(&w, "BBB"), base);
     w.restore_marriages_and_succession(serde_json::from_str(&json).unwrap())
         .unwrap();
     assert_eq!(eval(&w), TriBool::True);
+    assert_eq!(gains(&w, "AAA"), (base.0 + 17, base.1 + 100, base.2 + 20));
 }
 #[test]
 fn marriage_without_union() {
@@ -369,5 +398,113 @@ fn m7c_weak_heir_and_regency() {
         !w.capture_marriages_and_succession()
             .weak_heirs
             .contains("BBB")
+    );
+}
+
+#[test]
+fn dishonour_applies_only_to_the_refusing_defensive_ally() {
+    let id = "dishonoured_alliance";
+    let key = ModifierKey::DiplomaticReputation;
+    let mut w = realm().with_covert_modifiers(std::collections::BTreeMap::from([(
+        id.into(),
+        script::ModifierDef {
+            id: id.into(),
+            values: std::collections::BTreeMap::from([(key, ModifierValue::Flat(-Money::ONE))]),
+            power_values: vec![],
+            unsupported_keys: vec![],
+            invalid_keys: vec![],
+        },
+    )]));
+    w.diplomacy.add_alliance("BBB", "CCC");
+    w.diplomacy.add_opinion_modifier(
+        "CCC",
+        "BBB",
+        crate::diplomacy::OpinionModifier {
+            kind: crate::diplomacy::OpinionModifierKind::Insulted,
+            value_milli: -200000,
+            yearly_decay_milli: 0,
+            max_abs_milli: 200000,
+        },
+    );
+    let date = day(1510);
+    let before = w.country_flat("CCC", key);
+    let plan = w.quote_declaration("AAA", "BBB", None, &[], date).unwrap();
+    assert_eq!(plan.defender_refusals, ["CCC"]);
+    assert_eq!(w.country_flat("CCC", key), before);
+    w.declare_war("AAA", "BBB", date).unwrap();
+    assert!(!w.diplomacy.allied("BBB", "CCC"));
+    assert_eq!(w.country_flat("CCC", key), before - Money::ONE);
+    for tag in ["AAA", "BBB"] {
+        assert!(!w.script_state().country_modifiers.contains_key(tag));
+    }
+    let end = date.checked_add_days(1800).unwrap();
+    w.expire_script_modifiers(end.previous_day().unwrap(), None);
+    assert_eq!(w.country_flat("CCC", key), before - Money::ONE);
+    w.expire_script_modifiers(end, None);
+    assert_eq!(w.country_flat("CCC", key), before);
+}
+
+#[test]
+fn occupation_exhaustion_follows_the_owner_until_liberation() {
+    let mut w = realm().with_diplomacy_rules(DiplomacyRules {
+        occupation_exhaustion_per_percent: Money::new(5, 3),
+        ..Default::default()
+    });
+    w.declare_war("AAA", "BBB", day(1510)).unwrap();
+    w.set_province_controller(2, "CCC");
+    w.settle_monthly_politics();
+    assert_eq!(w.country("BBB").unwrap().war_exhaustion_milli, 0);
+    w.set_province_controller(2, "AAA");
+    w.settle_monthly_politics();
+    assert_eq!(w.country("BBB").unwrap().war_exhaustion_milli, 500);
+    assert_eq!(w.country("AAA").unwrap().war_exhaustion_milli, 0);
+    w.set_province_controller(2, "BBB");
+    w.settle_monthly_politics();
+    assert_eq!(w.country("BBB").unwrap().war_exhaustion_milli, 500);
+}
+
+#[test]
+fn marriage_feeds_posted_diplomats_and_heir_rolls_until_death() {
+    use crate::court::Role;
+    let mut w = realm();
+    for tag in ["AAA", "BBB", "CCC"] {
+        let mut young = w.country(tag).unwrap().monarch.clone().unwrap();
+        young.birth_date = Some(day(1485));
+        w.appoint(tag, Role::Ruler, young, Default::default());
+    }
+    assert_eq!(w.government_flag_at("AAA", "heir", day(1510)), Some(true));
+    w.diplomacy_rules.marriage_modifiers.insert(
+        ModifierKey::ImproveRelationModifier,
+        ModifierValue::Permille(10),
+    );
+    act(&mut w, "AAA", "BBB", A::RoyalMarriage);
+    let prior = w.opinion_milli("CCC", "AAA").unwrap();
+    w.execute(
+        Command::SendImproveRelations {
+            actor: "AAA".into(),
+            target: "CCC".into(),
+        },
+        day(1510),
+    )
+    .unwrap();
+    w.settle_monthly_diplomacy(day(1510).checked_add_months(1).unwrap(), None);
+    assert_eq!(w.opinion_milli("CCC", "AAA"), Some(prior + 3030));
+
+    // 同一月、同一随机流，仅改变联姻段内继承人几率。
+    for (rate, born) in [(-1000, false), (60000, true)] {
+        let mut branch = w.clone();
+        branch
+            .diplomacy_rules
+            .marriage_modifiers
+            .insert(ModifierKey::HeirChance, ModifierValue::Permille(rate));
+        branch.monthly_court(&[], day(1510), None);
+        assert_eq!(branch.person_id("AAA", Role::Heir).is_some(), born);
+    }
+    let input = w.succession_actor("BBB", &[]);
+    resolve_monarch_death_succession(&mut w, &input, day(1511)).unwrap();
+    assert!(!w.diplomacy.married("AAA", "BBB"));
+    assert_eq!(
+        w.country_rate("AAA", ModifierKey::ImproveRelationModifier),
+        0
     );
 }

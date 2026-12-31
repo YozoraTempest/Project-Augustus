@@ -12,6 +12,7 @@ pub mod orders;
 mod unit_effects;
 pub use unit_effects::{LevyCost, RegimentEffects, ShipEffects, UnitEffects};
 pub mod quota;
+pub mod recruitment;
 pub(crate) mod strikes;
 
 #[derive(Clone, Copy, Debug, Default, PartialOrd, Ord, PartialEq, Eq, Serialize, Deserialize)]
@@ -112,6 +113,7 @@ pub struct ConstructionTerms {
 
 #[derive(Debug, Clone, Default, Serialize)]
 pub struct GuardRules {
+    pub recruitment_rules: recruitment::RecruitmentRules,
     pub unit_effects: UnitEffects,
     pub special_construction: std::collections::BTreeMap<String, ConstructionTerms>,
     pub emperor: bool,
@@ -564,7 +566,7 @@ impl World {
         }
         let mut rates = BTreeMap::new();
         // 只处理有操练命令或尚有余量需要衰减的军队，避免每月分离所有军队页。
-        let affected = self
+        let mut affected = self
             .all_armies()
             .filter(|a| {
                 a.country != crate::REBEL_TAG
@@ -573,12 +575,21 @@ impl World {
             })
             .map(|a| a.country.clone())
             .collect::<BTreeSet<_>>();
+        affected.extend(
+            self.military
+                .army_professionalism
+                .iter()
+                .filter(|(_, p)| p.capture().slackening)
+                .map(|(tag, _)| tag.clone()),
+        );
         if affected.is_empty() {
             return;
         }
         for tag in affected {
             let limit = self.country_land_force_limit(&tag).unwrap_or_default();
             let scoped = self.guard_modifiers(&tag);
+            let annual = self.country_flat(&tag, crate::ModifierKey::YearlyArmyProfessionalism)
+                * Money::from(1_000_000);
             let balance = self
                 .military
                 .army_professionalism
@@ -588,11 +599,12 @@ impl World {
                 (rules.high(balance.balance()) * Money::from(rules.professional_decay)).trunc(),
             )
             .unwrap();
-            if balance.settle_month(
+            if balance.settle_with_recruitment(
                 date,
                 counts.get(&tag).copied().unwrap_or_default(),
                 limit,
                 rules.annual_ppm,
+                annual,
             ) {
                 balance.set_balance(
                     balance.balance(),
@@ -617,6 +629,7 @@ impl World {
                 );
             }
         }
+        self.stop_exhausted_recruitment();
         if rates.is_empty() {
             return;
         }
@@ -739,6 +752,13 @@ impl World {
             let cap = self.military_rules.max_army_professionalism;
             if self.country(tag).is_none()
                 || tag == crate::REBEL_TAG
+                || (balance.slackening
+                    && self
+                        .military
+                        .guard_rules
+                        .recruitment_rules
+                        .slacken
+                        .is_none())
                 || value > cap
                 || (value == cap && !balance.remainder.is_zero())
                 || balance

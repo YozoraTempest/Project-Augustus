@@ -316,6 +316,22 @@ impl World {
         }
     }
 
+    // The removal hook grants an ordinary, owner-bound province modifier.
+    pub(super) fn clear_pasha_removal_on_transfer(&mut self, id: u32) {
+        let Some((name, _)) = &self.script_catalog.pasha_removal else {
+            return;
+        };
+        if self
+            .script_state
+            .province_modifiers
+            .get(&id)
+            .is_some_and(|rows| rows.iter().any(|m| m.id == *name && m.expires_on.is_some()))
+            && remove_modifier(&mut self.script_state.province_modifiers, &id, name)
+        {
+            self.modifiers_changed(&ScopeTarget::Province(id));
+        }
+    }
+
     fn modifiers_changed(&mut self, t: &ScopeTarget) {
         let domains = D::SCRIPT
             | D::MODIFIERS
@@ -392,6 +408,15 @@ impl World {
                 };
                 self.script_war(tag, &other, *cb, date, sink.as_deref_mut())
                     .map_err(|_| ScriptError::Unavailable)?;
+            }
+            JoinTradeLeague(r) => {
+                let leader = c.current.country().ok_or(ScriptError::InvalidScope)?;
+                let Some(ScopeTarget::Country(member)) = c.resolve(self, r) else {
+                    return Err(ScriptError::InvalidScope);
+                };
+                if !self.join_trade_league(leader, &member) {
+                    return Err(ScriptError::Unavailable);
+                }
             }
             AddHistoricalFriend(r) => {
                 let tag = c.current.country().ok_or(ScriptError::InvalidScope)?;
@@ -859,6 +884,7 @@ impl World {
                         return Ok(());
                     }
                     self.mark_colonial_independence(subject);
+                    self.recall_officers(subject);
                     self.diplomacy.subjects.remove(subject);
                     self.diplomacy.tributary_overlords.remove(subject);
                     self.diplomacy.annexations.remove(subject);
@@ -917,7 +943,9 @@ impl World {
                 duration,
                 hidden,
             } => {
-                if !self.script_catalog.modifiers.contains_key(id) {
+                if Self::reserved_settlement_modifier(id)
+                    || !self.script_catalog.modifiers.contains_key(id)
+                {
                     return Err(ScriptError::Unavailable);
                 }
                 let expires_on = duration
@@ -945,12 +973,17 @@ impl World {
                         self.script_state.province_modifiers.entry(*p).or_default()
                     }
                 };
-                list.retain(|m| m.id != *id);
-                list.push(TimedModifier {
+                let modifier = TimedModifier {
                     id: id.clone(),
                     expires_on,
                     hidden: *hidden,
-                });
+                };
+                // 同一来源同一到期日重复添加没有实际收益，不能仅凭脏标记消耗一次互动。
+                if list.contains(&modifier) {
+                    return Ok(());
+                }
+                list.retain(|m| m.id != *id);
+                list.push(modifier);
                 self.modifiers_changed(&c.current);
                 if let Some(tag) = c.current.country() {
                     let _ = self.reconcile_policies_with_events(
@@ -963,6 +996,9 @@ impl World {
                 }
             }
             RemoveModifier(id) => {
+                if Self::reserved_settlement_modifier(id) {
+                    return Err(ScriptError::Unavailable);
+                }
                 let removed = match &c.current {
                     ScopeTarget::Country(t) => remove_modifier(&mut state.country_modifiers, t, id),
                     ScopeTarget::Province(p) => {
@@ -1500,6 +1536,10 @@ impl World {
         {
             return Ok(());
         }
+        let had_officers = self
+            .diplomacy
+            .subject(subject)
+            .is_some_and(|tie| tie.officers);
         if type_id == "tributary_state" {
             let previous = self.diplomacy.subjects.remove(subject);
             if !self.diplomacy.add_opening_tributary(overlord, subject) {
@@ -1522,6 +1562,11 @@ impl World {
         }
         self.diplomacy.annexations.remove(subject);
         self.reconcile_subject_missionaries(subject);
+        if had_officers {
+            self.clamp_country_army_morale(subject);
+            self.change_log.country(D::MILITARY | D::MODIFIERS, subject);
+            self.change_log.country(D::TREASURY, overlord);
+        }
         if let Some(previous) = previous_desire {
             self.restore_script_liberty(subject, previous);
         }
@@ -1584,6 +1629,24 @@ impl World {
         use EffectStmt::*;
         if let AddYearsOfIncome(n) = e {
             self.script_years_of_income(t, *n, None);
+            return Ok(());
+        }
+        if matches!(
+            e,
+            AddSubjectsDevelopmentDucats(_) | AddSubjectsDevelopmentManpower(_)
+        ) {
+            let development = self
+                .direct_subject_development(t, date)
+                .map(|(_, value)| value)
+                .sum();
+            let grant = e.subject_grant(development)?;
+            // 零收益不产生变更，也不妨碍同一效果链继续发放限时修正。
+            if grant.ducats_milli != 0 {
+                return self.apply_country_effect(t, &AddTreasury(grant.ducats_milli), date);
+            }
+            if grant.manpower != 0 {
+                return self.apply_country_effect(t, &AddManpower(grant.manpower), date);
+            }
             return Ok(());
         }
         let men = if let AddYearlyManpower(n) = e {
@@ -1667,7 +1730,7 @@ impl World {
             }
             AddManpower(_) | AddYearlyManpower(_) => {
                 let n = if let AddManpower(n) = e { *n } else { men };
-                let m = a.manpower.as_mut().unwrap();
+                let m = a.manpower.as_mut().ok_or(ScriptError::InvalidScope)?;
                 m.available = m.available.saturating_add_signed(n);
                 D::MANPOWER
             }

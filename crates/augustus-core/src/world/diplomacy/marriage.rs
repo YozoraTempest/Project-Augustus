@@ -62,6 +62,42 @@ impl A {
     }
 }
 impl World {
+    pub(in crate::world) fn collect_marriage_modifiers(
+        &self,
+        tag: &str,
+        key: crate::ModifierKey,
+        out: &mut crate::ModifierAccumulator,
+    ) {
+        use augustus_engine::modifier::ModifierValue::{Flat, Permille};
+        let Some(&rate) = self.diplomacy_rules.marriage_modifiers.get(&key) else {
+            return;
+        };
+        // 婚姻按无向关系计数，与同一对国家是否还共享同盟槽无关。
+        if !self.owned_land.contains_key(tag) {
+            return;
+        }
+        let count = self
+            .diplomacy
+            .succession
+            .marriages
+            .keys()
+            .filter(|(a, b)| {
+                (a == tag && self.owned_land.contains_key(b))
+                    || (b == tag && self.owned_land.contains_key(a))
+            })
+            .count() as u32;
+        if count != 0 {
+            out.push(crate::ModifierEntry {
+                scope: crate::ModifierScope::Country,
+                source: crate::ModifierSource::RoyalMarriages { count },
+                value: match rate {
+                    Flat(value) => Flat(value.saturating_mul(count.into())),
+                    Permille(value) => Permille(value.saturating_mul(count.into())),
+                },
+            });
+        }
+    }
+
     pub(crate) fn dynastic_ai(
         &mut self,
         humans: &[&str],
@@ -304,7 +340,7 @@ impl World {
                 self.initialize_marriages();
                 self.military_hook(crate::script::OnAction::RoyalMarriage, a, Some(b), date);
                 for tag in [a, b] {
-                    self.change_log.country(D::MONARCH_PWR, tag);
+                    self.change_log.country(D::MONARCH_PWR | D::MODIFIERS, tag);
                 }
                 for (home, foreign) in [(a, b), (b, a)] {
                     if self.country(home).is_some_and(|c| c.consort.is_none())

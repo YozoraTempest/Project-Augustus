@@ -406,3 +406,80 @@ fn construction_ai_reserves_six_current_state_bills_after_inflation() {
         assert_eq!(paid, (extra > Money::ZERO).then_some(Money::from(30)));
     }
 }
+
+#[test]
+fn economic_policy_preserves_paid_contracts_and_monthly_remainders() {
+    use crate::{ModifierKey::*, policy::economic_tests::*};
+    use augustus_engine::modifier::ModifierValue::*;
+    let mut w = opening(false, StateMaintenanceRules::default());
+    w.buildings.definitions.get_mut("hall").unwrap().cost = Money::from(20);
+    let mut rules = w.economy_rules().clone();
+    rules.fee_per_inflation.insert(BuildCost, 50);
+    let mut w = with_policy(
+        w.with_economy_rules(rules),
+        &[
+            (BuildCost, Permille(-200)),
+            (StateMaintenanceModifier, Permille(-250)),
+            (InterestRate, Permille(-2)),
+            (DevelopmentCost, Permille(-200)),
+        ],
+    );
+    let content = w.clone();
+    let a = w.country_mut("AAA").unwrap();
+    a.finances.refund(Money::from(200));
+    a.finances.inflation = Money::TEN;
+    let d = start();
+    let kind = crate::DevelopmentKind::Production;
+    let price = w.quote_develop_province("AAA", 2, kind).unwrap();
+    let fee = w.country_monthly_budget("AAA").unwrap().state_maintenance;
+    assert_eq!(
+        w.quote_construction("AAA", 1, "hall", d).unwrap().cost,
+        Money::from(30)
+    );
+    set(&mut w, d, true);
+    let cost = w.quote_develop_province("AAA", 2, kind).unwrap();
+    assert!(cost < price);
+    w.develop_province("AAA", 2, kind, d).unwrap();
+    assert_eq!(w.country("AAA").unwrap().monarch_power.dip, 100 - cost);
+    let gold = |w: &World| w.country("AAA").unwrap().finances.treasury();
+    w.start_construction("AAA", 1, "hall", d).unwrap();
+    assert_eq!(gold(&w), Money::from(174));
+    w.take_loan("AAA", d).unwrap();
+    let rate = w.country("AAA").unwrap().finances.loans()[0].annual_interest_permille;
+    let mut sim = Simulation::new(d);
+    let bytes = serde_json::to_vec(&SavedGame::capture(&w, &sim, "AAA")).unwrap();
+    let mut loaded = serde_json::from_slice::<SavedGame>(&bytes)
+        .unwrap()
+        .restore(&content)
+        .unwrap();
+    let expected = w
+        .forecast_country_monthly_budget("AAA", d)
+        .unwrap()
+        .state_maintenance;
+    assert!(expected < fee);
+    sim.advance_days(&mut w, 31, None);
+    loaded.simulation.advance_days(&mut loaded.world, 31, None);
+    let finances = &w.country("AAA").unwrap().finances;
+    assert_eq!(finances, &loaded.world.country("AAA").unwrap().finances);
+    assert_eq!(
+        finances.last_settlement().unwrap().state_maintenance,
+        expected
+    );
+    let mut w = serde_json::from_slice::<SavedGame>(&bytes)
+        .unwrap()
+        .restore(&content)
+        .unwrap()
+        .world;
+    set(&mut w, d, false);
+    let refund = w.quote_cancel_construction("AAA", 1, "hall", d).unwrap();
+    assert_eq!(refund.money, Money::from(26));
+    let before = gold(&w);
+    w.cancel_construction("AAA", 1, "hall", 1, refund, d)
+        .unwrap();
+    assert_eq!(gold(&w), before + Money::from(26));
+    w.take_loan("AAA", d).unwrap();
+    let loans = w.country("AAA").unwrap().finances.loans();
+    assert_eq!(loans[0].annual_interest_permille, rate);
+    assert_eq!(loans[1].annual_interest_permille, rate + 2);
+    eprintln!("development {price}->{cost}, maintenance {fee}->{expected}, loan {rate}");
+}

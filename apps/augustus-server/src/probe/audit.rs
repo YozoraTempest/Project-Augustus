@@ -2920,6 +2920,7 @@ fn dynamic_privacy(o: &Opening) -> Result<usize> {
         patch.tables.subjects.insert(
             tag.into(),
             Some(SubjectRelation {
+                officers: false,
                 overlord: parent.into(),
                 kind: SubjectKind::Colony,
                 type_id: "colony".into(),
@@ -2935,6 +2936,7 @@ fn dynamic_privacy(o: &Opening) -> Result<usize> {
         patch.tables.subjects.insert(
             subject.into(),
             Some(SubjectRelation {
+                officers: false,
                 overlord: overlord.into(),
                 kind: SubjectKind::Vassal,
                 type_id: "vassal".into(),
@@ -3259,8 +3261,20 @@ fn faith_micro_world_probe() -> Result<Value> {
            trigger = { uses_harmony = yes }\n\
            mean_time_to_happen = { days = 1 }\n\
            immediate = {\n\
-             add_piety = 0.1\n\
              set_country_flag = rejected_natural\n\
+             add_isolationism = 1\n\
+           }\n\
+         }\n\
+         country_event = {\n\
+           id = faith_pulse.inactive\n\
+           hidden = yes\n\
+           is_triggered_only = no\n\
+           fire_only_once = yes\n\
+           trigger = { uses_harmony = yes }\n\
+           mean_time_to_happen = { days = 1 }\n\
+           immediate = {\n\
+             add_piety = 0.1\n\
+             set_country_flag = inactive_natural\n\
            }\n\
          }\n",
     )?;
@@ -3298,7 +3312,13 @@ fn faith_micro_world_probe() -> Result<Value> {
     let expected = (i128::from(before.value_micro) + 5_000_000)
         .clamp(i128::from(before.min_micro), i128::from(before.max_micro))
         as i64;
-    if flags.contains("rejected_natural")
+    // 未启用的虔诚余额不变，但后续效果仍可执行。非法锁国变动则回滚整段。
+    if !flags.contains("inactive_natural")
+        || !matches!(
+            world.faith_resource("FRA", FaithResourceKind::Piety),
+            Err(augustus_core::FaithBlock::Inactive)
+        )
+        || flags.contains("rejected_natural")
         || !flags.contains("clean_natural")
         || after.value_micro != expected
     {
@@ -3314,6 +3334,7 @@ fn faith_micro_world_probe() -> Result<Value> {
         "date": simulation.clock().date().to_string(),
         "clean_event": "faith_pulse.clean",
         "rejected_event": "faith_pulse.rejected",
+        "inactive_fired": true,
         "clean_fired": true,
         "rejected_fired": false,
         "harmony_before_micro": before.value_micro,
@@ -6210,18 +6231,18 @@ fn policy_declaration_audit(
             3,
         ),
         ("modifier_entries", counts.modifier_entries, 387),
-        ("mapped_modifiers", counts.mapped_modifiers, 309),
-        ("unmapped_modifiers", counts.unmapped_modifiers, 78),
-        ("consumed_modifiers", consumed_modifiers, 96),
+        ("mapped_modifiers", counts.mapped_modifiers, 341),
+        ("unmapped_modifiers", counts.unmapped_modifiers, 46),
+        ("consumed_modifiers", consumed_modifiers, 334),
         (
             "distinct_unmapped_modifier_keys",
             counts.distinct_unmapped_modifier_keys,
-            66,
+            41,
         ),
         (
             "missing_consumer_modifiers",
             counts.missing_consumer_modifiers,
-            213,
+            7,
         ),
         ("invalid_modifiers", counts.invalid_modifiers, 0),
         (
@@ -6237,7 +6258,7 @@ fn policy_declaration_audit(
         (
             "missing_gate_references",
             counts.missing_gate_references,
-            204,
+            64,
         ),
         (
             "unresolved_gate_references",
@@ -6279,21 +6300,21 @@ fn policy_declaration_audit(
         classes.adm.c,
         classes.adm.p,
         classes.adm.unresolved,
-    ) != (33, 7, 23, 4, 0)
+    ) != (4, 8, 2, 53, 0)
         || (
             classes.dip.g,
             classes.dip.u,
             classes.dip.c,
             classes.dip.p,
             classes.dip.unresolved,
-        ) != (35, 9, 25, 2, 0)
+        ) != (20, 10, 1, 40, 0)
         || (
             classes.mil.g,
             classes.mil.u,
             classes.mil.c,
             classes.mil.p,
             classes.mil.unresolved,
-        ) != (28, 16, 16, 5, 0)
+        ) != (7, 11, 2, 45, 0)
     {
         return Err(format!("real policy class counts mismatch: {classes:?}").into());
     }
@@ -6514,7 +6535,7 @@ fn policy_declaration_audit(
         .iter()
         .find(|m| m.key == "meritocracy")
         .ok_or("missing real press act meritocracy modifier")?;
-    if press.class != PolicyClass::MissingIdeaGroup
+    if press.class != PolicyClass::BeyondFirstBatch
         || press.support.status != PolicySupportStatus::Blocked
         || press.is_executable()
         || merit.target != Some(ModifierKey::YearlyMeritocracy)
@@ -6527,15 +6548,14 @@ fn policy_declaration_audit(
     let mandatory = rules
         .definition("mandatory_service")
         .ok_or("missing real mandatory_service policy")?;
-    if mandatory.class != PolicyClass::MissingIdeaGroup
+    if mandatory.class != PolicyClass::UnmappedModifier
         || mandatory.support.status != PolicySupportStatus::Blocked
         || mandatory.is_executable()
         || !mandatory.modifiers.iter().any(|modifier| {
             modifier.state == PolicyModifierState::UnmappedKey && modifier.key == "reelection_cost"
         })
         || !mandatory.modifiers.iter().any(|modifier| {
-            modifier.state == PolicyModifierState::MissingConsumer
-                && modifier.target == Some(ModifierKey::GlobalManpowerModifier)
+            modifier.is_consumed() && modifier.target == Some(ModifierKey::GlobalManpowerModifier)
         })
     {
         return Err(format!("real mandatory_service support mismatch: {mandatory:?}").into());
@@ -6567,7 +6587,7 @@ fn policy_declaration_audit(
     let spy = rules
         .definition("the_spy_discovery_act")
         .ok_or("missing the_spy_discovery_act")?;
-    if spy.class != PolicyClass::BeyondFirstBatch
+    if spy.class != PolicyClass::FirstBatch
         || !spy
             .modifiers
             .iter()
@@ -6579,13 +6599,13 @@ fn policy_declaration_audit(
         .definition("diplomatic_cooperation_act")
         .ok_or("missing real diplomatic_cooperation_act policy")?;
     if coop.power != MonarchPowerKind::Dip
-        || coop.class != PolicyClass::BeyondFirstBatch
+        || coop.class != PolicyClass::FirstBatch
         || !coop
             .modifiers
             .iter()
             .any(|m| m.target == Some(ModifierKey::AdvisorCost) && m.is_consumed())
-        || coop.support.status != PolicySupportStatus::Blocked
-        || coop.is_executable()
+        || coop.support.status != PolicySupportStatus::Supported
+        || !coop.is_executable()
         || report
             .effective_sources
             .get("diplomatic_cooperation_act")
@@ -8916,11 +8936,20 @@ fn policy_consumer_probe(late_world: &World, date: GameDate) -> Result<Value> {
             ModifierKey::GoodsProducedModifier,
             "production_quota_act",
         );
-        let factor = Money::new(1150, 3);
+        // 产出政策与省份原有百分比相加。交叉相乘避免非整除倍率的舍入。
+        let rate = |w: &World| {
+            w.province_modifier_breakdown(province, ModifierKey::GoodsProducedModifier)
+                .map(|b| Money::from(1000 + b.permille_total))
+                .ok_or("missing provincial goods rate")
+        };
+        let before_rate = rate(&base)?;
+        let after_rate = rate(&world)?;
         if value != Some(ModifierValue::Permille(150))
-            || after_goods.0 != before_goods.0 * factor
-            || after_goods.1 != before_goods.1 * factor
-            || after_annual != before_annual * factor
+            || before_rate <= Money::ZERO
+            || after_rate != before_rate + Money::from(150)
+            || after_goods.0 * before_rate != before_goods.0 * after_rate
+            || after_goods.1 * before_rate != before_goods.1 * after_rate
+            || after_annual * before_rate != before_annual * after_rate
             || after_budget.production <= before_budget.production
             || after_local <= before_local
             || after_income <= before_income
@@ -8939,6 +8968,8 @@ fn policy_consumer_probe(late_world: &World, date: GameDate) -> Result<Value> {
                 "modifier": {"global_trade_goods_size_modifier": value},
                 "consumer": {
                     "province": province,
+                    "rate_permille_before": before_rate,
+                    "rate_permille_after": after_rate,
                     "goods_quantity_before": before_goods.0,
                     "goods_quantity_after": after_goods.0,
                     "goods_trade_value_before": before_goods.1,
@@ -10510,6 +10541,9 @@ pub(super) mod parliament {
             return Err("parliament requires two assignable seats".into());
         }
         let mut catalog = world.script_catalog().clone();
+        // 让单席必定反对，真实议题和让步仍走权威报价、支付与重同步。
+        // 其他事件也会消耗随机数，固定开局种子无法保证第一个议席的投票。
+        catalog.parliament_rules.params.backing_pct = Some(Money::ZERO);
         let mut effect = vec![];
         for &id in &seats {
             effect.push(EffectStmt::RemoveCore(ScopeRef::ProvinceId(id)));
@@ -10530,9 +10564,6 @@ pub(super) mod parliament {
         let world = world.with_script_catalog(catalog);
         let mut game =
             serde_json::to_value(SavedGame::capture_observing(&world, &Simulation::new(date)))?;
-        // 固定开局脚本种子，让单席开题抽到可让步的反对票。若直接支持，
-        // 就只能等常规表决，重同步时仍在辩论，无法验证通过后的再次授席。
-        game["script"]["rng"] = json!(RandomStream::seeded(2));
         let country = game["countries"]
             .as_array_mut()
             .and_then(|cs| cs.iter_mut().find(|c| c["tag"] == OWNER))
@@ -11314,6 +11345,22 @@ pub(super) mod parliament {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    #[ignore = "requires local EU4 1.37.5 runtime"]
+    fn real_policy_audit_agrees_with_linked_opening() {
+        let stack = augustus_eu4::content::ContentStack::single_base(
+            std::env::var_os("EU4_GAME_DIR").unwrap(),
+        );
+        let (world, _, _, _) = policy_load_world(&stack, POLICY_OPENING_DATE).unwrap();
+        let catalog = world.script_catalog();
+        policy_declaration_audit(&catalog.policy_rules, &catalog.policy_report).unwrap();
+    }
+
+    #[test]
+    fn inactive_faith_resource_and_rejected_isolation_have_distinct_transactions() {
+        faith_micro_world_probe().unwrap();
+    }
 
     #[test]
     fn privacy_room_keeps_the_opening_rules_when_cloning_a_seeded_save() {

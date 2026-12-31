@@ -545,6 +545,8 @@ struct FaithParamSupportSemantics {
 
 #[derive(Serialize)]
 struct FaithNumericParamsSemantics<'a> {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    yearly_doom_micro: Option<i64>,
     piety: &'a crate::PietyParams,
     karma: &'a crate::KarmaParams,
     harmony: &'a crate::HarmonyParams,
@@ -554,6 +556,7 @@ struct FaithNumericParamsSemantics<'a> {
 
 fn faith_params_semantics(params: &crate::FaithNumericParams) -> FaithNumericParamsSemantics<'_> {
     FaithNumericParamsSemantics {
+        yearly_doom_micro: params.yearly_doom_micro,
         piety: &params.piety,
         karma: &params.karma,
         harmony: &params.harmony,
@@ -956,6 +959,9 @@ impl World {
         if !catalog.leader_traits.entries.is_empty() {
             target.field("leader_traits", &catalog.leader_traits)?;
         }
+        if let Some(removal) = &catalog.pasha_removal {
+            target.field("pasha_removal", removal)?;
+        }
         if !catalog.on_actions.is_empty() {
             target.field("on_actions", &catalog.on_actions)?;
         }
@@ -978,7 +984,11 @@ impl World {
                 (&catalog.political_rates, &catalog.privateering_source),
                 (&catalog.culture_permits, &catalog.port_permits),
                 &catalog.modernization_advisors,
-                &catalog.trade_advisors,
+                (
+                    &catalog.trade_advisors,
+                    &catalog.blood_advisors,
+                    &catalog.persian_advisors,
+                ),
                 &catalog.trade_privileges,
                 &catalog.modernization_privileges,
                 &catalog.partial_monthly_keys,
@@ -1045,6 +1055,20 @@ impl World {
                 )
             }),
         )?;
+        if ideas
+            .groups
+            .values()
+            .any(|g| g.required_government_attribute.is_some())
+        {
+            target.entries(
+                "idea_group_government_attributes",
+                ideas.groups.iter().filter_map(|(id, g)| {
+                    g.required_government_attribute
+                        .as_ref()
+                        .map(|key| (id, key))
+                }),
+            )?;
+        }
         target.entries(
             "national_ideas",
             ideas.national.iter().map(|(tag, pack)| {

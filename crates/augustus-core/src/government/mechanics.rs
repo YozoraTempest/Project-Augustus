@@ -23,6 +23,7 @@ pub const DEFAULT_MODIFIER_END_MILLI: i64 = 100 * POWER_MILLI_PER_POINT;
 
 /// 由国家实时状态缩放的静态段。传统、过扩和超容使用各自的结算精度。
 pub const COUNTRY_POWER_SOURCES: &[&str] = &[
+    "doom",
     "knowledge_sharing",
     "stability",
     "absolutism",
@@ -44,6 +45,42 @@ pub const COUNTRY_POWER_SOURCES: &[&str] = &[
     "inverse_republican_tradition",
     "devotion",
     "power_projection",
+];
+
+/// 普通政体余额修正与生成键共用基数，但只有列出的字段会进入国家属性。
+pub const GOVERNMENT_BALANCE_RATES: &[(&str, &str, ModifierKey)] = &[
+    (
+        "republican_tradition",
+        "global_unrest",
+        ModifierKey::GlobalUnrest,
+    ),
+    (
+        "republican_tradition",
+        "reform_progress_growth",
+        ModifierKey::ReformProgressGrowth,
+    ),
+    (
+        "republican_tradition",
+        "burghers_loyalty_modifier",
+        ModifierKey::BurghersLoyaltyModifier,
+    ),
+    (
+        "republican_tradition",
+        "vaisyas_loyalty_modifier",
+        ModifierKey::VaisyasLoyaltyModifier,
+    ),
+    (
+        "inverse_republican_tradition",
+        "stability_cost_modifier",
+        ModifierKey::StabilityCostModifier,
+    ),
+    ("horde_unity", "global_unrest", ModifierKey::GlobalUnrest),
+    ("horde_unity", "discipline", ModifierKey::Discipline),
+    (
+        "country_development",
+        "horde_unity",
+        ModifierKey::YearlyHordeUnity,
+    ),
 ];
 
 fn always_true() -> TriggerExpr {
@@ -666,30 +703,43 @@ impl<'a> SupportAnalyzer<'a> {
         }
     }
 
-    fn check_effect(&mut self, effect: &EffectStmt, path: &str) {
-        if self.runtime && effect.has_scoped_body() {
-            // 可选分支仍由执行器按当前作用域判断。若每条路径都包含无法
-            // 执行的写入，则不应提供必然失败的报价。
-            if let EffectStmt::If {
+    // 只在每个分支都有阻断写入时拒绝整棵条件树。没有 else 就有不写入的路径。
+    fn guaranteed_blocker<'b>(&self, effect: &'b EffectStmt) -> Option<&'b EffectStmt> {
+        use EffectStmt::*;
+        let blocker =
+            |body: &'b [EffectStmt]| body.iter().find_map(|stmt| self.guaranteed_blocker(stmt));
+        match effect {
+            Unsupported
+            | UnsupportedNamed(_)
+            | UnsupportedGovernment(_)
+            | InvalidGovernmentEffect(_)
+            | InvalidFaithEffect(_) => Some(effect),
+            AddModifier { id, .. }
+                if self
+                    .catalog
+                    .is_some_and(|catalog| !catalog.valid_interaction_modifier(id)) =>
+            {
+                Some(effect)
+            }
+            If {
                 branches,
                 otherwise,
-            } = effect
-            {
-                let blocker = |body: &[EffectStmt]| {
-                    body.iter().position(|stmt| {
-                        matches!(
-                            stmt,
-                            EffectStmt::Unsupported
-                                | EffectStmt::UnsupportedNamed(_)
-                                | EffectStmt::UnsupportedGovernment(_)
-                        )
-                    })
-                };
-                if let Some(index) = blocker(otherwise)
-                    && branches.iter().all(|(_, body)| blocker(body).is_some())
-                {
-                    self.check_effect(&otherwise[index], &format!("{path}.else[{index}]"));
-                }
+            } => {
+                let failure = blocker(otherwise)?;
+                branches
+                    .iter()
+                    .all(|(_, body)| blocker(body).is_some())
+                    .then_some(failure)
+            }
+            Random { chance_milli, body } if *chance_milli >= 1000 => blocker(body),
+            _ => None,
+        }
+    }
+
+    fn check_effect(&mut self, effect: &EffectStmt, path: &str) {
+        if self.runtime && effect.has_scoped_body() {
+            if let Some(blocker) = self.guaranteed_blocker(effect) {
+                self.check_effect(blocker, path);
             }
             return;
         }
@@ -1384,7 +1434,11 @@ fn analyze_interaction(
     }
     if interaction.cost_type.is_none() && interaction.cost.is_none() {
         let mut seen = BTreeSet::new();
-        if let Some(key) = a.undeclared_cost_issue(&interaction.effect, 0, &mut seen) {
+        if let Some(key) = a.undeclared_cost_issue(
+            interaction.effects_after_shogunate_cost(&def.id),
+            0,
+            &mut seen,
+        ) {
             a.gap(
                 SupportGapCode::UnsupportedCost,
                 SupportCategory::Cost,
@@ -1659,6 +1713,14 @@ impl GovernmentRules {
 }
 
 impl ScriptCatalog {
+    pub(crate) fn valid_interaction_modifier(&self, id: &str) -> bool {
+        !self.ambiguous_modifiers.contains(id)
+            && self.modifiers.get(id).is_some_and(|def| {
+                def.invalid_keys.is_empty()
+                    && (!def.values.is_empty() || !def.power_values.is_empty())
+            })
+    }
+
     fn support_catalog(&self, runtime: bool) -> SupportCatalog<'_> {
         SupportCatalog {
             runtime,

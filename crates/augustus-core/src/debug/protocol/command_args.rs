@@ -234,6 +234,10 @@ pub fn decode(kind: &str, values: &Map<String, Value>, country: &str) -> Result<
             country,
             expected: args.quoted_expected(&["expected"])?,
         },
+        "set_native_policy" => Command::SetNativePolicy {
+            country,
+            policy: args.required("policy")?,
+        },
         "send_colonist" => Command::SendColonist {
             country,
             province: province()?,
@@ -516,6 +520,28 @@ pub fn decode(kind: &str, values: &Map<String, Value>, country: &str) -> Result<
             country,
             expected: args.required("expected")?,
         },
+        "set_slacken_recruitment" => Command::SetSlackenRecruitment {
+            country,
+            enabled: args.boolean("enabled")?,
+        },
+        "scorch_earth" => Command::ScorchEarth {
+            country,
+            army_id: army()?,
+            province: province()?,
+        },
+        "build_supply_depot" => Command::BuildSupplyDepot {
+            country,
+            army_id: army()?,
+            province: province()?,
+        },
+        "state_action" => Command::StateAction {
+            country,
+            expected: args.required("expected")?,
+        },
+        "revoke_imperial_reform" => Command::RevokeImperialReform {
+            country,
+            reform_id: text("reform_id")?,
+        },
         "set_army_drill" => Command::SetArmyDrill {
             country,
             expected: args.required("expected")?,
@@ -623,6 +649,11 @@ pub fn decode(kind: &str, values: &Map<String, Value>, country: &str) -> Result<
         "send_scornful_insult" => Command::SendScornfulInsult {
             actor: country,
             target: text("target")?,
+        },
+        "set_send_officers" => Command::SetSendOfficers {
+            actor: country,
+            subject: text("subject")?,
+            enabled: args.boolean("enabled")?,
         },
         "offer_alliance" => Command::OfferAlliance {
             actor: country,
@@ -948,7 +979,7 @@ fn decode_government_interaction(
     ];
     if expected_map
         .keys()
-        .any(|key| !EXPECTED_KEYS.contains(&key.as_str()))
+        .any(|key| key != "subject_reward" && !EXPECTED_KEYS.contains(&key.as_str()))
         || EXPECTED_KEYS
             .iter()
             .any(|key| !expected_map.contains_key(*key))
@@ -1046,6 +1077,13 @@ fn decode_government_interaction(
             token,
             ready_on,
             cooldown_years,
+            subject_reward: expected_map
+                .get("subject_reward")
+                .map(|value| {
+                    serde_json::from_value(value.clone())
+                        .map_err(|_| invalid_mechanic_argument("expected"))
+                })
+                .transpose()?,
         },
     })
 }
