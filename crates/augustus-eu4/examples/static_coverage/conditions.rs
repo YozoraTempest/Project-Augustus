@@ -32,6 +32,26 @@ pub(super) fn observe(
     }
     let catalog = w.script_catalog();
     let (endpoint, precision) = match id {
+        "base_values"
+            if key == K::HasMarines && w.economy_rules().base_modifiers.contains_key(&key) =>
+        {
+            t["reader_origin"] = json!("工具识别");
+            t["requires"] =
+                json!("有征募合同且比例非正时检查许可，文化也可授权。正比例独立给出配额");
+            use augustus_core::revolution::guard::RegimentClass;
+            if w.guard_rules()
+                .special_construction
+                .contains_key(RegimentClass::Marine.id())
+            {
+                t["consumption"] = json!("许可条件");
+            } else {
+                t["blocker"] = json!("当前规则没有海军陆战队征募合同");
+            }
+            (
+                "special_regiment_quota",
+                "许可不增加名额，容量按比例向下取整",
+            )
+        }
         "base_values" if key == K::MonthlyHeirClaimIncrease => (
             "collect_country_rule_modifiers",
             "每月平值，个人保留微点余量",
@@ -136,6 +156,16 @@ pub(super) fn observe(
         }
         let mut sample = json!({"country":tag,"source":entry.source,"value":entry.value,
             "total_permille":detail.permille_total,"total_flat":detail.flat_total});
+        if key == K::HasMarines {
+            use augustus_core::revolution::guard::RegimentClass;
+            sample["fraction"] = json!(
+                w.country_modifier_breakdown(tag, K::AllowedMarineFraction)
+                    .map(|d| d.flat_total)
+            );
+            sample["quota"] = json!(w.special_regiment_quota(tag, RegimentClass::Marine).map(
+                |q| json!({"cap":q.cap,"free":q.free(),"serving":q.serving,"queued":q.queued})
+            ));
+        }
         if key == K::MonthlyHeirClaimIncrease
             && let Some(person) = w.officeholder(tag, Role::Heir)
             && person.office.claim.is_some()

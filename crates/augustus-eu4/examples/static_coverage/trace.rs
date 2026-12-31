@@ -7,6 +7,8 @@ use super::{
 use augustus_core::GameDate;
 #[path = "conditions.rs"]
 mod conditions;
+#[path = "dynamic.rs"]
+mod dynamic;
 #[path = "infrastructure.rs"]
 mod infrastructure;
 #[path = "live.rs"]
@@ -74,6 +76,7 @@ pub(super) fn annotate(
     world: Option<&World>,
     date: Option<GameDate>,
 ) {
+    let refs = world.map(|w| dynamic::index(w, date, blocks));
     let mut accounts = std::collections::BTreeMap::new();
     let mut units = std::collections::BTreeMap::new();
     let mut groups = std::collections::BTreeMap::new();
@@ -84,6 +87,11 @@ pub(super) fn annotate(
         let ids = &groups[&b.name];
         let last = *ids.iter().max_by_key(|&&j| (blocks[j].layer, j)).unwrap();
         row["last_layer_block"] = json!(i == last);
+        if i == last
+            && let (Some(w), Some(refs)) = (world, &refs)
+        {
+            dynamic::annotate(w, b, refs, row);
+        }
         for (f, out) in b.fields.iter().zip(row["fields"].as_array_mut().unwrap()) {
             let mut t = json!({"selection":"未知","assembly":"未知","provider":null,"scope":null,"consumer":null,
                 "eligibility":"未检查","observation":"未检查","blocker":null,"reason":"未定位此来源的读取器"});
@@ -197,32 +205,51 @@ pub(super) fn annotate(
                 t["reason"] = json!("开局失败，未核对规则");
             }
             routes::annotate(b, f, &mut t);
-            summarize(&mut t);
+            summarize(&mut t, out);
             out["trace"] = t;
         }
     }
 }
 
-fn summarize(t: &mut Value) {
+fn summarize(t: &mut Value, field: &Value) {
+    let old = &field["sample"];
+    let subject = !old["monthly_tax_or_limit"].is_null() && t["assembly"] == "一致";
+    let budget = subject && field["raw_key"] == "global_tax_income";
+    // 配额、扩建和单位合同可能只在附表中有报价，不代表该系数改变了报价。
+    t["related_quote"] = json!(
+        t["unit_state"]["quote"].is_object()
+            || t["site"]["expand"].is_object()
+            || t["site"]["reduce"].is_object()
+    );
+
     t["settlement"] = json!("未执行");
     if t["consumption"].is_null() {
         t["consumption"] = json!(if t["blocker"] == "明确未支持" {
             "明确未支持"
         } else if !t["blocker"].is_null() {
             "受限"
-        } else if matches!(
-            t["observation"].as_str(),
-            Some("月度预览" | "主动增益系数" | "信仰月度预览" | "州费预算" | "报价")
-        ) {
+        } else if t["kind"] == "gain" && t["consumer"].is_string() {
+            "主动正增系数"
+        } else if budget
+            || !old["monthly"].is_null()
+            || matches!(
+                t["observation"].as_str(),
+                Some("月度预览" | "信仰月度预览" | "州费预算" | "报价")
+            )
+        {
             "预览"
-        } else if !t["sample"]["result"].is_null() {
+        } else if subject || !t["sample"]["result"].is_null() {
             "终点已查询"
         } else {
             "待查"
         });
     }
     t["aggregate"] = json!(match t["observation"].as_str() {
-        Some("来源明细") => "已见明细",
+        Some("来源明细" | "月度预览" | "主动增益系数" | "信仰月度预览") =>
+            "已见明细",
+        Some("已有明细，见 sample")
+            if subject || old["matching_entries"] == 1 || old["entries"] == 1 =>
+            "已见明细",
         Some("同类明细无法区分" | "同源分量无法区分") => "无法归因",
         _ => "未确认",
     });

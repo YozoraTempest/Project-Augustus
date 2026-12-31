@@ -309,44 +309,59 @@ fn collect_effect_modifier_names(
     effects: &[augustus_core::script::EffectStmt],
     out: &mut std::collections::BTreeSet<String>,
 ) {
-    use augustus_core::script::EffectStmt::*;
-    for effect in effects {
-        match effect {
-            AddModifier { id, .. } | RemoveModifier(id) | RulerModifier(id, _) => {
-                out.insert(id.clone());
-            }
-            Scope(_, body) => collect_effect_modifier_names(body, out),
-            If {
-                branches,
-                otherwise,
-            } => {
-                for (_, body) in branches {
-                    collect_effect_modifier_names(body, out);
+    visit_modifier_effects(effects, |id, _, _| {
+        out.insert(id.to_owned());
+    });
+}
+
+/// 遍历编译后的添加、撤销和君主修正。第三个参数表示途中经过作用域切换，
+/// 不能再从入口推断接收方。遍历所有分支，不判定触发条件或展开待调度事件。
+pub fn visit_modifier_effects(
+    effects: &[augustus_core::script::EffectStmt],
+    mut visit: impl FnMut(&str, &augustus_core::script::EffectStmt, bool),
+) {
+    use augustus_core::script::EffectStmt;
+    fn walk(effects: &[EffectStmt], scoped: bool, visit: &mut impl FnMut(&str, &EffectStmt, bool)) {
+        use augustus_core::script::EffectStmt::*;
+        for effect in effects {
+            match effect {
+                AddModifier { id, .. } | RemoveModifier(id) | RulerModifier(id, _) => {
+                    visit(id, effect, scoped);
                 }
-                collect_effect_modifier_names(otherwise, out);
-            }
-            Random { body, .. }
-            | While { body, .. }
-            | Iterate { body, .. }
-            | GeoEffect { body, .. }
-            | EveryProvince { body, .. }
-            | EveryOwnedProvince { body, .. }
-            | RandomOwnedProvince { body, .. }
-            | EveryCountry { body, .. }
-            | RandomCountry { body, .. }
-            | EveryNeighborCountry { body, .. }
-            | EveryNeighborProvince { body, .. }
-            | EverySubjectCountry { body, .. }
-            | RelatedCountries { body, .. }
-            | EveryElector { body, .. } => collect_effect_modifier_names(body, out),
-            RandomList(items) => {
-                for (_, body) in items {
-                    collect_effect_modifier_names(body, out);
+                Scope(_, body) => walk(body, true, visit),
+                If {
+                    branches,
+                    otherwise,
+                } => {
+                    for (_, body) in branches {
+                        walk(body, scoped, visit);
+                    }
+                    walk(otherwise, scoped, visit);
                 }
+                Random { body, .. } | While { body, .. } => walk(body, scoped, visit),
+                Iterate { body, .. }
+                | GeoEffect { body, .. }
+                | EveryProvince { body, .. }
+                | EveryOwnedProvince { body, .. }
+                | RandomOwnedProvince { body, .. }
+                | EveryCountry { body, .. }
+                | RandomCountry { body, .. }
+                | EveryNeighborCountry { body, .. }
+                | EveryNeighborProvince { body, .. }
+                | EverySubjectCountry { body, .. }
+                | RelatedCountries { body, .. }
+                | EveryElector { body, .. } => walk(body, true, visit),
+                RandomList(items) => {
+                    for (_, body) in items {
+                        walk(body, scoped, visit);
+                    }
+                }
+                _ => {}
             }
-            _ => {}
         }
     }
+
+    walk(effects, false, &mut visit);
 }
 
 pub(crate) fn referenced_static_modifiers(

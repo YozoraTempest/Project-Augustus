@@ -44,7 +44,25 @@ fn conditional_ledger_uses_live_unity_and_expires_only_the_timed_entry() {
             ),
         ],
     );
-    let game = opening(&stack(&[mint])).unwrap();
+    let content = stack(&[mint]);
+    let game = opening(&content).unwrap();
+    let rows = audit::report_at(
+        &scan::scan(&content).unwrap(),
+        Some(game.state()),
+        Some(game.start_date()),
+    );
+    let values = &rows
+        .iter()
+        .find(|b| b["name"] == "religious_unity" && b["layer_id"] == "mint")
+        .unwrap()["fields"];
+    let monthly = &values[0]["trace"];
+    let gain = &values[1]["trace"];
+    assert_eq!(monthly["consumption"], "预览", "{monthly}");
+    assert_eq!(monthly["aggregate"], "已见明细");
+    assert_eq!(gain["consumption"], "主动正增系数", "{gain}");
+    assert_eq!(gain["aggregate"], "已见明细");
+    assert!(gain["sample"]["projected_delta"].is_null());
+    assert_eq!(gain["settlement"], "未执行");
     let start = game.start_date();
     let read = |w: &World, date| w.power_monthly_breakdown("FRA", "mint", "seals", date, None);
     let initial = game.state();
@@ -66,6 +84,20 @@ fn conditional_ledger_uses_live_unity_and_expires_only_the_timed_entry() {
             .unwrap()
     };
     change(&mut world, PowerChange::AddMilli(100));
+    assert!(matches!(
+        world.change_government_power(
+            "FRA",
+            "mint",
+            "seals",
+            PowerChange::AddMilli(-1),
+            start,
+            None,
+            None
+        ),
+        Err(augustus_core::script::ScriptError::Mechanic(
+            augustus_core::MechanicBlock::UncalibratedGain
+        ))
+    ));
     assert_eq!(read(&world, start).unwrap().balance.value_milli, 125);
     assert_eq!(read(&world, start).unwrap().monthly_micro, 136_123);
     assert_eq!(read(&world, expires).unwrap().monthly_micro, 36_123);
