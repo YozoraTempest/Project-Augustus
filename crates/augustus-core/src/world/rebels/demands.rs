@@ -320,6 +320,9 @@ impl World {
                 }
             }
         }
+        if applied {
+            self.recent_uprising(id, date);
+        }
         self.dissolve(id, date);
         applied
     }

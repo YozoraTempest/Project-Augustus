@@ -466,6 +466,7 @@ pub(super) fn local_rates(
     diagnostics: &mut Vec<script::ScriptDiagnostic>,
 ) -> std::collections::BTreeMap<String, augustus_core::Money> {
     let mut climate = std::collections::BTreeMap::new();
+    let mut uprising_declared = false;
     script::for_file(
         stack,
         "common/static_modifiers",
@@ -486,6 +487,7 @@ pub(super) fn local_rates(
                     amount
                 };
                 match block.key.as_str() {
+                    "recent_uprising" => uprising_declared = value("local_unrest").is_some(),
                     "nationalism" => rebels.unrest_per_year = value("local_unrest"),
                     "friendly_regiments" => rebels.unrest_per_suppression = value("local_unrest"),
                     "arctic" | "tropical" | "arid" => {
@@ -500,5 +502,8 @@ pub(super) fn local_rates(
             }
         },
     );
+    if !uprising_declared {
+        rebels.recent_uprising_months = 0;
+    }
     climate
 }

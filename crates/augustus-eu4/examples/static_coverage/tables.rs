@@ -270,7 +270,10 @@ pub(super) fn read(w: &World, b: &Block, f: &Field) -> Option<Reader> {
         {
             let scope = if matches!(
                 id,
-                "non_accepted_culture" | "same_culture_group" | "non_accepted_culture_republic"
+                "non_accepted_culture"
+                    | "same_culture_group"
+                    | "non_accepted_culture_republic"
+                    | "recent_uprising"
             ) {
                 "Province"
             } else if catalog.tradition_modifiers.contains(id)
