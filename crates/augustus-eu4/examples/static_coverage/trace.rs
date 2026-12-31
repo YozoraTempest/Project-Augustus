@@ -7,6 +7,8 @@ use super::{
 use augustus_core::GameDate;
 #[path = "conditions.rs"]
 mod conditions;
+#[path = "live.rs"]
+mod live;
 #[path = "powers.rs"]
 mod powers;
 #[path = "quotes.rs"]
@@ -130,6 +132,14 @@ pub(super) fn annotate(
                         powers::observe(w, b, out, date, &mut t);
                     }
                 }
+                live::observe(
+                    w,
+                    b,
+                    f,
+                    date,
+                    |order| selected(blocks, ids, i, f, order),
+                    &mut t,
+                );
                 subjects::observe(w, b, f, i == last, ids.last() == Some(&i), &mut t);
                 if t["assembly"] == "一致" {
                     match (b.name.as_str(), f.raw_key.as_str()) {
@@ -144,11 +154,10 @@ pub(super) fn annotate(
                             t["reason"] = json!("旧段同名值不能归到当前护教等级");
                             t["consumption"] = json!("未消费");
                         }
-                        ("base_values", "tolerance_of_heathens_capacity") => {
-                            t["blocker"] = json!("异教容忍上限固定");
-                            t["reason"] = json!("国家明细不改变实际异教上限");
-                            t["consumption"] = json!("未消费");
-                        }
+                        (
+                            "base_values",
+                            "tolerance_of_heathens_capacity" | "tolerance_of_heretics_capacity",
+                        ) => conditions::capacity(w, f, &mut t),
                         _ => {}
                     }
                 }
@@ -163,31 +172,35 @@ pub(super) fn annotate(
             } else {
                 t["reason"] = json!("开局失败，未核对规则");
             }
-            t["settlement"] = json!("未执行");
-            if t["consumption"].is_null() {
-                t["consumption"] = json!(if t["blocker"] == "明确未支持" {
-                    "明确未支持"
-                } else if !t["blocker"].is_null() {
-                    "受限"
-                } else if matches!(
-                    t["observation"].as_str(),
-                    Some("月度预览" | "主动增益系数" | "信仰月度预览" | "州费预算" | "报价")
-                ) {
-                    "预览"
-                } else if !t["sample"]["result"].is_null() {
-                    "终点已查询"
-                } else {
-                    "待查"
-                });
-            }
-            t["aggregate"] = json!(match t["observation"].as_str() {
-                Some("来源明细") => "已见明细",
-                Some("同类明细无法区分" | "同源分量无法区分") => "无法归因",
-                _ => "未确认",
-            });
+            summarize(&mut t);
             out["trace"] = t;
         }
     }
+}
+
+fn summarize(t: &mut Value) {
+    t["settlement"] = json!("未执行");
+    if t["consumption"].is_null() {
+        t["consumption"] = json!(if t["blocker"] == "明确未支持" {
+            "明确未支持"
+        } else if !t["blocker"].is_null() {
+            "受限"
+        } else if matches!(
+            t["observation"].as_str(),
+            Some("月度预览" | "主动增益系数" | "信仰月度预览" | "州费预算" | "报价")
+        ) {
+            "预览"
+        } else if !t["sample"]["result"].is_null() {
+            "终点已查询"
+        } else {
+            "待查"
+        });
+    }
+    t["aggregate"] = json!(match t["observation"].as_str() {
+        Some("来源明细") => "已见明细",
+        Some("同类明细无法区分" | "同源分量无法区分") => "无法归因",
+        _ => "未确认",
+    });
 }
 
 fn apply(t: &mut Value, r: Reader, winner: bool, assignment: bool) -> bool {

@@ -20,7 +20,9 @@ TRACE = {
     "first_block": "首个阻断",
     "aggregate": "汇总", "consumption": "消费", "settlement": "结算",
     "accounts": "资源账户", "overlord": "并行宗主路径",
-    "aggregate_reader": "汇总入口",
+    "aggregate_reader": "汇总入口", "subject": "并行属国路径",
+    "overlord_fallback": "宗主旧表回落", "subject_missing": "属国缺表",
+    "fallback": "使用旧表", "contract": "在役合同", "relation": "合格关系样本",
 }
 
 

@@ -19,6 +19,8 @@ pub struct Block {
     #[serde(skip)]
     pub event_collision: bool,
     #[serde(skip)]
+    pub subject_types: Vec<String>,
+    #[serde(skip)]
     pub overlord_types: Vec<String>,
     pub layer: usize,
     pub layer_id: String,
@@ -40,7 +42,7 @@ pub fn scan(stack: &ContentStack) -> Result<Vec<Block>, Box<dyn Error + Send + S
         }
     }
     let mut blocks = Vec::new();
-    let refs = overlord_sources(stack)?;
+    let refs = benefit_sources(stack)?;
     for path in stack.list_files("common/static_modifiers", "txt", false)? {
         let file = stack.read(path)?;
         let layer = stack
@@ -81,9 +83,14 @@ pub fn scan(stack: &ContentStack) -> Result<Vec<Block>, Box<dyn Error + Send + S
                 .collect();
             let name = block.read_str().into_owned();
             blocks.push(Block {
+                subject_types: refs
+                    .iter()
+                    .filter(|(_, sides)| sides[0].contains(&name))
+                    .map(|(ty, _)| ty.clone())
+                    .collect(),
                 overlord_types: refs
                     .iter()
-                    .filter(|(_, names)| names.contains(&name))
+                    .filter(|(_, sides)| sides[1].contains(&name))
                     .map(|(ty, _)| ty.clone())
                     .collect(),
                 event_collision: events.contains(&name),
@@ -113,18 +120,16 @@ impl Encoding for ScriptEncoding {
     }
 }
 
-// 生产表只保留扁平值。另取引用名用于归因，实际数值仍查开局表。
-// 按层、路径拼接同名类型，最后一次 copy_from 或 clear 之前的引用均失效。
-fn overlord_sources(
-    stack: &ContentStack,
-) -> Result<std::collections::BTreeMap<String, Vec<String>>, Box<dyn Error + Send + Sync>> {
+// 独立保留声明的接收侧，即便运行时表丢失，仍能检出缺项。触发器只由 World 判定。
+type ReferencesByType = std::collections::BTreeMap<String, [Vec<String>; 2]>;
+fn benefit_sources(stack: &ContentStack) -> Result<ReferencesByType, Box<dyn Error + Send + Sync>> {
     use std::collections::BTreeMap;
     #[derive(Default)]
     struct References {
         parent: Option<String>,
         local: Vec<String>,
     }
-    let mut defs = BTreeMap::<String, References>::new();
+    let mut defs = BTreeMap::<String, [References; 2]>::new();
     let mut files = stack
         .list_files("common/subject_types", "txt", false)?
         .into_iter()
@@ -141,51 +146,72 @@ fn overlord_sources(
             };
             let refs = defs.entry(key.read_str().into_owned()).or_default();
             for (name, op, v) in body.fields() {
-                match name.read_str().as_ref() {
-                    "copy_from" => {
-                        *refs = References {
-                            parent: v.read_string().ok(),
-                            local: vec![],
+                let name = name.read_str();
+                if name == "copy_from" {
+                    *refs = std::array::from_fn(|_| References {
+                        parent: v.read_string().ok(),
+                        local: vec![],
+                    });
+                    continue;
+                }
+                if !equal(op) || !matches!(name.as_ref(), "modifier_subject" | "modifier_overlord")
+                {
+                    continue;
+                }
+                let owner = name == "modifier_overlord";
+                let side = &mut refs[usize::from(owner)];
+                if v.read_str().is_ok_and(|s| s == "clear") {
+                    *side = References::default();
+                    continue;
+                }
+                let Ok(obj) = v.read_object() else { continue };
+                let mut id = None;
+                let mut trigger = false;
+                let valid = obj.fields().all(|(key, op, val)| {
+                    equal(op)
+                        && match key.read_str().as_ref() {
+                            "modifier" if id.is_none() => {
+                                id = val.read_string().ok();
+                                id.is_some()
+                            }
+                            "trigger" if !trigger => {
+                                trigger = true;
+                                val.read_object().is_ok()
+                            }
+                            "expiration_message_subject" | "expiration_message_overlord" => {
+                                val.read_str().is_ok()
+                            }
+                            _ => false,
                         }
-                    }
-                    "modifier_overlord" if v.read_str().is_ok_and(|s| s == "clear") => {
-                        *refs = References::default()
-                    }
-                    "modifier_overlord" if equal(op) => {
-                        let Ok(obj) = v.read_object() else { continue };
-                        let mut fields = obj.fields();
-                        if let Some((k, op, val)) = fields.next()
-                            && k.read_str() == "modifier"
-                            && equal(op)
-                            && fields.next().is_none()
-                            && let Ok(id) = val.read_string()
-                        {
-                            refs.local.push(id);
-                        }
-                    }
-                    _ => {}
+                });
+                if valid
+                    && let Some(id) = id
+                    && !id.is_empty()
+                    && (owner || id != "subject_nation")
+                {
+                    side.local.push(id);
                 }
             }
         }
     }
     let mut result = BTreeMap::new();
     for (id, refs) in &defs {
-        let mut chain = vec![refs];
-        let mut current = refs;
-        while let Some(parent) = current.parent.as_ref().and_then(|p| defs.get(p)) {
-            if chain.len() >= defs.len() {
-                break;
-            } // 循环由开局加载器诊断
-            chain.push(parent);
-            current = parent;
-        }
         result.insert(
             id.clone(),
-            chain
-                .into_iter()
-                .rev()
-                .flat_map(|r| r.local.iter().cloned())
-                .collect(),
+            std::array::from_fn(|i| {
+                let mut names = vec![];
+                let mut current = Some(&refs[i]);
+                for _ in 0..defs.len() {
+                    let Some(side) = current else { break };
+                    names.extend(side.local.iter().cloned());
+                    current = side
+                        .parent
+                        .as_ref()
+                        .and_then(|p| defs.get(p))
+                        .map(|parent| &parent[i]);
+                }
+                names
+            }),
         );
     }
     Ok(result)

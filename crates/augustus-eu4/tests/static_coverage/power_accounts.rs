@@ -30,12 +30,13 @@ fn real_country_power_rows_change_next_month_balance() {
         .i64("NCountry", "COUNTRY_DEVELOPMENT_SCALE")
         .unwrap()
         .unwrap();
-    let make = |reform: &str| {
+    let nation = |reform: &str, inflation: Money| {
         let gov = catalog.government_rules.government("monarchy").unwrap();
         let mut slots = vec![None; gov.tiers.len()];
         slots[gov.reform_tiers[reform]] = Some(reform.into());
         let mut c = Country::new("RIV");
         c.capital = Some(1);
+        c.finances.inflation = inflation;
         c.legitimacy_milli = 80_000;
         c.war_exhaustion_milli = 2500;
         c.government = Some(GovernmentPublic {
@@ -75,6 +76,41 @@ fn real_country_power_rows_change_next_month_balance() {
             ..Default::default()
         })
     };
+    let make = |reform: &str| nation(reform, Money::ZERO);
+    let inflation = blocks.iter().find(|b| b.name == "inflation").unwrap();
+    for amount in [Money::ZERO, Money::new(125, 2)] {
+        let mut w =
+            nation("tsardom", amount).with_age_rules(base.state().age_rules().clone(), date);
+        let mid = "russian_modernization_mechanic";
+        let pid = "russian_modernization";
+        w.change_government_power(
+            "RIV",
+            mid,
+            pid,
+            PowerChange::SetMilli(50_000),
+            date,
+            None,
+            None,
+        )
+        .unwrap();
+        let report = audit::report_at(std::slice::from_ref(inflation), Some(&w), Some(date));
+        let field = report[0]["fields"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|f| f["power_id"] == pid)
+            .unwrap();
+        let trace = &field["trace"];
+        assert_eq!(field["power_supported"], true, "{field}");
+        assert_eq!(trace["assembly"], "一致");
+        assert_eq!(trace["settlement"], "未执行");
+        if amount.is_zero() {
+            assert!(trace["sample"].is_null(), "{trace}");
+        } else {
+            assert_eq!(trace["sample"]["source"]["amount_micro"], -12500, "{trace}");
+            assert_eq!(trace["consumption"], "预览");
+        }
+    }
     for level in 0..=3 {
         let (mid, pid, mut w) = if level == 0 {
             (

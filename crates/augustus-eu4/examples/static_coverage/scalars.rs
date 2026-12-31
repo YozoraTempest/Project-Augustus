@@ -33,6 +33,45 @@ pub(super) fn read(w: &World, b: &str, f: &Field) -> Option<Reader> {
     let drill = |reader: Reader| reader.gate(!g.cradle, "操练规则未启用");
     let guard = |reader: Reader| reader.gate(!g.emperor, "革命卫队未启用");
     Some(match (b, k) {
+        ("autonomy_increased" | "autonomy_decreased", "local_unrest") => {
+            let (provider, actual) = if b == "autonomy_increased" {
+                (
+                    "economy_rules.autonomy_increased_unrest",
+                    e.autonomy_increased_unrest,
+                )
+            } else {
+                (
+                    "economy_rules.autonomy_decreased_unrest",
+                    e.autonomy_decreased_unrest,
+                )
+            };
+            scalar(LayerBlockLastMapped, provider, province, "flat", actual)
+                .endpoint("province_unrest_breakdown")
+        }
+        ("low_army_professionalism", "mercenary_cost" | "mercenary_manpower")
+        | ("high_army_professionalism", "siege_ability") => {
+            let (provider, actual, range) = match k {
+                "mercenary_cost" => ("guard_rules.mercenary_cost", g.mercenary_cost, g.low_range),
+                "mercenary_manpower" => (
+                    "guard_rules.mercenary_manpower",
+                    g.mercenary_manpower,
+                    g.low_range,
+                ),
+                _ => (
+                    "guard_rules.professional_siege",
+                    g.professional_siege,
+                    g.high_range,
+                ),
+            };
+            let mut r = scalar(PathBlockFirstValid, provider, country, "permille", None);
+            r.actual = json!(range.map(|_| actual));
+            r.matches = amount.map(|v| {
+                range.is_some()
+                    && i32::try_from((v * Money::from(1000)).trunc()).ok() == Some(actual)
+            });
+            r.gate(range.is_none(), "职业度区间未启用")
+                .endpoint("collect_professionalism_modifiers")
+        }
         ("development", "local_sailors") => {
             let naval = w.naval_rules();
             let active = !naval.ships.is_empty();
