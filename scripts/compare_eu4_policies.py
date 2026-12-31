@@ -15,11 +15,13 @@ def fields(row, names):
     return tuple(row[name] for name in names)
 
 
-def read(path):
+def read(path, *, subset=False):
     with path.open(encoding="utf-8-sig", newline="") as stream:
         rows = list(csv.DictReader(stream))
     indexed = {fields(row, IDENTITY): row for row in rows}
-    if len(rows) != 387 or len(indexed) != len(rows):
+    if not rows or len(indexed) != len(rows):
+        raise ValueError(f"{path}: empty export or duplicate occurrence")
+    if not subset and len(rows) != 387:
         raise ValueError(f"{path}: expected 387 distinct occurrences")
     return indexed
 
@@ -90,14 +92,20 @@ def main():
     parser.add_argument("before", type=Path)
     parser.add_argument("after", type=Path)
     parser.add_argument("--branch", action="append", default=[], type=Path,
-                        help="Independent full export, repeat once per branch")
+                        help="Independent full or domain export, repeat once per branch")
     parser.add_argument("--source", type=Path, help="Read-only vanilla game directory")
     parser.add_argument("--output", type=Path, required=True)
     args = parser.parse_args()
     before, after = read(args.before), read(args.after)
     if args.source:
         check_source(args.source, before)
-    branches = [read(path) for path in args.branch]
+    branches = []
+    for path in args.branch:
+        # A domain export may omit unrelated rows. Only the actual merged export
+        # determines the final policy state, including cross-domain unlocks.
+        selected = read(path, subset=True)
+        print(path, "branch rows", len(selected))
+        branches.append(before | selected)
     for table in [after, *branches]:
         if table.keys() != before.keys():
             raise ValueError(f"occurrences changed: {table.keys() ^ before.keys()}")
