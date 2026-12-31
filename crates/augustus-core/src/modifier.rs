@@ -736,6 +736,8 @@ pub enum ModifierSource {
     Infrastructure {
         levels: u32,
     },
+    CentralizedState,
+    Pasha,
 }
 
 pub type ModifierValue = modifier::ModifierValue<Money>;

@@ -1180,6 +1180,7 @@ impl World {
         let sources = self.modifier_sources(key);
         self.collect_local_yields(id, key, &mut modifiers);
         self.collect_infrastructure(id, province, key, &mut modifiers);
+        self.collect_state_actions(id, province.owner.as_deref(), key, &mut modifiers);
         if sources.land_goods {
             self.collect_land_goods(id, province, &mut modifiers, context.production_month);
         }

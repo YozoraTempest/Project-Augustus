@@ -340,6 +340,7 @@ pub(super) fn run_day(
         world.set_local_control(players.first().copied());
     }
     world.modifier_date = Some(date);
+    world.finish_centralizations(date);
     world.expire_leaders(date);
     world.tick_great_powers(date);
     if date.day() == 1 {

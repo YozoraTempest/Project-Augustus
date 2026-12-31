@@ -1275,13 +1275,19 @@ fn land_goods_reprice_cached_trade_and_owner_budgets_in_the_same_month() {
         assert_eq!(batch["AAA"].monthly_trade, income);
         income
     };
+    let state = |prosperity| crate::world::prosperity::administration::actions::State {
+        prosperity,
+        ..Default::default()
+    };
     let base = read(&w, &ledger, &[]);
-    w.land_conditions
-        .states
-        .insert("BBB".into(), [("bay".into(), Money::from(100))].into());
-    w.land_conditions
-        .states
-        .insert("AAA".into(), [("bay".into(), Money::new(99999, 3))].into());
+    w.land_conditions.states.insert(
+        "BBB".into(),
+        [("bay".into(), state(Money::from(100)))].into(),
+    );
+    w.land_conditions.states.insert(
+        "AAA".into(),
+        [("bay".into(), state(Money::new(99999, 3)))].into(),
+    );
     assert_eq!(
         w.province_modifier_breakdown(1, ModifierKey::GoodsProducedModifier)
             .unwrap()
@@ -1292,7 +1298,7 @@ fn land_goods_reprice_cached_trade_and_owner_budgets_in_the_same_month() {
         .states
         .get_mut("AAA")
         .unwrap()
-        .insert("bay".into(), Money::from(100));
+        .insert("bay".into(), state(Money::from(100)));
     w.change_log.mark(DirtyDomains::MODIFIERS);
     ledger.sync(&w);
     assert!(read(&w, &ledger, &[(S::Prosperity, 312)]) > base);

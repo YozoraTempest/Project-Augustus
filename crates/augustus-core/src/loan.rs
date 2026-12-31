@@ -58,6 +58,10 @@ pub struct EconomyRules {
     pub privateering: Option<PrivateeringRules>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub infrastructure: Option<crate::InfrastructureRules>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub centralization: Option<crate::CentralizationRules>,
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub pasha: BTreeMap<ModifierKey, crate::ModifierValue>,
     pub war_taxes_monthly_mil: u32,
     pub war_taxes_min_mil: u32,
     pub goods_produced_per_dev: Money,
@@ -147,6 +151,8 @@ impl Default for EconomyRules {
             weather: Default::default(),
             local_yields: BTreeMap::new(),
             infrastructure: None,
+            centralization: None,
+            pasha: BTreeMap::new(),
             war_taxes_monthly_mil: 2,
             war_taxes_min_mil: 0,
             goods_produced_per_dev: Money::new(20, 2),

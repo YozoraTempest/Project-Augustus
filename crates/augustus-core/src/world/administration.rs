@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
+#[path = "administration/actions.rs"]
+pub(crate) mod actions;
 #[path = "administration/capacity.rs"]
 pub(crate) mod capacity;
 #[path = "administration/maintenance.rs"]
@@ -123,7 +125,7 @@ impl World {
                     .states
                     .entry(tag.clone())
                     .or_default()
-                    .insert(area.clone(), Money::ZERO);
+                    .insert(area.clone(), Default::default());
             }
         }
     }
@@ -339,7 +341,7 @@ impl World {
             states
                 .entry(tag.into())
                 .or_default()
-                .insert(expected.area, Money::ZERO);
+                .insert(expected.area, Default::default());
         } else if let Some(areas) = states.get_mut(tag) {
             areas.remove(&expected.area);
             if areas.is_empty() {
@@ -490,6 +492,7 @@ impl World {
             }
         }
         self.reconcile_states();
+        self.cancel_split_projects();
         for tag in tags {
             if let Some(&port) = self.trade_sites.independent_trade_ports.get(tag)
                 && self.countries[tag].capital == Some(port)

@@ -720,7 +720,8 @@ impl World {
             .finish();
         let mut delta = values.flat_total;
         for entry in values.entries {
-            if matches!(entry.source, ModifierSource::LocalYield { .. })
+            if (matches!(entry.source, ModifierSource::LocalYield { .. })
+                || (status != LandStatus::State && matches!(entry.source, ModifierSource::Pasha)))
                 && let ModifierValue::Flat(amount) = entry.value
             {
                 delta -= amount;

@@ -1089,7 +1089,7 @@ impl World {
         restored.restore_hre(self, script.hre)?;
         restored = restored.restore_papacy(self, script.papacy)?;
         restored.restore_celestial(script.celestial, date)?;
-        restored.restore_land_conditions(script.land_conditions)?;
+        restored.restore_land_conditions(script.land_conditions, script.opening_date)?;
         restored.restore_administration(administration)?;
         let invalid_company = |e| {
             SaveError::InvalidDomain(format!(

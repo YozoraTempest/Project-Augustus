@@ -278,6 +278,11 @@ impl World {
                 flat: local_flat + local(K::LocalGoverningCostIncrease).flat_total,
                 ..Default::default()
             };
+            if let Some(ModifierValue::Permille(rate)) =
+                self.centralized_effect(tag, area, K::StateGoverningCost)
+            {
+                cost.area_permille += rate;
+            }
             if let Some(buildings) = shared.get(area) {
                 for &(source, rule, bonus) in buildings.values() {
                     if details.is_some() {
