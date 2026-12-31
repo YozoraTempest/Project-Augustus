@@ -681,6 +681,7 @@ impl World {
                     if army.country == subject && army.battle_id().is_none() {
                         army.country = overlord.to_owned();
                         army.country_number = numbers.next().unwrap();
+                        army.landing = None;
                         cargo_armies.push((army.id(), army.general_id()));
                     }
                 }

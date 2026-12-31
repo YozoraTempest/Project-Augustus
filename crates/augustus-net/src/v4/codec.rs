@@ -1353,7 +1353,8 @@ impl Record for Fleet {
         w.bytes.push(
             u8::from(self.retreating)
                 | (u8::from(self.explorer) << 1)
-                | (u8::from(self.admiral.is_some()) << 2),
+                | (u8::from(self.admiral.is_some()) << 2)
+                | (u8::from(!self.flagships.is_empty()) << 3),
         );
         if let Some(id) = self.admiral {
             if id == 0 {
@@ -1361,9 +1362,15 @@ impl Record for Fleet {
             }
             w.var(u64::from(id));
         }
+        if !self.flagships.is_empty() {
+            w.var(self.flagships.len() as u64);
+            for (&key, origin) in &self.flagships {
+                w.var(u64::from(key));
+                w.name(origin);
+            }
+        }
         Ok(())
     }
-
     fn decode(r: &mut Reader) -> Result<Self> {
         let mission = match r.byte()? {
             0 => None,
@@ -1390,7 +1397,7 @@ impl Record for Fleet {
             condition.insert(id, ShipCondition { hull, morale });
         }
         let state = r.byte()?;
-        if state & !0b111 != 0 {
+        if state & !0b1111 != 0 {
             return Err(invalid());
         }
         let admiral = if state & 4 != 0 {
@@ -1402,7 +1409,25 @@ impl Record for Fleet {
         } else {
             None
         };
+        let mut flagships = BTreeMap::new();
+        if state & 8 != 0 {
+            let n = r.count()?;
+            if n == 0 || n > ships.len() {
+                return Err(invalid());
+            }
+            for _ in 0..n {
+                let key = read_u32(r)?;
+                let origin = r.name()?;
+                if !ships.contains_key(&key)
+                    || origin.is_empty()
+                    || flagships.insert(key, origin).is_some()
+                {
+                    return Err(invalid());
+                }
+            }
+        }
         Ok(Self {
+            flagships,
             mission,
             country,
             province,
@@ -1735,6 +1760,7 @@ macro_rules! tables {
         impl Merge for TablePatch {
             fn merge(&mut self, next: Self) {
                 $(self.$key.extend(next.$key);)*
+                self.knowledge_sharing.extend(next.knowledge_sharing);
             }
         }
     }
@@ -1815,7 +1841,7 @@ macro_rules! budget {
             }
 
             fn decode(r: &mut Reader) -> Result<Self> {
-                Ok(Self { $($key: read_amount(r)?,)* })
+                Ok(Self { $($key: read_amount(r)?,)* knowledge_sharing_income:Money::ZERO,knowledge_sharing_fee:Money::ZERO })
             }
         }
     }
@@ -1882,6 +1908,23 @@ const EARLY_LISTS: u8 = 1 << 3;
 const MONTHLY_POWER: u8 = 1 << 4;
 const CLEAR_POWER: u8 = 1 << 5;
 const EXTENSIONS: u8 = 1 << 6;
+// 仅席位可见的关系变化（含删除）或非零收支需要扩展。旧读取端在 flags 处拒绝。
+const KNOWLEDGE_SHARING: u8 = 1 << 7;
+
+fn has_sharing(delta: &AuthoritativeDelta) -> bool {
+    !delta.tables.knowledge_sharing.is_empty()
+        || delta
+            .own
+            .as_ref()
+            .and_then(|p| p.finances.as_ref())
+            .and_then(|f| f.last_settlement())
+            .is_some_and(|s| {
+                !s.knowledge_sharing_income.is_zero() || !s.knowledge_sharing_fee.is_zero()
+            })
+        || delta.budget.as_ref().is_some_and(|b| {
+            !b.knowledge_sharing_fee.is_zero() || !b.knowledge_sharing_income.is_zero()
+        })
+}
 
 impl Record for AuthoritativeDelta {
     fn encode(&self, w: &mut Writer) -> Result<()> {
@@ -1905,6 +1948,11 @@ impl Record for AuthoritativeDelta {
             self.date.month(),
             self.date.day(),
             self.month_ticked as u8
+                | if has_sharing(self) {
+                    KNOWLEDGE_SHARING
+                } else {
+                    0
+                }
                 | if extensions.is_some() { EXTENSIONS } else { 0 }
                 | ((self.own.is_some() as u8) << 1)
                 | ((self.budget.is_some() as u8) << 2)
@@ -1956,6 +2004,17 @@ impl Record for AuthoritativeDelta {
             }
         }
         self.tables.encode(w)?;
+        if has_sharing(self) {
+            w.var(self.tables.knowledge_sharing.len() as u64);
+            for (to, row) in &self.tables.knowledge_sharing {
+                w.name(to);
+                w.field(row)?;
+            }
+            if let Some(b) = &self.budget {
+                amount(w, b.knowledge_sharing_income);
+                amount(w, b.knowledge_sharing_fee);
+            }
+        }
         if self.lists.dynamic_countries.is_none() {
             self.lists.encode(w)?;
         }
@@ -1983,9 +2042,7 @@ impl Record for AuthoritativeDelta {
         let date = GameDate::new(i16::from_le_bytes(r.array()?), r.byte()?, r.byte()?)
             .ok_or_else(invalid)?;
         let flags = r.byte()?;
-        if flags & !(7 | EARLY_LISTS | MONTHLY_POWER | CLEAR_POWER | EXTENSIONS) != 0 {
-            return Err(invalid());
-        }
+
         let mut visibility = vec![];
         for _ in 0..r.short()? {
             visibility.push((r.short()?.into(), r.byte()?));
@@ -2032,18 +2089,42 @@ impl Record for AuthoritativeDelta {
                 _ => return Err(invalid()),
             },
             tables: TablePatch::decode(r)?,
-            lists: match early {
-                Some(lists) if lists.dynamic_countries.is_some() => lists,
-                Some(_) => return Err(invalid()),
-                None => {
-                    let lists = ListPatch::decode(r)?;
-                    if lists.dynamic_countries.is_some() {
-                        return Err(invalid());
-                    }
-                    lists
-                }
-            },
+            lists: ListPatch::default(),
             events: Vec::new(),
+        };
+        if flags & KNOWLEDGE_SHARING != 0 {
+            for _ in 0..r.count()? {
+                if delta
+                    .tables
+                    .knowledge_sharing
+                    .insert(r.name()?, r.field()?)
+                    .is_some()
+                {
+                    return Err(invalid());
+                }
+            }
+            if let Some(b) = &mut delta.budget {
+                b.knowledge_sharing_income = read_amount(r)?;
+                b.knowledge_sharing_fee = read_amount(r)?;
+                if b.knowledge_sharing_income < Money::ZERO || b.knowledge_sharing_fee < Money::ZERO
+                {
+                    return Err(invalid());
+                }
+            }
+            if !has_sharing(&delta) {
+                return Err(invalid());
+            }
+        }
+        delta.lists = match early {
+            Some(lists) if lists.dynamic_countries.is_some() => lists,
+            Some(_) => return Err(invalid()),
+            None => {
+                let lists = ListPatch::decode(r)?;
+                if lists.dynamic_countries.is_some() {
+                    return Err(invalid());
+                }
+                lists
+            }
         };
         if !delta.valid_spy_slots() {
             return Err(invalid());

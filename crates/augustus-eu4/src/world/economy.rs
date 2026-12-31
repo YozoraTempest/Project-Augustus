@@ -69,6 +69,7 @@ pub(super) fn read_modifier_values(
 fn load_layered_modifiers(
     content: &ContentRoot,
     rules: &mut EconomyRules,
+    maintenance: &mut augustus_core::StateMaintenanceRules,
 ) -> Result<ModifierValues, Error> {
     let mut subject = ModifierValues::new();
     for file in content.ordered_text_files("common/static_modifiers") {
@@ -99,13 +100,28 @@ fn load_layered_modifiers(
                     | "expanded_infrastructure"
                     | "prosperity"
             );
-            if !ordinary_block && yield_source.is_none() {
+            let weather = static_modifiers::weather_block(&block);
+            if !ordinary_block && !weather && yield_source.is_none() {
                 continue;
             }
             script::equal(&file, operator, &block)?;
             let object = value
                 .read_object()
                 .map_err(|e| Error::invalid(&file.path, e.to_string()))?;
+            if block == "in_capital_state" {
+                // Preserve the decimal rate in the dedicated capital charge, including an empty replacement.
+                maintenance.capital_state = Money::ZERO;
+                for (name, op, value) in object.fields() {
+                    let name = name.read_str();
+                    if name == "local_state_maintenance_modifier" {
+                        script::equal(&file, op, &name)?;
+                        let raw = value
+                            .read_str()
+                            .map_err(|e| Error::invalid(&file.path, e.to_string()))?;
+                        maintenance.capital_state = parse_money(&raw, &file.path, &name)?;
+                    }
+                }
+            }
             if yield_source.is_some()
                 || matches!(block.as_ref(), "autonomy_increased" | "autonomy_decreased")
             {
@@ -179,10 +195,12 @@ fn load_layered_modifiers(
                 }
                 continue;
             }
-            if matches!(
-                block.as_ref(),
-                "occupied" | "under_siege" | "devastation" | "prosperity"
-            ) {
+            if weather
+                || matches!(
+                    block.as_ref(),
+                    "occupied" | "under_siege" | "devastation" | "prosperity"
+                )
+            {
                 let rates = read_modifier_values(
                     &file,
                     &object,
@@ -195,6 +213,10 @@ fn load_layered_modifiers(
                         ) == Some(StaticBinding::Modifier(key))
                     },
                 )?;
+                if weather {
+                    rules.weather.effects.insert(block.into_owned(), rates);
+                    continue;
+                }
                 let permille = |key| match rates.get(&key) {
                     Some(ModifierValue::Permille(rate)) => Some(*rate),
                     _ => None,
@@ -283,6 +305,9 @@ fn load_layered_modifiers(
             if block == "all_nations" {
                 rules.all_nations_tax = None;
             }
+            if block == "base_values" {
+                rules.base_modifiers.remove(&ModifierKey::MaxFlagships);
+            }
             let mut merchant_seen = false;
             for (field, op, value) in object.fields() {
                 let field = field.read_str();
@@ -345,6 +370,8 @@ fn load_layered_modifiers(
 pub(super) fn load(
     content: &ContentRoot,
     defines: &crate::Defines,
+    maintenance: &mut augustus_core::StateMaintenanceRules,
+    weather: augustus_core::climate::ClimateRules,
 ) -> Result<(EconomyRules, ModifierValues), Error> {
     let economy = |key| {
         defines
@@ -353,6 +380,7 @@ pub(super) fn load(
     };
     let threshold = defines.money("NEconomy", "TRADE_PROPAGATE_THRESHOLD")?;
     let mut rules = EconomyRules {
+        weather,
         overextension_modifiers: BTreeMap::new(),
         war_taxes_monthly_mil: defines.u32("NCountry", "PS_RAISE_WAR_TAXES")?.unwrap_or(2),
         war_taxes_min_mil: defines
@@ -401,7 +429,7 @@ pub(super) fn load(
             effects: BTreeMap::new(),
         });
     }
-    let subject = load_layered_modifiers(content, &mut rules)?;
+    let subject = load_layered_modifiers(content, &mut rules, maintenance)?;
     if let Some(rate) = defines.money("NEconomy", "BASE_INTERESTS")? {
         rules.base_interest_permille = rate
             .checked_mul(Money::TEN)

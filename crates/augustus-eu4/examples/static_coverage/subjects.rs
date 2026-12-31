@@ -133,7 +133,7 @@ pub(super) fn observe(
                     (true, true) => "overlord_fallback",
                     (false, true) => "subject_missing",
                 };
-                summarize(&mut route);
+                summarize(&mut route, &Value::Null);
                 t[name] = route;
             }
         }

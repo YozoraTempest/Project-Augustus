@@ -5,8 +5,37 @@ use super::*;
 pub(super) fn annotate(b: &Block, f: &Field, t: &mut Value) {
     let id = b.name.as_str();
     let k = f.raw_key.as_str();
+    if matches!(k, "unjustified_demands" | "stability_cost_to_declare_war")
+        && t["assembly"] == "一致"
+    {
+        let peace = k == "unjustified_demands";
+        t["payment"] = json!(if peace {
+            "和谈受益国外交点"
+        } else {
+            "宣战方稳定度"
+        });
+        if t["provider"] == "revolution.target_modifiers" {
+            t["aggregate_reader"] = json!("collect_age_modifiers");
+            t["requires"] = json!("当前革命目标，非正当要求");
+        }
+        if t["blocker"].is_null() {
+            t["consumer"] = json!(if peace {
+                "quote_peace / quote_peace_treaty"
+            } else {
+                "quote_declaration"
+            });
+            t["reader_origin"] = json!("玩法接入");
+            t["reason"] = json!("报价由当前战争、对象和有效修正决定，未执行命令");
+        }
+        return;
+    }
     let provider = t["provider"].as_str().unwrap_or_default();
-    let gameplay = provider.starts_with("military_rules.war_costs.")
+    let gameplay = matches!(
+        provider,
+        "economy_rules.weather.effects"
+            | "state_maintenance_rules.capital_state"
+            | "institution_rules.knowledge_sharing"
+    ) || provider.starts_with("military_rules.war_costs.")
         || provider.starts_with("guard_rules.unit_effects")
         || matches!(
             provider,
@@ -64,8 +93,11 @@ pub(super) fn annotate(b: &Block, f: &Field, t: &mut Value) {
         (
             "faith_rules.passive",
             "positive_piety" | "negative_piety" | "karma_too_high" | "karma_too_low"
-            | "karma_just_right",
-        ) => Some(("collect_faith_resource_modifiers", "有效宗教资源与对应档位")),
+            | "karma_just_right" | "devotion" | "high_harmony" | "low_harmony",
+        ) => Some((
+            "collect_faith_resource_modifiers",
+            "有效宗教资源与对应档位，奉献度取神权政体余额",
+        )),
         ("economy_rules", "legitimacy")
         | ("economy_rules.mercantilism_modifiers", "mercantilism") => {
             Some(("collect_politics_country_modifiers", "按国家当前点数折算"))

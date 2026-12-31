@@ -252,6 +252,9 @@ impl World {
             return false;
         }
         let fleet = self.naval.fleets.get_mut(&id).unwrap();
+        if let Some(origin) = loss.flagship {
+            fleet.flagships.insert(ship, origin);
+        }
         fleet.ships.insert(ship, loss.model);
         fleet.condition.insert(
             ship,
@@ -497,6 +500,7 @@ impl World {
             health.morale = health.morale.saturating_sub(morale);
             if health.hull == 0 {
                 fleet.condition.remove(&ship);
+                let flagship = fleet.flagships.remove(&ship);
                 let model = fleet.ships.remove(&ship).unwrap();
                 for &other in fleet.ships.keys() {
                     let condition = fleet.condition.entry(other).or_default();
@@ -521,6 +525,7 @@ impl World {
                 self.naval.pending_ship_losses.insert(
                     ship,
                     PendingShipLoss {
+                        flagship,
                         model,
                         owner: country.clone(),
                         war,

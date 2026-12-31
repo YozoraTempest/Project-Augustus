@@ -390,6 +390,12 @@ impl Ord for dyn PairRef + '_ {
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DiplomacyState {
+    #[serde(
+        default,
+        skip_serializing_if = "BTreeMap::is_empty",
+        deserialize_with = "crate::unique_map::deserialize"
+    )]
+    pub(crate) knowledge_sharing: BTreeMap<String, KnowledgeSharing>,
     #[serde(default)]
     pub(crate) succession: crate::SuccessionSyncSnapshot,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
@@ -496,7 +502,20 @@ pub struct DiplomacyState {
     pub(crate) claims: BTreeMap<String, BTreeSet<u32>>,
 }
 
+/// 接收方为关系键。起止日由提议获准日和本局规则决定。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct KnowledgeSharing {
+    pub sender: String,
+    pub started_on: GameDate,
+    pub expires_on: GameDate,
+}
+
 impl DiplomacyState {
+    pub fn knowledge_sharing(&self, recipient: &str) -> Option<&KnowledgeSharing> {
+        self.knowledge_sharing.get(recipient)
+    }
+
     /// 按被吞并国查找进行中的吞并。
     pub fn annexations(&self) -> &BTreeMap<String, AnnexationProgress> {
         &self.annexations
@@ -1034,6 +1053,8 @@ pub enum DiplomaticAction {
     RevokeGuarantee,
     OfferMilitaryAccess,
     RevokeMilitaryAccess,
+    OfferKnowledgeSharing,
+    CancelKnowledgeSharing,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -1061,6 +1082,11 @@ pub struct DiplomaticOffer {
 pub enum DiplomaticOfferKind {
     Native(DiplomaticAction),
     Scripted(String),
+    DefenderCall {
+        war_id: u32,
+        religion: String,
+        generation: u64,
+    },
 }
 
 impl TributaryOffer {
@@ -1073,6 +1099,7 @@ impl DiplomaticAction {
     /// Returns the scripted rules' identifier for an action backed by a declaration.
     pub fn script_id(self) -> Option<&'static str> {
         Some(match self {
+            Self::OfferKnowledgeSharing => "knowledge_sharing",
             Self::RoyalMarriage => "royal_marriage",
             Self::BreakMarriage | Self::BreakRoyalMarriage => "break_marriage",
             Self::OfferAlliance => "allianceaction",
@@ -1108,6 +1135,7 @@ impl DiplomaticAction {
                 | Self::OfferTributary
                 | Self::AskForTributary
                 | Self::OfferMilitaryAccess
+                | Self::OfferKnowledgeSharing
         )
     }
 }
@@ -1148,6 +1176,8 @@ pub enum DiplomacyError {
     ScriptRequirements,
     #[error(transparent)]
     ScriptEffect(crate::script::ScriptError),
+    #[error("knowledge sharing is unavailable")]
+    KnowledgeSharingUnavailable,
     #[error("tributary relationship unavailable")]
     TributaryUnavailable,
     #[error("no matching live tributary offer")]
@@ -1240,6 +1270,7 @@ impl DiplomacyError {
         match self {
             Self::ScriptRequirements => "diplomacy.script_requirements",
             Self::ScriptEffect(error) => error.error_code(),
+            Self::KnowledgeSharingUnavailable => "diplomacy.knowledge_sharing_unavailable",
             Self::TributaryUnavailable => "diplomacy.tributary_unavailable",
             Self::InvalidTributaryOffer => "diplomacy.invalid_tributary_offer",
             Self::InvalidOffer => "diplomacy.invalid_offer",

@@ -44,7 +44,25 @@ fn conditional_ledger_uses_live_unity_and_expires_only_the_timed_entry() {
             ),
         ],
     );
-    let game = opening(&stack(&[mint])).unwrap();
+    let content = stack(&[mint]);
+    let game = opening(&content).unwrap();
+    let rows = audit::report_at(
+        &scan::scan(&content).unwrap(),
+        Some(game.state()),
+        Some(game.start_date()),
+    );
+    let values = &rows
+        .iter()
+        .find(|b| b["name"] == "religious_unity" && b["layer_id"] == "mint")
+        .unwrap()["fields"];
+    let monthly = &values[0]["trace"];
+    let gain = &values[1]["trace"];
+    assert_eq!(monthly["consumption"], "预览", "{monthly}");
+    assert_eq!(monthly["aggregate"], "已见明细");
+    assert_eq!(gain["consumption"], "主动正增系数", "{gain}");
+    assert_eq!(gain["aggregate"], "已见明细");
+    assert!(gain["sample"]["projected_delta"].is_null());
+    assert_eq!(gain["settlement"], "未执行");
     let start = game.start_date();
     let read = |w: &World, date| w.power_monthly_breakdown("FRA", "mint", "seals", date, None);
     let initial = game.state();
@@ -66,6 +84,20 @@ fn conditional_ledger_uses_live_unity_and_expires_only_the_timed_entry() {
             .unwrap()
     };
     change(&mut world, PowerChange::AddMilli(100));
+    assert!(matches!(
+        world.change_government_power(
+            "FRA",
+            "mint",
+            "seals",
+            PowerChange::AddMilli(-1),
+            start,
+            None,
+            None
+        ),
+        Err(augustus_core::script::ScriptError::Mechanic(
+            augustus_core::MechanicBlock::UncalibratedGain
+        ))
+    ));
     assert_eq!(read(&world, start).unwrap().balance.value_milli, 125);
     assert_eq!(read(&world, start).unwrap().monthly_micro, 136_123);
     assert_eq!(read(&world, expires).unwrap().monthly_micro, 36_123);
@@ -484,6 +516,34 @@ fn real_fervor_separates_peace_income_from_deferred_sources() {
     let game = rules.opening(Some("1444.11.11"), None, None).unwrap();
     let date = game.start_date();
     let mut w = game.into_world();
+    // 七包实装的护教规则与限时段。借款仅用于取得称号，调用模拟已核实的拒绝答复。
+    let mut defender = w.clone();
+    let cost = defender
+        .script_catalog()
+        .faith_rules
+        .defender_of_faith
+        .as_ref()
+        .unwrap()
+        .cost;
+    while defender.country("FRA").unwrap().finances.treasury() < cost {
+        defender.take_loan("FRA", date).unwrap();
+    }
+    defender.claim_defender_of_faith("FRA", date).unwrap();
+    defender.refuse_defender_call("FRA", date).unwrap();
+    assert_eq!(defender.is_defender_of_faith("FRA"), Ok(false));
+    let id = augustus_core::FaithResourceRules::DEFENDER_REFUSAL;
+    let penalty = defender.script_state().country_modifiers["FRA"]
+        .iter()
+        .find(|m| m.id == id)
+        .unwrap();
+    assert_eq!(penalty.expires_on, date.checked_add_days(1800));
+    let rep = defender
+        .country_modifier_breakdown("FRA", ModifierKey::DiplomaticReputation)
+        .unwrap();
+    assert!(rep.entries.iter().any(
+        |e| matches!(&e.source, ModifierSource::TimedModifier{id:source} if source==id)
+            && e.value == ModifierValue::Flat(-Money::ONE)
+    ));
     w.change_state_religion("VEN", "reformed", date, FaithChangeOrigin::Script, None)
         .unwrap();
     // 1444 年只改国教不会启用尚未出现的宗教。按开局路径让有地国家的国教
@@ -510,10 +570,11 @@ fn real_fervor_separates_peace_income_from_deferred_sources() {
     assert_eq!(preview.kind, Fervor);
     assert_eq!(preview.external_micro, 0);
     assert_eq!(trace("peace")["observation"], "信仰月度预览");
-    for id in ["devotion", "defender_of_faith"] {
-        assert!(trace(id)["blocker"].is_string());
-        assert!(trace(id)["sample"].is_null());
-    }
+    assert!(trace("defender_of_faith")["blocker"].is_string());
+    assert!(trace("defender_of_faith")["sample"].is_null());
+    // 威尼斯仍为共和国。奉献度来源已可用，但不能由共和传统替代。
+    assert!(!preview.sources.iter().any(|row| matches!(&row.source, ModifierSource::FaithResource { section, .. } if section == "devotion")));
+    assert!(trace("devotion")["blocker"].is_null());
     let settle = |mut world: World| {
         let mut sim = Simulation::new(date);
         sim.advance_days(&mut world, 20, Some("VEN"));
@@ -528,4 +589,365 @@ fn real_fervor_separates_peace_income_from_deferred_sources() {
     eprintln!("VEN fervor with peace {actual}, without {without}");
     assert_eq!(actual - without, peace.values[&Fervor]);
     assert!(actual > without);
+}
+
+#[test]
+fn defender_refusal_ends_only_the_current_term_and_refreshes_one_timed_penalty() {
+    use augustus_core::{DefenderOfFaithError as Error, FaithResourceRules, SavedGame};
+    let (charter,_dir) = layer("refuge", &[
+        ("common/defines/refuge.lua", "NDefines.NDiplomacy.DEFENDER_OF_FAITH_COST = 0\nNDefines.NDiplomacy.DEFENDER_OF_FAITH_MONTHS = 4\nNDefines.NDiplomacy.DEFENDER_OF_FAITH_PENALTY_DAYS = 51"),
+        ("common/religions/oath.txt", "sky = { defender_of_faith = yes dawn = { icon = 1 } }"),
+        ("common/defender_of_faith/circles.txt", "one = { level = 1 range_to = 5 modifier = { diplomatic_reputation = 2 } same_faith_modifier = { diplomatic_reputation = 0.5 } }
+        two = { level = 2 range_from = 5 range_to = 10 modifier = {} }
+        three = { level = 3 range_from = 10 range_to = 20 modifier = {} }
+        four = { level = 4 range_from = 20 range_to = 50 modifier = {} }
+        five = { level = 5 range_from = 50 modifier = {} }"),
+        ("common/governments/oath.txt","monarchy = { basic_reform = crown }"),
+        ("common/government_reforms/oath.txt","crown = { basic_reform = yes monarchy = yes government_abilities = { hearth } }"),
+        ("common/government_mechanics/oath.txt","hearth = { available = { always = yes } powers = { asha_vahishta = { max = 100 } } }"),
+        ("history/countries/FRA - Fen.txt","capital = 2 technology_group = belt government = monarchy religion = dawn"),
+        ("history/countries/ENG - Ember.txt","capital = 5 technology_group = belt government = monarchy religion = dawn"),
+        ("common/static_modifiers/oath.txt","defender_of_faith = { monthly_asha_vahishta = 0.25 } defender_of_faith_refused_cta = { diplomatic_reputation = -1 monthly_asha_vahishta = -2 }"),
+    ]);
+    let (high, _high) = layer(
+        "edict",
+        &[(
+            "common/static_modifiers/edict.txt",
+            "defender_of_faith_refused_cta = { diplomatic_reputation = -1 monthly_asha_vahishta = -0.125123 }",
+        )],
+    );
+    let (empty, _empty) = layer(
+        "withdraw",
+        &[(
+            "common/static_modifiers/remove.txt",
+            "defender_of_faith_refused_cta = {}",
+        )],
+    );
+    let (zero, _zero) = layer(
+        "no_term",
+        &[(
+            "common/defines/zero.lua",
+            "NDefines.NDiplomacy.DEFENDER_OF_FAITH_PENALTY_DAYS = 0",
+        )],
+    );
+    let (event, _event) = layer(
+        "event",
+        &[(
+            "common/event_modifiers/event.txt",
+            "defender_of_faith_refused_cta = { diplomatic_reputation = -9 }",
+        )],
+    );
+    let id = FaithResourceRules::DEFENDER_REFUSAL;
+    let rep = |w: &World, tag: &str| {
+        w.country_modifier_breakdown(tag, ModifierKey::DiplomaticReputation)
+            .unwrap()
+            .flat_total
+    };
+    for (layers, penalty) in [
+        (vec![], -2_000_000),
+        (vec![high.clone()], -125_123),
+        (vec![high, empty], 0),
+        (vec![zero], 0),
+    ] {
+        let mut all = vec![charter.clone()];
+        all.extend(layers);
+        let game = opening(&stack(&all)).unwrap();
+        let date = game.start_date();
+        let mut w = game.state().clone();
+        let query = |w: &World, d| {
+            w.power_monthly_breakdown("FRA", "hearth", "asha_vahishta", d, None)
+                .unwrap()
+        };
+        w.change_government_power(
+            "FRA",
+            "hearth",
+            "asha_vahishta",
+            PowerChange::SetMilli(10_000),
+            date,
+            None,
+            None,
+        )
+        .unwrap();
+        w.claim_defender_of_faith("FRA", date).unwrap();
+        assert_eq!(query(&w, date).monthly_micro, 250_000);
+        assert_eq!(rep(&w, "FRA"), Money::new(25, 1));
+        assert_eq!(rep(&w, "ENG"), Money::new(5, 1));
+        assert_eq!(w.refuse_defender_call("ENG", date), Err(Error::NotHolder));
+        assert_eq!(
+            w.refuse_defender_call("FRA", GameDate::new(1444, 11, 10).unwrap()),
+            Err(Error::InvalidDate)
+        );
+        assert_eq!(w.is_defender_of_faith("FRA"), Ok(true));
+        w.refuse_defender_call("FRA", date).unwrap();
+        assert_eq!(w.refuse_defender_call("FRA", date), Err(Error::NotHolder));
+        assert_eq!(w.capture_defender_of_faith().terms[0].lost_on, Some(date));
+        assert_eq!(w.defender_of_faith_tier("FRA"), Ok(None));
+        assert_eq!(rep(&w, "ENG"), Money::ZERO);
+        let expected = if penalty == 0 {
+            Money::ZERO
+        } else {
+            -Money::ONE
+        };
+        assert_eq!(rep(&w, "FRA"), expected);
+        assert_eq!(query(&w, date).monthly_micro, penalty);
+        let mut sim = Simulation::new(date);
+        sim.advance_days(&mut w, 20, Some("FRA"));
+        let save = SavedGame::capture(&w, &sim, "FRA");
+        let mut resumed = save.restore(game.state()).unwrap();
+        let first = query(&resumed.world, sim.clock().date()).balance;
+        assert_eq!(
+            first.value_milli * 1000 + i64::from(first.remainder_micro),
+            10_000_000 + penalty
+        );
+        assert_eq!(rep(&resumed.world, "FRA"), expected);
+        resumed
+            .simulation
+            .advance_days(&mut resumed.world, 31, Some("FRA"));
+        let next = resumed.simulation.clock().date();
+        assert_eq!(query(&resumed.world, next).balance, first);
+        assert_eq!(rep(&resumed.world, "FRA"), Money::ZERO);
+        assert_eq!(resumed.world.is_defender_of_faith("FRA"), Ok(false));
+        if penalty != 0 {
+            w.claim_defender_of_faith("FRA", sim.clock().date())
+                .unwrap();
+            assert_eq!(rep(&w, "FRA"), Money::new(15, 1));
+            w.refuse_defender_call("FRA", sim.clock().date()).unwrap();
+            assert_eq!(query(&w, next).monthly_micro, penalty);
+            let list = &w.script_state().country_modifiers["FRA"];
+            assert_eq!(list.iter().filter(|m| m.id == id).count(), 1);
+            assert_eq!(
+                query(&w, date.checked_add_days(71).unwrap()).monthly_micro,
+                0
+            );
+        }
+    }
+    let game = opening(&stack(&[charter, event])).unwrap();
+    let mut w = game.state().clone();
+    w.claim_defender_of_faith("FRA", game.start_date()).unwrap();
+    w.refuse_defender_call("FRA", game.start_date()).unwrap();
+    assert_eq!(rep(&w, "FRA"), Money::ZERO);
+    assert!(
+        !w.script_catalog()
+            .power_support("hearth", "asha_vahishta")
+            .supported
+    );
+}
+
+#[test]
+fn knowledge_sharing_pays_for_one_capital_area_and_one_government_account() {
+    use augustus_core::{
+        Command, DiplomaticAction, InstitutionDef,
+        script::{ProvinceGeography, TriggerExpr},
+    };
+    let (mut dlc, _dlc) = layer("Rule Britannia", &[]);
+    dlc.kind = LayerKind::Dlc;
+    let (lower, _lower) = layer(
+        "exchange",
+        &[
+            (
+                "common/defines/exchange.lua",
+                "NDefines.NDiplomacy.KNOWLEDGE_SHARING_DURATION_YEARS = 10\nNDefines.NDiplomacy.KNOWLEDGE_SHARING_COST_PERCENT_MONTHLY = 10.0\nNDefines.NDiplomacy.KNOWLEDGE_SHARING_INSTITUTION_GROWTH_MONTHLY = 1.0",
+            ),
+            (
+                "common/governments/press.txt",
+                "monarchy = { reform_levels = { office = { reforms = { press } } } }",
+            ),
+            (
+                "common/government_reforms/press.txt",
+                "press = { monarchy = yes government_abilities = { exchange } }",
+            ),
+            (
+                "common/government_mechanics/press.txt",
+                "exchange = { available = { always = yes } powers = { russian_modernization = { max = 2 } } }",
+            ),
+            (
+                "history/countries/FRA - Fen.txt",
+                "capital = 2 technology_group = belt government = monarchy add_government_reform = press monarch = { name = Vale adm = 3 dip = 1 mil = 2 }",
+            ),
+            (
+                "common/static_modifiers/z.txt",
+                "knowledge_sharing = { institution_growth = 12 monthly_russian_modernization = 0.06 }",
+            ),
+        ],
+    );
+    for (block, growth, power) in [
+        (None, 1000, 60000),
+        (
+            Some("institution_growth = 6 monthly_russian_modernization = 0.06"),
+            500,
+            60000,
+        ),
+        (
+            Some("institution_growth = 12 monthly_russian_modernization = 0.025123"),
+            1000,
+            25123,
+        ),
+        (
+            Some("institution_growth = 0 monthly_russian_modernization = 0"),
+            0,
+            0,
+        ),
+        (Some("institution_growth = 12"), 1000, 0),
+        (Some("monthly_russian_modernization = 0.06"), 0, 60000),
+        (Some(""), 0, 0),
+    ] {
+        let (higher, _higher) = layer(
+            "replace",
+            &[(
+                "common/static_modifiers/a.txt",
+                &format!("knowledge_sharing = {{ {} }}", block.unwrap_or_default()),
+            )],
+        );
+        let mut layers = vec![dlc.clone(), lower.clone()];
+        if block.is_some() {
+            layers.push(higher);
+        }
+        let content = stack(&layers);
+        let game = opening(&content).unwrap();
+        let date = game.start_date();
+        let mut w = game.into_world();
+        let mut rules = w.institution_rules().clone();
+        rules.definitions = vec![InstitutionDef {
+            id: "printing".into(),
+            historical_start_year: 1444,
+            historical_start_province: Some(4),
+            history_trigger: TriggerExpr::ProvinceId(4),
+            trade_company_efficiency: None,
+            bonus: vec![],
+            can_start: TriggerExpr::Always(false),
+            can_embrace: TriggerExpr::Always(true),
+            spread_rules: vec![],
+        }];
+        w = w
+            .with_script_geography(
+                [1, 2, 3]
+                    .map(|p| {
+                        (
+                            p,
+                            ProvinceGeography {
+                                area: Some(if p == 3 { "outback" } else { "bay" }.into()),
+                                ..Default::default()
+                            },
+                        )
+                    })
+                    .into(),
+            )
+            .with_visibility_map([], [("ENG".into(), vec![1, 2, 3, 4, 5, 6])].into())
+            .with_institution_rules(rules, date);
+        let read = |w: &World, date| {
+            w.power_monthly_breakdown("FRA", "exchange", "russian_modernization", date, None)
+                .unwrap()
+        };
+        let action = Command::DiplomaticMission {
+            actor: "ENG".into(),
+            target: "FRA".into(),
+            action: DiplomaticAction::OfferKnowledgeSharing,
+        };
+        if block == Some("") {
+            assert!(w.execute(action, date).is_err());
+            continue;
+        }
+        let before = read(&w, date).monthly_micro;
+        w.execute(action, date).unwrap();
+        assert_eq!(read(&w, date).monthly_micro - before, power);
+        if block.is_none() {
+            let rows = audit::report_at(&scan::scan(&content).unwrap(), Some(&w), Some(date));
+            let fields = rows
+                .iter()
+                .find(|b| b["name"] == "knowledge_sharing" && b["last_layer_block"] == true)
+                .unwrap()["fields"]
+                .as_array()
+                .unwrap();
+            let trace = |key: &str| &fields.iter().find(|f| f["raw_key"] == key).unwrap()["trace"];
+            let growth_trace = trace("institution_growth");
+            assert_eq!(growth_trace["sample"]["recipient"], "FRA", "{growth_trace}");
+            assert_eq!(growth_trace["sample"]["sender"], "ENG");
+            assert_eq!(growth_trace["sample"]["monthly_growth"], growth);
+            let account = trace("monthly_russian_modernization");
+            assert_eq!(account["sample"]["country"], "FRA", "{account}");
+            assert_eq!(account["settlement"], "未执行");
+        }
+        assert_eq!(w.institution_monthly_growth(1, "printing", date), growth);
+        assert_eq!(w.institution_monthly_growth(3, "printing", date), 0);
+        let mut sim = Simulation::new(date);
+        sim.advance_days(&mut w, 20, Some("FRA"));
+        assert_eq!(w.institutions().progress(2, "printing"), growth);
+        let b = read(&w, sim.clock().date()).balance;
+        assert_eq!(
+            b.value_milli * 1000 + i64::from(b.remainder_micro),
+            before + power
+        );
+    }
+}
+
+#[test]
+#[ignore = "requires EU4_GAME_DIR with Emperor and the 1.37.5 expansion set"]
+fn real_revolution_target_reduces_the_recipient_cost_of_unclaimed_land() {
+    use augustus_eu4::assets::dlc::rule_packs;
+    let root = std::path::PathBuf::from(std::env::var_os("EU4_GAME_DIR").unwrap());
+    let mut selection = RulesPreset::PureFiles.selection();
+    selection.dlcs = rule_packs(&root)
+        .unwrap()
+        .into_iter()
+        .map(|pack| pack.id)
+        .collect();
+    let rules = assemble_rules(&root, &ModCatalog::default(), selection).unwrap();
+    let game = rules.opening(Some("1804.5.18"), None, None).unwrap();
+    let date = game.start_date();
+    let mut w = game.into_world().with_opening_wars(
+        vec![OpeningWarSpec {
+            started_on: date,
+            casus_belli: CasusBelli::NoCb,
+            attackers: vec![("FRA".into(), date)],
+            defenders: vec![("QNG".into(), date)],
+        }],
+        vec![],
+    );
+    let key = ModifierKey::UnjustifiedDemands;
+    assert!(w.is_revolution_target("FRA"));
+    assert!(
+        w.revolution_target_modifiers()
+            .contains(&(key, ModifierValue::Permille(-500)))
+    );
+    let peace = &w.diplomacy_rules().peace;
+    assert_eq!(
+        (
+            peace.non_goal_power_permille,
+            peace.primitive_power_permille,
+            peace.rival_power_reduction_permille,
+            peace.max_option_dip
+        ),
+        (2500, 0, -330, 200)
+    );
+    let sharing = w.institution_rules().knowledge_sharing.unwrap();
+    assert_eq!(
+        (
+            sharing.duration_months,
+            sharing.income_fraction,
+            sharing.growth_milli_per_year
+        ),
+        (120, Money::new(1, 1), 12000)
+    );
+    assert_eq!(
+        w.script_catalog()
+            .faith_rules
+            .defender_of_faith
+            .as_ref()
+            .unwrap()
+            .refusal_trust_milli,
+        -15000
+    );
+    let province = w.country("QNG").unwrap().capital.unwrap();
+    let quote = |world: &World| world.quote_peace("FRA", "QNG", &[province], date).unwrap();
+    let discounted = quote(&w);
+    let mut state = w.capture_revolution();
+    state.target = Default::default();
+    w.restore_revolution(state);
+    let ordinary = quote(&w);
+    println!(
+        "FRA/QNG {province} development {} DIP {} vs {}",
+        ordinary.demands[0].development, discounted.diplomatic_power, ordinary.diplomatic_power
+    );
+    assert_eq!(discounted.cost_milli, ordinary.cost_milli);
+    assert!(discounted.diplomatic_power < ordinary.diplomatic_power);
 }

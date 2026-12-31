@@ -263,7 +263,7 @@ impl World {
         Some(total)
     }
 
-    fn opinion_land_neighbors(&self, observer: &str, target: &str) -> bool {
+    pub(in crate::world) fn opinion_land_neighbors(&self, observer: &str, target: &str) -> bool {
         let (Some(left), Some(right)) =
             (self.owned_land.get(observer), self.owned_land.get(target))
         else {

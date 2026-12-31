@@ -86,6 +86,9 @@ impl World {
                 }
                 health.hull > 0
             });
+            fleet
+                .flagships
+                .retain(|key, _| fleet.ships.contains_key(key));
             fleet.condition.retain(|_, health| health.hull != 0);
             let country = fleet.country.clone();
             let lost_ships = fleet.ships.len() < count;

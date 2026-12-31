@@ -411,8 +411,14 @@ func _refresh(change: Dictionary) -> void:
 				diplomats.append({"id": diplomat.id, "name": name, "left": GameSession.assets.localise_eu4(diplomat.status),
 					"right": detail, "tip": "%s: %s" % [status, detail], "target": diplomat.province})
 		for siege: Dictionary in info.sieges:
-			sieges.append({"id": siege.province, "value": "%d/%d" % [siege.days, siege.phase_days],
-				"name": siege.province_name, "target": siege.province})
+			var entry := {"id": siege.province, "value": "%d/%d" % [siege.days, siege.phase_days],
+				"name": siege.province_name, "target": siege.province}
+			if siege.get("assaulting", false):
+				entry.tip = tr("AUG_ASSAULT_ACTIVE")
+			elif int(siege.get("assault_cost", -1)) >= 0:
+				entry.assault = true
+				entry.tip = tr("AUG_ASSAULT_ORDER").format({"cost": siege.assault_cost})
+			sieges.append(entry)
 		for project: Dictionary in info.recruitments:
 			var remaining := str(project.days_remaining)
 			var days := _loc("OUTLINER_NUM_DAYS").replace("$NUM$", remaining)
@@ -616,6 +622,9 @@ func _activate_row(category: String, row: Control) -> void:
 		# 对局选择回调只为新加入选择的舰队播放音效。
 		if was_selected and _map.selected_fleet == entry.id:
 			GameSession.ui_feedback.play_cue("boat_click")
+	elif category == "SIEGES" and entry.get("assault", false) and Input.is_key_pressed(KEY_SHIFT):
+		var result := await GameSession.dispatch_command("assault_fort", {"province_id": entry.target})
+		if not result.ok: GameSession.ui_feedback.play_cue("illegal_moveorder")
 	elif entry.get("target", 0) != 0:
 		_map.focus_province(entry.target)
 

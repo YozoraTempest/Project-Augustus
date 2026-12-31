@@ -38,6 +38,9 @@ pub(super) fn inbox(session: &AugustusSession) -> VarDictionary {
             let (title, detail) = match &offer.kind {
                 Kind::Native(action) => {
                     let (title, detail) = match action {
+                        A::OfferKnowledgeSharing => {
+                            ("KNOWLEDGE_SHARING_TITLE", "OFFER_KNOWLEDGESHAREDESC")
+                        }
                         A::OfferAlliance => ("ALLIANCETITLE", "ALLIANCEREQDESC"),
                         A::RoyalMarriage => ("MARREQTITLE", "MARREQDESC"),
                         A::OfferMilitaryAccess => ("OFFERMILACCTITLE", "MILACC_OFFER_REQ_DESC"),
@@ -51,6 +54,12 @@ pub(super) fn inbox(session: &AugustusSession) -> VarDictionary {
                             .unwrap_or_default(),
                     )
                 }
+                Kind::DefenderCall { .. } => (
+                    tooltip::english(world, "CALLTITLE")
+                        .unwrap_or(generic)
+                        .to_owned(),
+                    label(world, "CALL_DEFENDER_OF_FAITH_DECLINE_PENALTY").to_owned(),
+                ),
                 Kind::Scripted(id) => {
                     let mut scope = ScopeContext::country(&offer.actor);
                     scope.from = ScopeTarget::Country(player.to_owned());

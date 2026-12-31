@@ -1272,6 +1272,9 @@ impl World {
             && self.is_defender_of_faith(tag) != Ok(true);
         if lost {
             self.end_defender_term(tag, date);
+        } else if !self.diplomacy.diplomatic_offers.is_empty() {
+            // 被保卫国也可能因改宗或成为附庸而不再有资格。
+            self.prune_defender_calls(date);
         }
         if let Some(religion) = self.country(tag).and_then(|c| c.religion.clone()) {
             self.refresh_defender_modifiers(&religion);
@@ -1817,6 +1820,30 @@ impl World {
             return;
         }
         self.collect_defender_modifiers(tag, key, out);
+        // 神权政体也可信奉没有独立宗教账户的宗教。
+        if let Some(segment) = rules.passive.get("devotion")
+            && matches!(
+                segment.support.status,
+                FaithSupportStatus::Supported | FaithSupportStatus::Partial
+            )
+            && let Some(offset) = self.devotion_offset_milli(tag)
+            && offset != 0
+        {
+            for (declared, value) in &segment.modifiers {
+                if *declared == key
+                    && let Some(value) = scale_faith_modifier(*value, i128::from(offset), 100_000)
+                    && !modifier_value_is_zero(value)
+                {
+                    out.push(ModifierEntry {
+                        scope: ModifierScope::Country,
+                        source: ModifierSource::GovernmentBasis {
+                            id: "devotion".into(),
+                        },
+                        value,
+                    });
+                }
+            }
+        }
         let Ok((kind, resolved)) = self.resolve_active_faith_ref(tag) else {
             return;
         };
@@ -1870,8 +1897,24 @@ impl World {
             }
         }
         match kind {
-            FaithResourceKind::Piety => {
-                let (segment, numerator, denominator) = if truth > 0 && bounds.max > 0 {
+            FaithResourceKind::Piety | FaithResourceKind::Harmony => {
+                let (segment, numerator, denominator) = if kind == FaithResourceKind::Harmony {
+                    // 起始值可由内容修改，不改变 0/50/100 的低、中、高分界。
+                    let midpoint = 50 * crate::FAITH_MICRO_PER_UNIT;
+                    let delta = truth - midpoint;
+                    if delta == 0 {
+                        return;
+                    }
+                    (
+                        if delta > 0 {
+                            "high_harmony"
+                        } else {
+                            "low_harmony"
+                        },
+                        i128::from(delta.abs()),
+                        i128::from(midpoint),
+                    )
+                } else if truth > 0 && bounds.max > 0 {
                     ("positive_piety", i128::from(truth), i128::from(bounds.max))
                 } else if truth < 0 && bounds.min < 0 {
                     (
@@ -1959,9 +2002,7 @@ impl World {
                     });
                 }
             }
-            FaithResourceKind::ChurchPower
-            | FaithResourceKind::Harmony
-            | FaithResourceKind::Fervor => {}
+            FaithResourceKind::ChurchPower | FaithResourceKind::Fervor => {}
         }
     }
 
@@ -2299,7 +2340,7 @@ impl World {
                 1,
             ),
             DefenderOfFaith => (i128::from(self.is_defender_of_faith(tag).ok()?), 1),
-            Devotion => return None,
+            Devotion => (i128::from(self.devotion_offset_milli(tag)?), 100_000),
         })
     }
 }
@@ -2472,6 +2513,50 @@ impl World {
         Ok(())
     }
 
+    /// 由战争答复在核实护教召唤与对应战争后调用。普通拒盟不走这里。
+    /// 失去称号不需要扣费。重领不清除旧惩罚，下一次有效拒绝刷新同名期限。
+    pub fn refuse_defender_call(&mut self, tag: &str, date: GameDate) -> Result<(), DefenderError> {
+        if !self.is_defender_of_faith(tag)? {
+            return Err(DefenderError::NotHolder);
+        }
+        let term = self
+            .faith_resources(tag)
+            .and_then(FaithResourceState::current_defender_term)
+            .ok_or(DefenderError::NotHolder)?;
+        if date < term.acquired_on {
+            return Err(DefenderError::InvalidDate);
+        }
+        let religion = term.religion.clone();
+        let id = FaithResourceRules::DEFENDER_REFUSAL;
+        if let Some(days) = self.defender_rules(&religion)?.refusal_penalty_days
+            && days > 0
+            && !self.script_catalog.ambiguous_modifiers.contains(id)
+            && self.script_catalog.modifiers.get(id).is_some_and(|def| {
+                def.invalid_keys.is_empty()
+                    && (!def.values.is_empty() || !def.power_values.is_empty())
+            })
+        {
+            // AddModifier 在写入前检查截止日期；出错时原任期仍有效。
+            self.script_change(
+                &ScopeContext::country(tag),
+                &crate::script::EffectStmt::AddModifier {
+                    id: id.into(),
+                    duration: Some(days),
+                    hidden: false,
+                },
+                date,
+                None,
+            )
+            .map_err(|err| match err {
+                crate::script::ScriptError::InvalidDate => DefenderError::InvalidDate,
+                _ => DefenderError::MissingRules,
+            })?;
+        }
+        self.end_defender_term(tag, date);
+        self.refresh_defender_modifiers(&religion);
+        Ok(())
+    }
+
     fn end_defender_term(&mut self, tag: &str, date: GameDate) {
         if let Some(term) = self.country_mut(tag).and_then(|country| {
             country
@@ -2482,12 +2567,16 @@ impl World {
                 .find(|term| term.lost_on.is_none())
         }) {
             term.lost_on = Some(date);
+            self.prune_defender_calls(date);
             self.invalidate_defender_country(tag);
         }
     }
 
     fn invalidate_defender_country(&mut self, tag: &str) {
-        let mut domains = DirtyDomains::FAITH | DirtyDomains::SCRIPT | DirtyDomains::MODIFIERS;
+        let mut domains = DirtyDomains::FAITH
+            | DirtyDomains::SCRIPT
+            | DirtyDomains::MODIFIERS
+            | DirtyDomains::GOVERNMENT_MECHANICS;
         if let Some(rules) = &self.script_catalog.faith_rules.defender_of_faith {
             for tier in &rules.tiers {
                 for (key, _) in tier.modifiers.iter().chain(&tier.same_faith_modifiers) {
@@ -2910,6 +2999,9 @@ fn faith_modifier_keys_for(rules: &FaithResourceRules) -> BTreeSet<ModifierKey> 
         }
     }
     for segment in [
+        "devotion",
+        "high_harmony",
+        "low_harmony",
         "positive_piety",
         "negative_piety",
         "karma_just_right",

@@ -51,6 +51,7 @@ fn occupation_follows_stationary_armies_and_clears_abandoned_progress() {
             movement: None,
             battle_id: None,
             retreating: false,
+            landing: None,
             retreat_shattered: None,
             exiled: false,
             retreat_previous: None,

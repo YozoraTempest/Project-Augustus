@@ -178,6 +178,16 @@ impl World {
                 return Err(SaveError::InvalidWar);
             }
         }
+        for (recipient, row) in &diplomacy.knowledge_sharing {
+            if !countries(recipient)
+                || !countries(&row.sender)
+                || !self.valid_sharing_dates(recipient, row, date)
+            {
+                return Err(SaveError::InvalidDomain(
+                    "game.diplomacy.knowledge_sharing".into(),
+                ));
+            }
+        }
         for (member, leader) in &diplomacy.trade_league_leaders {
             if !countries(member)
                 || !countries(leader)
@@ -724,7 +734,7 @@ impl World {
         mut provinces: BTreeMap<u32, Province>,
         date: GameDate,
         restore: crate::save::WorldRestore,
-    ) -> Result<Self, SaveError> {
+    ) -> Result<(Self, Vec<crate::ResumedCapitalOccupation>), SaveError> {
         let crate::save::WorldRestore {
             campaign,
             court,
@@ -945,13 +955,29 @@ impl World {
             province.terrain_defence = self.provinces[id].terrain_defence;
             province.terrain_building_slots = self.provinces[id].terrain_building_slots;
         }
+        let mut resumed = Vec::new();
         for country in &countries {
             if let Some(id) = country.capital
                 && let Some(p) = provinces.get_mut(&id)
                 && p.owner.as_deref() == Some(country.tag())
             {
                 let level = self.preview_fort_level(id, p, country);
-                super::siege::reconcile_saved_capital(id, p, level, &wars, military);
+                if level == 0 {
+                    // 必须在军队、战争和修正全部恢复后才能判定无堡占领资格。
+                    let stock = p.garrison.take();
+                    if let Some(siege) = p.siege.take() {
+                        if p.occupation.is_some() || p.fort_mothballed {
+                            return Err(WorldError::InvalidSiege { province: id }.into());
+                        }
+                        resumed.push(crate::ResumedCapitalOccupation {
+                            province: id,
+                            garrison: stock.ok_or(WorldError::InvalidSiege { province: id })?,
+                            siege,
+                        });
+                    }
+                } else {
+                    super::siege::reconcile_saved_capital(id, p, level, &wars, military);
+                }
             }
         }
         // Construction clamps to the opening cap. Restore saved men against the
@@ -980,6 +1006,7 @@ impl World {
         restored.diplomacy_rules.covert = self.diplomacy_rules.covert.clone();
         let mut ties = diplomacy.state;
         let succession = std::mem::take(&mut ties.succession);
+        restored.institution_rules = self.institution_rules.clone();
         restored.restore_diplomacy(ties, date)?;
         if !restored.saved_court_consistent(&court, date) || !restored.restore_court(court) {
             return Err(SaveError::InvalidDomain("game.court".into()));
@@ -1041,7 +1068,6 @@ impl World {
         restored.colony_rules = self.colony_rules.clone();
         restored.age_rules = self.age_rules.clone();
         restored.disaster_rules = self.disaster_rules.clone();
-        restored.institution_rules = self.institution_rules.clone();
         restored.capital_rules = self.capital_rules.clone();
         restored
             .restore_trade_centers_and_ports(trade_centers)
@@ -1143,6 +1169,14 @@ impl World {
         restored
             .restore_defender_of_faith(defender_of_faith, date)
             .map_err(|e| SaveError::InvalidDomain(format!("game.defender_of_faith: {e}")))?;
+        if restored.diplomacy.diplomatic_offers.values().any(|o| {
+            matches!(o.kind, crate::DiplomaticOfferKind::DefenderCall { .. })
+                && !restored.valid_defender_call(o, date)
+        }) {
+            return Err(SaveError::InvalidDomain(
+                "game.diplomacy.defender_call".into(),
+            ));
+        }
         restored
             .restore_trade_propagation(trade_propagation, date)
             .map_err(SaveError::InvalidDomain)?;
@@ -1172,7 +1206,7 @@ impl World {
         restored.validate_saved_capacities(date)?;
         // Rebuilding projections does not constitute a simulation tick.
         restored.change_log = Default::default();
-        Ok(restored)
+        Ok((restored, resumed))
     }
 
     fn validate_saved_capacities(&self, date: GameDate) -> Result<(), SaveError> {

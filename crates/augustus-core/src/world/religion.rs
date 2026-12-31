@@ -715,8 +715,11 @@ impl super::World {
     }
 
     fn mark_conversion(&mut self, id: u32, tag: &str) {
-        self.change_log
-            .province(D::PROVINCE_ECO | D::TREASURY | D::MODIFIERS, id, Some(tag));
+        self.change_log.province(
+            D::PROVINCE_ECO | D::TREASURY | D::MODIFIERS | D::REBELS | D::INSTITUTIONS,
+            id,
+            Some(tag),
+        );
     }
 
     pub(crate) fn advance_conversions(&mut self, date: GameDate) {

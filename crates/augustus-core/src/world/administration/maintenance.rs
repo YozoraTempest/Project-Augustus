@@ -166,6 +166,10 @@ impl World {
             .min()
             .and_then(|d| u32::try_from(d).ok())
     }
+    pub fn state_maintenance_rules(&self) -> Option<&StateMaintenanceRules> {
+        self.state_maintenance.as_ref().map(|map| &map.rules)
+    }
+
     /// Install opening geography independently of travel speed or colonial range.
     /// Returns the first active land province without a valid position.
     pub fn with_state_maintenance(

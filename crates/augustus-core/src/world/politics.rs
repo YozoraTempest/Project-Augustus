@@ -129,6 +129,12 @@ impl World {
                 .map_or(100_000, |rows| rows[idx].0),
         ))
     }
+    /// 奉献度以 50 点为中性点，静态系数表示从 0 到 100 的完整差值。
+    pub(super) fn devotion_offset_milli(&self, tag: &str) -> Option<i64> {
+        let (key, milli) = self.active_government_balance(tag)?;
+        (key == ModifierKey::YearlyDevotion).then_some(i64::from(milli) - 50_000)
+    }
+
     /// Annual decay and net monthly changes, in thousandths of a point.
     pub fn political_changes(&self, tag: &str) -> Option<(i32, i32, i32)> {
         let current = self.country(tag)?.prestige_milli;
@@ -907,6 +913,7 @@ impl World {
                 });
             }
         }
+        self.collect_local_yields(id, ModifierKey::LocalUnrest, &mut modifiers);
         self.collect_culture_modifier(id, ModifierKey::LocalUnrest, &mut modifiers);
         self.collect_timed_province_modifiers(id, ModifierKey::LocalUnrest, &mut modifiers);
         if let Some(owner) = &province.owner {

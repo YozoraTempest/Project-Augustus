@@ -166,6 +166,8 @@ pub(crate) fn compile_with_macros(
         faith_resources::compile(stack, macros, defines, diagnostics);
     let mut referenced_static = referenced_static_modifiers(&government_rules);
     referenced_static.extend(TRADITIONS.map(str::to_owned));
+    let refusal = augustus_core::FaithResourceRules::DEFENDER_REFUSAL;
+    referenced_static.insert(refusal.into());
     referenced_static.insert("trade_company_strong".into());
     referenced_static.insert("over_extension".into());
     referenced_static.insert("over_governing_capacity_modifier".into());
@@ -262,6 +264,12 @@ pub(crate) fn compile_with_macros(
         &mut catalog,
     );
     link_static_power_sources(&mut catalog, &static_compiled);
+    // 同名事件不能代替静态拒绝段。跨目录冲突保留原有生成键阻断。
+    if !static_compiled.contains(refusal)
+        && let Some(rules) = &mut faith_rules.defender_of_faith
+    {
+        rules.refusal_penalty_days = None;
+    }
     let ambiguous_fixed_keys: std::collections::BTreeSet<String> = diagnostics
         .iter()
         .filter_map(|diagnostic| match diagnostic {
@@ -301,44 +309,59 @@ fn collect_effect_modifier_names(
     effects: &[augustus_core::script::EffectStmt],
     out: &mut std::collections::BTreeSet<String>,
 ) {
-    use augustus_core::script::EffectStmt::*;
-    for effect in effects {
-        match effect {
-            AddModifier { id, .. } | RemoveModifier(id) | RulerModifier(id, _) => {
-                out.insert(id.clone());
-            }
-            Scope(_, body) => collect_effect_modifier_names(body, out),
-            If {
-                branches,
-                otherwise,
-            } => {
-                for (_, body) in branches {
-                    collect_effect_modifier_names(body, out);
+    visit_modifier_effects(effects, |id, _, _| {
+        out.insert(id.to_owned());
+    });
+}
+
+/// 遍历编译后的添加、撤销和君主修正。第三个参数表示途中经过作用域切换，
+/// 不能再从入口推断接收方。遍历所有分支，不判定触发条件或展开待调度事件。
+pub fn visit_modifier_effects(
+    effects: &[augustus_core::script::EffectStmt],
+    mut visit: impl FnMut(&str, &augustus_core::script::EffectStmt, bool),
+) {
+    use augustus_core::script::EffectStmt;
+    fn walk(effects: &[EffectStmt], scoped: bool, visit: &mut impl FnMut(&str, &EffectStmt, bool)) {
+        use augustus_core::script::EffectStmt::*;
+        for effect in effects {
+            match effect {
+                AddModifier { id, .. } | RemoveModifier(id) | RulerModifier(id, _) => {
+                    visit(id, effect, scoped);
                 }
-                collect_effect_modifier_names(otherwise, out);
-            }
-            Random { body, .. }
-            | While { body, .. }
-            | Iterate { body, .. }
-            | GeoEffect { body, .. }
-            | EveryProvince { body, .. }
-            | EveryOwnedProvince { body, .. }
-            | RandomOwnedProvince { body, .. }
-            | EveryCountry { body, .. }
-            | RandomCountry { body, .. }
-            | EveryNeighborCountry { body, .. }
-            | EveryNeighborProvince { body, .. }
-            | EverySubjectCountry { body, .. }
-            | RelatedCountries { body, .. }
-            | EveryElector { body, .. } => collect_effect_modifier_names(body, out),
-            RandomList(items) => {
-                for (_, body) in items {
-                    collect_effect_modifier_names(body, out);
+                Scope(_, body) => walk(body, true, visit),
+                If {
+                    branches,
+                    otherwise,
+                } => {
+                    for (_, body) in branches {
+                        walk(body, scoped, visit);
+                    }
+                    walk(otherwise, scoped, visit);
                 }
+                Random { body, .. } | While { body, .. } => walk(body, scoped, visit),
+                Iterate { body, .. }
+                | GeoEffect { body, .. }
+                | EveryProvince { body, .. }
+                | EveryOwnedProvince { body, .. }
+                | RandomOwnedProvince { body, .. }
+                | EveryCountry { body, .. }
+                | RandomCountry { body, .. }
+                | EveryNeighborCountry { body, .. }
+                | EveryNeighborProvince { body, .. }
+                | EverySubjectCountry { body, .. }
+                | RelatedCountries { body, .. }
+                | EveryElector { body, .. } => walk(body, true, visit),
+                RandomList(items) => {
+                    for (_, body) in items {
+                        walk(body, scoped, visit);
+                    }
+                }
+                _ => {}
             }
-            _ => {}
         }
     }
+
+    walk(effects, false, &mut visit);
 }
 
 pub(crate) fn referenced_static_modifiers(
@@ -400,6 +423,20 @@ fn link_static_power_sources(
         .iter()
         .filter_map(|id| Some((id.clone(), country_power_basis(id)?)))
         .collect();
+    // 同段的税收、水手等仍是省份效果，只有生成键按所有者汇总。
+    let culture = "non_accepted_culture";
+    if compiled.contains(culture)
+        && !catalog.ambiguous_modifiers.contains(culture)
+        && catalog
+            .modifiers
+            .get(culture)
+            .is_some_and(|def| !def.power_values.is_empty() || !def.invalid_keys.is_empty())
+    {
+        catalog.country_power_bases.insert(
+            culture.into(),
+            augustus_core::script::CountryPowerBasis::OtherGroupProvinces,
+        );
+    }
     catalog.tradition_modifiers.clear();
     for id in TRADITIONS {
         if !compiled.contains(id) || catalog.ambiguous_modifiers.contains(id) {
@@ -448,10 +485,12 @@ pub(crate) fn compile_static_power_sources(
         macros,
         diagnostics,
         |c, f| {
-            if TRADITIONS.contains(&f.key.as_str())
+            if f.key == augustus_core::FaithResourceRules::DEFENDER_REFUSAL
+                || TRADITIONS.contains(&f.key.as_str())
                 || matches!(
                     f.key.as_str(),
                     "over_extension"
+                        | "non_accepted_culture"
                         | "over_governing_capacity_modifier"
                         | "merchants_slandered"
                         | "trade_company_strong"

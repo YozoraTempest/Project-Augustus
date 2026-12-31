@@ -41,6 +41,8 @@ pub(crate) fn outliner(world: &OpeningWorld, country: &str, date: GameDate) -> V
         {
             sieges.push(&godot::builtin::vdict! {
                 "province" => province_id, "province_name" => province_name.as_str(),
+                "assault_cost" => state.quote_assault(country, province).map_or(-1, i64::from),
+                "assaulting" => siege.assault.is_some(),
                 "days" => i64::from(siege.days), "phase_days" => i64::from(state.siege_phase_days(province)),
             });
         }

@@ -18,6 +18,7 @@ use crate::{
 use crate::{GameDate, HistoricalWarGoal, ProvinceKind, SaveError, War, WarError, WarState};
 
 use super::World;
+mod defender;
 
 const NO_CB_STABILITY_COST: i8 = 2;
 const TRUCE_STABILITY_COST: i8 = 5;
@@ -32,7 +33,9 @@ fn stability_costs(cb: CasusBelli, breaks_truce: bool) -> impl Iterator<Item = (
 }
 
 pub struct DeclarationPreview {
+    defender_call: Option<defender::Call>,
     marriage_penalty: i8,
+    stability_modifier: i8,
     pub war: War,
     pub attacker_allies: Vec<(String, bool)>,
     pub defender_refusals: Vec<String>,
@@ -52,10 +55,15 @@ enum TickingGoal<'a> {
 impl DeclarationPreview {
     /// 列出宣战稳定惩罚的原始扣点与本地化键；有多项原因时按停战、无战争理由的顺序返回。
     pub fn stability_costs(&self) -> impl Iterator<Item = (i8, &'static str)> {
-        stability_costs(self.war.casus_belli(), self.cost.breaks_truce).chain(
-            (self.marriage_penalty > 0)
-                .then_some((self.marriage_penalty, "STABHIT_FROM_ROYAL_MARRIAGE")),
-        )
+        stability_costs(self.war.casus_belli(), self.cost.breaks_truce)
+            .chain(
+                (self.marriage_penalty > 0)
+                    .then_some((self.marriage_penalty, "STABHIT_FROM_ROYAL_MARRIAGE")),
+            )
+            .chain((self.stability_modifier != 0).then_some((
+                self.stability_modifier,
+                "MODIFIER_STABILITY_COST_TO_DECLARE_WAR",
+            )))
     }
 }
 
@@ -677,7 +685,7 @@ impl World {
         sink: Option<&mut EventSink>,
     ) -> Result<(), WarActionError> {
         self.check_declaration(attacker, defender, Some(date))?;
-        let plan = self.plan_war([attacker, defender], cb, &[], date, false)?;
+        let plan = self.plan_war([attacker, defender], cb, &[], date, false, None)?;
         self.start_war([attacker, defender], plan, date, sink);
         Ok(())
     }
@@ -699,8 +707,17 @@ impl World {
         self.check_declaration(attacker, defender, Some(started_on))
             .map_err(WarActionError::legacy)?;
         let plan = self
-            .plan_declaration(attacker, defender, None, &[], (started_on, None), false)
+            .plan_declaration(
+                attacker,
+                defender,
+                None,
+                &[],
+                (started_on, None, &[]),
+                false,
+            )
             .map_err(WarActionError::legacy)?;
+        self.resolve_defender_call(&plan, started_on)
+            .map_err(|_| WarActionError::CallRefused.legacy())?;
         Ok(self.start_war([attacker, defender], plan, started_on, None))
     }
 
@@ -710,7 +727,7 @@ impl World {
         cb: Option<CasusBelli>,
         call_allies: Vec<String>,
         expected: Option<DeclarationCost>,
-        (date, humans): (GameDate, Option<&[&str]>),
+        (date, humans, players): (GameDate, Option<&[&str]>, &[&str]),
         sink: Option<&mut EventSink>,
     ) -> Result<(), CommandError> {
         let (slot, arrives_on) =
@@ -721,7 +738,7 @@ impl World {
             defender,
             cb,
             &call_allies,
-            (date, humans),
+            (date, humans, players),
             expected.is_some(),
         )?;
         let cost = plan.cost;
@@ -734,6 +751,7 @@ impl World {
             (date, humans),
             sink,
             |world, sink| {
+                world.resolve_defender_call(&plan, date)?;
                 world.commit_war_order([attacker, defender], plan, (slot, arrives_on), date, sink);
                 Ok(())
             },
@@ -839,7 +857,14 @@ impl World {
     ) -> Result<DeclarationPreview, CommandError> {
         self.declaration_diplomat(attacker, defender, date, true)?;
         self.check_diplomatic_action_script(attacker, defender, "declarewar", date, humans)?;
-        Ok(self.plan_declaration(attacker, defender, cb, call_allies, (date, humans), true)?)
+        Ok(self.plan_declaration(
+            attacker,
+            defender,
+            cb,
+            call_allies,
+            (date, humans, &[]),
+            true,
+        )?)
     }
 
     pub(super) fn imperial_defender(
@@ -868,7 +893,7 @@ impl World {
         defender: &str,
         cb: Option<CasusBelli>,
         call_allies: &[String],
-        (date, humans): (GameDate, Option<&[&str]>),
+        (date, humans, players): (GameDate, Option<&[&str]>, &[&str]),
         allow_truce_break: bool,
     ) -> Result<DeclarationPreview, WarActionError> {
         let mut available = self.casus_belli_at(attacker, defender, date, humans);
@@ -891,6 +916,7 @@ impl World {
             call_allies,
             date,
             allow_truce_break,
+            Some(humans.unwrap_or(players)),
         )
     }
     fn plan_war(
@@ -900,6 +926,7 @@ impl World {
         call_allies: &[String],
         date: GameDate,
         allow_truce_break: bool,
+        seats: Option<&[&str]>,
     ) -> Result<DeclarationPreview, WarActionError> {
         let id = self.war_state.next_id;
         let mut war = War::new(id, attacker, defender, date, cb);
@@ -975,9 +1002,15 @@ impl World {
                 let _ = self.add_participants(&mut war, WarSide::Defender, group, date);
             }
         }
+        let defender_call =
+            seats.and_then(|players| self.plan_defender_call(&mut war, date, players));
         let mut refusals = Vec::new();
         for ally in self.diplomacy.allies_of(defender) {
-            if war.participants(WarSide::Defender).contains_key(ally) {
+            if war.participants(WarSide::Defender).contains_key(ally)
+                || defender_call
+                    .as_ref()
+                    .is_some_and(|call| call.target == ally)
+            {
                 continue;
             }
             if self
@@ -1027,21 +1060,30 @@ impl World {
         } else {
             0
         };
-        let nominal: i8 = stability_costs(cb, breaks_truce)
-            .chain([(marriage_penalty, "STABHIT_FROM_ROYAL_MARRIAGE")])
-            .map(|(points, _)| points)
-            .sum();
+        // 宣战修正是固定点数。合计所有来源再截去小数，减免不能反向增加稳定度。
+        let stability_modifier = self
+            .country_flat(attacker, crate::ModifierKey::StabilityCostToDeclareWar)
+            .trunc()
+            .clamp(i8::MIN.into(), i8::MAX.into());
+        let stability_modifier = i8::try_from(stability_modifier).unwrap();
+        let nominal = (stability_costs(cb, breaks_truce)
+            .map(|(points, _)| i32::from(points))
+            .sum::<i32>()
+            + i32::from(marriage_penalty)
+            + i32::from(stability_modifier))
+        .max(0);
         let country = self.country(attacker).unwrap();
         let stability = country.stability;
         let ae = self
             .diplomacy
             .aggressive_expansion_milli(defender, attacker);
         let cost = DeclarationCost {
-            stability_delta: (stability - nominal).max(MIN_STABILITY) - stability,
+            stability_delta: -(nominal.min(i32::from(stability - MIN_STABILITY)) as i8),
             // 名义稳定惩罚每点折合 1 厌战度及 10 基础扩张；项目扩张值记录在目标国关系中。
-            war_exhaustion_milli: (nominal as u16 * 1_000)
+            war_exhaustion_milli: (nominal as u16)
+                .saturating_mul(1_000)
                 .min(MAX_WAR_EXHAUSTION_MILLI.saturating_sub(country.war_exhaustion_milli)),
-            aggressive_expansion_milli: (i32::from(nominal) * 10_000).min(MAX_AE_MILLI - ae),
+            aggressive_expansion_milli: (nominal * 10_000).min(MAX_AE_MILLI - ae),
             breaks_truce,
         };
         let manpower = [WarSide::Attacker, WarSide::Defender].map(|side| {
@@ -1052,7 +1094,9 @@ impl World {
                 .sum()
         });
         Ok(DeclarationPreview {
+            defender_call,
             marriage_penalty,
+            stability_modifier,
             war,
             attacker_allies,
             defender_refusals: refusals,
@@ -1069,7 +1113,7 @@ impl World {
     ) -> Result<DeclarationPreview, crate::DiplomacyError> {
         self.declaration_error(a, b, date)
             .map_err(|_| crate::DiplomacyError::InvalidDynasticAction)?;
-        self.plan_war([a, b], CasusBelli::Succession, &[], date, false)
+        self.plan_war([a, b], CasusBelli::Succession, &[], date, false, None)
             .map_err(|_| crate::DiplomacyError::InvalidDynasticAction)
     }
     pub(super) fn start_succession_war(
@@ -1103,6 +1147,8 @@ impl World {
                 .map(String::as_str),
         );
         self.war_state.insert(war);
+        self.prune_defender_calls(date);
+        self.prune_sharing(date);
         self.settle_port_stocks(stocks);
         if independence {
             self.sync_shared_sight(attacker, defender);
@@ -1358,6 +1404,9 @@ impl World {
         }
         let group = self.participant_group(ally, WarRole::Ally, date);
         self.check_participants(war, side, &group, date, false)?;
+        Ok(self.score_call(side, caller, ally))
+    }
+    fn score_call(&self, side: WarSide, caller: &str, ally: &str) -> DiplomaticQuote {
         let reasons = vec![
             AcceptanceReason {
                 factor: AcceptanceFactor::Base,
@@ -1378,13 +1427,13 @@ impl World {
         ];
         let score = reasons.iter().map(|reason| reason.score).sum();
         let accepted = score > 0;
-        Ok(DiplomaticQuote {
+        DiplomaticQuote {
             allowed: true,
             accepted,
             score,
             reasons,
             error_code: (!accepted).then_some(WarActionError::CallRefused.error_code()),
-        })
+        }
     }
 
     pub(crate) fn call_to_arms(
@@ -1476,6 +1525,8 @@ impl World {
             });
         }
         self.settle_port_stocks(stocks);
+        self.prune_defender_calls(date);
+        self.prune_sharing(date);
         for country in self.war_state.active[&war_id]
             .participants(side.opposite())
             .keys()

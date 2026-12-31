@@ -29,6 +29,7 @@
 //! 启用且控制者是所有者才恢复，这是产品规则。
 //! 围城只改变控制者。状态上限是 `SIEGE_MEMORY + trunc(等级 * SIEGE_MEMORY_SCALED)`，向零截断。
 
+mod assault;
 use crate::DirtyDomains as D;
 use crate::combat::CombatDice;
 use std::collections::BTreeMap;
@@ -235,7 +236,6 @@ impl SiegeProgress {
 
 // v28 capitals could reach the level-two status ceiling without a building.
 // Reconcile only the excess status of a live siege, as for a capital move.
-// A siege cannot be interpreted as an unfortified occupation.
 pub(super) fn reconcile_saved_capital(
     id: u32,
     p: &mut Province,
@@ -243,10 +243,6 @@ pub(super) fn reconcile_saved_capital(
     wars: &crate::WarState,
     military: &crate::MilitaryState,
 ) {
-    if level == 0 {
-        p.garrison = None;
-        return;
-    }
     let Some(progress) = &mut p.siege else { return };
     if progress.status > max_siege_status(level)
         && progress.status <= max_siege_status(2)
@@ -781,6 +777,9 @@ impl World {
         }
         province.fort_mothballed = mothballed;
         if mothballed {
+            if let Some(s) = &mut province.siege {
+                s.assault = None;
+            }
             province.garrison = Some(0);
         }
         Ok(())
@@ -952,6 +951,30 @@ impl World {
         let required = self.siege_required_men(id).expect("core_text");
         let groups = self.siege_groups(&men);
         let leading = self.leading_side(&men, &groups, &owner, required);
+        if let Some(progress) = self.province_siege(id)
+            && let Some(assault) = progress.assault.clone()
+        {
+            let attacker = progress.besieger.clone();
+            if let Some(side) = self.leading_side(&men, &groups, &owner, 1)
+                && side.lead == attacker
+                && assault.controller == controller
+                && garrison > 0
+                && self.assault_infantry(&attacker, id) > 0
+            {
+                if self.resolve_assault(id, &attacker, assault) {
+                    return self.finish_siege(id, &side, date, sink);
+                }
+                return false;
+            }
+            self.provinces
+                .get_mut(&id)
+                .unwrap()
+                .siege
+                .as_mut()
+                .unwrap()
+                .assault = None;
+            self.change_log.province(D::MILITARY, id, Some(&owner));
+        }
         if garrison < SIEGE_GARRISON_SURRENDER {
             if let Some(side) = leading {
                 return self.finish_siege(id, &side, date, sink);
@@ -976,6 +999,7 @@ impl World {
             recorded.expect("core_text")
         } else {
             SiegeProgress {
+                assault: None,
                 besieger: side.lead.to_owned(),
                 days: 0,
                 status: 0,
@@ -998,6 +1022,7 @@ impl World {
             );
         }
         self.provinces.get_mut(&id).expect("core_text").siege = Some(SiegeProgress {
+            assault: None,
             besieger: side.lead.to_owned(),
             days,
             status: previous.status,
@@ -1101,6 +1126,7 @@ impl World {
             return false;
         }
         self.provinces.get_mut(&id).expect("core_text").siege = Some(SiegeProgress {
+            assault: None,
             besieger: side.lead.to_owned(),
             days: 0,
             status: next_status,
@@ -1283,5 +1309,75 @@ impl World {
         self.change_log
             .province(self.siege_domains(true), id, province.owner.as_deref());
         self.provinces.get_mut(&id).unwrap().siege = None;
+    }
+}
+
+impl World {
+    pub(crate) fn resume_capital_occupation(
+        &mut self,
+        record: &crate::ResumedCapitalOccupation,
+    ) -> Result<(), WorldError> {
+        let id = record.province;
+        let siege = &record.siege;
+        let invalid = WorldError::InvalidSiege { province: id };
+        let Some(controller) = self.provinces[&id].controller.as_deref() else {
+            return Err(invalid);
+        };
+        // 旧首都无建筑时按二级围城，但只有一团驻军。等级和驻军不能互推。
+        let bonus = self
+            .military_rules
+            .war_costs
+            .capital_level
+            .unwrap_or_default();
+        if self.building_fort_levels(id) != 0
+            || bonus != 0
+            || record.garrison == 0
+            || record.garrison > garrison_cap(1, province_garrison_permille(self, id))
+            || !siege.valid_capital_phase()
+            || !self.at_war(controller, &siege.besieger)
+            || self.phase_days_for(id, &siege.besieger, controller) != OCCUPATION_PHASE_DAYS
+            || !self.can_resume_occupation(id, controller, &siege.besieger)
+        {
+            return Err(invalid);
+        }
+        // 只保留等长阶段内已经过的有效天数。第 0 日没有占领行，次日照常推进。
+        if siege.days > 0 {
+            self.provinces.get_mut(&id).unwrap().occupation = Some(crate::OccupationProgress {
+                occupier: siege.besieger.clone(),
+                days: siege.days,
+            });
+        }
+        Ok(())
+    }
+}
+
+impl SiegeProgress {
+    fn valid_capital_phase(&self) -> bool {
+        if self.assault.is_some()
+            || self.days >= OCCUPATION_PHASE_DAYS
+            || self.status > max_siege_status(2)
+            || !breach_count_allowed(self.breaches)
+            || self.status < self.breaches * BREACH_STATUS_BONUS
+        {
+            return false;
+        }
+        match (self.last_roll, self.last_result) {
+            (None, None) => self.days > 0 && self.status == 0,
+            (Some(roll), Some(result)) if (1..=SIEGE_DICE_SIDES).contains(&u32::from(roll)) => {
+                if (roll == 1) != (result == SiegeRoll::Disease) {
+                    return false;
+                }
+                match result {
+                    SiegeRoll::Surrender => false,
+                    SiegeRoll::Breach => self.breaches > 0,
+                    SiegeRoll::Disease | SiegeRoll::StatusQuo => true,
+                    SiegeRoll::SuppliesShortage => self.status >= SIEGE_BONUS_SUPPLIES_SHORTAGE,
+                    SiegeRoll::FoodShortage => self.status >= SIEGE_BONUS_FOOD_SHORTAGE,
+                    SiegeRoll::WaterShortage => self.status >= SIEGE_BONUS_WATER_SHORTAGE,
+                    SiegeRoll::DefendersDesert => self.status >= SIEGE_BONUS_DEFENDERS_DESERT,
+                }
+            }
+            _ => false,
+        }
     }
 }

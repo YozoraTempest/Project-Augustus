@@ -96,6 +96,8 @@ impl Block {
             Self::Land(c) => {
                 let r = rules.regiments.entry(c).or_default();
                 match (c, key) {
+                    (Land::Janissary, "assault_fort_ability") => Rate(&mut r.assault_fort_ability),
+                    (Land::Marine, "regiment_disembark_speed") => Rate(&mut r.disembark_speed),
                     (Land::Cawa, "land_attrition") => Rate(&mut r.attrition),
                     (Land::Banner, "regiment_manpower_usage") => Rate(&mut r.manpower_usage),
                     (Land::Banner | Land::Qizilbash, "land_maintenance_modifier") => {

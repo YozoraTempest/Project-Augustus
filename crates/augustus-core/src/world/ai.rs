@@ -322,10 +322,12 @@ impl World {
                 let fresh = self.recruit_budgets(missing.map(String::as_str));
                 cache.budgets.extend(fresh);
             }
+
             self.commission_wartime_general(tag, date);
             let army_index = cache
                 .armies
                 .get_or_insert_with(|| WarArmyIndex::from_world(self));
+            self.direct_assault(tag, date, army_index.owned_by(tag));
             let recruit = self.recruit_for_war(
                 tag,
                 date,
@@ -901,9 +903,14 @@ impl World {
         });
         let mut chosen = Vec::new();
         let mut cost = 0_i64;
+        let mut dip = self.countries[country].monarch_power.dip;
         for demand in demands {
             let next = cost.saturating_add(demand.cost_milli);
-            if next <= sheet.score.total_milli {
+            if next <= sheet.score.total_milli
+                && demand.diplomatic_power <= dip
+                && demand.diplomatic_power <= self.diplomacy_rules.peace.max_option_dip
+            {
+                dip -= demand.diplomatic_power;
                 cost = next;
                 chosen.push(demand.province);
             }

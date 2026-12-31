@@ -183,7 +183,7 @@ fn throne_requires_union() {
         Some(CasusBelli::ClaimThrone),
         vec![],
         None,
-        (day(1511), None),
+        (day(1511), None, &[]),
         None,
     )
     .unwrap();

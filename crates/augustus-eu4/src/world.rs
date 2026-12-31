@@ -979,6 +979,7 @@ impl OpeningWorld {
         );
         script_diagnostics.append(&mut monument_garrisons.diagnostics);
         construction_rules.great_projects = monument_garrisons.definitions;
+        let mut sharing_growth = None;
         crate::script::declarations(
             stack,
             "common/static_modifiers",
@@ -986,6 +987,16 @@ impl OpeningWorld {
             &mut script_diagnostics,
             |_, field| {
                 let (target, key) = match field.key.as_str() {
+                    "knowledge_sharing" => {
+                        sharing_growth = match field.text("institution_growth") {
+                            Some(value) => value.parse::<augustus_core::Money>().ok(),
+                            None if field.get("monthly_russian_modernization").is_some() => {
+                                Some(augustus_core::Money::ZERO)
+                            }
+                            None => None,
+                        };
+                        return;
+                    }
                     "provincial_tax_income" => (
                         &mut construction_rules.great_project_time_per_tax,
                         "local_great_project_upgrade_time",
@@ -1085,11 +1096,20 @@ impl OpeningWorld {
                 province.local_autonomy_milli = 0;
             }
         }
-        let (mut economy_rules, subject_values) = economy::load(&content, defines)?;
+        let mut maintenance = augustus_core::StateMaintenanceRules {
+            capital_state: augustus_core::Money::ZERO,
+            ..Default::default()
+        };
+        let (mut economy_rules, subject_values) = economy::load(
+            &content,
+            defines,
+            &mut maintenance,
+            geography.province_view.geography.weather.clone(),
+        )?;
         let mut diplomacy_rules = diplomacy::rules(defines, stack, &mut script_diagnostics)?;
         diplomacy_rules.liberty = liberty::load(defines)?;
         diplomacy_rules.opinions = opinions::load(stack)?;
-        diplomacy_rules.war_goals = war_goals::load(stack, &mut script_diagnostics)?;
+        diplomacy_rules.war_goals = war_goals::load(stack, &macros, &mut script_diagnostics)?;
         diplomacy_rules.rivals = rivals::load(defines)?;
         let subjects = subject_types::load(stack, &macros, &catalog, &mut script_diagnostics)?;
         if [
@@ -1116,6 +1136,9 @@ impl OpeningWorld {
                     .money("NDiplomacy", "MINIMUM_TRADE_POWER_TO_PREVENT_PRIVATEER")?
                     .unwrap_or(augustus_core::Money::new(2, 1)),
             });
+        }
+        if !dlcs.contains("Dharma") {
+            economy_rules.weather.monsoon.clear();
         }
         if !dlcs.contains("Leviathan")
             || economy_rules
@@ -1302,7 +1325,7 @@ impl OpeningWorld {
                 .diplomacy
                 .retain(|tie| tie.label != "alliance" || state.diplomacy().allied(tag, &tie.other));
         }
-        let mut maintenance = augustus_core::StateMaintenanceRules::default();
+
         for (key, value) in [
             ("STATE_MAINTENANCE_DEV_FACTOR", &mut maintenance.development),
             (
@@ -1389,6 +1412,7 @@ impl OpeningWorld {
             country_history.groups,
             !formal_government_content,
         )?;
+        institutions.knowledge_sharing = institutions::knowledge_sharing(defines, sharing_growth)?;
         institutions.primitive_technology_groups = primitive_technology_groups;
         let mut rebel_rules = rebels::load(stack, defines, &macros, &mut script_diagnostics)?;
         let climate_growth =
@@ -1918,7 +1942,13 @@ impl OpeningWorld {
 
     /// 返回指定省份当前公开的修正和气候，附带内容声明的图标基名。
     pub fn colony_modifiers(&self, id: u32) -> impl Iterator<Item = (&str, Option<&str>)> {
-        let climate = self.geography.province_view.geography.climates.get(&id);
+        let climate = self
+            .geography
+            .province_view
+            .geography
+            .weather
+            .climate
+            .get(&id);
         self.state
             .script_state()
             .province_modifiers

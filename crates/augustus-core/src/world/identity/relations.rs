@@ -57,6 +57,11 @@ impl World {
         m.edges(&mut d.guarantees, false);
         m.directed(&mut d.favors_milli);
         m.directed(&mut d.scripted_trust_milli);
+        m.account(&mut d.knowledge_sharing);
+        d.knowledge_sharing.retain(|_, row| row.sender != m.new.tag);
+        for row in d.knowledge_sharing.values_mut() {
+            m.tag(&mut row.sender);
+        }
         m.account(&mut d.trade_league_leaders);
         d.trade_league_leaders
             .retain(|_, owner| owner != &m.new.tag);

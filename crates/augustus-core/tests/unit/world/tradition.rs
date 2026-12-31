@@ -513,6 +513,7 @@ fn naval_tradition_decays_independently_and_reduces_morale_damage_in_combat() {
         w.naval.fleets.insert(
             id,
             Fleet {
+                flagships: Default::default(),
                 country: tag.into(),
                 admiral: None,
                 explorer: false,
@@ -1018,6 +1019,33 @@ fn march_times_use_destination_control_for_quotes_ai_and_actual_arrivals() {
     assert_eq!(batch_days(&neutral), Some(30));
 
     let opening = war().with_economy_rules(rates);
+    let mut wet = opening.economy_rules().clone();
+    let window = crate::climate::SeasonWindow {
+        start: [12, 31],
+        end: [12, 31],
+    };
+    wet.weather.monsoon.insert(4, ("rain".into(), vec![window]));
+    wet.weather.effects.insert(
+        "rain".into(),
+        [(LocalHostileMovementSpeed, ModifierValue::Permille(-500))].into(),
+    );
+    let mut seasonal = opening.clone().with_economy_rules(wet);
+    assert_eq!(batch_days(&seasonal), Some(30));
+    assert_eq!(quote(&seasonal).arrives_on(), arrival(30));
+    damage(&mut seasonal, 4, 40);
+    assert_eq!(batch_days(&seasonal), Some(60));
+    assert_eq!(quote(&seasonal).arrives_on(), arrival(60));
+    seasonal.move_army("AAA", 1, 4, date()).unwrap();
+    Simulation::new(date()).advance_days(&mut seasonal, 1, None);
+    assert_eq!(batch_days(&seasonal), Some(25));
+    assert_eq!(
+        seasonal.armies()[&1]
+            .movement
+            .as_ref()
+            .unwrap()
+            .arrives_on(),
+        arrival(60)
+    );
     let mut w = opening.clone();
     damage(&mut w, 1, 100);
     assert_eq!(quote(&w).arrives_on(), arrival(20));
@@ -1182,6 +1210,7 @@ fn wartime_recruitment_keeps_blockaded_ai_terms_until_delivery_or_refund() {
     w.naval.fleets.insert(
         10,
         Fleet {
+            flagships: Default::default(),
             country: "BBB".into(),
             admiral: None,
             explorer: false,
@@ -1232,4 +1261,295 @@ fn wartime_recruitment_keeps_blockaded_ai_terms_until_delivery_or_refund() {
     w.complete_recruitments(order.completes_on, None);
     assert_eq!(size(&w), before + 1);
     assert!(w.recruitment_queue(1).is_empty());
+}
+
+#[test]
+fn landing_uses_slowest_living_regiment_and_rechecks_transport() {
+    use crate::revolution::guard::RegimentClass::{Marine, Regular};
+    use crate::{Command, SavedGame};
+    let mut ship = cutter();
+    ship.kind = ShipKind::Transport;
+    let mut w = war().with_naval_rules(NavalRules {
+        ships: [(ship.id.clone(), ship)].into(),
+        ports: [(1, 5), (2, 5)].into(),
+        sea_edges: [(5, BTreeMap::new())].into(),
+        ..Default::default()
+    });
+    w.guard_rules_mut().special_construction.insert(
+        Marine.id().into(),
+        crate::revolution::guard::ConstructionTerms {
+            cost: Money::ONE,
+            personnel: Money::ONE,
+            strength: Money::ONE,
+            morale: Money::ONE,
+        },
+    );
+    w.guard_rules_mut()
+        .unit_effects
+        .regiments
+        .entry(Marine)
+        .or_default()
+        .disembark_speed = 2000;
+    let a = w.military.armies.get_mut(&1).unwrap();
+    a.regiments.truncate(2);
+    for r in &mut a.regiments {
+        r.kind = crate::UnitKind::Infantry;
+        r.class = Marine;
+    }
+    w.naval.last_id = 2;
+    w.naval.fleets.insert(
+        1,
+        Fleet {
+            flagships: Default::default(),
+            country: "AAA".into(),
+            admiral: None,
+            explorer: false,
+            mission: None,
+            province: 1,
+            ships: [(1, "cutter".into()), (2, "cutter".into())].into(),
+            movement: None,
+            condition: Default::default(),
+            retreating: false,
+        },
+    );
+    let content = w.clone();
+    w.embark_army("AAA", 1, 1).unwrap();
+    w.naval.fleets.get_mut(&1).unwrap().province = 5;
+    assert_eq!(w.landing_days("AAA", 1, 1, 1), Ok(4));
+    let mut ai = w.clone();
+    ai.naval_rules.ports.insert(4, 5);
+    ai.naval.expeditions.insert(
+        "AAA".into(),
+        crate::naval::Expedition {
+            army: 1,
+            carrier: 1,
+            port: 1,
+            sea: 5,
+            target: 4,
+            enemy: "BBB".into(),
+            regiments: 2,
+            returning: false,
+        },
+    );
+    ai.direct_naval_ai(&["BBB"], date());
+    let deadline = date().checked_add_days(12).unwrap();
+    assert_eq!(
+        ai.embarked_armies(1)
+            .next()
+            .unwrap()
+            .landing
+            .unwrap()
+            .task
+            .completes_on,
+        deadline
+    );
+    ai.direct_naval_ai(&["BBB"], date().checked_add_days(1).unwrap());
+    assert_eq!(
+        ai.embarked_armies(1)
+            .next()
+            .unwrap()
+            .landing
+            .unwrap()
+            .task
+            .completes_on,
+        deadline
+    );
+    ai.advance_landings(deadline, None);
+    ai.direct_naval_ai(&["BBB"], deadline);
+    assert_eq!(ai.armies()[&1].province, 4);
+    assert!(!ai.naval.expeditions.contains_key("AAA"));
+    assert_eq!(w.landing_days("AAA", 1, 1, 2), Ok(12));
+    w.naval
+        .cargo
+        .get_mut(&1)
+        .unwrap()
+        .get_mut(&1)
+        .unwrap()
+        .regiments[1]
+        .class = Regular;
+    assert_eq!(w.landing_days("AAA", 1, 1, 2), Ok(36));
+    let land = Command::LandArmy {
+        country: "AAA".into(),
+        fleet: 1,
+        army: 1,
+        destination: 2,
+    };
+    let cancel = Command::CancelLanding {
+        country: "AAA".into(),
+        fleet: 1,
+        army: 1,
+        destination: 2,
+    };
+    w.execute(land.clone(), date()).unwrap();
+    assert!(w.execute(land.clone(), date()).is_err());
+    assert!(w.landing_days("BBB", 1, 1, 2).is_err());
+    w.execute(cancel.clone(), date()).unwrap();
+    assert!(w.execute(cancel, date()).is_err());
+    w.execute(land, date()).unwrap();
+    let mut moved = w.clone();
+    moved.move_fleet("AAA", 1, 1, date()).unwrap();
+    assert!(moved.embarked_armies(1).next().unwrap().landing.is_none());
+    let mut sunk = w.clone();
+    sunk.naval.fleets.get_mut(&1).unwrap().ships.clear();
+    sunk.settle_transport_losses(1);
+    assert_eq!(sunk.embarked_armies(1).count(), 0);
+    let sim = Simulation::new(date());
+    let saved = SavedGame::capture(&w, &sim, "AAA");
+    let mut bad = serde_json::to_value(&saved).unwrap();
+    bad["naval"]["cargo"]["1"]["1"]["landing"]["destination"] = 1.into();
+    assert!(
+        serde_json::from_value::<SavedGame>(bad)
+            .unwrap()
+            .restore(&content)
+            .is_err()
+    );
+    let mut resumed = saved.restore(&content).unwrap().world;
+    for world in [&mut w, &mut resumed] {
+        for day in 1..36 {
+            world.advance_landings(date().checked_add_days(day).unwrap(), None);
+            assert!(!world.armies().contains_key(&1));
+        }
+        world.advance_landings(date().checked_add_days(36).unwrap(), None);
+        assert_eq!(world.armies()[&1].province, 2);
+        assert_eq!(world.armies()[&1].regiments[0].class, Marine);
+        assert_eq!(world.transport_load(1).unwrap().loaded, 0);
+    }
+}
+
+#[test]
+fn breached_assault_spends_once_and_only_participating_infantry_deal_damage() {
+    use crate::revolution::guard::{ConstructionTerms, LevyCost, RegimentClass::Janissary};
+    use crate::{Command, SavedGame, UnitKind};
+    let mut w = war();
+    w.guard_rules_mut().special_construction.insert(
+        Janissary.id().into(),
+        ConstructionTerms {
+            cost: Money::ONE,
+            personnel: Money::ONE,
+            strength: Money::ONE,
+            morale: Money::ONE,
+        },
+    );
+    w.guard_rules_mut()
+        .unit_effects
+        .levies
+        .insert(Janissary, LevyCost::Military(3));
+    let a = w.military.armies.get_mut(&1).unwrap();
+    a.province = 2;
+    a.regiments[4].kind = UnitKind::Cavalry;
+    a.regiments[5].kind = UnitKind::Artillery;
+    w.military.armies.get_mut(&2).unwrap().province = 3;
+    w.tick_sieges(date(), None);
+    assert_eq!(w.quote_assault("AAA", 2), None);
+    w.provinces
+        .get_mut(&2)
+        .unwrap()
+        .siege
+        .as_mut()
+        .unwrap()
+        .breaches = 1;
+    w.provinces.get_mut(&2).unwrap().garrison = Some(800);
+    assert_eq!(w.quote_assault("BBB", 2), None);
+    let mut ai = w.clone();
+    ai.direct_assault("AAA", date(), &[1]);
+    assert!(ai.province_siege(2).unwrap().assault.is_some());
+    let mut failed = ai.clone();
+    for r in &mut failed.military.armies.get_mut(&1).unwrap().regiments[..4] {
+        r.strength = 1;
+    }
+    failed.tick_sieges(date().checked_add_days(1).unwrap(), None);
+    assert_eq!(failed.armies()[&1].regiments.len(), 2);
+    assert!(failed.province_siege(2).unwrap().assault.is_none());
+    assert!(failed.quote_assault("AAA", 2).is_none());
+    let mut won = ai.clone();
+    won.provinces.get_mut(&2).unwrap().garrison = Some(99);
+    won.tick_sieges(date().checked_add_days(1).unwrap(), None);
+    assert_eq!(won.province(2).unwrap().controller.as_deref(), Some("AAA"));
+    assert!(won.province_siege(2).is_none());
+    let mut lost = ai.clone();
+    lost.set_fort_mothballed(2, true).unwrap();
+    assert!(lost.province_siege(2).unwrap().assault.is_none());
+    assert!(lost.quote_assault("AAA", 2).is_none());
+    let mut losses = Vec::new();
+    for (count, rate) in [(0, 500), (4, 0), (2, 500), (4, 500)] {
+        let mut x = w.clone();
+        for r in &mut x.military.armies.get_mut(&1).unwrap().regiments[..count] {
+            r.class = Janissary;
+        }
+        x.guard_rules_mut()
+            .unit_effects
+            .regiments
+            .entry(Janissary)
+            .or_default()
+            .assault_fort_ability = rate;
+        let content = x.clone();
+        let cmd = Command::AssaultFort {
+            country: "AAA".into(),
+            province: 2,
+        };
+        x.execute(cmd.clone(), date()).unwrap();
+        assert!(x.execute(cmd, date()).is_err());
+        assert_eq!(x.country("AAA").unwrap().monarch_power.mil, 95);
+        let today = date().checked_add_days(1).unwrap();
+        // 强攻反击不启动野战冲击阶段。混编时只按本团承伤修正计算一次。
+        if count == 2 {
+            let mut mixed = x.clone();
+            mixed
+                .guard_rules_mut()
+                .unit_effects
+                .regiments
+                .entry(Janissary)
+                .or_default()
+                .shock_received = -500;
+            let key = ModifierKey::ShockDamageReceived;
+            let mut national = source(mixed.clone(), key, ModifierValue::Permille(500));
+            toggle(&mut national, ScopeTarget::Country("AAA".into()), true);
+            assert_eq!(
+                national
+                    .country_modifier_breakdown("AAA", key)
+                    .unwrap()
+                    .permille_total,
+                500
+            );
+            for side in [&mut mixed, &mut national] {
+                side.tick_sieges(today, None);
+            }
+            assert_eq!(mixed.armies()[&1], national.armies()[&1]);
+            let units = &mixed.armies()[&1].regiments;
+            assert!(units[0].strength > units[2].strength);
+            assert_eq!(units[0].strength, units[1].strength);
+            assert_eq!(units[2].strength, units[3].strength);
+        }
+        x.tick_sieges(today, None);
+        let troops = &x.armies()[&1].regiments;
+        assert!(troops[0].strength < 1000);
+        assert_eq!((troops[4].strength, troops[5].strength), (1000, 1000));
+        assert_eq!(x.province_siege(2).unwrap().days, 1);
+        assert_eq!(
+            x.province_siege(2)
+                .unwrap()
+                .assault
+                .as_ref()
+                .unwrap()
+                .remaining,
+            2
+        );
+        losses.push(800 - x.province_garrison(2).unwrap());
+        let sim = Simulation::new(today);
+        let mut loaded = SavedGame::capture(&x, &sim, "AAA")
+            .restore(&content)
+            .unwrap()
+            .world;
+        for day in 2..=4 {
+            for world in [&mut x, &mut loaded] {
+                world.tick_sieges(date().checked_add_days(day).unwrap(), None);
+            }
+        }
+        assert_eq!(x.province_siege(2), loaded.province_siege(2));
+        assert_eq!(x.province_garrison(2), loaded.province_garrison(2));
+        assert_eq!(x.armies()[&1], loaded.armies()[&1]);
+    }
+    println!("assault losses {losses:?}");
+    assert_eq!(losses[0], losses[1]);
+    assert!(losses[1] < losses[2] && losses[2] < losses[3]);
 }

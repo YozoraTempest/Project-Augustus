@@ -14,6 +14,7 @@ use crate::{DirtyDomains as D, GameDate, Money, World};
 
 mod action_scripts;
 mod annexation;
+mod knowledge;
 mod liberty;
 mod marriage;
 mod offers;
@@ -566,6 +567,12 @@ impl World {
             _ => None,
         };
         match action {
+            A::OfferKnowledgeSharing => {
+                self.quote_knowledge_sharing(actor, target, date)?;
+            }
+            A::CancelKnowledgeSharing if self.sharing_recipient(actor, target).is_none() => {
+                return Err(E::KnowledgeSharingUnavailable);
+            }
             A::SendInsult | A::SendScornfulInsult => {
                 if let Some(until) = self.diplomacy.insult_cb_until(target, actor)
                     && date < until
@@ -845,6 +852,10 @@ impl World {
         }
         self.change_log.country(D::DIPLOMACY, actor);
         let domains = match action {
+            A::OfferKnowledgeSharing | A::CancelKnowledgeSharing => {
+                self.commit_sharing(actor, target, action, date);
+                return Ok(());
+            }
             A::RoyalMarriage
             | A::BreakMarriage
             | A::BreakRoyalMarriage
@@ -1140,6 +1151,7 @@ impl World {
     ) {
         self.prune_tributary_offers(Some(date));
         self.expire_diplomatic_offers(date);
+        self.prune_sharing(date);
         self.expire_named_opinions(date);
         self.diplomacy.insult_cbs.retain(|(actor, target), until| {
             if *until <= date {

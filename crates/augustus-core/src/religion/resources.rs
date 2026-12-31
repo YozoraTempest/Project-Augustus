@@ -519,9 +519,9 @@ pub enum FaithIncomeCondition {
 }
 
 impl FaithIncomeCondition {
-    /// 对应权威状态尚未出现，收入只披露缺口而不计入。
+    /// 普通护教段由档位替代，不重复发放固定收入。
     pub fn is_deferred(self) -> bool {
-        matches!(self, Self::Devotion)
+        matches!(self, Self::DefenderOfFaith)
     }
 
     pub fn from_segment(segment: &str) -> Option<Self> {
@@ -780,6 +780,11 @@ pub struct DefenderOfFaithTier {
 pub struct DefenderOfFaithRules {
     pub cost: Money,
     pub protection_months: u32,
+    /// 拒绝护教时独立于任期保护期的限时国家修正。缺少有效期限时仅失去头衔。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub refusal_penalty_days: Option<u32>,
+    #[serde(default)]
+    pub refusal_trust_milli: i32,
     pub tiers: [DefenderOfFaithTier; 5],
 }
 
@@ -838,6 +843,8 @@ pub enum DefenderOfFaithError {
     InvalidDate,
     #[error("game.defender_of_faith.terms[{0}]: {1}")]
     InvalidTerm(usize, &'static str),
+    #[error("country is not the current defender")]
+    NotHolder,
 }
 
 /// Trade conversion weights keep exact factors until the final draw.
@@ -952,6 +959,8 @@ pub struct FaithResourceRules {
 }
 
 impl FaithResourceRules {
+    pub const DEFENDER_REFUSAL: &'static str = "defender_of_faith_refused_cta";
+
     pub fn group(&self, id: &str) -> Option<&FaithGroupDef> {
         self.groups.get(id)
     }

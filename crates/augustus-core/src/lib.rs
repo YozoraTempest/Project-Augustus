@@ -28,6 +28,7 @@ pub use trade::{
 pub use trade_companies::*;
 pub use trading_policies::*;
 pub use world::ProvincePowerInputs;
+pub mod climate;
 pub mod colony;
 pub mod events;
 pub use colony::*;
@@ -57,6 +58,7 @@ mod modifier;
 mod movement;
 mod naval;
 pub mod script;
+pub use naval::FlagshipRules;
 pub use naval::SpecialShip;
 pub use naval::{
     Fleet, FleetMission, NavalError, NavalRules, ShipCondition, ShipDefinition, ShipKind,
@@ -89,15 +91,15 @@ mod religion;
 pub use religion::{
     Conversion, ConversionError, Faith, ReligionRules, ReligiousSchool,
     resources::{
-        CenterCondition, CenterRule, ChurchAspect, ChurchFlavor, FAITH_MICRO_PER_UNIT,
-        FaithAssemblyCounts, FaithAssemblyReport, FaithBlockedScope, FaithDeclarationKind,
-        FaithDeferredCatalog, FaithDeferredEntry, FaithFeatures, FaithGroupDef,
-        FaithIncomeCondition, FaithNumericParams, FaithOverrideRecord, FaithParamRecord,
-        FaithParamState, FaithPassiveSegment, FaithReferenceRecord, FaithResourceBounds,
-        FaithResourceKind, FaithResourceRules, FaithSourceRecord, FaithStaticIncome, FaithSupport,
-        FaithSupportGap, FaithSupportGapCode, FaithSupportScope, FaithSupportStatus,
-        FaithSwitchState, FervorFocusDef, FervorParams, HarmonyParams, KarmaParams, PietyParams,
-        merge_group_scalars,
+        CenterCondition, CenterRule, ChurchAspect, ChurchFlavor, DefenderOfFaithError,
+        FAITH_MICRO_PER_UNIT, FaithAssemblyCounts, FaithAssemblyReport, FaithBlockedScope,
+        FaithDeclarationKind, FaithDeferredCatalog, FaithDeferredEntry, FaithFeatures,
+        FaithGroupDef, FaithIncomeCondition, FaithNumericParams, FaithOverrideRecord,
+        FaithParamRecord, FaithParamState, FaithPassiveSegment, FaithReferenceRecord,
+        FaithResourceBounds, FaithResourceKind, FaithResourceRules, FaithSourceRecord,
+        FaithStaticIncome, FaithSupport, FaithSupportGap, FaithSupportGapCode, FaithSupportScope,
+        FaithSupportStatus, FaithSwitchState, FervorFocusDef, FervorParams, HarmonyParams,
+        KarmaParams, PietyParams, merge_group_scalars,
     },
 };
 pub mod revolution_types;
@@ -145,10 +147,10 @@ pub use diplomacy::{
     AcceptanceFactor, AcceptanceReason, AnnexationCancelReason, AnnexationProgress, BASE_DIPLOMATS,
     BASE_RELATION_SLOTS, DIPLOMAT_RETURN_DAYS, DiplomacyError, DiplomacyRules, DiplomacyState,
     DiplomatPool, DiplomatTask, DiplomaticAction, DiplomaticOffer, DiplomaticOfferKind,
-    DiplomaticQuote, LibertyRules, OpinionModifier, OpinionModifierKind, OpinionRule, OpinionRules,
-    RivalRules, SubjectKind, SubjectRelation, SubjectTargetPermissions, SubjectTypeRules,
-    SubjectUpgradeError, SubjectUpgradeRules, TributaryOffer, WarGoalFactors, WarGoalRules,
-    WarGoalSide,
+    DiplomaticQuote, KnowledgeSharing, LibertyRules, OpinionModifier, OpinionModifierKind,
+    OpinionRule, OpinionRules, RivalRules, SubjectKind, SubjectRelation, SubjectTargetPermissions,
+    SubjectTypeRules, SubjectUpgradeError, SubjectUpgradeRules, TributaryOffer, WarGoalFactors,
+    WarGoalRules, WarGoalSide,
 };
 pub use dirty::{DirtyDomains, WorldChangeLog};
 pub use economy::{CountryFinances, MonthlyBudget, MonthlySettlement};
@@ -158,6 +160,7 @@ pub use loan::{
     SubjectBenefits,
 };
 pub use manpower::{ManpowerPool, ManpowerRules, ManpowerSummary};
+pub use military::Landing;
 pub use military::{
     Army, ArmyRows, Leader, LeaderError, LeaderHistory, LeaderKind, MilitaryRules, MilitaryState,
     REGIMENT_STRENGTH, Recruitment, RecruitmentError, RecruitmentQuote, RecruitmentRefund,
@@ -181,14 +184,15 @@ pub use politics::{
     AutonomyAction, Coring, CultureRules, MAX_AUTONOMY_MILLI, MAX_STABILITY, MIN_STABILITY,
     MonarchPowerKind, MonarchPowerPool, NON_CORE_AUTONOMY_MILLI, PoliticsError, PoliticsRules,
 };
+pub use province::Assault;
 pub use province::{
     Development, OCCUPATION_PHASE_DAYS, OccupationProgress, Province, ProvinceKind, SiegeProgress,
     SiegeRoll,
 };
 pub use rust_decimal::Decimal as Money;
 pub use save::{
-    RestoredGame, RulesSelection, SAVE_SCHEMA_VERSION, SaveCodec, SaveCodecError, SaveEnvelope,
-    SaveError, SavedGame,
+    RestoredGame, ResumedCapitalOccupation, RulesSelection, SAVE_SCHEMA_VERSION, SaveCodec,
+    SaveCodecError, SaveEnvelope, SaveError, SavedGame,
 };
 pub use simulation::{DayAdvance, Simulation};
 pub use timed_task::{RefundPolicy, TaskProgress, TaskRefund, TimedTask};

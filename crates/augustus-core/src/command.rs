@@ -841,6 +841,21 @@ pub enum Command {
         country: String,
         expected: crate::InfrastructureQuote,
     },
+    CancelLanding {
+        country: String,
+        fleet: u32,
+        army: u32,
+        destination: u32,
+    },
+    AssaultFort {
+        country: String,
+        province: u32,
+    },
+    BuildFlagship {
+        country: String,
+        province: u32,
+        kind: crate::ShipKind,
+    },
 }
 
 /// 交互报价锁定的支付快照；无付费动作必须显式声明 `None`。
@@ -889,6 +904,7 @@ impl Command {
     /// The authority still re-quotes the entire order after this seat check.
     pub fn administration_targets_visible(&self, mut visible: impl FnMut(u32) -> bool) -> bool {
         match self {
+            Self::AssaultFort { province, .. } => visible(*province),
             Self::ChangeInfrastructure { expected, .. } => visible(expected.province),
             Self::CoreAll { expected, .. } | Self::UpgradeCore { expected, .. } => {
                 expected.targets.iter().all(|p| visible(p.province))
@@ -1003,6 +1019,9 @@ impl Command {
             | Self::CancelFleetMovement { country, .. }
             | Self::RecruitFleetExplorer { country, .. }
             | Self::EmbarkArmy { country, .. }
+            | Self::CancelLanding { country, .. }
+            | Self::AssaultFort { country, .. }
+            | Self::BuildFlagship { country, .. }
             | Self::LandArmy { country, .. }
             | Self::MergeFleets { country, .. }
             | Self::SplitFleet { country, .. }
@@ -2032,6 +2051,27 @@ impl World {
                 self.embark_army(&country, fleet, army)?;
                 Ok(CommandOutcome::Applied)
             }
+            Command::CancelLanding {
+                country,
+                fleet,
+                army,
+                destination,
+            } => {
+                self.cancel_landing(&country, fleet, army, destination)?;
+                Ok(CommandOutcome::Applied)
+            }
+            Command::AssaultFort { country, province } => {
+                self.start_assault(&country, province)?;
+                Ok(CommandOutcome::Applied)
+            }
+            Command::BuildFlagship {
+                country,
+                province,
+                kind,
+            } => {
+                self.start_flagship(&country, province, kind, date)?;
+                Ok(CommandOutcome::Applied)
+            }
             Command::LandArmy {
                 country,
                 fleet,
@@ -2507,7 +2547,7 @@ impl World {
                     None,
                     Vec::new(),
                     None,
-                    (date, humans),
+                    (date, humans, players),
                     sink,
                 )?;
                 Ok(CommandOutcome::Applied)
@@ -2523,7 +2563,7 @@ impl World {
                     cb,
                     call_allies,
                     None,
-                    (date, humans),
+                    (date, humans, players),
                     sink,
                 )?;
                 Ok(CommandOutcome::Applied)
@@ -2540,7 +2580,7 @@ impl World {
                     Some(cb),
                     call_allies,
                     Some(expected),
-                    (date, humans),
+                    (date, humans, players),
                     sink,
                 )?;
                 Ok(CommandOutcome::Applied)

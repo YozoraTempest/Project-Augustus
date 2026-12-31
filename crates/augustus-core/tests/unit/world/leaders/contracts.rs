@@ -74,6 +74,7 @@ fn admiral_leader_commands_and_pips() {
     w.naval.fleets.insert(
         7,
         Fleet {
+            flagships: Default::default(),
             country: "AAA".into(),
             province: 1,
             mission: None,
@@ -216,6 +217,7 @@ fn admiral_leader_trait_and_death_clear_binding() {
     w.naval.fleets.insert(
         7,
         Fleet {
+            flagships: Default::default(),
             country: "AAA".into(),
             province: 1,
             mission: None,

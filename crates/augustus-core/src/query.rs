@@ -337,7 +337,13 @@ pub struct DiplomacyTarget {
 }
 
 impl DiplomaticAction {
-    pub const ALL: [Self; 22] = [
+    fn sharing(self) -> bool {
+        matches!(
+            self,
+            Self::OfferKnowledgeSharing | Self::CancelKnowledgeSharing
+        )
+    }
+    pub const ALL: [Self; 24] = [
         Self::BreakMarriage,
         Self::ClaimThrone,
         Self::AcceptSuccession,
@@ -360,6 +366,8 @@ impl DiplomaticAction {
         Self::RevokeGuarantee,
         Self::OfferMilitaryAccess,
         Self::RevokeMilitaryAccess,
+        Self::OfferKnowledgeSharing,
+        Self::CancelKnowledgeSharing,
     ];
 }
 
@@ -736,6 +744,7 @@ impl View<'_> {
                     actions: DiplomaticAction::ALL
                         .into_iter()
                         .filter(|a| control || !a.is_tributary())
+                        .filter(|a| !a.sharing() || self.can_view_sharing(actor))
                         .filter(|a| !a.is_dynastic() || self.controls_dynasty(actor))
                         .map(|action| self.action(actor, target, action))
                         .collect(),
@@ -750,7 +759,8 @@ impl View<'_> {
             }
             QueryRequest::MacroDiplomacy { action } => {
                 let actor = self.actor()?;
-                if action.is_tributary() && !self.controls_celestial_diplomacy(actor)
+                if action.sharing() && !self.can_view_sharing(actor)
+                    || action.is_tributary() && !self.controls_celestial_diplomacy(actor)
                     || action.is_dynastic() && !self.controls_dynasty(actor)
                 {
                     return Err(QueryError::UnavailableTarget);
@@ -869,6 +879,16 @@ impl View<'_> {
         !self.viewer.observer()
             && self.world.shadow_target.is_none()
             && self.humans.is_none_or(|h| h.contains(&actor))
+    }
+    fn can_view_sharing(&self, actor: &str) -> bool {
+        self.controller() == Ok(actor)
+            && self.world.shadow_target.is_none()
+            && self.world.institution_rules().knowledge_sharing.is_some()
+            && self
+                .world
+                .script_catalog()
+                .enabled_dlcs
+                .contains("Rule Britannia")
     }
     fn controls_celestial_diplomacy(&self, actor: &str) -> bool {
         self.world.script_catalog().celestial_rules.enabled

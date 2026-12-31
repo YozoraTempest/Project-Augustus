@@ -20,6 +20,7 @@ fn date(month: u8, day: u8) -> GameDate {
 fn realm() -> World {
     let mut a = Country::new("AAA");
     a.monarch_power.adm = 500;
+    a.monarch_power.dip = 100;
     a.capital = Some(1);
     let land = |tag: &str, dev, core| {
         let mut p = Province::new(ProvinceKind::Land);
@@ -340,6 +341,8 @@ fn absolutism_changes_coring_and_peace_prices_while_golden_age_reduces_power_and
                 now,
             )
             .unwrap();
+        assert!(quote.diplomatic_power > 0);
+        assert_eq!(w.country("AAA").unwrap().monarch_power.dip, 100);
         assert_eq!(sheet.return_cores, [(3, "CCC".into(), quote.cost_milli)]);
         quote.cost_milli
     };

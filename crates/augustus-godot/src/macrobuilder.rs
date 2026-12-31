@@ -35,9 +35,12 @@ fn diplomacy_categories(actions: &[(&str, &str, DiplomaticAction)]) -> VarDictio
     let mut dynastic = PackedStringArray::new();
     for &(key, _, kind) in actions {
         let group = match kind {
-            SendImproveRelations | RecallDiplomat | SendInsult | SendScornfulInsult => {
-                &mut relations
-            }
+            OfferKnowledgeSharing
+            | CancelKnowledgeSharing
+            | SendImproveRelations
+            | RecallDiplomat
+            | SendInsult
+            | SendScornfulInsult => &mut relations,
             OfferAlliance
             | BreakAlliance
             | RequestMilitaryAccess

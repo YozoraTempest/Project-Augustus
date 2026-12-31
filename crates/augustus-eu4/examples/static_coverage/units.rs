@@ -19,12 +19,6 @@ pub(super) fn observe(
         return;
     };
     if !supports_unit_effect(id, key) {
-        let reason = match (id, key) {
-            ("janissary_regiment", "assault_fort_ability") => "缺少按团执行的要塞强攻",
-            ("marine_regiment", "regiment_disembark_speed") => "登陆即时完成，没有可缩放的登陆工期",
-            _ => return,
-        };
-        *t = json!({"scope":"Regiment","selection":if selected {"保留"} else {"被覆盖"},"assembly":if selected {"未装配"} else {"未选用"},"blocker":reason,"reason":reason,"consumption":"未消费","eligibility":"未检查","observation":"未检查"});
         return;
     }
     let g = w.guard_rules();
@@ -71,7 +65,21 @@ pub(super) fn observe(
     }
     .gate(!enabled, "当前规则没有本类征募或造舰合同");
     *t = json!({"eligibility":"未检查","observation":"未检查","requires":"另查国家许可、地点、空余配额和支付能力"});
-    if !apply(t, reader, selected, f.assignment) {
+    let active = apply(t, reader, selected, f.assignment);
+    if t["assembly"] == "一致" {
+        match (id, key) {
+            ("janissary_regiment", "assault_fort_ability") => {
+                t["target"] = json!("quote_assault");
+                t["requires"] = json!("破口强攻时实际参战步兵，骑炮不贡献");
+            }
+            ("marine_regiment", "regiment_disembark_speed") => {
+                t["target"] = json!("landing_days");
+                t["requires"] = json!("海上登陆按存活团工期，混编取最慢，进港卸载不适用");
+            }
+            _ => {}
+        }
+    }
+    if !active {
         return;
     }
     if !matches!(source, Source::Land(_) | Source::Ship(_)) {

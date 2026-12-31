@@ -9101,3 +9101,38 @@ fn faction_support_uses_opening_tradition_while_samurai_quota_tracks_decayed_bal
 
 #[path = "government/privateering.rs"]
 mod privateering;
+
+#[test]
+fn interaction_quote_rejects_unsupported_writes_on_every_path_only() {
+    let mut alpha = mechanic("alpha", vec![mechanic_power("p", 100)]);
+    let unsupported = EffectStmt::UnsupportedNamed("unavailable_payment".into());
+    alpha.interactions = [
+        ("blocked", unsupported.clone()),
+        ("optional", EffectStmt::AddStability(1)),
+    ]
+    .into_iter()
+    .map(|(id, fallback)| {
+        interaction_def(
+            id,
+            None,
+            None,
+            Some(0),
+            None,
+            T::Always(true),
+            vec![EffectStmt::If {
+                branches: vec![(T::Always(false), vec![unsupported.clone()])],
+                otherwise: vec![fallback],
+            }],
+        )
+    })
+    .collect();
+    let world = interaction_world(vec![alpha], |_, _| {});
+    let quote = |id| {
+        world
+            .quote_government_interaction("AAA", "alpha", id, day(1450, 1, 2), None)
+            .unwrap()
+    };
+    let blocked = quote("blocked");
+    assert!(!blocked.supported && !blocked.available && blocked.expected.is_none());
+    assert!(quote("optional").available);
+}

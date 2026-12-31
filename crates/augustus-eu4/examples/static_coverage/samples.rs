@@ -133,6 +133,9 @@ pub(super) fn observe(w: &World, b: &Block, f: &Field, date: Option<GameDate>, t
         return;
     };
     let matches_source = |s: &S| match s {
+        S::GovernmentBasis { id: basis } => {
+            id == "devotion" && basis == id && t["provider"] == "faith_rules.passive"
+        }
         S::FaithResource { section, .. } => section == id && t["provider"] == "faith_rules.passive",
         S::HreStatus { role } => role == id && t["provider"] == "hre_rules.static_modifiers",
         S::Celestial { id: name } => {

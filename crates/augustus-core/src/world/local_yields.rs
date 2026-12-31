@@ -42,9 +42,70 @@ impl World {
         }
     }
 
+    fn collect_site_rates(&self, id: u32, key: Key, out: &mut ModifierAccumulator) {
+        let rules = &self.economy_rules.local_yields;
+        if rules.is_empty() || !self.is_city(id) {
+            return;
+        }
+        let p = &self.provinces[&id];
+        let mut add = |source, units: i64| {
+            if let Some(ModifierValue::Permille(rate)) =
+                rules.get(&source).and_then(|row| row.get(&key))
+            {
+                out.push(ModifierEntry {
+                    scope: ModifierScope::Province,
+                    source: ModifierSource::LocalYield { source },
+                    value: ModifierValue::Permille(rate.saturating_mul(units)),
+                });
+            }
+        };
+        add(
+            Source::ProvincialTaxIncome,
+            i64::from(p.development.tax.unwrap_or_default()),
+        );
+        if key == Key::BuildTime {
+            return;
+        }
+        if self.port_sea(id).is_some() {
+            add(Source::Port, 1);
+        }
+        let owner = p.owner.as_deref().unwrap();
+        if self.land_status(owner, id) == LandStatus::State {
+            add(Source::InState, 1);
+            if self
+                .country(owner)
+                .and_then(|c| c.capital)
+                .and_then(|capital| self.area_of(capital))
+                == self.area_of(id)
+            {
+                add(Source::InCapitalState, 1);
+            }
+        }
+    }
+
     // The normal rate accumulator already starts at 100%. Replace only the
     // declared shares of that unit, leaving unrelated bonuses additive.
     pub(super) fn collect_local_yields(&self, id: u32, key: Key, out: &mut ModifierAccumulator) {
+        if matches!(key, Key::LocalInstitutionSpread | Key::LocalUnrest)
+            && self.provinces[&id].conversion.is_some()
+            && let Some(&value) = self
+                .economy_rules
+                .local_yields
+                .get(&Source::ActiveMissionary)
+                .and_then(|row| row.get(&key))
+        {
+            out.push(ModifierEntry {
+                scope: ModifierScope::Province,
+                source: ModifierSource::LocalYield {
+                    source: Source::ActiveMissionary,
+                },
+                value,
+            });
+        }
+        if matches!(key, Key::LocalInstitutionSpread | Key::BuildTime) {
+            self.collect_site_rates(id, key, out);
+            return;
+        }
         let base = match key {
             Key::LocalManpowerModifier => Some(Source::Land),
             Key::LocalTaxModifier | Key::LocalSailorsModifier => Some(Source::City),

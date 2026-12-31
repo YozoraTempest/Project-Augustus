@@ -494,6 +494,14 @@ impl World {
                     || province.kind != ProvinceKind::Land
                     || progress.days == u32::MAX
                     || progress.status > siege::max_siege_status(fort_level)
+                    || progress.assault.as_ref().is_some_and(|a| {
+                        progress.breaches == 0
+                            || a.remaining >= crate::combat::PHASE_DAYS as u8
+                            || u32::from(a.attack) >= crate::combat::DICE_SIDES
+                            || u32::from(a.defense) >= crate::combat::DICE_SIDES
+                            || province.controller.as_ref() != Some(&a.controller)
+                            || province.garrison.unwrap_or(0) == 0
+                    })
                     || !siege::breach_count_allowed(progress.breaches)
                     || !registry.contains_key(&progress.besieger))
             {
@@ -1116,6 +1124,16 @@ impl World {
         province: &Province,
         key: ModifierKey,
     ) -> ModifierAccumulator {
+        self.province_modifiers_on(id, province, key, self.modifier_date)
+    }
+
+    fn province_modifiers_on(
+        &self,
+        id: u32,
+        province: &Province,
+        key: ModifierKey,
+        on: Option<crate::GameDate>,
+    ) -> ModifierAccumulator {
         let mut modifiers = ModifierAccumulator::new(key);
         let country = if key == ModifierKey::Defensiveness {
             province.controller.as_ref().or(province.owner.as_ref())
@@ -1125,6 +1143,9 @@ impl World {
         if let Some(tag) = country {
             self.collect_country_modifiers(tag, key, &mut modifiers);
         }
+        self.economy_rules
+            .weather
+            .collect(id, key, on, &mut modifiers);
         self.add_province_modifiers(id, province, key, modifiers)
     }
 
@@ -1494,6 +1515,9 @@ impl World {
         self.change_log.map_control_provinces.insert(id);
         if self.active_provinces.contains(&id) {
             Self::update_control_link(&mut self.extra_territory, id, province, Some(controller));
+        }
+        if let Some(s) = &mut province.siege {
+            s.assault = None;
         }
         province.controller = Some(controller.to_owned());
         self.control_changed = true;

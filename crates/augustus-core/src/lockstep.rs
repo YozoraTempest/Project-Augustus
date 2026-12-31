@@ -16,8 +16,8 @@ pub(crate) mod fingerprint;
 pub use fingerprint::{StateFingerprint, content_fingerprint};
 
 // Checkpoints validate the simulation protocol separately from the save schema.
-pub const PROTOCOL_VERSION: u32 = 77;
-pub const RULES_VERSION: u32 = 76;
+pub const PROTOCOL_VERSION: u32 = 78;
+pub const RULES_VERSION: u32 = 77;
 pub const RANDOM_VERSION: u32 = 1;
 pub type SeatId = u32;
 pub type PeerId = u32;

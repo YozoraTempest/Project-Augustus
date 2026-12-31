@@ -79,6 +79,8 @@ pub(crate) fn parse_modifier_key(key: &str) -> Option<ModifierKey> {
         "reinforce_speed" => ReinforceSpeed,
         "shock_damage" => ShockDamage,
         "fire_damage" => FireDamage,
+        "fire_damage_received" => FireDamageReceived,
+        "shock_damage_received" => ShockDamageReceived,
         "ship_durability" => ShipDurability,
         "cavalry_cost" => CavalryCost,
         "artillery_cost" => ArtilleryCost,
@@ -92,6 +94,8 @@ pub(crate) fn parse_modifier_key(key: &str) -> Option<ModifierKey> {
         "merc_maintenance_modifier" => MercMaintenanceModifier,
         "global_regiment_cost" => GlobalRegimentCost,
         "naval_maintenance_modifier" => NavalMaintenanceModifier,
+        "max_flagships" => MaxFlagships,
+        "flagship_cost" => FlagshipCost,
         "global_ship_cost" => GlobalShipCost,
         "global_regiment_recruit_speed" => GlobalRegimentRecruitSpeed,
         "global_ship_recruit_speed" => GlobalShipRecruitSpeed,
@@ -391,7 +395,8 @@ pub(crate) fn modifier_value(
     if is_policy_slot_key(kind)
         || matches!(
             kind,
-            Missionaries
+            MaxFlagships
+                | Missionaries
                 | AllowedNumOfManufactories
                 | AllowedNumOfBuildings
                 | NumOfParliamentIssues

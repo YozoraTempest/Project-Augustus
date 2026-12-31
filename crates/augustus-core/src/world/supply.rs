@@ -81,7 +81,7 @@ impl World {
         let on = next_supply_date(date)?;
         let army = self.army_rows().get(&army_id)?;
         let province = province_at(army, on);
-        let supply_limit = self.land_supply_limit(province)?;
+        let supply_limit = self.land_supply_limit(province, Some(on))?;
         let mut regiment_count = 0u32;
         for other in self.army_rows().values() {
             if province_at(other, on) == province {
@@ -98,12 +98,17 @@ impl World {
                 regiment_count,
                 supply_limit,
                 self.guard_modifiers(&army.country).attrition,
-                self.attrition_rates(army, province),
+                self.attrition_rates(army, province, Some(on)),
             ),
         })
     }
 
-    pub(super) fn attrition_rates(&self, army: &Army, province: u32) -> (i64, crate::Money, i64) {
+    pub(super) fn attrition_rates(
+        &self,
+        army: &Army,
+        province: u32,
+        on: Option<GameDate>,
+    ) -> (i64, crate::Money, i64) {
         let tag = &army.country;
         let local = self.leader_rate(army.general, "land_attrition")
             + self.country_rate(tag, crate::ModifierKey::LandAttrition);
@@ -111,7 +116,16 @@ impl World {
             .owner
             .as_deref()
             .filter(|owner| self.at_war(tag, owner))
-            .map(|owner| self.country_flat(owner, crate::ModifierKey::HostileAttrition))
+            .map(|owner| {
+                let key = crate::ModifierKey::HostileAttrition;
+                self.economy_rules.weather.values(province, key, on).fold(
+                    self.country_flat(owner, key),
+                    |total, (_, value)| match value {
+                        crate::ModifierValue::Flat(amount) => total + amount,
+                        _ => total,
+                    },
+                )
+            })
             .unwrap_or_default();
         (
             local,
@@ -135,7 +149,7 @@ impl World {
         }
         let mut empty = Vec::new();
         for (province, (occupation, ids)) in groups {
-            let Some(limit) = self.land_supply_limit(province) else {
+            let Some(limit) = self.land_supply_limit(province, Some(date)) else {
                 continue;
             };
 
@@ -143,7 +157,7 @@ impl World {
                 let modifier = self
                     .guard_modifiers(&self.army_rows()[&id].country)
                     .attrition;
-                let local = self.attrition_rates(&self.army_rows()[&id], province);
+                let local = self.attrition_rates(&self.army_rows()[&id], province, Some(date));
                 let army = self.military.armies.get_mut(&id).expect("core_text");
                 let mut losses = [0_u64; 3];
                 army.regiments.retain_mut(|regiment| {
@@ -216,17 +230,17 @@ impl World {
         occupation
             .into_iter()
             .filter_map(|(province, total)| {
-                let limit = self.land_supply_limit(province)?;
+                let limit = self.land_supply_limit(province, Some(on))?;
                 Some((province, (total, limit)))
             })
             .collect()
     }
 
     pub fn province_supply_limit(&self, province: u32) -> Option<u32> {
-        self.land_supply_limit(province)
+        self.land_supply_limit(province, self.modifier_date)
     }
 
-    fn land_supply_limit(&self, id: u32) -> Option<u32> {
+    fn land_supply_limit(&self, id: u32, on: Option<GameDate>) -> Option<u32> {
         let province = self.province(id)?;
         (province.kind == ProvinceKind::Land).then(|| {
             let rules = &self.land_supply_rules;
@@ -246,10 +260,11 @@ impl World {
                             .map_or(0, |tag| self.technology_supply_permille(tag)),
                     )
                     + i128::from(
-                        self.province_modifiers(
+                        self.province_modifiers_on(
                             id,
                             province,
                             crate::ModifierKey::SupplyLimitModifier,
+                            on,
                         )
                         .finish()
                         .permille_total,

@@ -79,6 +79,7 @@ fn distance_fixture() -> World {
         world.naval.fleets.insert(
             id,
             Fleet {
+                flagships: Default::default(),
                 mission: None,
                 admiral: None,
                 explorer: false,

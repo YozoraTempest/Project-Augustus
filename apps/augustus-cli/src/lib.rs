@@ -194,6 +194,7 @@ impl HeadlessRun<'_> {
                     simulation: resumed_simulation,
                     world,
                     player_country,
+                    ..
                 } = restored;
                 resumed_simulation.advance_days(world, 1, Some(player_country));
                 orders(day, world, date);

@@ -656,3 +656,24 @@ msgstr "Extinguish the Revolution"
 
 msgid "AUG_DISMANTLE"
 msgstr "Dismantle the Revolution"
+
+msgid "AUG_FLAGSHIP_ORDER"
+msgstr "Shift-click to build this class as a flagship for {cost}¤ and {crew} sailors. Ready {date}."
+
+msgid "AUG_FLAGSHIP_UNAVAILABLE"
+msgstr "No flagship order is available for this ship."
+
+msgid "AUG_FLAGSHIP_CANCEL"
+msgstr "Right-click to cancel flagship construction."
+
+msgid "AUG_FLAGSHIP_NAME"
+msgstr "Flagship · {name}"
+
+msgid "AUG_LANDING_CANCEL"
+msgstr "Landing in {port} on {date}. Select again to cancel."
+
+msgid "AUG_ASSAULT_ORDER"
+msgstr "Shift-click to assault the breach for {cost} military power. Infantry will suffer casualties."
+
+msgid "AUG_ASSAULT_ACTIVE"
+msgstr "Infantry are assaulting the fort."

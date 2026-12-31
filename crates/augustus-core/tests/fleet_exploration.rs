@@ -1102,3 +1102,140 @@ fn marine_orders_bind_the_sailor_payment_and_refund_only_the_original_pool() {
         .unwrap();
     assert_eq!(read.world.armies()[&id].regiments[0].class, Marine);
 }
+
+#[test]
+fn switching_seats_replaces_landing_orders_and_flagship_payments() {
+    use augustus_core::revolution::guard::RegimentClass;
+    use augustus_core::sync::{SeatFrame, SeatSyncTarget};
+    let date = GameDate::new(1444, 11, 11).unwrap();
+    let tag = "AAA";
+    let mut w = harbor_world(date, 1, 0);
+    let mut rules = w.naval_rules().clone();
+    let mut transport = rules.ships["oars"].clone();
+    transport.kind = ShipKind::Transport;
+    transport.id = "ferry".into();
+    rules.ships.insert(transport.id.clone(), transport);
+    rules.flagship = Some(FlagshipRules {
+        dip_tech: 1,
+        required_sailors: 0,
+        cost: Money::from(30),
+        sailors: 5,
+        days: 30,
+    });
+    let mut catalog = w.script_catalog().clone();
+    catalog.enabled_dlcs.insert("Golden Century".into());
+    let mut economy = w.economy_rules().clone();
+    economy
+        .base_modifiers
+        .insert(ModifierKey::MaxFlagships, ModifierValue::Flat(Money::ONE));
+    w = w
+        .with_naval_rules(rules)
+        .with_script_catalog(catalog)
+        .with_economy_rules(economy);
+    let opening = w.clone();
+    w.execute(
+        Command::BuildShip {
+            country: tag.into(),
+            province: 1,
+            kind: ShipKind::Transport,
+        },
+        date,
+    )
+    .unwrap();
+    let fleet = w.ship_queue(1)[0].id;
+    w.execute(
+        Command::StartRecruitment {
+            country: tag.into(),
+            province: 1,
+            kind: UnitKind::Infantry,
+            class: RegimentClass::Regular,
+            expected: None,
+        },
+        date,
+    )
+    .unwrap();
+    let army = w.recruitment_queue(1)[0].id();
+    let mut sim = Simulation::new(date);
+    sim.advance_days(&mut w, 1, Some(tag));
+    w.execute(
+        Command::EmbarkArmy {
+            country: tag.into(),
+            fleet,
+            army,
+        },
+        sim.clock().date(),
+    )
+    .unwrap();
+    w.execute(
+        Command::MoveFleet {
+            country: tag.into(),
+            fleet,
+            destination: 2,
+        },
+        sim.clock().date(),
+    )
+    .unwrap();
+    sim.advance_days(&mut w, 1, Some(tag));
+    let now = sim.clock().date();
+    w.execute(
+        Command::LandArmy {
+            country: tag.into(),
+            fleet,
+            army,
+            destination: 1,
+        },
+        now,
+    )
+    .unwrap();
+    w.execute(
+        Command::BuildFlagship {
+            country: tag.into(),
+            province: 1,
+            kind: ShipKind::Galley,
+        },
+        now,
+    )
+    .unwrap();
+    let mut shadow = opening.clone();
+    for controls in [true, false, true] {
+        let target = if controls {
+            SeatSyncTarget::Country(tag.into())
+        } else {
+            SeatSyncTarget::Observer {
+                focus: Some(tag.into()),
+            }
+        };
+        let (base, _) = w.extract_seat_baseline(
+            target,
+            &[0, 2, 2],
+            SeatFrame {
+                date: now,
+                humans: &[tag],
+                events: &[],
+            },
+        );
+        shadow
+            .apply_authoritative_baseline(&opening, &base)
+            .unwrap();
+        assert_eq!(
+            shadow
+                .embarked_armies(fleet)
+                .next()
+                .unwrap()
+                .landing
+                .is_some(),
+            controls
+        );
+        assert_eq!(
+            shadow
+                .ship_queue(1)
+                .first()
+                .is_some_and(|q| q.flagship_payment.is_some()),
+            controls
+        );
+    }
+    sim.advance_days(&mut w, 11, Some(tag));
+    assert_eq!(w.transport_load(fleet).unwrap().loaded, 1);
+    sim.advance_days(&mut w, 1, Some(tag));
+    assert_eq!(w.armies()[&army].province, 1);
+}

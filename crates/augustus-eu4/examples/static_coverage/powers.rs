@@ -19,15 +19,25 @@ pub(super) fn observe(w: &World, b: &Block, out: &Value, date: Option<GameDate>,
         .resolve_generated_power_key(out["raw_key"].as_str().unwrap())
         .unwrap()
         .kind;
-    let country = catalog.country_power_modifiers.contains(id);
+    let country = catalog.static_power_sources().any(|name| name == id);
+    let refusal = id == augustus_core::FaithResourceRules::DEFENDER_REFUSAL;
     let tradition = catalog.tradition_modifiers.contains(id)
         && w.indexed_tradition_power(id, power)
         && kind == Monthly;
-    let capacity = w.governing_penalty_source() == Some(id) && kind == Monthly;
+    let capacity = w.governing_penalty_source() == Some(id);
     let company = id == "trade_company_strong" && !catalog.ambiguous_modifiers.contains(id);
     let slander = id == "merchants_slandered" && !catalog.ambiguous_modifiers.contains(id);
     let automatic = country || tradition || capacity || id == "over_extension" || company;
-    if company {
+    if refusal {
+        t["requires"] = json!("实际拒绝护教的现任持有者，限时实例尚未到期");
+        t["duration_days"] = json!(
+            catalog
+                .faith_rules
+                .defender_of_faith
+                .as_ref()
+                .and_then(|r| r.refusal_penalty_days)
+        );
+    } else if company {
         t["requires"] = json!("每个强势贸易公司区域各一次");
     } else if slander {
         t["requires"] = json!("国家限时实例尚未到期");
@@ -37,13 +47,18 @@ pub(super) fn observe(w: &World, b: &Block, out: &Value, date: Option<GameDate>,
         t["requires"] = json!("主动正增量，负值及反向增益受 UncalibratedGain 限制");
     }
     t["provider"] = json!("script_catalog.power_values");
-    t["country_power"] = json!(country);
+    t["country_power"] = json!(catalog.country_power_modifiers.contains(id));
+    t["registered_basis"] = json!(country);
     if country && !out["country_basis"].is_null() {
         t["country_basis"] = out["country_basis"].clone();
         t["requires"] =
             json!("country_power_inputs 中存在有效实时基数，另查资源资格与冻结、抑制和上下限");
     }
     t["kind"] = json!(kind);
+    if kind == Gain {
+        t["direction"] =
+            json!("仅主动正增。合计增益为负，或扣减时合计增益非零，受 UncalibratedGain 限制");
+    }
     t["assembly"] = json!("一致");
     t["actual"] = out["amount_micro"].clone();
     t["reason"] = out["status"].clone();
@@ -67,7 +82,7 @@ pub(super) fn observe(w: &World, b: &Block, out: &Value, date: Option<GameDate>,
     if company && !w.trade_company_rules().enabled && t["blocker"].is_null() {
         t["blocker"] = json!("贸易公司未启用");
     }
-    if automatic || slander {
+    if automatic || slander || refusal {
         t["consumer"] = json!(receiver);
     }
     let Some(date) = date else { return };

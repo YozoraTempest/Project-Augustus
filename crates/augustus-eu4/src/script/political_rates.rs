@@ -303,38 +303,17 @@ pub(super) fn scan_uncovered_power_modifier_keys(
             collect_generated_key_values(&field.fields, &generated, &mut found);
         }
         if !found.is_empty() {
-            pending.insert(
-                field.key.clone(),
-                found
-                    .into_iter()
-                    .map(|key| {
-                        let known = matches!(
-                            (field.key.as_str(), key.as_str()),
-                            ("knowledge_sharing", MODERN)
-                        ) && field.named(&key).count() == 1
-                            && field.get(&key).is_some_and(|f| f.op == Operator::Equal)
-                            && field
-                                .text(&key)
-                                .and_then(parse_power_modifier_amount)
-                                .is_some();
-                        (key, known)
-                    })
-                    .collect::<Vec<_>>(),
-            );
+            pending.insert(field.key.clone(), found);
         }
     });
     for (name, keys) in pending {
-        for (key, known) in keys {
-            if known {
-                partial.insert(key);
-            } else {
-                catalog
-                    .unverified_static_power_sources
-                    .entry(key.clone())
-                    .or_default()
-                    .insert(name.clone());
-                uncovered.insert(key);
-            }
+        for key in keys {
+            catalog
+                .unverified_static_power_sources
+                .entry(key.clone())
+                .or_default()
+                .insert(name.clone());
+            uncovered.insert(key);
         }
     }
     if generated.is_empty() {

@@ -136,6 +136,7 @@ impl World {
             movement: None,
             battle_id: None,
             retreating: false,
+            landing: None,
             retreat_shattered: Some(false),
             exiled: army.exiled,
             retreat_previous: army.retreat_previous,
