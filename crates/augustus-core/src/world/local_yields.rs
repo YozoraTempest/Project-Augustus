@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
+mod costs;
+
 use super::World;
 use crate::{
     LocalYieldSource as Source, ModifierAccumulator, ModifierEntry, ModifierKey as Key,
@@ -86,6 +88,7 @@ impl World {
     // The normal rate accumulator already starts at 100%. Replace only the
     // declared shares of that unit, leaving unrelated bonuses additive.
     pub(super) fn collect_local_yields(&self, id: u32, key: Key, out: &mut ModifierAccumulator) {
+        self.collect_local_costs(id, key, out);
         if matches!(key, Key::LocalInstitutionSpread | Key::LocalUnrest)
             && self.provinces[&id].conversion.is_some()
             && let Some(&value) = self
@@ -136,7 +139,10 @@ impl World {
         // world's original formula, including in a province without a core.
         if grade.is_none()
             && base.is_some()
-            && (replaced != 0 || rules.values().any(|row| row.contains_key(&key)))
+            && (replaced != 0
+                || rules
+                    .iter()
+                    .any(|(source, row)| *source != Source::Unrest && row.contains_key(&key)))
         {
             replaced += 750;
         }

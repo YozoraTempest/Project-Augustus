@@ -234,6 +234,10 @@ impl<'a> Text<'a> {
                         InCapitalState => "in_capital_state",
                         ProvincialTaxIncome => "provincial_tax_income",
                         ActiveMissionary => "active_missionary",
+                        NationalDefense => "national_defense",
+                        Unrest => "unrest",
+                        DevelopmentScaled => "development_scaled",
+                        ProvincialProductionSize => "provincial_production_size",
                     };
                     (name.into(), String::new())
                 }

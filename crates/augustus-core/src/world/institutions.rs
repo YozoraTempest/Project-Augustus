@@ -408,10 +408,7 @@ impl World {
         if slot.is_none_or(|n| n == u32::MAX) {
             return Err(E::InvalidProvince);
         }
-        let dev = d.total().ok_or(E::InvalidProvince)? as i64;
-        // Each ten-point band adds another three percentage points per increment.
-        let bands = dev / 10;
-        let penalty = 30 * (bands * (dev % 10 + 1) + 5 * bands * (bands - 1));
+        d.total().ok_or(E::InvalidProvince)?;
         let rate: i64 = [
             ModifierKey::DevelopmentCost,
             ModifierKey::LocalDevelopmentCost,
@@ -431,8 +428,7 @@ impl World {
             };
         let cost = i128::from(self.institution_rules.development_cost)
             * i128::from(
-                (1000 + rate + penalty + self.country_rate(tag, ModifierKey::AllPowerCost))
-                    .max(100),
+                (1000 + rate + self.country_rate(tag, ModifierKey::AllPowerCost)).max(100),
             )
             / 1000;
         Ok(cost.clamp(1, u32::MAX.into()) as u32)

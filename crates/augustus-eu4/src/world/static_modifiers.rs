@@ -57,6 +57,10 @@ pub fn yield_source(block: &str) -> Option<augustus_core::LocalYieldSource> {
         "city" => City,
         "port" => Port,
         "active_missionary" => ActiveMissionary,
+        "national_defense" => NationalDefense,
+        "unrest" => Unrest,
+        "development_scaled" => DevelopmentScaled,
+        "provincial_production_size" => ProvincialProductionSize,
         "in_state" => InState,
         "in_capital_state" => InCapitalState,
         "provincial_tax_income" => ProvincialTaxIncome,
@@ -127,6 +131,15 @@ pub fn resolve_binding(block: &str, field: &str, scope: ModifierScope) -> Option
             return Some(Settlement(AllowedNumOfManufactories));
         }
         return match (block, field) {
+            ("provincial_production_size" | "unrest", "ship_recruit_speed") => {
+                Some(Modifier(ShipRecruitSpeed))
+            }
+            ("unrest", "regiment_recruit_speed") => Some(Modifier(RegimentRecruitSpeed)),
+            ("unrest", "local_tax_modifier") => Some(Modifier(LocalTaxModifier)),
+            ("development_scaled", "local_development_cost") => {
+                Some(Modifier(LocalDevelopmentCost))
+            }
+            ("national_defense", "local_unrest") => Some(Modifier(LocalUnrest)),
             ("active_missionary", "local_unrest" | "local_institution_spread") => {
                 Some(Modifier(script::parse_modifier_key(field)?))
             }

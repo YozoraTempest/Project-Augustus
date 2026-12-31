@@ -125,13 +125,18 @@ fn load_layered_modifiers(
             if yield_source.is_some()
                 || matches!(block.as_ref(), "autonomy_increased" | "autonomy_decreased")
             {
-                let rates = filtered_modifier_values(&file, &object, |name, key| {
-                    static_modifiers::resolve_binding(
-                        &block,
-                        name,
-                        augustus_core::ModifierScope::Province,
-                    ) == Some(StaticBinding::Modifier(key))
-                })?;
+                let rates = read_modifier_values(
+                    &file,
+                    &object,
+                    static_modifiers::parse_value,
+                    |name, key| {
+                        static_modifiers::resolve_binding(
+                            &block,
+                            name,
+                            augustus_core::ModifierScope::Province,
+                        ) == Some(StaticBinding::Modifier(key))
+                    },
+                )?;
                 if let Some(source) = yield_source {
                     rules.local_yields.insert(source, rates);
                     continue;

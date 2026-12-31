@@ -401,6 +401,10 @@ fn military_and_yields(w: &World, id: &str, key: K, date: Option<GameDate>, t: &
         S::City | S::BaseManpower => "城市或基础人力，补员另查堡垒、控制、围城和停用",
         S::Blockaded => "当前封锁覆盖率为正",
         _ if id == "active_missionary" => "当前传教任务，取消或失效时撤销",
+        _ if id == "unrest" => "只按当前正动乱计入税率或新订单工期",
+        _ if id == "national_defense" => "省主参加防御战，拥有核心且省份与主流文化同组",
+        _ if id == "development_scaled" => "按当前总发展度分档计价",
+        _ if id == "provincial_production_size" => "按基础生产计入新船工期",
         _ if id == "port" => "港口城市",
         _ if id == "provincial_tax_income" => "按当前城市税基",
         _ => "有效城市，按省主州与核心等级计入，水手另需港口",
@@ -410,7 +414,7 @@ fn military_and_yields(w: &World, id: &str, key: K, date: Option<GameDate>, t: &
         let Some(tag) = province.owner.as_deref() else {
             continue;
         };
-        if (key == K::LocalSailorsModifier && w.port_sea(p).is_none())
+        if (matches!(key, K::LocalSailorsModifier | K::ShipRecruitSpeed) && w.port_sea(p).is_none())
             || (source == S::Blockaded && w.blockade_coverage(p).is_zero())
         {
             continue;
@@ -426,6 +430,18 @@ fn military_and_yields(w: &World, id: &str, key: K, date: Option<GameDate>, t: &
             "land":format!("{:?}",w.land_status(tag,p)), "source":source,"value":e.value,
             "effective_autonomy_milli": w.province_effective_autonomy_milli(p)});
         sample["result"] = match key {
+            K::LocalUnrest => json!(date.and_then(|d| w.province_unrest(p, d))),
+            K::LocalDevelopmentCost => json!(
+                w.quote_develop_province(tag, p, augustus_core::DevelopmentKind::Tax)
+                    .ok()
+            ),
+            K::RegimentRecruitSpeed => {
+                json!(w.recruitment_terms(p, augustus_core::UnitKind::Infantry).1)
+            }
+            K::ShipRecruitSpeed => json!(
+                w.ship_model(tag, augustus_core::ShipKind::Light)
+                    .and_then(|model| w.ship_build_days(tag, model, Some(p)))
+            ),
             K::LocalTaxModifier => {
                 json!({"annual":w.province_annual_tax(p),"monthly":w.province_monthly_tax(p)})
             }
