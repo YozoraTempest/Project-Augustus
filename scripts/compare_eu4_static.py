@@ -19,7 +19,7 @@ TRACE = {
     "mechanic_id": "机制", "power_id": "资源", "power_supported": "资源支持",
     "first_block": "首个阻断",
     "country_basis": "国家实时基数", "unverified_sources": "未核来源",
-    "privateering": "私掠资格与节点预览", "comparison": "名额比较",
+    "privateering": "私掠资格与节点预览", "comparison": "名额比较", "site": "扩建层数与报价",
     "aggregate": "汇总", "consumption": "消费", "settlement": "结算",
     "accounts": "资源账户", "overlord": "并行宗主路径",
     "aggregate_reader": "汇总入口", "subject": "并行属国路径",

@@ -25,7 +25,7 @@ fn game(effects: &str) -> OpeningWorld {
             ("common/great_projects/site.txt","archive = { start = 1 date = 1400.1.1 starting_tier = 0 tier_0 = { } tier_1 = { upgrade_time = { days = 20 } cost_to_upgrade = { factor = 100 } } }"),
             ("history/provinces/3 - Gale.txt","owner = FRA controller = FRA add_core = FRA base_tax = 8 base_production = 6 base_manpower = 5 trade_goods = reed fort_15th = yes"),
             ("map/area.txt","island = { 1 2 } mainland = { 3 4 5 6 }"),
-            ("common/static_modifiers/a.txt","city = { allowed_num_of_buildings = 2 allowed_num_of_manufactories = 1 } base_values = { governing_capacity = 200 land_forcelimit = 24 } expanded_infrastructure = { local_tax_modifier = 5 }"),
+            ("common/static_modifiers/a.txt","city = { allowed_num_of_buildings = 2 allowed_num_of_manufactories = 1 garrison_growth = 0.05 } manpower = { garrison_growth = 0.01 } base_values = { governing_capacity = 200 land_forcelimit = 24 } expanded_infrastructure = { local_tax_modifier = 5 }"),
             (
                 "decisions/site.txt",
                 "country_decisions = { fund = { potential = { tag = FRA } effect = { add_adm_power = 200 add_treasury = 500 } }
@@ -111,10 +111,10 @@ fn infrastructure_real() {
             "country_decisions = { fund = { potential = { tag = FRA } effect = { add_adm_power = 200 add_treasury = 5000 } ai_will_do = { factor = 0 } } }",
         )],
     );
-    let g = opening(&ContentStack::from_layers(
-        [rules.stack.layers(), &[extra]].concat(),
-    ))
-    .unwrap();
+    let stack = ContentStack::from_layers([rules.stack.layers(), &[extra]].concat());
+    let g = opening(&stack).unwrap();
+    let mut records = scan::scan(&stack).unwrap();
+    records.retain(|b| b.name == "expanded_infrastructure");
     let d = g.start_date();
     let mut w = g.into_world();
     let r = w.economy_rules().infrastructure.as_ref().unwrap();
@@ -157,6 +157,19 @@ fn infrastructure_real() {
         }
     };
     check(&w, true);
+    let rows = audit::report_at(&records, Some(&w), Some(d));
+    let effects = rows
+        .iter()
+        .flat_map(|row| row["fields"].as_array().unwrap())
+        .filter(|v| v["trace"]["assembly"] == "一致")
+        .collect::<Vec<_>>();
+    assert_eq!(effects.len(), 20);
+    for row in effects {
+        let trace = &row["trace"];
+        assert_eq!(trace["sample"]["province"], id, "{row}");
+        assert_eq!(trace["sample"]["value"], trace["actual"], "{row}");
+        assert_eq!(trace["settlement"], "未执行");
+    }
     let b = w.administration_assessment("FRA").unwrap().provinces[&id].clone();
     assert_eq!(b.flat - a.flat, Money::from(15));
     assert_eq!(b.local_permille - a.local_permille, 100);
@@ -164,7 +177,9 @@ fn infrastructure_real() {
     assert_eq!(w.province_building_slot_capacity(id), Some(slots + 1));
     assert_eq!(w.country("FRA").unwrap().monarch_power.adm, q.adm - q.cost);
     let after = w.province_annual_tax(id).unwrap();
-    assert!(after > base);
+    assert_eq!((id, q.adm, q.cost, slots), (183, 284, 50, 5));
+    assert_eq!((base, after), (Money::new(84, 1), Money::new(92, 1)));
+    assert_eq!((a.used, b.used), (Money::ZERO, Money::new(173, 1)));
     let downgrade = w.quote_infrastructure("FRA", id, false).unwrap();
     w.execute(
         Command::ChangeInfrastructure {
@@ -292,6 +307,11 @@ fn infrastructure_seat_and_replay() {
     assert_eq!(rediscovered.provinces[&1].infrastructure, Some(None));
     let loss = moved.extract_seat_delta(&mut cursor, frame(), moved.change_log(), None);
     assert_eq!(loss.provinces[&1].infrastructure, Some(None));
+    assert_eq!(
+        base.initial.extensions().unwrap().state_land[&1],
+        Some(true)
+    );
+    assert_eq!(loss.extensions().unwrap().state_land[&1], None);
     view.apply_authoritative_patch(g.state(), &loss).unwrap();
     assert_eq!(view.infrastructure("ENG", 1), None);
     let (other, _) =
@@ -645,6 +665,22 @@ fn infrastructure_fort() {
         d,
     )
     .unwrap();
+    assert_eq!(plain.garrison_growth_rate(3), Some(Money::new(10, 2)));
+    assert_eq!(plus.garrison_growth_rate(3), Some(Money::new(15, 2)));
+    let mut reduced = plus.clone();
+    reduced
+        .execute(
+            Command::ChangeInfrastructure {
+                country: "FRA".into(),
+                expected: reduced.quote_infrastructure("FRA", 3, false).unwrap(),
+            },
+            d,
+        )
+        .unwrap();
+    assert_eq!(
+        reduced.garrison_growth_rate(3),
+        plain.garrison_growth_rate(3)
+    );
     let mut results = vec![];
     for mut w in [plain, plus] {
         let mut recovery = w.clone();
@@ -679,7 +715,7 @@ fn infrastructure_fort() {
         ));
     }
     eprintln!("fort {results:?}");
-    assert_eq!(results[1].0 - results[0].0, 100);
+    assert_eq!((results[0].0, results[1].0), (200, 300));
     assert_eq!(results[1].1 - results[0].1, 6);
 }
 
@@ -732,6 +768,9 @@ fn infrastructure_cli_and_layers() {
     let remove = args(&w, false);
     send(&mut w, &remove).unwrap();
     let json = serde_json::to_vec(&SavedGame::capture(&w, &sim, "FRA")).unwrap();
+    let row = &serde_json::from_slice::<serde_json::Value>(&json).unwrap()["infrastructure_payments"]
+        ["1"];
+    assert_eq!(row, &serde_json::json!({"revision":2,"charges":[]}));
     w = serde_json::from_slice::<SavedGame>(&json)
         .unwrap()
         .restore(g.state())
@@ -793,5 +832,53 @@ fn infrastructure_cli_and_layers() {
                 .infrastructure
                 .is_none()
         );
+    }
+}
+
+#[test]
+fn traces_distinguish_built_effective_and_removed_levels() {
+    let fields = "local_tax_modifier = 0.1 garrison_growth = 0.05";
+    let g = game(fields);
+    let d = g.start_date();
+    let mut w = g.into_world();
+    let (layer, _dir) = layer(
+        "observed",
+        &[(
+            "common/static_modifiers/current.txt",
+            &format!("expanded_infrastructure = {{ {fields} }}"),
+        )],
+    );
+    let blocks = scan::scan(&stack(&[layer])).unwrap();
+    let check = |w: &World, built: u32, effective: u32| {
+        let rows = audit::report_at(&blocks, Some(w), Some(d));
+        let block = rows.iter().find(|b| b["layer_id"] == "observed").unwrap();
+        for (f, n) in block["fields"].as_array().unwrap().iter().zip([100, 50]) {
+            let t = &f["trace"];
+            assert_eq!(t["site"]["built"], built, "{t}");
+            assert_eq!(t["site"]["effective"], effective, "{t}");
+            assert_eq!(t["assembly"], "一致");
+            assert_eq!(t["actual"]["permille"], n);
+            if effective == 0 {
+                assert!(t["sample"].is_null());
+            } else {
+                assert_eq!(t["sample"]["value"]["permille"], n * effective);
+            }
+            assert_eq!(t["settlement"], "未执行");
+        }
+    };
+    fund(&mut w, d);
+    decision(&mut w, d, "grow");
+    check(&w, 0, 0);
+    for i in 1..=2 {
+        w.execute(order(&w, true), d).unwrap();
+        check(&w, i, i);
+    }
+    decision(&mut w, d, "lose");
+    check(&w, 2, 1);
+    decision(&mut w, d, "grow");
+    check(&w, 2, 2);
+    for i in (0..=1).rev() {
+        w.execute(order(&w, false), d).unwrap();
+        check(&w, i, i);
     }
 }

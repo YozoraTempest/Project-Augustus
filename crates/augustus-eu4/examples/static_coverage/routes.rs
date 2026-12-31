@@ -9,7 +9,9 @@ pub(super) fn annotate(b: &Block, f: &Field, t: &mut Value) {
     let gameplay = provider.starts_with("military_rules.war_costs.")
         || matches!(
             provider,
-            "economy_rules.local_yields"
+            "economy_rules.infrastructure.effects"
+                | "construction_rules.city_manufactories"
+                | "economy_rules.local_yields"
                 | "economy_rules.pronoiars_per_hundred"
                 | "economy_rules.soyurghals_per_reputation"
         )

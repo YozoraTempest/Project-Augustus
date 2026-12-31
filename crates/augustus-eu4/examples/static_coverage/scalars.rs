@@ -32,6 +32,9 @@ pub(super) fn read(w: &World, b: &str, f: &Field) -> Option<Reader> {
     let company = |reader: Reader| reader.gate(!t.enabled, "贸易公司未启用");
     let drill = |reader: Reader| reader.gate(!g.cradle, "操练规则未启用");
     let guard = |reader: Reader| reader.gate(!g.emperor, "革命卫队未启用");
+    if b == "expanded_infrastructure" {
+        return infrastructure::read(w, f);
+    }
     let war = &m.war_costs;
     if matches!(b, "blockaded" | "total_blockaded" | "war_taxes") {
         let (values, provider, scope, endpoint) = match b {
@@ -348,6 +351,14 @@ pub(super) fn read(w: &World, b: &str, f: &Field) -> Option<Reader> {
             rate(s.development_permille),
         )
         .endpoint("补给上限"),
+        ("city", "allowed_num_of_manufactories") => scalar(
+            LayerBlockLast,
+            "construction_rules.city_manufactories",
+            province,
+            "slots",
+            c.city_manufactories,
+        )
+        .endpoint("province_manufactory_capacity"),
         ("city", "allowed_num_of_buildings") => scalar(
             PathKey,
             "construction_rules.city_slots",

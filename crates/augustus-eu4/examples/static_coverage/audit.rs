@@ -12,7 +12,8 @@ fn binding(block: &Block, field: &Field) -> Option<StaticBinding> {
 fn scope(block: &Block) -> ModifierScope {
     if matches!(
         block.name.as_str(),
-        "city"
+        "expanded_infrastructure"
+            | "city"
             | "land_province"
             | "core"
             | "non_core"
@@ -184,7 +185,22 @@ pub fn report_at(
                 out["binding"] =
                     json!(route.map_or_else(|| "未登记".to_owned(), |r| format!("{r:?}")));
                 out["status"] = json!("定义可见");
-                out["ordinary"] = json!(parsed(field));
+                out["ordinary"] = if block.name == "expanded_infrastructure" {
+                    json!(
+                        field
+                            .raw
+                            .as_deref()
+                            .and_then(|v| {
+                                augustus_eu4::world::static_modifiers::infrastructure_value(
+                                    &field.raw_key,
+                                    v,
+                                )
+                            })
+                            .map(|(_, v)| v)
+                    )
+                } else {
+                    json!(parsed(field))
+                };
                 if (block.name == "war_exhaustion" || scope(block) == ModifierScope::Province)
                     && route.is_none()
                 {

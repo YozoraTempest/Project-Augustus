@@ -7,6 +7,8 @@ use super::{
 use augustus_core::GameDate;
 #[path = "conditions.rs"]
 mod conditions;
+#[path = "infrastructure.rs"]
+mod infrastructure;
 #[path = "live.rs"]
 mod live;
 #[path = "powers.rs"]
@@ -269,7 +271,13 @@ fn selected(blocks: &[Block], ids: &[usize], i: usize, f: &Field, order: Order) 
     let mapped = |x: &Field| {
         x.raw
             .as_deref()
-            .and_then(|raw| parse_value(&x.raw_key, raw))
+            .and_then(|raw| {
+                if blocks[i].name == "expanded_infrastructure" {
+                    augustus_eu4::world::static_modifiers::infrastructure_value(&x.raw_key, raw)
+                } else {
+                    parse_value(&x.raw_key, raw)
+                }
+            })
             .map(|x| x.0)
     };
     let canonical = matches!(order, LayerBlockLastMapped | PathBlockLastMapped)

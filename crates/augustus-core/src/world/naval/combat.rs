@@ -553,7 +553,7 @@ impl World {
     }
 
     /// Existing hull recovery per combat tick, in thousandths of full strength.
-    fn port_repair_points(&self, id: u32) -> u32 {
+    pub fn port_repair_points(&self, id: u32) -> u32 {
         self.province_modifier_breakdown(id, crate::ModifierKey::LocalShipRepair)
             .map_or(0, |m| {
                 ((1000 + m.permille_total) * 30 / 1000).clamp(0, 1000) as u32

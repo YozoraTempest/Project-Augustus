@@ -24,6 +24,10 @@ pub(super) fn local(
 
 pub(super) fn observe(w: &World, b: &Block, f: &Field, date: Option<GameDate>, t: &mut Value) {
     let id = b.name.as_str();
+    if t["provider"] == "economy_rules.infrastructure.effects" {
+        infrastructure::observe(w, f, date, t);
+        return;
+    }
     if matches!(id, "occupied" | "under_siege") && f.raw_key == "local_monthly_devastation" {
         let target = w.province_entries().find(|(_, p)| {
             p.kind == augustus_core::ProvinceKind::Land
