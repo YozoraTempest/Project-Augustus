@@ -1787,7 +1787,7 @@ impl World {
         quote
     }
 
-    /// 按当前活动集收集政策修正；只读、按目标键筛选，不重算资格或月费。
+    /// 按目标键收集当前仍符合双门条件的活动政策修正。只读，不改活动集或结算月费。
     pub fn collect_policy_modifiers(
         &self,
         tag: &str,

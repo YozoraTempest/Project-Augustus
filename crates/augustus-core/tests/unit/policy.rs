@@ -133,6 +133,86 @@ fn policy_gate_evaluation_keeps_unknown_three_valued() {
 #[test]
 fn policy_consumers_match_supported_modifier_keys() {
     let consumers = [
+        (ModifierKey::MaxAbsolutism, PolicyConsumer::MaxAbsolutism),
+        (
+            ModifierKey::YearsOfNationalism,
+            PolicyConsumer::YearsOfNationalism,
+        ),
+        (ModifierKey::MonthlyPiety, PolicyConsumer::MonthlyPiety),
+        (ModifierKey::YearlyHarmony, PolicyConsumer::YearlyHarmony),
+        (
+            ModifierKey::MonthlyFervorIncrease,
+            PolicyConsumer::MonthlyFervorIncrease,
+        ),
+        (
+            ModifierKey::YearlyLegitimacy,
+            PolicyConsumer::YearlyLegitimacy,
+        ),
+        (
+            ModifierKey::YearlyRepublicanTradition,
+            PolicyConsumer::YearlyRepublicanTradition,
+        ),
+        (ModifierKey::YearlyDevotion, PolicyConsumer::YearlyDevotion),
+        (
+            ModifierKey::YearlyHordeUnity,
+            PolicyConsumer::YearlyHordeUnity,
+        ),
+        (
+            ModifierKey::GoverningCapacityModifier,
+            PolicyConsumer::GoverningCapacityModifier,
+        ),
+        (
+            ModifierKey::StabilityCostModifier,
+            PolicyConsumer::StabilityCostModifier,
+        ),
+        (ModifierKey::IdeaCost, PolicyConsumer::IdeaCost),
+        (
+            ModifierKey::MilTechCostModifier,
+            PolicyConsumer::MilTechCostModifier,
+        ),
+        (
+            ModifierKey::CoreCreationCost,
+            PolicyConsumer::CoreCreationCost,
+        ),
+        (
+            ModifierKey::CultureConversionCost,
+            PolicyConsumer::CultureConversionCost,
+        ),
+        (
+            ModifierKey::NumAcceptedCultures,
+            PolicyConsumer::NumAcceptedCultures,
+        ),
+        (
+            ModifierKey::ReformProgressGrowth,
+            PolicyConsumer::ReformProgressGrowth,
+        ),
+        (ModifierKey::YearlyPrestige, PolicyConsumer::YearlyPrestige),
+        (
+            ModifierKey::GlobalMissionaryStrength,
+            PolicyConsumer::GlobalMissionaryStrength,
+        ),
+        (
+            ModifierKey::GlobalHereticMissionaryStrength,
+            PolicyConsumer::GlobalHereticMissionaryStrength,
+        ),
+        (ModifierKey::GlobalUnrest, PolicyConsumer::GlobalUnrest),
+        (
+            ModifierKey::HarshTreatmentCost,
+            PolicyConsumer::HarshTreatmentCost,
+        ),
+        (ModifierKey::ToleranceOwn, PolicyConsumer::ToleranceOwn),
+        (
+            ModifierKey::ToleranceHeretic,
+            PolicyConsumer::ToleranceHeretic,
+        ),
+        (
+            ModifierKey::ToleranceHeathen,
+            PolicyConsumer::ToleranceHeathen,
+        ),
+        (
+            ModifierKey::GlobalInstitutionSpread,
+            PolicyConsumer::GlobalInstitutionSpread,
+        ),
         (ModifierKey::MovementSpeed, PolicyConsumer::MovementSpeed),
         (ModifierKey::LandAttrition, PolicyConsumer::LandAttrition),
         (ModifierKey::ReinforceSpeed, PolicyConsumer::ReinforceSpeed),
@@ -249,6 +329,35 @@ fn policy_consumers_match_supported_modifier_keys() {
         use crate::DirtyDomains as D;
         use PolicyConsumer::*;
         let expected = match consumer {
+            MaxAbsolutism => D::AGES,
+            YearsOfNationalism => D::REBELS,
+            MonthlyPiety | YearlyHarmony | MonthlyFervorIncrease => D::FAITH,
+            YearlyLegitimacy | YearlyRepublicanTradition | YearlyDevotion | YearlyHordeUnity => {
+                D::GOVERNMENT | D::MODIFIERS
+            }
+            GoverningCapacityModifier => {
+                D::GOVERNMENT
+                    | D::GOVERNMENT_MECHANICS
+                    | D::TREASURY
+                    | D::DIPLOMACY
+                    | D::MONARCH_PWR
+            }
+            StabilityCostModifier | IdeaCost | MilTechCostModifier | CoreCreationCost => {
+                D::MONARCH_PWR
+            }
+            CultureConversionCost | NumAcceptedCultures => D::MONARCH_PWR | D::PROVINCE_ECO,
+            ReformProgressGrowth => D::GOVERNMENT,
+            YearlyPrestige => D::MODIFIERS | D::SCRIPT,
+            GlobalMissionaryStrength | GlobalHereticMissionaryStrength => {
+                D::FAITH | D::PROVINCE_ECO
+            }
+            GlobalUnrest => D::REBELS | D::PROVINCE_ECO,
+            HarshTreatmentCost => D::REBELS | D::MONARCH_PWR,
+            ToleranceOwn | ToleranceHeretic | ToleranceHeathen => {
+                D::FAITH | D::REBELS | D::PROVINCE_ECO | D::TREASURY | D::TRADE
+            }
+            GlobalInstitutionSpread => D::INSTITUTIONS,
+
             GlobalTax | MonthlyAutonomy => D::TREASURY | D::PROVINCE_ECO,
             ProductionEfficiency | TradeEfficiency | GoodsProduced => {
                 D::TREASURY | D::PROVINCE_ECO | D::TRADE
@@ -295,7 +404,7 @@ fn policy_consumers_match_supported_modifier_keys() {
     }
     assert_eq!(unique.len(), PolicyConsumer::ALL.len());
     assert_eq!(
-        PolicyConsumer::for_modifier(ModifierKey::StabilityCostModifier),
+        PolicyConsumer::for_modifier(ModifierKey::AdmTechCostModifier),
         None
     );
     assert_eq!(

@@ -2952,7 +2952,13 @@ fn timed_modifier_expiry_stops_over_capacity_policies_and_reuses_free_source_onc
                 vec![
                     allowed_def("adm_a", MonarchPowerKind::Adm),
                     allowed_def("adm_b", MonarchPowerKind::Adm),
-                    allowed_def("adm_c", MonarchPowerKind::Adm),
+                    definition_with_modifier(
+                        "adm_c",
+                        MonarchPowerKind::Adm,
+                        "stability_cost_modifier",
+                        ModifierKey::StabilityCostModifier,
+                        ModifierValue::Permille(-250),
+                    ),
                 ],
             ),
             ..ScriptCatalog::default()
@@ -2998,12 +3004,20 @@ fn timed_modifier_expiry_stops_over_capacity_policies_and_reuses_free_source_onc
             ],
         ),
     );
+    let paid = |mut w: World| {
+        let balance = w.country("AAA").unwrap().monarch_power.adm;
+        w.boost_stability("AAA").unwrap();
+        balance - w.country("AAA").unwrap().monarch_power.adm
+    };
+    // 本场景未造核的发展度 3 另加 6 点稳定费用，到期只撤销政策的 25 点折扣。
+    assert_eq!(paid(world.clone()), 81);
     let balance_before = world.country("AAA").unwrap().monarch_power.adm;
     let mut simulation = Simulation::new(opening());
     let mut sink = EventSink::for_commit();
     // Nov 12：定时修正每日过期节点删除容量来源并立即触发政策复核。
     simulation.advance_days_with_events(&mut world, 1, None, Some(&mut sink));
     assert_eq!(simulation.clock().date(), expires);
+    assert_eq!(paid(world.clone()), 106);
     let after_state = world.country("AAA").unwrap().policies().clone();
     assert_eq!(after_state.revision(), 5);
     assert_eq!(
@@ -5493,3 +5507,6 @@ fn advisor_ruler_changes_refresh_seat_finances_even_without_policy_changes() {
         );
     }
 }
+
+#[path = "policies/domestic.rs"]
+mod domestic;
