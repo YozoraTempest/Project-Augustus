@@ -16775,3 +16775,143 @@ fn faith_estate_preload_and_unity_respect_replacement_and_unsupported_conditions
         );
     }
 }
+
+#[test]
+fn subject_interactions_compile_strict_multipliers_and_replace_layers() {
+    use augustus_core::script::EffectStmt as E;
+    let path = "common/government_mechanics/collections.txt";
+    let script = |factor: &str| {
+        format!(
+            "collections = {{ available = {{ always = yes }} interactions = {{ levy = {{ trigger = {{ }} cooldown_years = 0 effect = {{ add_subjects_development_ducats = {{ {factor} }} add_subjects_development_manpower = {{ multiplier = 0.075 }} }} }} }} }}"
+        )
+    };
+    let low = script("multiplier = 1");
+    for (factor, expected) in [
+        ("multiplier = 2.5", Some(2500)),
+        ("multiplier = 0", Some(0)),
+        ("", None),
+        ("multiplier = bad", None),
+        ("multiplier = -1", None),
+        ("multiplier = 4 other = 5", None),
+        ("multiplier > 2", None),
+        ("multiplier = 1 multiplier = 2", None),
+    ] {
+        let high = script(factor);
+        let (catalog, _) = layered_declaration_catalog(&[&[(path, &low)], &[(path, &high)]]);
+        let body = &catalog
+            .government_rules
+            .mechanic("collections")
+            .unwrap()
+            .interaction("levy")
+            .unwrap()
+            .effect;
+        assert_eq!(body[1], E::AddSubjectsDevelopmentManpower(75));
+        assert_eq!(
+            catalog.interaction_support("collections", "levy").supported,
+            expected.is_some(),
+            "{factor} {body:?}"
+        );
+        assert_eq!(
+            body[0],
+            expected.map_or_else(
+                || E::UnsupportedNamed("add_subjects_development_ducats".into()),
+                E::AddSubjectsDevelopmentDucats
+            )
+        );
+    }
+    let (catalog, _) = layered_declaration_catalog(&[&[(path, &low)], &[(path, "")]]);
+    assert!(catalog.government_rules.mechanic("collections").is_none());
+}
+
+#[test]
+fn subject_interactions_use_selected_mod_rules_for_real_payments() {
+    use augustus_core::{Command, DiplomacyState, Money, SubjectKind};
+    let files = [
+        (
+            "common/governments/council.txt",
+            "monarchy = { basic_reform = council }",
+        ),
+        (
+            "common/government_reforms/council.txt",
+            "council = { basic_reform = yes monarchy = yes government_abilities = { collection } }",
+        ),
+        (
+            "history/countries/FRA - Fen.txt",
+            "government = monarchy capital = 2 technology_group = belt",
+        ),
+        (
+            "common/government_mechanics/collection.txt",
+            r#"
+            collection = {
+                available = { always = yes }
+                interactions = {
+                    levy = {
+                        cooldown_years = 1
+                        trigger = { }
+                        effect = {
+                            add_country_modifier = { name = market duration = 10 }
+                            add_subjects_development_ducats = { multiplier = 2.5 }
+                            random = { chance = 100 add_subjects_development_manpower = { multiplier = 0.075 } }
+                        }
+                    }
+                }
+            }"#,
+        ),
+        (
+            "common/static_modifiers/00_market.txt",
+            "market = { global_tax_modifier = 0.10 }",
+        ),
+    ];
+    for (override_text, rate) in [
+        ("market = { global_tax_modifier = 0.25 }", Some(250)),
+        ("market = { }", None),
+        ("market = { global_tax_modifier = invalid }", None),
+    ] {
+        let mut input = files.to_vec();
+        input.push(("common/static_modifiers/99_market.txt", override_text));
+        let opening = opening(&input, "1444.11.11");
+        let date = opening.start_date();
+        let mut ties = DiplomacyState::default();
+        ties.add_subject("FRA", "ENG", SubjectKind::March);
+        let mut world = opening.state().clone().with_diplomacy(ties);
+        let dev: u64 = world
+            .owned_land_provinces("ENG")
+            .map(|id| world.province(id).unwrap().development.total().unwrap())
+            .sum();
+        assert!(dev > 0);
+        let q = world
+            .quote_government_interaction("FRA", "collection", "levy", date, None)
+            .unwrap();
+        assert_eq!(q.available, rate.is_some(), "{q:?}");
+        let Some(rate) = rate else {
+            assert!(q.expected.is_none());
+            continue;
+        };
+        let cash = world.country("FRA").unwrap().finances.treasury();
+        let men = world.country_manpower("FRA").unwrap().available;
+        let tax = world.province_annual_tax(2).unwrap();
+        world
+            .execute(
+                Command::UseGovernmentInteraction {
+                    country: "FRA".into(),
+                    mechanic_id: "collection".into(),
+                    interaction_id: "levy".into(),
+                    expected: q.expected.unwrap(),
+                },
+                date,
+            )
+            .unwrap();
+        assert_eq!(
+            world.country("FRA").unwrap().finances.treasury() - cash,
+            Money::from(dev) * Money::new(25, 1)
+        );
+        assert_eq!(
+            world.country_manpower("FRA").unwrap().available,
+            men + dev * 75
+        );
+        assert_eq!(
+            world.province_annual_tax(2).unwrap() - tax,
+            Money::from(8) * Money::new(rate, 3)
+        );
+    }
+}

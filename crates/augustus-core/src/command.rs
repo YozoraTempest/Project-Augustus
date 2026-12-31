@@ -871,6 +871,24 @@ pub enum InteractionPaymentExpectation {
     },
 }
 
+/// 属国收益只绑定本次交互。随机、跨作用域或依赖前序写入时只锁定起始发展度。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SubjectRewardExpectation {
+    pub country: String,
+    pub mechanic_id: String,
+    pub interaction_id: String,
+    pub development: i64,
+    pub reward: Option<SubjectReward>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SubjectReward {
+    pub ducats_milli: i64,
+    pub manpower: i64,
+}
+
 /// 提交 `UseGovernmentInteraction` 时必传的报价快照，不绑定 UI 帧或全局 tick。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -885,6 +903,8 @@ pub struct InteractionExpectation {
     /// 尚未到期的绝对可用日期；已过期或未锁定时为 None。
     pub ready_on: Option<GameDate>,
     pub cooldown_years: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub subject_reward: Option<Box<SubjectRewardExpectation>>,
 }
 
 /// 提交 `SetFervorFocus` 时必传的报价快照；前两项必须与外层命令字段一致。

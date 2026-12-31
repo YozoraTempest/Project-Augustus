@@ -1836,6 +1836,12 @@ impl World {
         for effect in &interaction.effect {
             effect.collect_effect_keys(&mut effect_keys);
         }
+        let uses_subjects = effect_keys.iter().any(|key| {
+            matches!(
+                *key,
+                "add_subjects_development_ducats" | "add_subjects_development_manpower"
+            )
+        });
         let effect_keys = effect_keys.into_iter().map(str::to_owned).collect();
         if eligible == Some(false) {
             block = Some(MechanicBlock::Inactive);
@@ -1889,6 +1895,28 @@ impl World {
                 token: token.to_owned(),
                 ready_on,
                 cooldown_years: interaction.cooldown_years.unwrap_or(0),
+                subject_reward: if uses_subjects {
+                    let development = self.direct_subject_development(tag, date);
+                    // 扣费触发的资源端点也可能改旗标或关系，不能把扣费前的分支当成确定收益。
+                    let reward = if interaction.cost_type.is_none() {
+                        Evaluator::new(self, date, humans).subject_reward(
+                            tag,
+                            development,
+                            &interaction.effect,
+                        )?
+                    } else {
+                        None
+                    };
+                    Some(Box::new(crate::SubjectRewardExpectation {
+                        country: tag.into(),
+                        mechanic_id: mechanic_id.into(),
+                        interaction_id: interaction_id.into(),
+                        development,
+                        reward,
+                    }))
+                } else {
+                    None
+                },
             });
             if trigger != TriBool::True {
                 if trigger == TriBool::Unknown {

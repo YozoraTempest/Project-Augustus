@@ -786,6 +786,8 @@ fn local_effect(world: &World, effect: &EffectStmt) -> bool {
         | AddStabilityOrAdmPower(_)
         | SetCountryFlag(_)
         | ClrCountryFlag(_)
+        | AddSubjectsDevelopmentDucats(_)
+        | AddSubjectsDevelopmentManpower(_)
         | AddManpower(_)
         | AddYearlyManpower(_)
         | AddWarExhaustion(_)

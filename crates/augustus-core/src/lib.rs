@@ -141,7 +141,7 @@ pub use augustus_engine::time::{GameClock, GameDate, GameSpeed};
 pub use celestial::*;
 pub use command::{
     Command, CommandError, CommandOutcome, FervorExpectation, InteractionExpectation,
-    InteractionPaymentExpectation,
+    InteractionPaymentExpectation, SubjectReward, SubjectRewardExpectation,
 };
 pub use diplomacy::{
     AcceptanceFactor, AcceptanceReason, AnnexationCancelReason, AnnexationProgress, BASE_DIPLOMATS,

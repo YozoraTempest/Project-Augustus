@@ -4915,6 +4915,7 @@ fn government_interaction_event_wire_is_own_scoped_and_rejects_leaks() {
     );
     // 席位绑定与实际控制国在接收侧拒绝跨国、错对端与无席位观察者提交。
     let bogus = InteractionExpectation {
+        subject_reward: None,
         government_kind: "monarchy".into(),
         serial: 1,
         payment: InteractionPaymentExpectation::None,
@@ -5865,6 +5866,7 @@ fn mechanic_state_limited_ledger_blob_and_interaction_event_patch_guard() {
                     mechanic_id: "crown_mechanics".into(),
                     interaction_id: "free_action".into(),
                     expected: InteractionExpectation {
+                        subject_reward: None,
                         government_kind: "monarchy".into(),
                         serial: 7,
                         payment: InteractionPaymentExpectation::None,
