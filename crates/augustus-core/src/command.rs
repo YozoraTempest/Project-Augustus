@@ -875,6 +875,10 @@ pub enum Command {
         army_id: u32,
         province: u32,
     },
+    RevokeImperialReform {
+        country: String,
+        reform_id: String,
+    },
 }
 
 /// 交互报价锁定的支付快照；无付费动作必须显式声明 `None`。
@@ -1031,6 +1035,7 @@ impl Command {
             | Self::BuildShip { country, .. }
             | Self::CastImperialVote { country, .. }
             | Self::EnactImperialReform { country, .. }
+            | Self::RevokeImperialReform { country, .. }
             | Self::JoinHre { country, .. }
             | Self::LeaveHre { country, .. }
             | Self::SetProvinceInHre { country, .. }
@@ -1997,6 +2002,7 @@ impl World {
             }
             cmd @ (Command::CastImperialVote { .. }
             | Command::EnactImperialReform { .. }
+            | Command::RevokeImperialReform { .. }
             | Command::JoinHre { .. }
             | Command::LeaveHre { .. }
             | Command::SetProvinceInHre { .. }
