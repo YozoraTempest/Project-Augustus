@@ -534,6 +534,10 @@ pub fn decode(kind: &str, values: &Map<String, Value>, country: &str) -> Result<
             army_id: army()?,
             province: province()?,
         },
+        "state_action" => Command::StateAction {
+            country,
+            expected: args.required("expected")?,
+        },
         "revoke_imperial_reform" => Command::RevokeImperialReform {
             country,
             reform_id: text("reform_id")?,

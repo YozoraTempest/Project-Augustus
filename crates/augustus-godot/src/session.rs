@@ -8331,6 +8331,11 @@ fn parse_player_command(
             country,
             reform_id: text("reform_id")?,
         },
+        "state_action" => Command::StateAction {
+            country,
+            expected: serde_json::from_str(&text("expected")?)
+                .map_err(|_| InvalidArgument("expected"))?,
+        },
         "revoke_imperial_reform" => Command::RevokeImperialReform {
             country,
             reform_id: text("reform_id")?,

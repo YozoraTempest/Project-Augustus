@@ -16,6 +16,7 @@ fn campaign(controller: &str, extra: &str, dlc: bool) -> OpeningWorld {
         base_values = {{ colonists = 1 global_tax_income = 120 colonist_placement_chance = 0.3 production_efficiency = 0.4 }}
         no_adjacent_controlled = {{ local_colonial_growth = -12 }}
         colony_level = {{ local_tax_modifier = 0.04 local_colonist_placement_chance = -0.02 }}
+        recent_uprising = {{ local_unrest = -10 }}
         native_aggressiveness = {{ local_colonist_placement_chance = -0.03 }}
         production_efficiency = {{ colonist_placement_chance = 0.25 }}
         native_assimilation = {{ trade_goods_size = 0.08 }}
@@ -26,6 +27,11 @@ fn campaign(controller: &str, extra: &str, dlc: bool) -> OpeningWorld {
     let (mut rules, _d) = layer(
         "The Cossacks",
         &[
+            linked_policy::TERMS,
+            (
+                "common/policies/terms.txt",
+                "settlers = { monarch_power = DIP potential = { always = yes } allow = { always = yes } global_colonial_growth = 10 native_assimilation = 0.5 production_efficiency = 0.2 effect = {} removed_effect = {} ai_will_do = { factor = 0 } }",
+            ),
             ("history/provinces/1 - Dawn.txt", &neighbor),
             ("history/provinces/2 - Lark.txt", &neighbor),
             (
@@ -34,7 +40,8 @@ fn campaign(controller: &str, extra: &str, dlc: bool) -> OpeningWorld {
             ),
             (
                 "common/defines/settlement.lua",
-                "NDefines.NCountry.NATIVE_UPRISING_CHANCE_PER_AGGRESSIVENESS = 50",
+                "NDefines.NCountry.NATIVE_UPRISING_CHANCE_PER_AGGRESSIVENESS = 50
+NDefines.NCountry.RECENT_UPRISING_IN_MONTHS = 2",
             ),
             ("common/static_modifiers/z.txt", &rates),
             (
@@ -44,6 +51,7 @@ fn campaign(controller: &str, extra: &str, dlc: bool) -> OpeningWorld {
         more = { effect = { 3 = { add_colonysize = 1 } } ai_will_do = { factor = 0 } }
         threshold = { effect = { 3 = { add_colonysize = 300 } } ai_will_do = { factor = 0 } }
         near = { effect = { 3 = { add_colonysize = 899 } } ai_will_do = { factor = 0 } }
+        handover = { effect = { 3 = { cede_province = ENG } } ai_will_do = { factor = 0 } }
         finish = { effect = { 3 = { add_colonysize = 1000 } } ai_will_do = { factor = 0 } }
         }",
             ),
@@ -167,6 +175,20 @@ fn choices_replace_each_other_and_control_actual_raids() {
                 policy == Hostile
             );
             assert_eq!(copy.colonies().rng.count(), u64::from(policy == Hostile));
+            assert!(
+                copy.script_catalog()
+                    .modifiers
+                    .contains_key("recent_uprising")
+            );
+            assert!(
+                !copy
+                    .script_state()
+                    .province_modifiers
+                    .get(&3)
+                    .into_iter()
+                    .flatten()
+                    .any(|m| m.id == "recent_uprising")
+            );
         }
     }
     w.execute(choose(Trade), date).unwrap();
@@ -518,4 +540,45 @@ fn real_settlement_rates_on_a_controlled_colony() {
         copy.world.colonies().rng.state(),
         frontier.colonies().rng.state()
     );
+}
+
+#[test]
+fn national_policy_is_paid_once_on_completion_and_follows_the_province() {
+    let game = campaign("FRA", "", true);
+    for (choice, annual, bonus) in [(Coexist, 35, 18), (Trade, 35, 21), (Hostile, 71, 18)] {
+        let mut w = game.state().clone();
+        let mut sim = Simulation::new(game.start_date());
+        let d = game.start_date();
+        w.execute(decision("start"), d).unwrap();
+        w.execute(choose(choice), d).unwrap();
+        w.execute(send(), d).unwrap();
+        sim.advance_days(&mut w, 2, None);
+        let now = sim.clock().date();
+        let chance = w.placement_chance_bp(3).unwrap();
+        linked_policy::set(&mut w, now, "settlers", true);
+        assert_eq!(w.colony_annual_growth(3), Some(annual));
+        assert_eq!(w.placement_chance_bp(3), Some(chance + 500));
+        let goods = |w: &World| w.goods_output(3).unwrap().quantity;
+        let expected = goods(&w) + Money::new(bonus, 2);
+        w.execute(decision("finish"), now).unwrap();
+        assert_eq!(goods(&w), expected);
+        linked_policy::set(&mut w, now, "settlers", false);
+        if choice != Coexist {
+            w.execute(choose(Coexist), now).unwrap();
+        }
+        assert_eq!(goods(&w), expected);
+        w.execute(decision("handover"), now).unwrap();
+        assert_eq!(w.province(3).unwrap().owner.as_deref(), Some("ENG"));
+        assert_eq!(goods(&w), expected);
+        let save = SavedGame::capture(&w, &sim, "FRA");
+        let resumed = save.clone().restore(game.state()).unwrap();
+        assert_eq!(goods(&resumed.world), expected);
+        let mut old = game.state().script_catalog().clone();
+        old.modifiers
+            .retain(|id, _| !id.starts_with("@assimilation/"));
+        assert!(
+            save.restore(&game.state().clone().with_script_catalog(old))
+                .is_err()
+        );
+    }
 }

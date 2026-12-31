@@ -7,6 +7,8 @@ use augustus_core::{
 
 fn game(rules: &str) -> OpeningWorld {
     let (extra, _files) = layer("district", &[
+        linked_policy::TERMS,
+        ("common/policies/terms.txt","district = { monarch_power = ADM potential = { always = yes } allow = { always = yes } global_unrest = -1 development_cost = -0.2 effect = {} removed_effect = {} ai_will_do = { factor = 0 } }"),
         ("common/static_modifiers/z_district.txt", rules),
         ("common/defines/z.lua", "NDefines.NCountry.PS_IMPROVE_PROVINCE_BASE = 50
             NDefines.NCountry.RECENT_UPRISING_IN_MONTHS = 2
@@ -670,4 +672,48 @@ fn marching_ends_stationary_suppression_for_tax_and_orders() {
     assert!(w.province_annual_tax(id).unwrap() < tax);
     assert!(w.recruitment_terms(id, UnitKind::Infantry).1 > days);
     assert_eq!(w.province_unrest(id, d), Some(Money::new(25, 1)));
+}
+
+#[test]
+fn policy_unrest_and_development_only_reprice_new_orders() {
+    let g = game(RATES);
+    let d = g.start_date();
+    let mut w = port(g.into_world());
+    enact(&mut w, d, "fund");
+    enact(&mut w, d, "protest");
+    enact(&mut w, d, "devolve");
+    let cost = price(&w);
+    let order = |w: &mut World| {
+        w.start_recruitment("FRA", 1, UnitKind::Infantry, d)
+            .unwrap();
+        w.execute(
+            Command::BuildShip {
+                country: "FRA".into(),
+                province: 1,
+                kind: ShipKind::Light,
+            },
+            d,
+        )
+        .unwrap();
+    };
+    order(&mut w);
+    let troop = w.recruitment_queue(1)[0].clone();
+    let ship = w.ship_queue(1)[0].clone();
+    linked_policy::set(&mut w, d, "district", true);
+    assert_eq!(w.province_annual_tax(1), Some(Money::new(4512, 3)));
+    assert_eq!(price(&w), cost - 10);
+    order(&mut w);
+    let next_troop = w.recruitment_queue(1)[1].clone();
+    let next_ship = w.ship_queue(1)[1].clone();
+    let duration = |r: &augustus_core::Recruitment| r.started_on.days_until(r.completes_on);
+    assert_eq!((duration(&troop), duration(&next_troop)), (30, 28));
+    let days = |r: &augustus_core::ShipOrder| r.task.started_on.days_until(r.task.completes_on);
+    assert_eq!((days(&ship), days(&next_ship)), (113, 103));
+    let dip = w.country("FRA").unwrap().monarch_power.dip;
+    w.execute(grow(), d).unwrap();
+    assert_eq!(dip - w.country("FRA").unwrap().monarch_power.dip, cost - 10);
+    linked_policy::set(&mut w, d, "district", false);
+    assert_eq!(w.province_annual_tax(1), Some(Money::new(432, 2)));
+    assert_eq!(w.recruitment_queue(1), &[troop, next_troop]);
+    assert_eq!(w.ship_queue(1), &[ship, next_ship]);
 }

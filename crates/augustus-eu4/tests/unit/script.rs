@@ -12962,7 +12962,7 @@ fn policy_idea_rules_from_stack(stack: &ContentStack) -> augustus_core::IdeaRule
     crate::world::policy_test_rules(stack).0
 }
 
-const EXPECTED_REAL_EU4_POLICIES: [&str; 136] = [
+const EXPECTED_REAL_EU4_POLICIES: [&str; 138] = [
     "administration_of_sacred_land_policy",
     "agricultural_cultivations",
     "ancestor_worship_policy",
@@ -13023,6 +13023,7 @@ const EXPECTED_REAL_EU4_POLICIES: [&str; 136] = [
     "loyal_conduct_act",
     "loyalty_to_the_land_policy",
     "manueline_architecture",
+    "mercenary_registration_act",
     "merchants_hire_act",
     "military_allotment_act",
     "military_zeal_act",
@@ -13030,6 +13031,7 @@ const EXPECTED_REAL_EU4_POLICIES: [&str; 136] = [
     "modern_firearm_techniques",
     "modern_siege_weapons",
     "multilingual_diplomats",
+    "native_assimilation_act",
     "naval_secrecy_act",
     "noble_loyalty_act",
     "omne_datum_optimum_policy",
@@ -13185,9 +13187,9 @@ fn real_eu4_policy_declarations_and_idea_classification() {
         assert!(!def.effect_declared && !def.removed_effect_declared);
     }
     assert_eq!(report.counts.modifier_entries, 387);
-    assert_eq!(report.counts.mapped_modifiers, 339);
-    assert_eq!(report.counts.unmapped_modifiers, 48);
-    assert_eq!(report.counts.distinct_unmapped_modifier_keys, 43);
+    assert_eq!(report.counts.mapped_modifiers, 341);
+    assert_eq!(report.counts.unmapped_modifiers, 46);
+    assert_eq!(report.counts.distinct_unmapped_modifier_keys, 41);
     for id in [
         "maritime_expertise_act",
         "the_recruiting_act",
@@ -13220,8 +13222,8 @@ fn real_eu4_policy_declarations_and_idea_classification() {
         .filter(|modifier| modifier.state == PolicyModifierState::UnmappedKey)
         .map(|modifier| modifier.key.as_str())
         .collect();
-    assert_eq!(unmapped_occurrences, 48);
-    assert_eq!(unmapped_keys.len(), 43);
+    assert_eq!(unmapped_occurrences, 46);
+    assert_eq!(unmapped_keys.len(), 41);
     let first_batch_modifiers: BTreeSet<ModifierKey> = rules
         .definitions
         .values()
@@ -13323,6 +13325,8 @@ fn real_eu4_policy_declarations_and_idea_classification() {
             ModifierKey::MoraleDamage,
             ModifierKey::MoraleDamageReceived,
             ModifierKey::MovementSpeed,
+            ModifierKey::MayBuildSupplyDepot,
+            ModifierKey::NativeAssimilation,
             ModifierKey::NativeUprisingChance,
             ModifierKey::NavalForcelimitModifier,
             ModifierKey::NavalMoraleModifier,
@@ -13583,14 +13587,14 @@ fn real_eu4_policy_declarations_and_idea_classification() {
         );
     }
     assert_eq!(report.class_counts.adm.g, 4);
-    assert_eq!(report.class_counts.adm.u, 9);
+    assert_eq!(report.class_counts.adm.u, 8);
     assert_eq!(report.class_counts.adm.c, 2);
-    assert_eq!(report.class_counts.adm.p, 52);
+    assert_eq!(report.class_counts.adm.p, 53);
     assert_eq!(report.class_counts.adm.total(), 67);
     assert_eq!(report.class_counts.dip.g, 20);
-    assert_eq!(report.class_counts.dip.u, 11);
+    assert_eq!(report.class_counts.dip.u, 10);
     assert_eq!(report.class_counts.dip.c, 1);
-    assert_eq!(report.class_counts.dip.p, 39);
+    assert_eq!(report.class_counts.dip.p, 40);
     assert_eq!(report.class_counts.dip.total(), 71);
     assert_eq!(report.class_counts.mil.g, 7);
     assert_eq!(report.class_counts.mil.u, 11);
@@ -13700,7 +13704,7 @@ fn real_eu4_policy_declarations_and_idea_classification() {
                     && m.value == Some(ModifierValue::Flat(augustus_core::Money::new(rate, 2))))
         );
     }
-    assert_eq!(consumed_occurrences, 332);
+    assert_eq!(consumed_occurrences, 334);
     assert_eq!(report.counts.missing_consumer_modifiers, 7);
     let press = rules.definition("the_licensing_of_the_press_act").unwrap();
     assert_eq!(press.class, PolicyClass::BeyondFirstBatch);
@@ -17640,6 +17644,34 @@ fn real_eu4_policy_commands_buy_both_groups_and_enable_every_supported_definitio
             );
         }
         let unlocked = date.checked_add_months(120).unwrap();
+        let new_policy_effect = |world: &World| {
+            let read = |key| world.country_modifier_breakdown("AAA", key).unwrap();
+            match id.as_str() {
+                "native_assimilation_act" => Some((
+                    read(ModifierKey::NativeAssimilation).permille_total,
+                    read(ModifierKey::GlobalColonialGrowth).flat_total,
+                )),
+                "mercenary_registration_act" => Some((
+                    read(ModifierKey::MercMaintenanceModifier).permille_total,
+                    read(ModifierKey::MayBuildSupplyDepot).flat_total,
+                )),
+                _ => None,
+            }
+        };
+        if let Some((base_rate, base_flat)) = new_policy_effect(&control) {
+            let (delta, flat) = if id == "native_assimilation_act" {
+                (500, 10)
+            } else {
+                (-200, 1)
+            };
+            assert_eq!(
+                new_policy_effect(&w),
+                Some((
+                    base_rate + delta,
+                    base_flat + augustus_core::Money::from(flat)
+                ))
+            );
+        }
         let active_defense = (id == "the_best_defense_policy").then(|| w.clone());
         let revoke = w.quote_policy("AAA", id, false, unlocked, None);
         assert!(revoke.available, "{id} {:?}", revoke.block);
@@ -17654,6 +17686,7 @@ fn real_eu4_policy_commands_buy_both_groups_and_enable_every_supported_definitio
         )
         .unwrap();
         assert!(w.country("AAA").unwrap().policies().active().is_empty());
+        assert_eq!(new_policy_effect(&w), new_policy_effect(&control));
         if let Some(active) = active_defense {
             let losses = |world| military_policies::defense_losses(world, unlocked);
             let before = losses(control);

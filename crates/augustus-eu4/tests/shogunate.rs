@@ -1,4 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-only
+#[path = "common/linked_policy.rs"]
+mod linked_policy;
 use augustus_core::{
     Command, GameDate, ModifierKey as K, ModifierSource, ModifierValue, Money, OpeningWarSpec,
     SavedGame, Simulation, World,
@@ -261,6 +263,11 @@ fn scenario(charge: i32, extra: &str) -> OpeningWorld {
         }} }}
     }}");
     for (path, text) in [
+        linked_policy::TERMS,
+        (
+            "common/policies/terms.txt",
+            "court_policy = { monarch_power = DIP potential = { always = yes } allow = { always = yes } reduced_liberty_desire_on_same_continent = 10 effect = {} removed_effect = {} ai_will_do = { factor = 0 } }",
+        ),
         (
             "common/governments/test.txt",
             "monarchy = { reform_levels = { first = { reforms = { council } } } }",
@@ -272,7 +279,7 @@ fn scenario(charge: i32, extra: &str) -> OpeningWorld {
         ("common/government_mechanics/test.txt", mechanic.as_str()),
         (
             "common/subject_types/test.txt",
-            "clan = { gives_daimyo_bonuses = yes relative_power_class = 0 base_liberty_desire = 40 } daimyo_vassal = { copy_from = clan } other = { copy_from = clan gives_daimyo_bonuses = no }",
+            "clan = { send_officers = yes gives_daimyo_bonuses = yes relative_power_class = 0 base_liberty_desire = 40 } daimyo_vassal = { copy_from = clan } other = { copy_from = clan gives_daimyo_bonuses = no }",
         ),
         (
             "history/countries/FRA - Fen.txt",
@@ -882,4 +889,54 @@ fn historical_isolation_eligibility_does_not_supply_a_level() {
         assert_eq!(tie.overlord, "ODA");
         assert_eq!(tie.script_type_id(), "daimyo_vassal");
     }
+}
+
+#[test]
+fn daimyo_desire_stacks_with_officers_and_same_continent_but_not_tributaries() {
+    use augustus_core::script::ProvinceGeography;
+    let g = scenario(35, "");
+    let d = g.start_date();
+    let mut economy = g.state().economy_rules().clone();
+    economy.officer_liberty = Money::from(-5);
+    let mut w = g
+        .state()
+        .clone()
+        .with_economy_rules(economy)
+        .with_script_geography(
+            (1..=6)
+                .map(|id| {
+                    (
+                        id,
+                        ProvinceGeography {
+                            continent: Some("home".into()),
+                            ..Default::default()
+                        },
+                    )
+                })
+                .collect(),
+        );
+    let mut ties = augustus_core::DiplomacyState::default();
+    assert!(ties.add_opening_tributary("FRA", "ENG"));
+    let tribute = w.clone().with_diplomacy(ties);
+    assert_eq!(peace(&tribute, "FRA", K::YearlyLegitimacy), None);
+    assert!(
+        !tribute
+            .quote_government_interaction("FRA", MID, "expel_ronin", d, None)
+            .unwrap()
+            .available
+    );
+    let before = w.liberty_desire("ENG").unwrap();
+    let send = |enabled| Command::SetSendOfficers {
+        actor: "FRA".into(),
+        subject: "ENG".into(),
+        enabled,
+    };
+    use_action(&mut w, "FRA", d, "expel_ronin");
+    w.execute(send(true), d).unwrap();
+    linked_policy::set(&mut w, d, "court_policy", true);
+    assert_eq!(w.liberty_desire("ENG"), Some(before - 22));
+    linked_policy::set(&mut w, d, "court_policy", false);
+    assert_eq!(w.liberty_desire("ENG"), Some(before - 12));
+    w.execute(send(false), d).unwrap();
+    assert_eq!(w.liberty_desire("ENG"), Some(before - 7));
 }

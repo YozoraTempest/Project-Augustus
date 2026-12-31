@@ -31,6 +31,9 @@ fn recruitment_thresholds_and_restoration() {
         w.set_slacken_recruitment("AAA", true).unwrap();
         assert_eq!(w.army_professionalism("AAA"), Money::new(ap - 10000, 6));
         let guard = w.capture_guard();
+        let encoded = serde_json::to_value(guard.professionalism["AAA"]).unwrap();
+        assert!(serde_json::from_value::<u32>(encoded["ppm"].clone()).is_err());
+        assert_eq!(encoded["ppm"]["slackening"], ap - 10000);
         let mut plain = world();
         assert!(plain.restore_guard(guard.clone(), date()).is_err());
         let mut invalid = guard;
@@ -134,19 +137,32 @@ fn recruitment_fort_age_control_and_empty_denominator() {
 
 #[test]
 fn slackening_adds_recovery_once_without_changing_capacity() {
-    use crate::{ModifierKey,ModifierValue,policy::economic_tests::*};
-    let mut w=with_policy(prepared(100000,0),&[(ModifierKey::ManpowerRecoverySpeed,ModifierValue::Permille(500))]);
-    set(&mut w,date(),true);
-    let original=w.country_manpower("AAA").unwrap();
-    w.set_slacken_recruitment("AAA",true).unwrap();
-    let active=w.country_manpower("AAA").unwrap();
-    assert_eq!(active.capacity,original.capacity);
-    assert_eq!(active.available,0);
-    assert_eq!(active.monthly_recovery,291);
+    use crate::{ModifierKey, ModifierValue, policy::economic_tests::*};
+    let mut w = with_policy(
+        prepared(100000, 0),
+        &[(
+            ModifierKey::ManpowerRecoverySpeed,
+            ModifierValue::Permille(500),
+        )],
+    );
+    set(&mut w, date(), true);
+    let original = w.country_manpower("AAA").unwrap();
+    w.set_slacken_recruitment("AAA", true).unwrap();
+    let active = w.country_manpower("AAA").unwrap();
+    assert_eq!(active.capacity, original.capacity);
+    assert_eq!(active.available, 0);
+    assert_eq!(active.monthly_recovery, 291);
     w.recover_monthly_manpower();
-    assert_eq!(w.country_manpower("AAA").unwrap().available,291);
-    set(&mut w,date(),false);
-    assert_eq!(w.country_manpower("AAA").unwrap().monthly_recovery,250);
-    w.set_slacken_recruitment("AAA",false).unwrap();
-    assert_eq!(w.country_manpower("AAA").unwrap().monthly_recovery,83);
+    assert_eq!(w.country_manpower("AAA").unwrap().available, 291);
+    set(&mut w, date(), false);
+    assert_eq!(w.country_manpower("AAA").unwrap().monthly_recovery, 250);
+    w.set_slacken_recruitment("AAA", false).unwrap();
+    // 上月 3500 / 12 实收 291，余 8，与本月 1000 一起结算。
+    assert_eq!(w.country_manpower("AAA").unwrap().monthly_recovery, 84);
+    w.recover_monthly_manpower();
+    assert_eq!(w.country_manpower("AAA").unwrap().available, 375);
+    assert_eq!(
+        w.country_manpower("AAA").unwrap().capacity,
+        original.capacity
+    );
 }

@@ -1,4 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-only
+#[path = "common/linked_policy.rs"]
+mod linked_policy;
 
 #[path = "common/devotion.rs"]
 mod devotion;
@@ -4306,11 +4308,11 @@ mod local_yields;
 #[path = "static_coverage/war_costs.rs"]
 mod war_costs;
 
-#[path = "static_coverage/officers.rs"]
-mod officers;
 #[path = "static_coverage/local_costs.rs"]
 mod local_costs;
-#[path = "static_coverage/settlement.rs"]
-mod settlement;
+#[path = "static_coverage/officers.rs"]
+mod officers;
 #[path = "static_coverage/recruitment.rs"]
 mod recruitment;
+#[path = "static_coverage/settlement.rs"]
+mod settlement;

@@ -243,16 +243,64 @@ fn cap_is_per_ship_after_combining_shortage_and_ship_rate() {
 
 #[test]
 fn narrow_water_still_allows_two_overwidth_ships_to_finish() {
-    for width in [0,1] {
-        let mut w=battle();
-        w.naval_rules.engagement_base=Some(width);
-        for id in [10,20] {
-            let fleet=w.naval.fleets.get_mut(&id).unwrap();
-            fleet.ships=[(id+1,"heavy".into())].into();
+    for width in [0, 1] {
+        let mut w = battle();
+        w.naval_rules.engagement_base = Some(width);
+        for id in [10, 20] {
+            let fleet = w.naval.fleets.get_mut(&id).unwrap();
+            fleet.ships = [(id + 1, "heavy".into())].into();
         }
-        w.naval.fleets.get_mut(&20).unwrap().condition.insert(21, ShipCondition{hull:1,morale:1000});
+        w.naval.fleets.get_mut(&20).unwrap().condition.insert(
+            21,
+            ShipCondition {
+                hull: 1,
+                morale: 1000,
+            },
+        );
         w.resolve_naval_combat(date());
         assert!(!w.naval_battle_at(4));
-        assert!(w.latest_naval_battle_report()>0);
+        assert!(w.latest_naval_battle_report() > 0);
     }
+}
+
+#[test]
+fn narrow_line_applies_policy_and_special_power_only_to_deployed_ship_ids() {
+    use crate::{
+        ModifierKey, ModifierValue, SpecialShip::Caravel, policy::economic_tests::*,
+        revolution::guard::ShipEffects,
+    };
+    let mut base = with_policy(
+        battle(),
+        &[(ModifierKey::HeavyShipPower, ModifierValue::Permille(1000))],
+    );
+    base.naval
+        .fleets
+        .get_mut(&10)
+        .unwrap()
+        .ships
+        .insert(11, "heavy".into());
+    base.guard_rules_mut().unit_effects.ships.insert(
+        Caravel,
+        ShipEffects {
+            power: 1000,
+            ..Default::default()
+        },
+    );
+    let losses = |mut w: World, ship| {
+        w.naval.special_ships.insert(ship, Caravel);
+        w.resolve_naval_combat(date());
+        assert_eq!(hull(&w, 10, 13), 1000);
+        [21, 22, 23, 24].map(|id| 1000 - hull(&w, 20, id))
+    };
+    let regular = losses(base.clone(), 13);
+    set(&mut base, date(), true);
+    let policy = losses(base.clone(), 13);
+    let both = losses(base.clone(), 12);
+    assert!(policy[0] > regular[0]);
+    assert_eq!(policy[1], regular[1]);
+    assert_eq!(both[0], policy[0]);
+    assert!(both[1] > policy[1]);
+    assert_eq!(both[2..], [0, 0]);
+    set(&mut base, date(), false);
+    assert_eq!(losses(base, 13), regular);
 }

@@ -9,6 +9,8 @@ use serde_json::json;
 
 fn scenario() -> OpeningWorld {
     let (mut land,_files)=layer("Leviathan",&[
+        linked_policy::TERMS,
+        ("common/policies/terms.txt","budget = { monarch_power = ADM potential = { always = yes } allow = { always = yes } state_maintenance_modifier = -0.2 effect = {} removed_effect = {} ai_will_do = { factor = 0 } }"),
         ("map/area.txt","delta = { 1 3 } island = { 2 } coast = { 4 5 6 }"),
         ("common/governments/council.txt","monarchy = { basic_reform = seal } republic = { basic_reform = council }"),
         ("common/government_reforms/council.txt","seal = { basic_reform = yes monarchy = yes has_pashas = yes } council = { basic_reform = yes republic = yes has_pashas = no }"),
@@ -20,6 +22,7 @@ fn scenario() -> OpeningWorld {
         NDefines.NCountry.EXPAND_INFRASTRUCTURE_DEV_LIMIT = 15
         NDefines.NCountry.STATE_MAINTENANCE_DEV_FACTOR = 0.1"),
         ("common/static_modifiers/sites.txt","base_values = { governing_capacity = 1 tolerance_of_heathens_capacity = 3 }
+        unrest = { local_tax_modifier = -0.04 regiment_recruit_speed = 0.1 ship_recruit_speed = 0.1 }
         centralize_state = { statewide_governing_cost = -0.3 local_prosperity_growth = 0.42 local_state_maintenance_modifier = -0.15 }
         expanded_infrastructure = { local_governing_cost_increase = 6 local_governing_cost = 0.1 }
         pasha_state = { local_governing_cost = -0.1 min_local_autonomy = 17 local_state_maintenance_modifier = -0.25 local_autonomy = -0.12 local_tolerance_of_heathens = 8 }"),
@@ -847,6 +850,14 @@ fn centralization_floor_keeps_expansion_flat_charge() {
             level
         );
     }
+    let full = bill(&w);
+    let usage = used(&w);
+    let today = sim.clock().date();
+    linked_policy::set(&mut w, today, "budget", true);
+    assert!(bill(&w) < full);
+    assert_eq!(used(&w), usage);
+    linked_policy::set(&mut w, today, "budget", false);
+    assert_eq!(bill(&w), full);
     let a = w.administration_assessment("FRA").unwrap();
     assert_eq!(a.provinces[&1].used, Money::from(6));
     assert_eq!(a.provinces[&3].used, Money::new(2, 1));
@@ -892,6 +903,13 @@ fn pasha_removal_extends_owner_provinces_and_expires_after_cession() {
             Money::new(275, 2)
         );
     }
+    assert!(w.province_annual_tax(3) < plain.province_annual_tax(3));
+    let days = |state: &World| {
+        state
+            .recruitment_terms(3, augustus_core::UnitKind::Infantry)
+            .1
+    };
+    assert!(days(&w) > days(&plain));
     assert_eq!(transition(&w, 2), None);
     sim.advance_days(&mut w, 5, Some("FRA"));
     let day = sim.clock().date();

@@ -354,3 +354,48 @@ fn succession_resets_the_ruler_right_but_does_not_move_the_penalty() {
     dynastic.execute(revoke(), today).unwrap();
     assert_eq!(flat(&dynastic, DiplomaticReputation), -Money::TWO);
 }
+
+#[test]
+fn imperial_and_policy_slots_reduce_actual_diplomatic_overage() {
+    let day = date(1444, 11, 30);
+    let mut diplomacy = DiplomacyState::default();
+    for ally in ["BBB", "CCC", "OUT"] {
+        diplomacy.add_alliance("AAA", ally);
+    }
+    let mut economy = EconomyRules::default();
+    economy.opening_modifiers.insert(
+        "AAA".into(),
+        vec![(
+            DiplomaticUpkeep,
+            ModifierSource::BaseRule,
+            ModifierValue::Flat(Money::from(-4)),
+        )],
+    );
+    let mut w = economic_policy::with_policy(
+        empire()
+            .with_diplomacy(diplomacy)
+            .with_economy_rules(economy),
+        &[(DiplomaticUpkeep, ModifierValue::Flat(Money::ONE))],
+    );
+    let mut rules = w.hre_rules().clone();
+    rules
+        .static_modifiers
+        .get_mut("emperor")
+        .unwrap()
+        .retain(|(key, _)| *key != DiplomaticUpkeep);
+    let plain = w.clone().with_hre(rules, w.hre().clone());
+    let paid = |mut world: World| {
+        let start = world.country("AAA").unwrap().monarch_power.dip;
+        Simulation::new(day).advance_days(&mut world, 1, None);
+        world.country("AAA").unwrap().monarch_power.dip - start
+    };
+    assert_eq!(plain.relation_slot_penalty("AAA"), 3);
+    assert_eq!(w.relation_slot_penalty("AAA"), 1);
+    let ordinary = paid(plain);
+    assert_eq!(paid(w.clone()), ordinary + 2);
+    economic_policy::set(&mut w, day, true);
+    assert_eq!(w.relation_slot_penalty("AAA"), 0);
+    assert_eq!(paid(w.clone()), ordinary + 3);
+    economic_policy::set(&mut w, day, false);
+    assert_eq!(paid(w), ordinary + 2);
+}

@@ -291,26 +291,38 @@ fn equal_load_different_beneficiaries() {
 
 #[test]
 fn policy_depots_recheck_live_permits_and_preserve_paid_stations() {
-    use crate::{ModifierKey,ModifierValue,policy::economic_tests::*};
-    let mut w=with_policy(orders(), &[(ModifierKey::MayBuildSupplyDepot,ModifierValue::Flat(Money::ONE))]);
-    assert_eq!(w.quote_supply_depot("AAA",1,1,date()),None);
-    set(&mut w,date(),true);
-    assert_eq!(w.quote_supply_depot("AAA",1,1,date()),Some(20));
-    let mut closed=w.clone();
-    let mut catalog=closed.script_catalog().clone();
+    use crate::{ModifierKey, ModifierValue, policy::economic_tests::*};
+    let mut w = with_policy(
+        orders(),
+        &[(
+            ModifierKey::MayBuildSupplyDepot,
+            ModifierValue::Flat(Money::ONE),
+        )],
+    );
+    assert_eq!(w.quote_supply_depot("AAA", 1, 1, date()), None);
+    set(&mut w, date(), true);
+    assert_eq!(w.quote_supply_depot("AAA", 1, 1, date()), Some(20));
+    let mut closed = w.clone();
+    let mut catalog = closed.script_catalog().clone();
     catalog.enabled_dlcs.remove("Cradle of Civilization");
-    closed=closed.with_script_catalog(catalog);
-    assert!(closed.execute(depot(),date()).is_err());
-    assert_eq!(closed.country("AAA").unwrap().monarch_power.mil,100);
-    let mut stale=w.clone();
-    set(&mut stale,date(),false);
-    assert!(stale.execute(depot(),date()).is_err());
-    assert_eq!(stale.country("AAA").unwrap().monarch_power.mil,100);
-    stale.change_army_professionalism("AAA",Money::new(2,1));
-    assert_eq!(stale.quote_supply_depot("AAA",1,1,date()),Some(20));
-    w.execute(depot(),date()).unwrap();
-    set(&mut w,date(),false);
-    assert_eq!(w.country("AAA").unwrap().monarch_power.mil,80);
-    assert!(w.supplied_by_depot(3,"AAA",None));
-    assert!(!w.supplied_by_depot(3,"AAA",date().checked_add_months(2)));
+    closed = closed.with_script_catalog(catalog);
+    assert!(closed.execute(depot(), date()).is_err());
+    assert_eq!(closed.country("AAA").unwrap().monarch_power.mil, 100);
+    let mut peace = w.clone();
+    peace.make_peace("AAA", "BBB", &[], date()).unwrap();
+    assert!(peace.execute(scorch(), date()).is_err());
+    assert_eq!(peace.quote_supply_depot("AAA", 1, 1, date()), Some(20));
+    peace.execute(depot(), date()).unwrap();
+    assert_eq!(peace.country("AAA").unwrap().monarch_power.mil, 80);
+    let mut stale = w.clone();
+    set(&mut stale, date(), false);
+    assert!(stale.execute(depot(), date()).is_err());
+    assert_eq!(stale.country("AAA").unwrap().monarch_power.mil, 100);
+    stale.change_army_professionalism("AAA", Money::new(2, 1));
+    assert_eq!(stale.quote_supply_depot("AAA", 1, 1, date()), Some(20));
+    w.execute(depot(), date()).unwrap();
+    set(&mut w, date(), false);
+    assert_eq!(w.country("AAA").unwrap().monarch_power.mil, 80);
+    assert!(w.supplied_by_depot(3, "AAA", None));
+    assert!(!w.supplied_by_depot(3, "AAA", date().checked_add_months(2)));
 }

@@ -570,3 +570,7 @@ fn reformation_center_trigger_and_enabled_religion_switch_follow_state() {
 
 #[path = "hre_papacy_reformation/benefits.rs"]
 mod benefits;
+
+use augustus_core as game;
+#[path = "common/economic_policy.rs"]
+mod economic_policy;

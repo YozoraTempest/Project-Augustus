@@ -6212,13 +6212,13 @@ fn policy_declaration_audit(
             3,
         ),
         ("modifier_entries", counts.modifier_entries, 387),
-        ("mapped_modifiers", counts.mapped_modifiers, 339),
-        ("unmapped_modifiers", counts.unmapped_modifiers, 48),
-        ("consumed_modifiers", consumed_modifiers, 332),
+        ("mapped_modifiers", counts.mapped_modifiers, 341),
+        ("unmapped_modifiers", counts.unmapped_modifiers, 46),
+        ("consumed_modifiers", consumed_modifiers, 334),
         (
             "distinct_unmapped_modifier_keys",
             counts.distinct_unmapped_modifier_keys,
-            43,
+            41,
         ),
         (
             "missing_consumer_modifiers",
@@ -6281,14 +6281,14 @@ fn policy_declaration_audit(
         classes.adm.c,
         classes.adm.p,
         classes.adm.unresolved,
-    ) != (4, 9, 2, 52, 0)
+    ) != (4, 8, 2, 53, 0)
         || (
             classes.dip.g,
             classes.dip.u,
             classes.dip.c,
             classes.dip.p,
             classes.dip.unresolved,
-        ) != (20, 11, 1, 39, 0)
+        ) != (20, 10, 1, 40, 0)
         || (
             classes.mil.g,
             classes.mil.u,
