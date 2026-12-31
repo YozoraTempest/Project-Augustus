@@ -8704,6 +8704,23 @@ fn parse_player_command(
                     .map_err(|_| InvalidArgument("refund"))?,
             },
         },
+        "scorch_earth" => Command::ScorchEarth {
+            country,
+            army_id: army()?,
+            province: province()?,
+        },
+        "build_supply_depot" => Command::BuildSupplyDepot {
+            country,
+            army_id: army()?,
+            province: province()?,
+        },
+        "set_slacken_recruitment" => Command::SetSlackenRecruitment {
+            country,
+            enabled: match get("enabled") {
+                Some(DispatchArg::Bool(v)) => v,
+                _ => return Err(InvalidArgument("enabled")),
+            },
+        },
         "set_army_drill" => Command::SetArmyDrill {
             country,
             army_id: army()?,

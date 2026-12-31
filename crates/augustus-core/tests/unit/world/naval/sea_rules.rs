@@ -240,3 +240,19 @@ fn cap_is_per_ship_after_combining_shortage_and_ship_rate() {
     assert_eq!(hull(&w, 2, 2), 990);
     assert_eq!(hull(&w, 1, 1), 1000);
 }
+
+#[test]
+fn narrow_water_still_allows_two_overwidth_ships_to_finish() {
+    for width in [0,1] {
+        let mut w=battle();
+        w.naval_rules.engagement_base=Some(width);
+        for id in [10,20] {
+            let fleet=w.naval.fleets.get_mut(&id).unwrap();
+            fleet.ships=[(id+1,"heavy".into())].into();
+        }
+        w.naval.fleets.get_mut(&20).unwrap().condition.insert(21, ShipCondition{hull:1,morale:1000});
+        w.resolve_naval_combat(date());
+        assert!(!w.naval_battle_at(4));
+        assert!(w.latest_naval_battle_report()>0);
+    }
+}

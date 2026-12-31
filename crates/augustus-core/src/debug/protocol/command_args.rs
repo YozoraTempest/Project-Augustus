@@ -524,6 +524,20 @@ pub fn decode(kind: &str, values: &Map<String, Value>, country: &str) -> Result<
             country,
             enabled: args.boolean("enabled")?,
         },
+        "scorch_earth" => Command::ScorchEarth {
+            country,
+            army_id: army()?,
+            province: province()?,
+        },
+        "build_supply_depot" => Command::BuildSupplyDepot {
+            country,
+            army_id: army()?,
+            province: province()?,
+        },
+        "revoke_imperial_reform" => Command::RevokeImperialReform {
+            country,
+            reform_id: text("reform_id")?,
+        },
         "set_army_drill" => Command::SetArmyDrill {
             country,
             expected: args.required("expected")?,

@@ -40,6 +40,8 @@ macro_rules! with_economic_consumers {
             VassalIncome => VassalIncome, Permille, "world.subjects.vassal_income", D::DIPLOMACY | D::TREASURY;
             YearsToIntegratePersonalUnion => YearsToIntegratePersonalUnion, Flat, "world.subjects.integration_years", D::DIPLOMACY;
             ReducedLibertyDesireOnSameContinent => ReducedLibertyDesireOnSameContinent, Flat, "world.subjects.same_continent_liberty_desire", D::DIPLOMACY | D::TREASURY;
+            NativeAssimilation => NativeAssimilation, Permille, "world.colonies.native_assimilation", D::COLONIES;
+            MayBuildSupplyDepot => MayBuildSupplyDepot, Flat, "world.land_orders.may_build_supply_depot", D::MILITARY;
         }
     };
 }
@@ -54,7 +56,7 @@ pub(super) fn valid_quantity(consumer: super::PolicyConsumer, value: crate::Modi
         Diplomats | DiplomaticUpkeep | Merchants | YearsToIntegratePersonalUnion => {
             amount == amount.trunc()
         }
-        CanChainClaim => amount.is_zero() || amount == crate::Money::ONE,
+        CanChainClaim | MayBuildSupplyDepot => amount.is_zero() || amount == crate::Money::ONE,
         _ => true,
     }
 }

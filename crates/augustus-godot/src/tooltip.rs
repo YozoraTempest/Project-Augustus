@@ -304,6 +304,9 @@ impl<'a> Text<'a> {
                     "send_officers".into(),
                     format!(" {}", (self.loc)(&overlord).unwrap_or(&overlord)),
                 ),
+                ModifierSource::DaimyoAtPeace { count } => {
+                    ("overlord_daimyo_at_peace".into(), format!(" ×{count}"))
+                }
                 ModifierSource::TotalOccupation => ("total_occupation".into(), String::new()),
                 ModifierSource::RoyalMarriages { count } => {
                     ("num_of_marriages".into(), format!(" ×{count}"))

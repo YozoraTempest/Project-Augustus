@@ -146,6 +146,14 @@ fn policy_consumers_match_supported_modifier_keys() {
             PolicyConsumer::WarscoreCostVsOtherReligion,
         ),
         (ModifierKey::CanChainClaim, PolicyConsumer::CanChainClaim),
+        (
+            ModifierKey::NativeAssimilation,
+            PolicyConsumer::NativeAssimilation,
+        ),
+        (
+            ModifierKey::MayBuildSupplyDepot,
+            PolicyConsumer::MayBuildSupplyDepot,
+        ),
         (ModifierKey::MaxAbsolutism, PolicyConsumer::MaxAbsolutism),
         (
             ModifierKey::YearsOfNationalism,
@@ -553,6 +561,8 @@ fn policy_consumers_match_supported_modifier_keys() {
         use PolicyConsumer::*;
         let expected = match consumer {
             CanChainClaim => D::DIPLOMACY,
+            NativeAssimilation => D::COLONIES,
+            MayBuildSupplyDepot => D::MILITARY,
             BuildCost => D::TREASURY | D::CONSTRUCTION | D::PROVINCE_ECO,
             InterestRate | StateMaintenanceModifier => D::TREASURY,
             EmbracementCost => D::TREASURY | D::INSTITUTIONS,

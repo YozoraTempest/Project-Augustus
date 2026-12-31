@@ -9,6 +9,17 @@ use crate::{
 
 const ASSIMILATED: &str = "augustus_assimilated_natives";
 const TRADING: &str = "augustus_assimilated_trading_natives";
+const ASSIMILATION_RATE: &str = "@assimilation/1/";
+
+// 成城时只保留已生效的倍率，不公开原主的政策 ID。同倍率可来自多条政策。
+fn rate_markers(rates: impl Iterator<Item = i64>) -> impl Iterator<Item = (String, i64)> {
+    let mut counts = BTreeMap::<i64, usize>::new();
+    rates.filter(|rate| *rate != 0).map(move |rate| {
+        let n = counts.entry(rate).or_default();
+        *n += 1;
+        (format!("{ASSIMILATION_RATE}{rate}/{n}"), rate)
+    })
+}
 
 impl NativePolicy {
     pub const ALL: [Self; 3] = [Self::Coexist, Self::Trade, Self::Hostile];
@@ -55,6 +66,19 @@ impl SettlementRules {
         };
         if self.assimilated_goods.is_some() {
             register(ASSIMILATED, None);
+            let rates = catalog
+                .policy_rules
+                .definitions
+                .values()
+                .filter(|def| def.is_executable())
+                .flat_map(|def| &def.modifiers)
+                .filter_map(|m| match (m.target, m.value) {
+                    (Some(K::NativeAssimilation), Some(Value::Permille(rate))) => Some(rate),
+                    _ => None,
+                });
+            for (id, rate) in rate_markers(rates) {
+                register(&id, Some((K::NativeAssimilation, Value::Permille(rate))));
+            }
             if policies && self.trade_assimilation.is_some() {
                 register(TRADING, None);
             }
@@ -98,7 +122,9 @@ impl World {
     }
 
     pub(in crate::world) fn reserved_settlement_modifier(id: &str) -> bool {
-        matches!(id, ASSIMILATED | TRADING) || NativePolicy::from_modifier(id).is_some()
+        matches!(id, ASSIMILATED | TRADING)
+            || id.starts_with(ASSIMILATION_RATE)
+            || NativePolicy::from_modifier(id).is_some()
     }
 
     pub fn native_policy(&self, tag: &str) -> Option<NativePolicy> {
@@ -156,7 +182,19 @@ impl World {
 
     pub(in crate::world) fn valid_native_row(&self, row: &[TimedModifier], country: bool) -> bool {
         let mut seen = false;
+        let mut rates = std::collections::BTreeSet::new();
         for m in row {
+            if m.id.starts_with(ASSIMILATION_RATE) {
+                if country
+                    || m.hidden
+                    || m.expires_on.is_some()
+                    || !rates.insert(&m.id)
+                    || !self.script_catalog.modifiers.contains_key(&m.id)
+                {
+                    return false;
+                }
+                continue;
+            }
             let policy = NativePolicy::from_modifier(&m.id).is_some();
             if !policy && !matches!(m.id.as_str(), ASSIMILATED | TRADING) {
                 continue;
@@ -171,7 +209,7 @@ impl World {
             }
             seen = true;
         }
-        true
+        rates.is_empty() || seen
     }
 
     pub(super) fn valid_native_modifiers(&self, state: &ColonyState) -> bool {
@@ -219,11 +257,19 @@ impl World {
         } else {
             ASSIMILATED
         };
-        self.script_state
-            .province_modifiers
-            .entry(id)
-            .or_default()
-            .push(permanent(marker));
+        let mut policy = ModifierAccumulator::new(K::NativeAssimilation);
+        self.collect_policy_modifiers(owner, K::NativeAssimilation, &mut policy);
+        let rates = policy
+            .finish()
+            .entries
+            .into_iter()
+            .filter_map(|entry| match entry.value {
+                Value::Permille(rate) => Some(rate),
+                _ => None,
+            });
+        let row = self.script_state.province_modifiers.entry(id).or_default();
+        row.push(permanent(marker));
+        row.extend(rate_markers(rates).map(|(id, _)| permanent(&id)));
         self.change_log.province(
             D::SCRIPT | D::MODIFIERS | D::TRADE | D::PROVINCE_ECO,
             id,
@@ -257,11 +303,21 @@ impl World {
                 else {
                     return;
                 };
-                let bonus = if m.id == TRADING {
+                let mut bonus = if m.id == TRADING {
                     rules.trade_assimilation.unwrap_or_default()
                 } else {
                     Money::ZERO
                 };
+                for source in row.iter().filter(|m| m.id.starts_with(ASSIMILATION_RATE)) {
+                    if let Some(Value::Permille(rate)) = self
+                        .script_catalog
+                        .modifiers
+                        .get(&source.id)
+                        .and_then(|def| def.values.get(&K::NativeAssimilation))
+                    {
+                        bonus += Money::new(*rate, 3);
+                    }
+                }
                 let units = Money::new(i64::from(self.native_population(id)), 3);
                 (
                     Source::NativeAssimilation,

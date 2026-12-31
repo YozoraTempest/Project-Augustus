@@ -225,11 +225,18 @@ impl World {
         }
         candidates.sort_unstable();
         let mut line = BTreeMap::new();
+        // 没有一艘有士气的船能入列时，仍派编号最小的一艘接战，避免双方永远空射。
+        let first = candidates.first().copied();
         for (ship, fleet, cost) in candidates {
             if let Some(left) = width.checked_sub(cost) {
                 width = left;
                 line.insert(ship, fleet);
             }
+        }
+        if line.is_empty()
+            && let Some((ship, fleet, _)) = first
+        {
+            line.insert(ship, fleet);
         }
         line
     }

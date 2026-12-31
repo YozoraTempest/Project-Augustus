@@ -703,9 +703,12 @@ fn parse_declaration(c: &mut Compiler<'_>, decl: &Field, id: &str, path: &str) -
             continue;
         }
         let key = field.key.clone();
-        let Some(target) =
-            military::modifier(&key).or_else(|| super::event_modifiers::parse_modifier_key(&key))
-        else {
+        let Some(target) = (match key.as_str() {
+            "native_assimilation" => Some(augustus_core::ModifierKey::NativeAssimilation),
+            "may_build_supply_depot" => Some(augustus_core::ModifierKey::MayBuildSupplyDepot),
+            _ => military::modifier(&key)
+                .or_else(|| super::event_modifiers::parse_modifier_key(&key)),
+        }) else {
             modifiers.push(PolicyModifier {
                 key: key.clone(),
                 target: None,

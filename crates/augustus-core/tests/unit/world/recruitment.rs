@@ -131,3 +131,22 @@ fn recruitment_fort_age_control_and_empty_denominator() {
     assert_eq!(w.maintained_forts("AAA"), (1, 0));
     assert_eq!(gain(&w), Money::ZERO);
 }
+
+#[test]
+fn slackening_adds_recovery_once_without_changing_capacity() {
+    use crate::{ModifierKey,ModifierValue,policy::economic_tests::*};
+    let mut w=with_policy(prepared(100000,0),&[(ModifierKey::ManpowerRecoverySpeed,ModifierValue::Permille(500))]);
+    set(&mut w,date(),true);
+    let original=w.country_manpower("AAA").unwrap();
+    w.set_slacken_recruitment("AAA",true).unwrap();
+    let active=w.country_manpower("AAA").unwrap();
+    assert_eq!(active.capacity,original.capacity);
+    assert_eq!(active.available,0);
+    assert_eq!(active.monthly_recovery,291);
+    w.recover_monthly_manpower();
+    assert_eq!(w.country_manpower("AAA").unwrap().available,291);
+    set(&mut w,date(),false);
+    assert_eq!(w.country_manpower("AAA").unwrap().monthly_recovery,250);
+    w.set_slacken_recruitment("AAA",false).unwrap();
+    assert_eq!(w.country_manpower("AAA").unwrap().monthly_recovery,83);
+}

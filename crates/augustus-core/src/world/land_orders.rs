@@ -232,8 +232,10 @@ impl World {
             Source::Depot(b) => {
                 self.script_regions.get(self.area_of(id)?)?;
                 if !self.friendly_depot(tag, controller)
-                    || self.army_professionalism(tag)
+                    || (self.army_professionalism(tag)
                         < self.land_supply_rules.depot_professionalism?
+                        && self.country_flat(tag, crate::ModifierKey::MayBuildSupplyDepot)
+                            <= Money::ZERO)
                     || self.area_depots(id, Some(date)).any(|x| x == *b)
                 {
                     return None;
