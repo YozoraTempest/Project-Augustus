@@ -5348,3 +5348,252 @@ fn reconcile_faith_focus_gates_stops_lost_conditions_once_in_id_order() {
         3
     );
 }
+
+#[test]
+fn unity_scales_unrest_and_debits_only_active_devotion_with_carry() {
+    use ModifierKey::*;
+    let mut rules = base_rules();
+    for (id, values) in [
+        (
+            "religious_unity",
+            vec![
+                (MaxAbsolutism, ModifierValue::Flat(5.into())),
+                (ChurchLoyaltyModifier, ModifierValue::Permille(50)),
+            ],
+        ),
+        (
+            "inverse_religious_unity",
+            vec![
+                (GlobalUnrest, ModifierValue::Flat(3.into())),
+                (YearlyDevotion, ModifierValue::Flat((-1).into())),
+            ],
+        ),
+    ] {
+        rules.passive.insert(
+            id.into(),
+            passive_segment(id, FaithSupportStatus::Supported, values),
+        );
+    }
+    for (kind, penalty) in [("theocracy", -500), ("republic", -500), ("theocracy", 0)] {
+        let mut religions = religion_rules();
+        religions.faiths.get_mut("none_rel").unwrap().unity_permille = penalty;
+        let mut world = configured_faith_world_with_religions(
+            "none_rel",
+            rules.clone(),
+            religions,
+            |c| {
+                c.government = Some(augustus_core::GovernmentPublic {
+                    kind: kind.into(),
+                    base_rank: 1,
+                    slots: vec![],
+                    legacy: None,
+                });
+            },
+            |_| {},
+        );
+        let unity = Money::new((1000 + penalty).into(), 3);
+        assert_eq!(
+            world.province_unrest(1, opening()),
+            Some(-unity * Money::from(3))
+        );
+        assert_eq!(
+            world
+                .country_modifier_breakdown("AAA", MaxAbsolutism)
+                .unwrap()
+                .flat_total,
+            unity * Money::from(5)
+        );
+        assert_eq!(
+            world
+                .country_modifier_breakdown("AAA", ChurchLoyaltyModifier)
+                .unwrap()
+                .permille_total,
+            if penalty == 0 { 50 } else { 25 }
+        );
+        let mut sim = Simulation::new(opening());
+        for (days, loss) in [(20, 41), (31, 83)] {
+            sim.advance_days(&mut world, days, None);
+            let expected = if penalty != 0 && kind == "theocracy" {
+                100_000 - loss
+            } else {
+                100_000
+            };
+            assert_eq!(world.active_government_balance("AAA").unwrap().1, expected);
+        }
+    }
+}
+
+#[test]
+fn ordinary_fervor_tracks_paid_balance_independently_of_focus() {
+    let mut world = configured_faith_world("reformed", base_rules(), |_| {}, |_| {});
+    let mut sim = Simulation::new(opening());
+    let cost = |w: &World| {
+        w.country_modifier_breakdown("AAA", ModifierKey::BuildCost)
+            .unwrap()
+            .permille_total
+    };
+    assert_eq!(cost(&world), 0);
+    sim.advance_days(&mut world, 20, None);
+    assert_eq!(cost(&world), -1);
+    sim.advance_days(&mut world, 31, None);
+    assert_eq!(cost(&world), -2);
+    sim.advance_days(&mut world, 31, None);
+    assert_eq!(cost(&world), -3);
+    enable_focus(&mut world, "AAA", "fervor_trade", sim.clock().date());
+    assert_eq!(cost(&world), 0);
+    assert_eq!(
+        world
+            .country_modifier_breakdown("AAA", ModifierKey::TradeEfficiency)
+            .unwrap()
+            .permille_total,
+        100
+    );
+    sim.advance_days(&mut world, 28, None);
+    assert_eq!(cost(&world), -1);
+    assert_eq!(
+        world
+            .country_modifier_breakdown("AAA", ModifierKey::TradeEfficiency)
+            .unwrap()
+            .permille_total,
+        0
+    );
+}
+
+#[test]
+fn church_disunity_is_a_single_additive_source_and_respects_empty_override() {
+    for (rate, expected) in [(Some(-1000), 750), (Some(-500), 1000), (None, 1250)] {
+        let mut rules = base_rules();
+        rules.params.church_max = Some(200_000_000);
+        rules.church.rate_micro = 100_000;
+        rules.features.insert(
+            "none_rel".into(),
+            feature("none_rel", Some(FaithResourceKind::ChurchPower)),
+        );
+        for (id, values) in [
+            (
+                "inverse_religious_unity",
+                rate.into_iter()
+                    .map(|n| (ModifierKey::ChurchPowerModifier, ModifierValue::Permille(n)))
+                    .collect(),
+            ),
+            (
+                "devotion",
+                vec![(
+                    ModifierKey::ChurchPowerModifier,
+                    ModifierValue::Permille(500),
+                )],
+            ),
+        ] {
+            rules.passive.insert(
+                id.into(),
+                passive_segment(id, FaithSupportStatus::Supported, values),
+            );
+        }
+        let mut religions = religion_rules();
+        religions.faiths.get_mut("none_rel").unwrap().unity_permille = -500;
+        let mut w = configured_faith_world_with_religions(
+            "none_rel",
+            rules,
+            religions,
+            |c| {
+                c.government = Some(augustus_core::GovernmentPublic {
+                    kind: "theocracy".into(),
+                    base_rank: 1,
+                    slots: vec![],
+                    legacy: None,
+                })
+            },
+            |_| {},
+        );
+        let mut sim = Simulation::new(opening());
+        let mut balance = 0;
+        for days in [20, 31] {
+            let points = w.monthly_monarch_power("AAA").unwrap().iter().sum::<i64>();
+            assert!(points > 0);
+            balance += points * 100 * expected;
+            sim.advance_days(&mut w, days, None);
+            assert_eq!(
+                w.faith_resource("AAA", FaithResourceKind::ChurchPower)
+                    .unwrap()
+                    .value_micro,
+                balance
+            );
+        }
+    }
+}
+
+#[test]
+fn harmony_changes_only_a_reform_backed_meritocracy_account() {
+    let mut rules = base_rules();
+    rules.params.harmony.yearly_increase_micro = Some(0);
+    rules.params.harmony.default_micro = Some(25_000_000);
+    for (segment, rate) in [("low_harmony", -2), ("high_harmony", 1)] {
+        rules.passive.get_mut(segment).unwrap().modifiers.push((
+            ModifierKey::YearlyMeritocracy,
+            ModifierValue::Flat(rate.into()),
+        ));
+    }
+    for active in [false, true] {
+        let mut world = configured_faith_world(
+            "confucian",
+            rules.clone(),
+            |c| {
+                c.government = Some(augustus_core::GovernmentPublic {
+                    kind: "court".into(),
+                    base_rank: 1,
+                    slots: vec![],
+                    legacy: None,
+                })
+            },
+            |_| {},
+        );
+        let mut catalog = world.script_catalog().clone();
+        catalog.celestial_rules.enabled = true;
+        catalog.government_rules.reforms.insert(
+            "court".into(),
+            serde_json::from_value(json!({"id":"court","flags":{"has_meritocracy":active}}))
+                .unwrap(),
+        );
+        catalog.government_rules.governments.insert(
+            "court".into(),
+            augustus_core::GovernmentDef {
+                id: "court".into(),
+                basic_reform: Some("court".into()),
+                ..Default::default()
+            },
+        );
+        world = world
+            .with_script_catalog(catalog)
+            .with_celestial_opening(opening());
+        let mut sim = Simulation::new(opening());
+        sim.advance_days(&mut world, 20, None);
+        assert_eq!(
+            world.meritocracy("AAA"),
+            active.then_some(Money::new(99_916_667, 6))
+        );
+        world = attach_script_decisions(
+            world,
+            vec![(
+                "raise",
+                vec![EffectStmt::AddFaithResource {
+                    kind: FaithResourceKind::Harmony,
+                    delta_micro: 50_000_000,
+                }],
+            )],
+        );
+        world
+            .execute(
+                Command::EnactDecision {
+                    country: "AAA".into(),
+                    decision_id: "raise".into(),
+                },
+                sim.clock().date(),
+            )
+            .unwrap();
+        sim.advance_days(&mut world, 31, None);
+        assert_eq!(
+            world.meritocracy("AAA"),
+            active.then_some(Money::new(99_958_333, 6))
+        );
+    }
+}

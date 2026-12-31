@@ -22,7 +22,7 @@ use jomini::text::{ObjectReader, Operator, TextToken, ValueReader};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 
-const PASSIVE_SEGMENTS: [&str; 15] = [
+const PASSIVE_SEGMENTS: [&str; 17] = [
     "positive_piety",
     "negative_piety",
     "karma",
@@ -38,6 +38,8 @@ const PASSIVE_SEGMENTS: [&str; 15] = [
     "papal_influence",
     "defender_of_faith",
     "devotion",
+    "religious_unity",
+    "inverse_religious_unity",
 ];
 
 /// 已识别但仅解析为布尔开关的特殊键（显式 yes/no 都保留）。
