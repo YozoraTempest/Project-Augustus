@@ -33,6 +33,7 @@ fn stability_costs(cb: CasusBelli, breaks_truce: bool) -> impl Iterator<Item = (
 
 pub struct DeclarationPreview {
     marriage_penalty: i8,
+    stability_modifier: i8,
     pub war: War,
     pub attacker_allies: Vec<(String, bool)>,
     pub defender_refusals: Vec<String>,
@@ -52,10 +53,15 @@ enum TickingGoal<'a> {
 impl DeclarationPreview {
     /// 列出宣战稳定惩罚的原始扣点与本地化键；有多项原因时按停战、无战争理由的顺序返回。
     pub fn stability_costs(&self) -> impl Iterator<Item = (i8, &'static str)> {
-        stability_costs(self.war.casus_belli(), self.cost.breaks_truce).chain(
-            (self.marriage_penalty > 0)
-                .then_some((self.marriage_penalty, "STABHIT_FROM_ROYAL_MARRIAGE")),
-        )
+        stability_costs(self.war.casus_belli(), self.cost.breaks_truce)
+            .chain(
+                (self.marriage_penalty > 0)
+                    .then_some((self.marriage_penalty, "STABHIT_FROM_ROYAL_MARRIAGE")),
+            )
+            .chain((self.stability_modifier != 0).then_some((
+                self.stability_modifier,
+                "MODIFIER_STABILITY_COST_TO_DECLARE_WAR",
+            )))
     }
 }
 
@@ -1027,21 +1033,30 @@ impl World {
         } else {
             0
         };
-        let nominal: i8 = stability_costs(cb, breaks_truce)
-            .chain([(marriage_penalty, "STABHIT_FROM_ROYAL_MARRIAGE")])
-            .map(|(points, _)| points)
-            .sum();
+        // 宣战修正是固定点数。合计所有来源再截去小数，减免不能反向增加稳定度。
+        let stability_modifier = self
+            .country_flat(attacker, crate::ModifierKey::StabilityCostToDeclareWar)
+            .trunc()
+            .clamp(i8::MIN.into(), i8::MAX.into());
+        let stability_modifier = i8::try_from(stability_modifier).unwrap();
+        let nominal = (stability_costs(cb, breaks_truce)
+            .map(|(points, _)| i32::from(points))
+            .sum::<i32>()
+            + i32::from(marriage_penalty)
+            + i32::from(stability_modifier))
+        .max(0);
         let country = self.country(attacker).unwrap();
         let stability = country.stability;
         let ae = self
             .diplomacy
             .aggressive_expansion_milli(defender, attacker);
         let cost = DeclarationCost {
-            stability_delta: (stability - nominal).max(MIN_STABILITY) - stability,
+            stability_delta: -(nominal.min(i32::from(stability - MIN_STABILITY)) as i8),
             // 名义稳定惩罚每点折合 1 厌战度及 10 基础扩张；项目扩张值记录在目标国关系中。
-            war_exhaustion_milli: (nominal as u16 * 1_000)
+            war_exhaustion_milli: (nominal as u16)
+                .saturating_mul(1_000)
                 .min(MAX_WAR_EXHAUSTION_MILLI.saturating_sub(country.war_exhaustion_milli)),
-            aggressive_expansion_milli: (i32::from(nominal) * 10_000).min(MAX_AE_MILLI - ae),
+            aggressive_expansion_milli: (nominal * 10_000).min(MAX_AE_MILLI - ae),
             breaks_truce,
         };
         let manpower = [WarSide::Attacker, WarSide::Defender].map(|side| {
@@ -1053,6 +1068,7 @@ impl World {
         });
         Ok(DeclarationPreview {
             marriage_penalty,
+            stability_modifier,
             war,
             attacker_allies,
             defender_refusals: refusals,

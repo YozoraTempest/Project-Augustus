@@ -122,3 +122,67 @@ fn guarantor_with_a_truce_does_not_block_the_other_guarantor() {
     assert_eq!(war.side_of("GUA"), Some(WarSide::Defender));
     assert_eq!(war.side_of("BLK"), None);
 }
+
+#[test]
+fn declaration_reprices_the_attackers_live_stability_cost_before_spending() {
+    use augustus_core::{
+        ModifierKey, ModifierValue, Money,
+        script::{ModifierDef, ScriptCatalog},
+    };
+    let date = GameDate::new(1450, 1, 1).unwrap();
+    let mut diplomacy = DiplomacyState::default();
+    diplomacy.add_claim("ATK", 2);
+    for (extra, cb, nominal) in [
+        (1, CasusBelli::Conquest { province: 2 }, 1),
+        (2, CasusBelli::NoCb, 4),
+        (-1, CasusBelli::NoCb, 1),
+        (-4, CasusBelli::NoCb, 0),
+        (0, CasusBelli::NoCb, 2),
+    ] {
+        let mut catalog = ScriptCatalog::default();
+        let id = "border_policy";
+        catalog.modifiers.insert(
+            id.into(),
+            ModifierDef {
+                id: id.into(),
+                values: [(
+                    ModifierKey::StabilityCostToDeclareWar,
+                    ModifierValue::Flat(Money::from(extra)),
+                )]
+                .into(),
+                power_values: vec![],
+                unsupported_keys: vec![],
+                invalid_keys: vec![],
+            },
+        );
+        let world = realm(&["ATK", "DEF"], diplomacy.clone()).with_script_catalog(catalog);
+        let quote = |w: &World| {
+            w.quote_declaration("ATK", "DEF", Some(cb), &[], date)
+                .unwrap()
+                .cost
+        };
+        let command = |expected| Command::DeclareWarQuoted {
+            attacker: "ATK".into(),
+            defender: "DEF".into(),
+            cb,
+            call_allies: vec![],
+            expected,
+        };
+        let initial = quote(&world);
+        let mut world =
+            world.with_initial_country_modifiers([("ATK".into(), vec![(id.into(), None)])].into());
+        let cost = quote(&world);
+        assert_eq!(cost.stability_delta, -nominal.min(3));
+        assert_eq!(cost.war_exhaustion_milli, nominal as u16 * 1000);
+        assert_eq!(cost.aggressive_expansion_milli, i32::from(nominal) * 10000);
+        if extra != 0 {
+            assert!(world.execute(command(initial), date).is_err());
+            assert!(!world.at_war("ATK", "DEF"));
+        }
+        world.execute(command(cost), date).unwrap();
+        let attacker = world.country("ATK").unwrap();
+        assert_eq!(attacker.stability, cost.stability_delta);
+        assert_eq!(attacker.war_exhaustion_milli, cost.war_exhaustion_milli);
+        assert_eq!(world.country("DEF").unwrap().stability, 0);
+    }
+}
