@@ -187,8 +187,8 @@ pub use province::{
 };
 pub use rust_decimal::Decimal as Money;
 pub use save::{
-    RestoredGame, RulesSelection, SAVE_SCHEMA_VERSION, SaveCodec, SaveCodecError, SaveEnvelope,
-    SaveError, SavedGame,
+    RestoredGame, ResumedCapitalOccupation, RulesSelection, SAVE_SCHEMA_VERSION, SaveCodec,
+    SaveCodecError, SaveEnvelope, SaveError, SavedGame,
 };
 pub use simulation::{DayAdvance, Simulation};
 pub use timed_task::{RefundPolicy, TaskProgress, TaskRefund, TimedTask};

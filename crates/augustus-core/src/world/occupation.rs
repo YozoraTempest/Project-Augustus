@@ -51,7 +51,7 @@ impl ArmiesByProvince {
 }
 
 impl World {
-    /// 首都与已建成要塞所在的省份走围城流程，不走无要塞占领。
+    /// 有效要塞等级为正时走围城流程，首都也按同一规则判断。
     pub fn province_is_fortified(&self, id: u32) -> bool {
         self.occupation_fort_level(id) > 0
     }
@@ -169,6 +169,18 @@ impl World {
             && province.owner.is_some()
             && province.controller.is_some()
             && self.occupation_fort_level(id) == 0
+    }
+
+    pub(super) fn can_resume_occupation(&self, id: u32, controller: &str, besieger: &str) -> bool {
+        if !self.can_occupy_without_fort(id) || self.battle_in_province(id).is_some() {
+            return false;
+        }
+        let men = self.hostile_stopped_men(id, controller);
+        let owner = self.provinces[&id].owner.as_deref().unwrap();
+        men.contains_key(besieger)
+            && self
+                .leading_occupier(&men, owner)
+                .is_none_or(|side| self.same_war_side(besieger, &side.lead))
     }
 
     /// 停下、不在撤退、不在战斗中，且与当前控制者交战的军队。人数按国家合计。

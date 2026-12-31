@@ -172,7 +172,17 @@ struct SavedClock {
     progress_nanos: u32,
 }
 
+/// v28 中按旧首都规则生成的围城。仅向读档方说明恢复时保留了哪一轮，
+/// 不写回存档，也不向席位同步旧驻军或骰面。
+#[derive(Debug, PartialEq, Eq)]
+pub struct ResumedCapitalOccupation {
+    pub province: u32,
+    pub garrison: u32,
+    pub siege: crate::SiegeProgress,
+}
+
 pub struct RestoredGame {
+    pub resumed_capital_occupations: Vec<ResumedCapitalOccupation>,
     pub player_country: String,
     pub simulation: Simulation,
     pub world: World,
@@ -359,7 +369,7 @@ impl SavedGame {
             return Err(SaveError::InvalidDomain("infrastructure_payments".into()));
         }
         let tracked = self.exploration.contains_key(&self.player_country);
-        let mut world = content.restore_state(
+        let (mut world, resumed_capital_occupations) = content.restore_state(
             &self.military,
             self.countries,
             self.provinces,
@@ -431,7 +441,11 @@ impl SavedGame {
         if tracked {
             world.track_player_visibility(Some(&self.player_country));
         }
+        for record in &resumed_capital_occupations {
+            world.resume_capital_occupation(record)?;
+        }
         Ok(RestoredGame {
+            resumed_capital_occupations,
             player_country: self.player_country,
             simulation: Simulation::from_clock(
                 self.clock.opening_date,
