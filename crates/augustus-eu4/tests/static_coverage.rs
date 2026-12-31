@@ -1,5 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
+#[path = "common/devotion.rs"]
+mod devotion;
+
 use augustus_core::{
     CasusBelli, ModifierKey, ModifierScope, ModifierSource, ModifierValue, Money, OpeningWarSpec,
 };
@@ -2869,10 +2872,7 @@ fn joint_real_subject_prices_and_wartime_income() {
     }
     assert_eq!(w.country_land_force_limit("AMG"), Some(8));
     assert_eq!(w.country_naval_force_limit("AMG"), Some(12));
-    assert_eq!(
-        w.country_monthly_budget("BAM").unwrap().tax,
-        Money::new(7, 1)
-    );
+    devotion::assert_bam_tax(&w);
     let quote = |w: &World| {
         w.quote_recruitment("FRA", 179, UnitKind::Cavalry, date)
             .unwrap()

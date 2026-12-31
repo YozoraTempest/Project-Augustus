@@ -2,6 +2,9 @@
 
 use std::fs;
 
+#[path = "common/devotion.rs"]
+mod devotion;
+
 use augustus_core::{ModifierKey, ModifierValue, Money, SubjectKind, script::TriggerExpr};
 use augustus_eu4::{
     content::{ContentLayer, ContentStack, LayerKind, MountSource},
@@ -508,10 +511,7 @@ fn real_march_threshold_and_subject_tax() {
         assert_eq!(w.subject_rules(tag).unwrap().type_id, "personal_union");
         assert!(!w.subject_benefit_active(tag, false, "pu_subject_bonus"));
     }
-    assert_eq!(
-        w.country_monthly_budget("BAM").unwrap().tax,
-        Money::new(7, 1)
-    );
+    devotion::assert_bam_tax(&w);
     let mut ties = w.diplomacy().clone();
     assert!(ties.add_opening_tributary("MNG", "KOR"));
     for tag in ["BRE", "BAM", "ENG"] {
