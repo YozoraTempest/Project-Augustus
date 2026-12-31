@@ -885,3 +885,5 @@ fn wartime_ai_obeys_modified_limit_and_player_seat() {
 
 #[path = "military/contracts.rs"]
 mod contracts;
+#[path = "military/operations.rs"]
+mod operations;

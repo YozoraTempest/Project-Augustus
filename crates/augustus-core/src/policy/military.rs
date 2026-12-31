@@ -39,6 +39,8 @@ macro_rules! with_military_consumers {
             MercenaryCost => MercenaryCost, Permille, "world.mercenary_cost", D::MILITARY | D::MERCENARIES | D::TREASURY;
             MercMaintenanceModifier => MercMaintenanceModifier, Permille, "world.merc_maintenance_modifier", D::MILITARY | D::MERCENARIES | D::TREASURY;
             MercenaryManpower => MercenaryManpower, Permille, "world.mercenary_manpower", D::MILITARY | D::MERCENARIES | D::TREASURY;
+            ArtilleryLevelsAvailableVsFort => ArtilleryLevelsAvailableVsFort, Flat, "world.artillery_levels_available_vs_fort", D::MILITARY;
+            BlockadeEfficiency => BlockadeEfficiency, Permille, "world.blockade_efficiency", D::MILITARY | D::BLOCKADES | D::TRADE | D::TREASURY | D::PROVINCE_ECO;
         }
     };
 }
