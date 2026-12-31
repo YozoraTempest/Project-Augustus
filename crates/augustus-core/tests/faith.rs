@@ -2177,6 +2177,24 @@ fn faith_baseline_and_delta_keep_private_rows_own_only_and_clear_stale_opening_s
             .apply_authoritative_patch(&world, &same_kind)
             .is_err()
     );
+    // 改宗清空后同帧再写一次，同种余额在新教派合法，允许跳过中间的空行。
+    let mut rewritten = shadow.clone();
+    same_kind.own.as_mut().unwrap().faith_resources = Some(FaithResourceState::new(
+        5,
+        Some(FaithBalance::new(FaithResourceKind::Piety, 100_000)),
+        BTreeSet::new(),
+    ));
+    rewritten
+        .apply_authoritative_patch(&world, &same_kind)
+        .unwrap();
+    assert_eq!(
+        rewritten.country("AAA").unwrap().religion.as_deref(),
+        Some("shiite")
+    );
+    assert_eq!(
+        rewritten.faith_resources("AAA"),
+        same_kind.own.as_ref().unwrap().faith_resources.as_ref()
+    );
     let mut missing_row = sync_delta(SeatSyncTarget::Country("AAA".into()));
     missing_row.countries.insert(
         "AAA".into(),

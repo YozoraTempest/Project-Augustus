@@ -2542,9 +2542,16 @@ impl AuthoritativeDelta {
                 if let Some(state) = own_faith {
                     // 改宗先清旧余额，随后同帧脚本或月结可写入新教派的余额。
                     // 下方按更新后的国教与领土检查整行，不能要求最终余额为空。
-                    if previous_faith
-                        .is_some_and(|previous| state.revision() <= previous.revision())
-                    {
+                    // 改宗本身推进一次修订，只有锁国初值会随改宗直接写入。
+                    // 非空余额或焦点还需后续写入，重连整行没有旧修订可比。
+                    let required = if state.has_content() && state.isolation_level().is_none() {
+                        2
+                    } else {
+                        1
+                    };
+                    if previous_faith.is_some_and(|previous| {
+                        state.revision().saturating_sub(previous.revision()) < required
+                    }) {
                         return Err(InvalidPatch);
                     }
                 } else if w.country(tag).is_some() || baseline {

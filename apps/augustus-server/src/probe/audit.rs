@@ -3261,8 +3261,20 @@ fn faith_micro_world_probe() -> Result<Value> {
            trigger = { uses_harmony = yes }\n\
            mean_time_to_happen = { days = 1 }\n\
            immediate = {\n\
-             add_piety = 0.1\n\
              set_country_flag = rejected_natural\n\
+             add_isolationism = 1\n\
+           }\n\
+         }\n\
+         country_event = {\n\
+           id = faith_pulse.inactive\n\
+           hidden = yes\n\
+           is_triggered_only = no\n\
+           fire_only_once = yes\n\
+           trigger = { uses_harmony = yes }\n\
+           mean_time_to_happen = { days = 1 }\n\
+           immediate = {\n\
+             add_piety = 0.1\n\
+             set_country_flag = inactive_natural\n\
            }\n\
          }\n",
     )?;
@@ -3300,7 +3312,13 @@ fn faith_micro_world_probe() -> Result<Value> {
     let expected = (i128::from(before.value_micro) + 5_000_000)
         .clamp(i128::from(before.min_micro), i128::from(before.max_micro))
         as i64;
-    if flags.contains("rejected_natural")
+    // 未启用的虔诚余额不变，但后续效果仍可执行。非法锁国变动则回滚整段。
+    if !flags.contains("inactive_natural")
+        || !matches!(
+            world.faith_resource("FRA", FaithResourceKind::Piety),
+            Err(augustus_core::FaithBlock::Inactive)
+        )
+        || flags.contains("rejected_natural")
         || !flags.contains("clean_natural")
         || after.value_micro != expected
     {
@@ -3316,6 +3334,7 @@ fn faith_micro_world_probe() -> Result<Value> {
         "date": simulation.clock().date().to_string(),
         "clean_event": "faith_pulse.clean",
         "rejected_event": "faith_pulse.rejected",
+        "inactive_fired": true,
         "clean_fired": true,
         "rejected_fired": false,
         "harmony_before_micro": before.value_micro,
@@ -11325,6 +11344,11 @@ mod tests {
         let (world, _, _, _) = policy_load_world(&stack, POLICY_OPENING_DATE).unwrap();
         let catalog = world.script_catalog();
         policy_declaration_audit(&catalog.policy_rules, &catalog.policy_report).unwrap();
+    }
+
+    #[test]
+    fn inactive_faith_resource_and_rejected_isolation_have_distinct_transactions() {
+        faith_micro_world_probe().unwrap();
     }
 
     #[test]
