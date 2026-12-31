@@ -233,6 +233,7 @@ impl<'a> Text<'a> {
                         InState => "in_state",
                         InCapitalState => "in_capital_state",
                         ProvincialTaxIncome => "provincial_tax_income",
+                        ActiveMissionary => "active_missionary",
                     };
                     (name.into(), String::new())
                 }

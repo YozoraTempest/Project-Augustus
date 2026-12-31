@@ -275,7 +275,11 @@ fn district_game() -> OpeningWorld {
     ("history/countries/FRA - Fen.txt","capital = 2 technology_group = belt religion = amber"),
     ("history/provinces/3 - Gale.txt","owner = FRA controller = FRA add_core = FRA base_tax = 8 base_production = 6 base_manpower = 5 religion = blue trade_goods = reed"),
     ("common/religions/bay.txt","shore = { amber = { icon = 1 } blue = { icon = 2 } }"),
-    ("common/static_modifiers/district.txt","colonial_core = { min_local_autonomy = 0 local_manpower_modifier = 0.35 local_missionary_strength = -0.01 }
+    ("common/institutions/district.txt","press = { history = { is_year = 1400 province_id = 4 } can_embrace = { always = yes } embracement_speed = { modifier = { factor = 12 always = yes } } }"),
+    ("common/static_modifiers/district.txt","base_values = { missionaries = 1 global_missionary_strength = 0.1 }
+      active_missionary = { local_unrest = 4.5 local_institution_spread = -0.25 }
+      in_state = { local_institution_spread = 0.1 }
+      colonial_core = { min_local_autonomy = 0 local_manpower_modifier = 0.35 local_missionary_strength = -0.01 }
       territory_core = { min_local_autonomy = 60 local_missionary_strength = -0.03 local_manpower_modifier = 0.55 }
       territory_non_core = { min_local_autonomy = 70 local_missionary_strength = -0.04 }"),
     ("decisions/district.txt","country_decisions = {
@@ -293,6 +297,33 @@ fn territory_blocks_change_conversion_and_output_without_stacking_state_floors()
     let mut w = game.into_world();
     let strength = |w: &World| w.missionary_strength("FRA", 3).unwrap().0.permille_total;
     let original = strength(&w);
+    let growth = |w: &World| w.institution_monthly_growth(3, "press", date);
+    let unrest = |w: &World| w.province_unrest(3, date).unwrap();
+    let before = unrest(&w);
+    assert_eq!(growth(&w), 1100);
+    w.execute(
+        Command::StartConversion {
+            country: "FRA".into(),
+            province: 3,
+        },
+        date,
+    )
+    .unwrap();
+    assert_eq!(unrest(&w), before + Money::new(45, 1));
+    assert_eq!(growth(&w), 850);
+    let mut active = w.clone();
+    Simulation::new(date).advance_days(&mut active, 20, None);
+    assert_eq!(active.institutions().progress(3, "press"), 850);
+    w.execute(
+        Command::CancelConversion {
+            country: "FRA".into(),
+            province: 3,
+        },
+        date,
+    )
+    .unwrap();
+    assert_eq!(unrest(&w), before);
+    assert_eq!(growth(&w), 1100);
     let change = |w: &mut World, state| {
         let expected = w.quote_area_status("FRA", "district", state, date).unwrap();
         w.execute(
@@ -305,10 +336,12 @@ fn territory_blocks_change_conversion_and_output_without_stacking_state_floors()
         .unwrap();
     };
     change(&mut w, false);
+    assert_eq!(growth(&w), 1000);
     assert_eq!(w.province_effective_autonomy_milli(3), Some(60000));
     assert_eq!(w.province_manpower(3), Some(480));
     assert_eq!(strength(&w), original - 30);
     change(&mut w, true);
+    assert_eq!(growth(&w), 1100);
     assert_eq!(w.province_effective_autonomy_milli(3), Some(0));
     assert_eq!(w.province_manpower(3), Some(900));
     assert_eq!(strength(&w), original - 10);
@@ -482,7 +515,7 @@ fn port_state_and_tax_reprice_spread_and_new_orders_only() {
             "in_capital_state = { } provincial_tax_income = { local_build_time = 0 }",
         )],
     );
-    let game = opening(&stack(&[low.clone()])).unwrap();
+    let game = opening(&stack(std::slice::from_ref(&low))).unwrap();
     let date = game.start_date();
     let mut w = game.into_world().with_naval_rules(NavalRules {
         ports: [(1, 5)].into(),

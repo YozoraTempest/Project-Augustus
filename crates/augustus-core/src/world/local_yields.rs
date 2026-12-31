@@ -86,6 +86,22 @@ impl World {
     // The normal rate accumulator already starts at 100%. Replace only the
     // declared shares of that unit, leaving unrelated bonuses additive.
     pub(super) fn collect_local_yields(&self, id: u32, key: Key, out: &mut ModifierAccumulator) {
+        if matches!(key, Key::LocalInstitutionSpread | Key::LocalUnrest)
+            && self.provinces[&id].conversion.is_some()
+            && let Some(&value) = self
+                .economy_rules
+                .local_yields
+                .get(&Source::ActiveMissionary)
+                .and_then(|row| row.get(&key))
+        {
+            out.push(ModifierEntry {
+                scope: ModifierScope::Province,
+                source: ModifierSource::LocalYield {
+                    source: Source::ActiveMissionary,
+                },
+                value,
+            });
+        }
         if matches!(key, Key::LocalInstitutionSpread | Key::BuildTime) {
             self.collect_site_rates(id, key, out);
             return;
