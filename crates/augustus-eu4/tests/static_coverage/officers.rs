@@ -96,7 +96,7 @@ fn officers_require_direct_control_and_follow_the_relation() {
     );
     assert!(w.execute(toggle("ENG", "FRA", true), date).is_err());
     assert!(w.execute(toggle("FRA", "ENG", true), date).is_err());
-    let (copy, _, _) = host
+    let (mut copy, mut clock, mut replica) = host
         .checkpoint(&w, &sim)
         .unwrap()
         .restore(game.state(), 4)
@@ -104,6 +104,25 @@ fn officers_require_direct_control_and_follow_the_relation() {
     assert_eq!(
         copy.country_morale_milli("ENG"),
         w.country_morale_milli("ENG")
+    );
+
+    // 旧格式顶层必需的两个字段。未派遣时仍是普通行。
+    #[derive(serde::Deserialize)]
+    struct OldRelation {
+        overlord: String,
+        kind: augustus_core::SubjectKind,
+    }
+    let old: OldRelation = serde_json::from_value(
+        serde_json::to_value(start.diplomacy().subject("ENG").unwrap()).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(old.overlord, "FRA");
+    assert_eq!(old.kind, start.diplomacy().subject("ENG").unwrap().kind);
+    assert!(
+        serde_json::from_value::<OldRelation>(
+            serde_json::to_value(copy.diplomacy().subject("ENG").unwrap()).unwrap()
+        )
+        .is_err()
     );
     let mut data = serde_json::to_value(SavedGame::capture(&copy, &sim, "FRA")).unwrap();
     let tie = &mut data["diplomacy"]["subjects"]["ENG"];
@@ -168,7 +187,40 @@ fn officers_require_direct_control_and_follow_the_relation() {
     let mut changed = copy.with_diplomacy(switched);
     assert!(changed.execute(toggle("FRA", "ENG", true), date).is_err());
     assert_eq!(changed.country_morale_milli("ENG"), morale);
-    w.execute(toggle("FRA", "ENG", false), date).unwrap();
+    let mut sink = EventSink::for_commit();
+    let (transfer, _) = host
+        .seal(
+            &mut w,
+            &mut sim,
+            vec![augustus_core::lockstep::Control::Assign {
+                seat: 1,
+                peer: Some(3),
+            }],
+            false,
+            &mut sink,
+        )
+        .unwrap();
+    let revoke = Proposal {
+        sequence: 2,
+        command: toggle("FRA", "ENG", false),
+        ..proposal(1)
+    };
+    assert!(host.submit(1, revoke.clone()).is_err());
+    host.submit(3, revoke).unwrap();
+    let (recall, outcome) = host
+        .seal(&mut w, &mut sim, vec![], false, &mut sink)
+        .unwrap();
+    assert!(outcome.receipts[0].result.is_ok());
+    for frame in [transfer, recall] {
+        replica.insert(frame).unwrap();
+        replica
+            .apply_next(&mut copy, &mut clock, &mut sink)
+            .unwrap()
+            .unwrap();
+    }
+    assert_eq!(replica.seat_for_peer(3), Some(1));
+    assert!(!copy.diplomacy().subject("ENG").unwrap().officers);
+    assert_eq!(copy.country_morale_milli("ENG"), morale);
     assert_eq!(w.country_morale_milli("ENG"), morale);
     assert_eq!(w.liberty_desire("ENG"), start.liberty_desire("ENG"));
 }
@@ -252,7 +304,13 @@ fn real_officers_and_trade_payday() {
     assert_eq!(fee, upkeep(&w, "MOL") * Money::new(33, 2));
     assert_eq!(fee, Money::new(4125, 4));
     assert_eq!(upkeep(&w, "MOL"), upkeep(&off, "MOL"));
+    let mut league_only = off.clone();
+    let mut officers_only = w.clone();
+    assert!(officers_only.leave_trade_league("HSA"));
     assert!(off.leave_trade_league("HSA"));
+    for control in [&mut league_only, &mut officers_only] {
+        Simulation::new(date).advance_days(control, 1, None);
+    }
     let mut sim = Simulation::new(date);
     sim.advance_days(&mut w, 1, None);
     Simulation::new(date).advance_days(&mut off, 1, None);
@@ -264,6 +322,15 @@ fn real_officers_and_trade_payday() {
             .unwrap()
             .clone()
     };
+    for tag in ["HSA", "RIG"] {
+        assert_eq!(settled(&league_only, tag), settled(&w, tag));
+        assert_eq!(settled(&officers_only, tag), settled(&off, tag));
+    }
+    for tag in ["POL", "MOL"] {
+        assert_eq!(settled(&league_only, tag), settled(&off, tag));
+        assert_eq!(settled(&officers_only, tag), settled(&w, tag));
+    }
+    drop(officers_only);
     for tag in ["HSA", "RIG", "POL", "MOL"] {
         eprintln!(
             "{tag} active {:?} inactive {:?}",
@@ -292,12 +359,40 @@ fn real_officers_and_trade_payday() {
         .restore(game.state())
         .unwrap();
     assert_eq!(upkeep(&resumed.world, "POL"), upkeep(&w, "POL"));
+    let mut control_clock = Simulation::new(sim.clock().date());
+    control_clock.advance_days(&mut league_only, 28, None);
+    resumed
+        .simulation
+        .advance_days(&mut resumed.world, 28, None);
+    assert_eq!(
+        cash(&league_only, "POL") - cash(&resumed.world, "POL"),
+        Money::new(825, 3)
+    );
+    assert_eq!(
+        settled(&resumed.world, "POL").army_maintenance
+            - settled(&league_only, "POL").army_maintenance,
+        Money::new(413, 3)
+    );
+    let recall_date = resumed.simulation.clock().date();
     resumed
         .world
-        .execute(toggle("POL", "MOL", false), sim.clock().date())
+        .execute(toggle("POL", "MOL", false), recall_date)
         .unwrap();
+    assert_eq!(upkeep(&resumed.world, "POL"), upkeep(&league_only, "POL"));
     assert_eq!(
         resumed.world.country_morale_milli("MOL"),
-        off.country_morale_milli("MOL")
+        league_only.country_morale_milli("MOL")
+    );
+    control_clock.advance_days(&mut league_only, 31, None);
+    resumed
+        .simulation
+        .advance_days(&mut resumed.world, 31, None);
+    assert_eq!(
+        cash(&league_only, "POL") - cash(&resumed.world, "POL"),
+        Money::new(825, 3)
+    );
+    assert_eq!(
+        settled(&resumed.world, "POL").army_maintenance,
+        settled(&league_only, "POL").army_maintenance
     );
 }
