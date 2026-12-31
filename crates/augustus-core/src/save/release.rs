@@ -269,6 +269,8 @@ impl<'de> Visitor<'de> for Check<'_> {
         let required: &[&str] = match parent {
             "game.diplomacy" => &["succession"],
             "game" => &[
+                "campaign",
+                "naval",
                 "administration",
                 "trade_companies",
                 "traditions",

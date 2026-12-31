@@ -210,7 +210,7 @@ fn current_save_roundtrip_and_absent_or_invalid_campaign() {
     let o = opening("");
     let w = start(o.state(), "hard", "random");
     let envelope = SaveEnvelope {
-        schema_version: 27,
+        schema_version: augustus_core::SAVE_SCHEMA_VERSION,
         module_id: "eu4".into(),
         content_root: ROOT.into(),
         opening_date: o.start_date(),
@@ -251,12 +251,7 @@ fn current_save_roundtrip_and_absent_or_invalid_campaign() {
     invalid["game"]["campaign"]["lucky"] = serde_json::json!([first, first]);
     assert!(decode(&serde_json::to_vec(&invalid).unwrap()).is_err());
     json["game"].as_object_mut().unwrap().remove("campaign");
-    let old = decode(&serde_json::to_vec(&json).unwrap()).unwrap();
-    assert_eq!(old.world.campaign_options(), CampaignOptions::default());
-    assert_eq!(
-        bonus(&old.world, "ENG", ModifierKey::Diplomats),
-        Money::ZERO
-    );
+    assert!(SaveCodec::decode_current_json(&serde_json::to_vec(&json).unwrap()).is_err());
 }
 
 #[test]

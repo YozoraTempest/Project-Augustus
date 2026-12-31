@@ -15,7 +15,7 @@ use crate::{
 pub(crate) mod fingerprint;
 pub use fingerprint::{StateFingerprint, content_fingerprint};
 
-// Checkpoints carry the protocol alone and must reject the previous simulation rules.
+// Checkpoints validate the simulation protocol separately from the save schema.
 pub const PROTOCOL_VERSION: u32 = 71;
 pub const RULES_VERSION: u32 = 70;
 pub const RANDOM_VERSION: u32 = 1;
@@ -366,6 +366,7 @@ impl FrameState {
             GameClock::restore(clock.date(), clock.speed(), Duration::ZERO),
         );
         Ok(Checkpoint {
+            schema_version: crate::SAVE_SCHEMA_VERSION,
             protocol: PROTOCOL_VERSION,
             rules_selection: world.rules_selection().clone(),
             frame: self.clone(),
@@ -611,6 +612,7 @@ impl Host {
 /// 帧边界的存档，不含本地视角、显示进度或调试数据。
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Checkpoint {
+    schema_version: u32,
     protocol: u32,
     rules_selection: crate::RulesSelection,
     frame: FrameState,
@@ -633,7 +635,7 @@ impl Checkpoint {
         content: &World,
         buffer_window: usize,
     ) -> Result<(World, Simulation, Replica), FrameError> {
-        if self.protocol != PROTOCOL_VERSION {
+        if self.schema_version != crate::SAVE_SCHEMA_VERSION || self.protocol != PROTOCOL_VERSION {
             return Err(FrameError::Checkpoint);
         }
         let restored = self

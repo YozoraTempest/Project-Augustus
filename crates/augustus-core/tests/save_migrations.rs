@@ -45,6 +45,9 @@ fn only_current_schema_can_be_loaded_or_encoded() {
         save["schema_version"] = json!(version);
         envelope.schema_version = version;
         let bytes = serde_json::to_vec(&save).unwrap();
+        assert!(
+            matches!(SaveCodec::check_schema(&bytes),Err(SaveCodecError::UnsupportedSchemaVersion{found,expected:SAVE_SCHEMA_VERSION}) if found==version)
+        );
         for result in [
             SaveCodec::decode_json(&bytes),
             SaveCodec::decode_current_json(&bytes),
@@ -62,6 +65,42 @@ fn only_current_schema_can_be_loaded_or_encoded() {
 }
 
 #[test]
+fn current_game_requires_control_but_accepts_explicit_unassigned_state() {
+    let w = template();
+    let save = campaign_save(&w, &augustus_core::Simulation::new(opening()));
+    assert!(save["game"]["campaign"]["control"].is_null());
+    restore(&w, save.clone());
+    let rejects =
+        |value: &Value| SaveCodec::decode_json(&serde_json::to_vec(value).unwrap()).is_err();
+    for (parent, key) in [
+        ("/game", "campaign"),
+        ("/game", "naval"),
+        ("/game/campaign", "options"),
+        ("/game/campaign", "control"),
+        ("/game/campaign", "lucky"),
+    ] {
+        let mut bad = save.clone();
+        assert!(
+            bad.pointer_mut(parent)
+                .unwrap()
+                .as_object_mut()
+                .unwrap()
+                .remove(key)
+                .is_some()
+        );
+        assert!(rejects(&bad), "{parent}/{key}");
+    }
+    for parent in ["/game", "/game/naval", "/game/campaign"] {
+        let mut bad = save.clone();
+        bad.pointer_mut(parent).unwrap()["unrecognized_ledger"] = json!({"1":42});
+        assert!(rejects(&bad), "{parent}");
+    }
+    let mut bad = save;
+    bad["game"]["revolutionary_guard"]["orders"]["1"] = json!("unknown_regiment");
+    assert!(rejects(&bad));
+}
+
+#[test]
 fn invalid_or_duplicate_header_never_defaults_to_current() {
     let w = template();
     let mut save = campaign_save(&w, &augustus_core::Simulation::new(opening()));
@@ -73,7 +112,7 @@ fn invalid_or_duplicate_header_never_defaults_to_current() {
         json!(false),
         json!(SAVE_SCHEMA_VERSION.to_string()),
         json!([]),
-        json!(27.5),
+        json!(f64::from(SAVE_SCHEMA_VERSION) + 0.5),
     ] {
         save["schema_version"] = version;
         assert!(matches!(
@@ -1778,6 +1817,11 @@ mod government_persistence {
 
         let mut forged_legacy = save.clone();
         forged_legacy["game"]["legacy_government"] = json!(true);
+        assert!(decode_save(&forged_legacy).is_err());
+        forged_legacy["game"]
+            .as_object_mut()
+            .unwrap()
+            .remove("legacy_government");
         let mut aaa = country_value(&forged_legacy, "AAA");
         aaa["government"]["kind"] = json!("unknown");
         replace_country(&mut forged_legacy, "AAA", aaa);

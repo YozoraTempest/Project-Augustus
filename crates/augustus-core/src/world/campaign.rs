@@ -77,6 +77,8 @@ pub(crate) struct ControlRoster {
 #[serde(deny_unknown_fields)]
 pub(crate) struct Campaign {
     options: CampaignOptions,
+    // Explicit null denotes an unassigned opening. A missing field is incomplete.
+    #[serde(deserialize_with = "Deserialize::deserialize")]
     control: Option<ControlRoster>,
     lucky: Vec<CountryInstance>,
 }

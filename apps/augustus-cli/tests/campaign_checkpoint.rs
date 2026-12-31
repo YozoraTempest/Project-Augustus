@@ -58,6 +58,51 @@ fn round_trip(root: &Path, with_mods: bool) {
     if root == Path::new(ROOT) {
         let mut missing: serde_json::Value = serde_json::from_slice(&json).unwrap();
         assert!(missing["game"].get("rules_selection").is_none());
+        assert_eq!(
+            missing["schema_version"],
+            augustus_core::SAVE_SCHEMA_VERSION
+        );
+        for version in [
+            augustus_core::SAVE_SCHEMA_VERSION - 1,
+            augustus_core::SAVE_SCHEMA_VERSION + 1,
+        ] {
+            let mut wrong = missing.clone();
+            wrong["schema_version"] = version.into();
+            assert!(
+                serde_json::from_value::<Checkpoint>(wrong)
+                    .unwrap()
+                    .restore(content, 4)
+                    .is_err()
+            );
+        }
+        for path in [
+            "/schema_version",
+            "/game/campaign",
+            "/game/campaign/control",
+            "/game/naval",
+            "/game/revolutionary_guard",
+        ] {
+            let mut invalid = missing.clone();
+            let (parent, key) = path.rsplit_once('/').unwrap();
+            invalid
+                .pointer_mut(parent)
+                .unwrap()
+                .as_object_mut()
+                .unwrap()
+                .remove(key);
+            assert!(
+                serde_json::from_value::<Checkpoint>(invalid).is_err(),
+                "{path}"
+            );
+        }
+        for path in ["/game", "/game/naval"] {
+            let mut invalid = missing.clone();
+            invalid.pointer_mut(path).unwrap()["unknown_account"] = serde_json::json!([1]);
+            assert!(
+                serde_json::from_value::<Checkpoint>(invalid).is_err(),
+                "{path}"
+            );
+        }
         missing.as_object_mut().unwrap().remove("rules_selection");
         assert!(serde_json::from_value::<Checkpoint>(missing).is_err());
         let mut old: serde_json::Value = serde_json::from_slice(&json).unwrap();

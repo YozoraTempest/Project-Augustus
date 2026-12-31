@@ -18,7 +18,7 @@ use crate::{
 };
 
 /// Save schema version used by every core save envelope.
-pub const SAVE_SCHEMA_VERSION: u32 = 27;
+pub const SAVE_SCHEMA_VERSION: u32 = 28;
 mod release;
 pub(crate) use release::Administration;
 pub use release::RulesSelection;
@@ -86,8 +86,8 @@ pub(crate) struct WorldRestore {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct SavedGame {
-    #[serde(default)]
     campaign: crate::campaign::Campaign,
     court: crate::CourtSyncSnapshot,
     church: crate::ChurchState,
@@ -97,7 +97,7 @@ pub struct SavedGame {
     rivalry: crate::rivalry::History,
     great_powers: crate::world::great_powers::GreatPowerHistory,
     revolution: Option<crate::world::revolution::RevolutionHistory>,
-    revolutionary_guard: Option<crate::world::revolution::guard::GuardSave>,
+    revolutionary_guard: crate::world::revolution::guard::GuardSave,
     #[serde(skip)]
     rules_selection: RulesSelection,
     administration: Administration,
@@ -139,7 +139,6 @@ pub struct SavedGame {
     countries: Vec<Country>,
     provinces: BTreeMap<u32, Province>,
     military: MilitaryState,
-    #[serde(default)]
     naval: crate::naval::NavalState,
     #[serde(default)]
     wars: WarState,
@@ -225,7 +224,7 @@ impl SavedGame {
             rivalry: world.capture_rivalry(),
             great_powers: world.capture_great_powers(),
             revolution: Some(world.capture_revolution()),
-            revolutionary_guard: Some(world.capture_guard()),
+            revolutionary_guard: world.capture_guard(),
             espionage: world.capture_espionage(),
             defender_of_faith: world.capture_defender_of_faith(),
 
@@ -376,9 +375,7 @@ impl SavedGame {
         world.restore_navy(self.naval, self.clock.date)?;
         world.restore_military(self.military, self.clock.date)?;
         world.restore_force_bindings()?;
-        if let Some(guard) = self.revolutionary_guard {
-            world.restore_guard(guard, self.clock.date)?;
-        }
+        world.restore_guard(self.revolutionary_guard, self.clock.date)?;
         if !(allow_observer && self.player_country.is_empty())
             && world.country(&self.player_country).is_none()
         {

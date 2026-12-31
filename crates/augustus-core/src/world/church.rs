@@ -27,7 +27,7 @@ impl AspectChange {
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ChurchAccount {
     pub selected: BTreeSet<String>,
-    /// v27 writes an empty set. Unlocks are persisted as country flags.
+    /// The current format writes an empty set. Unlocks are persisted as country flags.
     pub unlocked: BTreeSet<String>,
 }
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
