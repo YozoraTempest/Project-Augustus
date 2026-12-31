@@ -356,7 +356,13 @@ impl SessionRead<'_> {
         } else if scope == "special_units" {
             use crate::revolution::guard::RegimentClass;
             let id = args.required::<u32>("province_id")?;
-            if world.province_owner(id).is_none_or(|c| c.tag() != country) {
+            if let Some(cost) = world.quote_assault(country, id) {
+                actions.push(action(
+                    "assault_fort",
+                    json!({"province_id":id}),
+                    Ok(json!({"mil":cost})),
+                ));
+            } else if world.province_owner(id).is_none_or(|c| c.tag() != country) {
                 return Err(args.invalid("province_id"));
             }
             for class in RegimentClass::SPECIAL_CONSTRUCTION {

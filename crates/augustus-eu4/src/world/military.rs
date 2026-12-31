@@ -449,6 +449,12 @@ pub(super) fn load(
         manpower: super::manpower::load(content, defines)?,
         combat: super::combat::load(content, defines, unit_group, historical_units)?,
     };
+    let war = &mut rules.war_costs;
+    war.assault_cost = defines.u32("NCountry", "PS_ASSAULT")?;
+    war.assault_width = defines.u32("NMilitary", "ASSAULT_WIDTH_LIMIT")?;
+    war.assault_dice = defines.u32("NMilitary", "ASSAULT_DICE_MODIFIER")?;
+    war.assault_attacker_loss = defines.money("NMilitary", "ASSAULT_ATTACKER_LOSS")?;
+    war.assault_defender_loss = defines.money("NMilitary", "ASSAULT_DEFENDER_LOSS")?;
     let officers = &mut rules.officers;
     officers.general_cost = defines
         .u32("NCountry", "PS_BUY_GENERAL")?

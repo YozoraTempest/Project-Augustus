@@ -847,6 +847,10 @@ pub enum Command {
         army: u32,
         destination: u32,
     },
+    AssaultFort {
+        country: String,
+        province: u32,
+    },
 }
 
 /// 交互报价锁定的支付快照；无付费动作必须显式声明 `None`。
@@ -895,6 +899,7 @@ impl Command {
     /// The authority still re-quotes the entire order after this seat check.
     pub fn administration_targets_visible(&self, mut visible: impl FnMut(u32) -> bool) -> bool {
         match self {
+            Self::AssaultFort { province, .. } => visible(*province),
             Self::ChangeInfrastructure { expected, .. } => visible(expected.province),
             Self::CoreAll { expected, .. } | Self::UpgradeCore { expected, .. } => {
                 expected.targets.iter().all(|p| visible(p.province))
@@ -1010,6 +1015,7 @@ impl Command {
             | Self::RecruitFleetExplorer { country, .. }
             | Self::EmbarkArmy { country, .. }
             | Self::CancelLanding { country, .. }
+            | Self::AssaultFort { country, .. }
             | Self::LandArmy { country, .. }
             | Self::MergeFleets { country, .. }
             | Self::SplitFleet { country, .. }
@@ -2046,6 +2052,10 @@ impl World {
                 destination,
             } => {
                 self.cancel_landing(&country, fleet, army, destination)?;
+                Ok(CommandOutcome::Applied)
+            }
+            Command::AssaultFort { country, province } => {
+                self.start_assault(&country, province)?;
                 Ok(CommandOutcome::Applied)
             }
             Command::LandArmy {

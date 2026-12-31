@@ -29,6 +29,7 @@
 //! 启用且控制者是所有者才恢复，这是产品规则。
 //! 围城只改变控制者。状态上限是 `SIEGE_MEMORY + trunc(等级 * SIEGE_MEMORY_SCALED)`，向零截断。
 
+mod assault;
 use crate::DirtyDomains as D;
 use crate::combat::CombatDice;
 use std::collections::BTreeMap;
@@ -781,6 +782,9 @@ impl World {
         }
         province.fort_mothballed = mothballed;
         if mothballed {
+            if let Some(s) = &mut province.siege {
+                s.assault = None;
+            }
             province.garrison = Some(0);
         }
         Ok(())
@@ -952,6 +956,30 @@ impl World {
         let required = self.siege_required_men(id).expect("core_text");
         let groups = self.siege_groups(&men);
         let leading = self.leading_side(&men, &groups, &owner, required);
+        if let Some(progress) = self.province_siege(id)
+            && let Some(assault) = progress.assault.clone()
+        {
+            let attacker = progress.besieger.clone();
+            if let Some(side) = self.leading_side(&men, &groups, &owner, 1)
+                && side.lead == attacker
+                && assault.controller == controller
+                && garrison > 0
+                && self.assault_infantry(&attacker, id) > 0
+            {
+                if self.resolve_assault(id, &attacker, assault) {
+                    return self.finish_siege(id, &side, date, sink);
+                }
+                return false;
+            }
+            self.provinces
+                .get_mut(&id)
+                .unwrap()
+                .siege
+                .as_mut()
+                .unwrap()
+                .assault = None;
+            self.change_log.province(D::MILITARY, id, Some(&owner));
+        }
         if garrison < SIEGE_GARRISON_SURRENDER {
             if let Some(side) = leading {
                 return self.finish_siege(id, &side, date, sink);
@@ -976,6 +1004,7 @@ impl World {
             recorded.expect("core_text")
         } else {
             SiegeProgress {
+                assault: None,
                 besieger: side.lead.to_owned(),
                 days: 0,
                 status: 0,
@@ -998,6 +1027,7 @@ impl World {
             );
         }
         self.provinces.get_mut(&id).expect("core_text").siege = Some(SiegeProgress {
+            assault: None,
             besieger: side.lead.to_owned(),
             days,
             status: previous.status,
@@ -1101,6 +1131,7 @@ impl World {
             return false;
         }
         self.provinces.get_mut(&id).expect("core_text").siege = Some(SiegeProgress {
+            assault: None,
             besieger: side.lead.to_owned(),
             days: 0,
             status: next_status,

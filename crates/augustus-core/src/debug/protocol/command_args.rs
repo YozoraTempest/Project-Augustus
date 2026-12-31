@@ -463,6 +463,10 @@ pub fn decode(kind: &str, values: &Map<String, Value>, country: &str) -> Result<
             army: id("army_id")?,
             destination: id("destination")?,
         },
+        "assault_fort" => Command::AssaultFort {
+            country,
+            province: province()?,
+        },
         "land_army" => Command::LandArmy {
             country,
             fleet: id("fleet_id")?,

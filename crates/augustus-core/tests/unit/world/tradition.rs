@@ -1343,3 +1343,95 @@ fn landing_uses_slowest_living_regiment_and_rechecks_transport() {
         assert_eq!(world.transport_load(1).unwrap().loaded, 0);
     }
 }
+
+#[test]
+fn breached_assault_spends_once_and_only_participating_infantry_deal_damage() {
+    use crate::revolution::guard::{ConstructionTerms, LevyCost, RegimentClass::Janissary};
+    use crate::{Command, SavedGame, UnitKind};
+    let mut w = war();
+    w.guard_rules_mut().special_construction.insert(
+        Janissary.id().into(),
+        ConstructionTerms {
+            cost: Money::ONE,
+            personnel: Money::ONE,
+            strength: Money::ONE,
+            morale: Money::ONE,
+        },
+    );
+    w.guard_rules_mut()
+        .unit_effects
+        .levies
+        .insert(Janissary, LevyCost::Military(3));
+    let a = w.military.armies.get_mut(&1).unwrap();
+    a.province = 2;
+    a.regiments[4].kind = UnitKind::Cavalry;
+    a.regiments[5].kind = UnitKind::Artillery;
+    w.military.armies.get_mut(&2).unwrap().province = 3;
+    w.tick_sieges(date(), None);
+    assert_eq!(w.quote_assault("AAA", 2), None);
+    w.provinces
+        .get_mut(&2)
+        .unwrap()
+        .siege
+        .as_mut()
+        .unwrap()
+        .breaches = 1;
+    w.provinces.get_mut(&2).unwrap().garrison = Some(800);
+    assert_eq!(w.quote_assault("BBB", 2), None);
+    let mut ai = w.clone();
+    ai.direct_assault("AAA", date());
+    assert!(ai.province_siege(2).unwrap().assault.is_some());
+    let mut losses = Vec::new();
+    for (count, rate) in [(0, 500), (4, 0), (2, 500), (4, 500)] {
+        let mut x = w.clone();
+        for r in &mut x.military.armies.get_mut(&1).unwrap().regiments[..count] {
+            r.class = Janissary;
+        }
+        x.guard_rules_mut()
+            .unit_effects
+            .regiments
+            .entry(Janissary)
+            .or_default()
+            .assault_fort_ability = rate;
+        let content = x.clone();
+        let cmd = Command::AssaultFort {
+            country: "AAA".into(),
+            province: 2,
+        };
+        x.execute(cmd.clone(), date()).unwrap();
+        assert!(x.execute(cmd, date()).is_err());
+        assert_eq!(x.country("AAA").unwrap().monarch_power.mil, 95);
+        let today = date().checked_add_days(1).unwrap();
+        x.tick_sieges(today, None);
+        let troops = &x.armies()[&1].regiments;
+        assert!(troops[0].strength < 1000);
+        assert_eq!((troops[4].strength, troops[5].strength), (1000, 1000));
+        assert_eq!(x.province_siege(2).unwrap().days, 1);
+        assert_eq!(
+            x.province_siege(2)
+                .unwrap()
+                .assault
+                .as_ref()
+                .unwrap()
+                .remaining,
+            2
+        );
+        losses.push(800 - x.province_garrison(2).unwrap());
+        let sim = Simulation::new(today);
+        let mut loaded = SavedGame::capture(&x, &sim, "AAA")
+            .restore(&content)
+            .unwrap()
+            .world;
+        for day in 2..=4 {
+            for world in [&mut x, &mut loaded] {
+                world.tick_sieges(date().checked_add_days(day).unwrap(), None);
+            }
+        }
+        assert_eq!(x.province_siege(2), loaded.province_siege(2));
+        assert_eq!(x.province_garrison(2), loaded.province_garrison(2));
+        assert_eq!(x.armies()[&1], loaded.armies()[&1]);
+    }
+    println!("assault losses {losses:?}");
+    assert_eq!(losses[0], losses[1]);
+    assert!(losses[1] < losses[2] && losses[2] < losses[3]);
+}

@@ -322,6 +322,7 @@ impl World {
                 let fresh = self.recruit_budgets(missing.map(String::as_str));
                 cache.budgets.extend(fresh);
             }
+            self.direct_assault(tag, date);
             self.commission_wartime_general(tag, date);
             let army_index = cache
                 .armies

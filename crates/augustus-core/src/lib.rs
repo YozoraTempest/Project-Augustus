@@ -182,6 +182,7 @@ pub use politics::{
     AutonomyAction, Coring, CultureRules, MAX_AUTONOMY_MILLI, MAX_STABILITY, MIN_STABILITY,
     MonarchPowerKind, MonarchPowerPool, NON_CORE_AUTONOMY_MILLI, PoliticsError, PoliticsRules,
 };
+pub use province::Assault;
 pub use province::{
     Development, OCCUPATION_PHASE_DAYS, OccupationProgress, Province, ProvinceKind, SiegeProgress,
     SiegeRoll,

@@ -32,6 +32,7 @@ pub struct UnitEffects {
 
 #[derive(Clone, Copy, Debug, Default, Serialize)]
 pub struct RegimentEffects {
+    pub assault_fort_ability: i64,
     pub disembark_speed: i64,
     pub discipline: i64,
     pub cavalry_shock: i64,

@@ -8641,6 +8641,10 @@ fn parse_player_command(
             army: id("army_id")?,
             destination: id("destination")?,
         },
+        "assault_fort" => Command::AssaultFort {
+            country,
+            province: province()?,
+        },
         "land_army" => Command::LandArmy {
             country,
             fleet: id("fleet_id")?,

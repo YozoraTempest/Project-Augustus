@@ -95,9 +95,21 @@ pub struct OccupationProgress {
     pub days: u32,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Assault {
+    pub controller: String,
+    /// 本阶段尚余天数。零表示下日重掷。
+    pub remaining: u8,
+    pub attack: u8,
+    pub defense: u8,
+}
+
 /// 要塞围城。天数是本阶段已累计的天数，检定之后回到 0，要塞状态另行保留。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SiegeProgress {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub assault: Option<Assault>,
     pub besieger: String,
     pub days: u32,
     /// 加到下一次检定上的要塞状态。

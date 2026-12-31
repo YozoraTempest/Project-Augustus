@@ -304,6 +304,11 @@ impl Default for OfficerRules {
 
 #[derive(Debug, Clone, Default, Serialize)]
 pub struct WarCostRules {
+    pub assault_cost: Option<u32>,
+    pub assault_width: Option<u32>,
+    pub assault_dice: Option<u32>,
+    pub assault_attacker_loss: Option<Money>,
+    pub assault_defender_loss: Option<Money>,
     pub capital_level: Option<i32>,
     pub city_growth: Option<Money>,
     pub manpower_growth: Option<Money>,
