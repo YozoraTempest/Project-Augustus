@@ -134,6 +134,64 @@ fn policy_gate_evaluation_keeps_unknown_three_valued() {
 fn policy_consumers_match_supported_modifier_keys() {
     let consumers = [
         (
+            ModifierKey::GlobalSailorsModifier,
+            PolicyConsumer::GlobalSailorsModifier,
+        ),
+        (
+            ModifierKey::ManpowerRecoverySpeed,
+            PolicyConsumer::ManpowerRecoverySpeed,
+        ),
+        (
+            ModifierKey::GlobalManpowerModifier,
+            PolicyConsumer::GlobalManpowerModifier,
+        ),
+        (
+            ModifierKey::GarrisonSizeModifier,
+            PolicyConsumer::GarrisonSizeModifier,
+        ),
+        (ModifierKey::Defensiveness, PolicyConsumer::Defensiveness),
+        (ModifierKey::SiegeAbility, PolicyConsumer::SiegeAbility),
+        (
+            ModifierKey::RecoverArmyMoraleSpeed,
+            PolicyConsumer::RecoverArmyMoraleSpeed,
+        ),
+        (
+            ModifierKey::NavalMoraleModifier,
+            PolicyConsumer::NavalMoraleModifier,
+        ),
+        (
+            ModifierKey::LandMoraleModifier,
+            PolicyConsumer::LandMoraleModifier,
+        ),
+        (ModifierKey::MoraleDamage, PolicyConsumer::MoraleDamage),
+        (ModifierKey::CavalryPower, PolicyConsumer::CavalryPower),
+        (
+            ModifierKey::NavyTraditionDecay,
+            PolicyConsumer::NavyTraditionDecay,
+        ),
+        (
+            ModifierKey::ArmyTraditionDecay,
+            PolicyConsumer::ArmyTraditionDecay,
+        ),
+        (ModifierKey::NavyTradition, PolicyConsumer::NavyTradition),
+        (ModifierKey::ArmyTradition, PolicyConsumer::ArmyTradition),
+        (
+            ModifierKey::NavalForcelimitModifier,
+            PolicyConsumer::NavalForcelimitModifier,
+        ),
+        (
+            ModifierKey::LandForcelimitModifier,
+            PolicyConsumer::LandForcelimitModifier,
+        ),
+        (
+            ModifierKey::FortMaintenanceModifier,
+            PolicyConsumer::FortMaintenanceModifier,
+        ),
+        (
+            ModifierKey::LandMaintenanceModifier,
+            PolicyConsumer::LandMaintenanceModifier,
+        ),
+        (
             ModifierKey::ShockDamageReceived,
             PolicyConsumer::ShockDamageReceived,
         ),
@@ -265,7 +323,21 @@ fn policy_consumers_match_supported_modifier_keys() {
                 D::TREASURY | D::MODIFIERS
             }
             YearlyCorruption => D::CELESTIAL | D::SCRIPT,
+            GlobalManpowerModifier | ManpowerRecoverySpeed => D::MILITARY | D::MANPOWER,
+            GlobalSailorsModifier => D::MILITARY | D::MANPOWER | D::BLOCKADES,
             ArtilleryPower
+            | GarrisonSizeModifier
+            | Defensiveness
+            | SiegeAbility
+            | RecoverArmyMoraleSpeed
+            | NavalMoraleModifier
+            | LandMoraleModifier
+            | MoraleDamage
+            | CavalryPower
+            | NavyTraditionDecay
+            | ArmyTraditionDecay
+            | NavyTradition
+            | ArmyTradition
             | ShockDamageReceived
             | FireDamageReceived
             | InfantryPower
@@ -281,6 +353,10 @@ fn policy_consumers_match_supported_modifier_keys() {
             | SunkShipMoraleHitRecieved
             | HostileAttrition => D::MILITARY,
             CavalryCost
+            | NavalForcelimitModifier
+            | LandForcelimitModifier
+            | FortMaintenanceModifier
+            | LandMaintenanceModifier
             | InfantryCost
             | ArtilleryCost
             | HeavyShipCost

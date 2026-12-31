@@ -2,6 +2,8 @@
 
 //! 国家政策的私有状态校验、容量/费用/报价数学、启停事务、月结续费与清理事件。
 
+mod military;
+
 use super::World;
 use crate::events::emit;
 use crate::policy::{
@@ -1260,6 +1262,7 @@ impl World {
         };
         let kind = def.power;
         let domains = Self::policy_change_domains([def]);
+        let military = military::MilitaryChange::before(self, country, std::iter::once(def));
         let revision = state
             .revision()
             .checked_add(1)
@@ -1302,6 +1305,7 @@ impl World {
             }
             self.change_log.country(domains, country);
         }
+        military.finish(self, country);
         Ok(())
     }
 
@@ -1505,10 +1509,12 @@ impl World {
         };
         let charge_total: u64 = spends.iter().map(|&value| u64::from(value)).sum();
         if state_changed || charge_total > 0 {
+            let removed = stops
+                .iter()
+                .filter_map(|stop| self.script_catalog.policy_rules.definition(&stop.policy_id));
+            let military = military::MilitaryChange::before(self, tag, removed.clone());
             let domains = if state_changed {
-                Self::policy_change_domains(stops.iter().filter_map(|stop| {
-                    self.script_catalog.policy_rules.definition(&stop.policy_id)
-                }))
+                Self::policy_change_domains(removed)
             } else {
                 D::MONARCH_PWR
             };
@@ -1530,6 +1536,7 @@ impl World {
                     }
                 }
             }
+            military.finish(self, tag);
             self.change_log.country(domains, tag);
             for stop in &stops {
                 let country = tag.to_owned();

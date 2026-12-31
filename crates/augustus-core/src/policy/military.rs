@@ -7,6 +7,25 @@ macro_rules! with_military_consumers {
             $($base)*
             FireDamageReceived => FireDamageReceived, Permille, "world.fire_damage_received", D::MILITARY;
             ShockDamageReceived => ShockDamageReceived, Permille, "world.shock_damage_received", D::MILITARY;
+            LandMaintenanceModifier => LandMaintenanceModifier, Permille, "world.land_maintenance_modifier", D::MILITARY | D::TREASURY;
+            FortMaintenanceModifier => FortMaintenanceModifier, Permille, "world.fort_maintenance_modifier", D::MILITARY | D::TREASURY;
+            LandForcelimitModifier => LandForcelimitModifier, Permille, "world.land_forcelimit_modifier", D::MILITARY | D::TREASURY;
+            NavalForcelimitModifier => NavalForcelimitModifier, Permille, "world.naval_forcelimit_modifier", D::MILITARY | D::TREASURY;
+            ArmyTradition => ArmyTradition, Flat, "world.army_tradition", D::MILITARY;
+            NavyTradition => NavyTradition, Flat, "world.navy_tradition", D::MILITARY;
+            ArmyTraditionDecay => ArmyTraditionDecay, Permille, "world.army_tradition_decay", D::MILITARY;
+            NavyTraditionDecay => NavyTraditionDecay, Permille, "world.navy_tradition_decay", D::MILITARY;
+            CavalryPower => CavalryPower, Permille, "world.cavalry_power", D::MILITARY;
+            MoraleDamage => MoraleDamage, Permille, "world.morale_damage", D::MILITARY;
+            LandMoraleModifier => LandMoraleModifier, Permille, "world.land_morale_modifier", D::MILITARY;
+            NavalMoraleModifier => NavalMoraleModifier, Permille, "world.naval_morale_modifier", D::MILITARY;
+            RecoverArmyMoraleSpeed => RecoverArmyMoraleSpeed, Permille, "world.recover_army_morale_speed", D::MILITARY;
+            SiegeAbility => SiegeAbility, Permille, "world.siege_ability", D::MILITARY;
+            Defensiveness => Defensiveness, Permille, "world.defensiveness", D::MILITARY;
+            GarrisonSizeModifier => GarrisonSizeModifier, Permille, "world.garrison_size_modifier", D::MILITARY;
+            GlobalManpowerModifier => GlobalManpowerModifier, Permille, "world.global_manpower_modifier", D::MILITARY | D::MANPOWER;
+            ManpowerRecoverySpeed => ManpowerRecoverySpeed, Permille, "world.manpower_recovery_speed", D::MILITARY | D::MANPOWER;
+            GlobalSailorsModifier => GlobalSailorsModifier, Permille, "world.global_sailors_modifier", D::MILITARY | D::MANPOWER | D::BLOCKADES;
         }
     };
 }
