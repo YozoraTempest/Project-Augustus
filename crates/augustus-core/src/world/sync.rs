@@ -1669,10 +1669,15 @@ impl World {
                         .and_then(FaithResourceState::balance)
                         .is_some_and(|b| b.kind() == FaithResourceKind::ChurchPower)
                     {
-                        row.faith_resources = if old.is_none()
-                            || old.is_some_and(|prev| prev.religion != c.religion)
-                        {
+                        row.faith_resources = if old.is_none() {
                             Some(FaithResourceState::default())
+                        } else if old.is_some_and(|prev| prev.religion != c.religion) {
+                            // 改宗仍需推进修订号，观察者只看见空行。
+                            Some(FaithResourceState::new(
+                                c.faith_resources().revision(),
+                                None,
+                                Default::default(),
+                            ))
                         } else {
                             None
                         };
@@ -2509,10 +2514,10 @@ impl AuthoritativeDelta {
             };
             if candidate_religion != previous_religion {
                 if let Some(state) = own_faith {
-                    if state.has_content()
-                        || (!baseline
-                            && previous_faith
-                                .is_some_and(|previous| state.revision() <= previous.revision()))
+                    // 改宗先清旧余额，随后同帧脚本或月结可写入新教派的余额。
+                    // 下方按更新后的国教与领土检查整行，不能要求最终余额为空。
+                    if previous_faith
+                        .is_some_and(|previous| state.revision() <= previous.revision())
                     {
                         return Err(InvalidPatch);
                     }

@@ -963,6 +963,61 @@ fn doom_balance_drives_gain_only_on_positive_actions_and_survives_checkpoint() {
     let doom = count * 12_000_001 / 12;
     assert_eq!(w.doom_micro("FRA"), Some(doom));
     use augustus_core::sync::{SeatFrame, SeatSyncTarget};
+    // 从无末日的教派改入，首月结算和改宗在下次投影前一起完成。
+    let mut converted = initial.clone();
+    let start = game.start_date();
+    let convert = |world: &mut World, religion| {
+        world
+            .change_state_religion("FRA", religion, start, FaithChangeOrigin::Script, None)
+            .unwrap();
+    };
+    convert(&mut converted, "chalk");
+    let sight = &[0, 2, 2, 2, 2, 2, 2];
+    let frame = |date| SeatFrame {
+        date,
+        humans: &["FRA", "ENG"],
+        events: &[],
+    };
+    let owner = SeatSyncTarget::Country("FRA".into());
+    let (before, mut cursor) = converted.extract_seat_baseline(owner.clone(), sight, frame(start));
+    let mut shadow = initial.clone();
+    shadow
+        .apply_authoritative_baseline(initial, &before)
+        .unwrap();
+    let previous = converted.faith_resources("FRA").unwrap().clone();
+    let opening = converted.clone();
+    converted.take_change_log();
+    convert(&mut converted, "reed");
+    assert_eq!(converted.doom_micro("FRA"), Some(0));
+    assert_eq!(
+        converted.faith_resources("FRA").unwrap().doom_twelfths(),
+        None
+    );
+    Simulation::new(start).advance_days(&mut converted, 20, Some("FRA"));
+    let log = converted.take_change_log();
+    let delta = converted.extract_seat_delta(&mut cursor, frame(date), &log, None);
+    let mut stale = delta.clone();
+    stale.own.as_mut().unwrap().faith_resources = Some(previous);
+    assert!(shadow.apply_authoritative_patch(initial, &stale).is_err());
+    shadow.apply_authoritative_patch(initial, &delta).unwrap();
+    assert_eq!(
+        shadow.faith_resources("FRA").unwrap().doom_twelfths(),
+        Some(count * 12_000_001)
+    );
+    for (target, expected) in [
+        (SeatSyncTarget::Country("ENG".into()), None),
+        (SeatSyncTarget::Observer { focus: None }, None),
+        (owner, Some(count * 12_000_001)),
+    ] {
+        let (reconnect, _) = converted.extract_seat_baseline(target, sight, frame(date));
+        shadow
+            .apply_authoritative_baseline(&opening, &reconnect)
+            .unwrap();
+        assert_eq!(
+            shadow.faith_resources("FRA").unwrap().doom_twelfths(),
+            expected
+        );
+    }
     for seat in ["FRA", "ENG"] {
         let (baseline, _) = w.extract_seat_baseline(
             SeatSyncTarget::Country(seat.into()),

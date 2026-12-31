@@ -5118,8 +5118,31 @@ fn script_religion_switch_resets_state_emits_converted_and_switches_resource() {
         Err(FaithBlock::Inactive)
     );
 
+    use augustus_core::sync::{SeatFrame, SeatSyncTarget};
+    let seat = SeatSyncTarget::Country("AAA".into());
+    let frame = || SeatFrame {
+        date: opening(),
+        humans: &["AAA"],
+        events: &[],
+    };
+    let before = world.clone();
+    let (base, mut cursor) = before.extract_seat_baseline(seat.clone(), &[0, 2], frame());
+    let mut shadow = before.clone();
+    shadow.apply_authoritative_baseline(&before, &base).unwrap();
+    world.take_change_log();
     let mut sink = EventSink::new(8);
     enact(&mut world, "to_sunni_piety", &mut sink);
+    let patch = world.extract_seat_delta(&mut cursor, frame(), world.change_log(), None);
+    let mut missing = patch.clone();
+    missing.own.as_mut().unwrap().faith_resources = None;
+    assert!(shadow.apply_authoritative_patch(&before, &missing).is_err());
+    shadow.apply_authoritative_patch(&before, &patch).unwrap();
+    assert_eq!(shadow.faith_resources("AAA"), world.faith_resources("AAA"));
+    let (rejoin, _) = world.extract_seat_baseline(seat, &[0, 2], frame());
+    shadow
+        .apply_authoritative_baseline(&before, &rejoin)
+        .unwrap();
+    assert_eq!(shadow.faith_resources("AAA"), world.faith_resources("AAA"));
     assert_eq!(
         world.country("AAA").unwrap().religion.as_deref(),
         Some("sunni")
