@@ -51,6 +51,51 @@ impl OpeningRelation {
     }
 }
 
+fn load_relation_modifiers(
+    stack: &crate::content::ContentStack,
+    diagnostics: &mut Vec<crate::ScriptDiagnostic>,
+    rules: &mut augustus_core::DiplomacyRules,
+) {
+    use super::static_modifiers::{StaticBinding, resolve_binding};
+    use augustus_core::{ModifierScope, ModifierValue};
+    rules.trade_refusal_permille = 0;
+    script::for_file(
+        stack,
+        "common/static_modifiers",
+        diagnostics,
+        |path, roots, diagnostics| {
+            for root in roots {
+                match root.key.as_str() {
+                    "num_of_marriages" => rules.marriage_modifiers.clear(),
+                    "trade_refusal" => rules.trade_refusal_permille = 0,
+                    _ => continue,
+                }
+                for field in root.fields {
+                    let Some(StaticBinding::Modifier(key)) =
+                        resolve_binding(&root.key, &field.key, ModifierScope::Country)
+                    else {
+                        continue;
+                    };
+                    let value = field
+                        .value
+                        .as_deref()
+                        .filter(|_| field.op == jomini::text::Operator::Equal)
+                        .and_then(|v| script::parse_modifier_value(&field.key, v));
+                    if let Some((_, value)) = value {
+                        if root.key == "num_of_marriages" {
+                            rules.marriage_modifiers.insert(key, value);
+                        } else if let ModifierValue::Permille(rate) = value {
+                            rules.trade_refusal_permille = rate;
+                        }
+                    } else {
+                        diagnostics.push(field.invalid(path.to_owned()));
+                    }
+                }
+            }
+        },
+    );
+}
+
 pub(super) fn rules(
     defines: &crate::Defines,
     stack: &crate::content::ContentStack,
@@ -62,6 +107,7 @@ pub(super) fn rules(
         covert: covert::load(defines, stack, diagnostics)?,
         ..Default::default()
     };
+    load_relation_modifiers(stack, diagnostics, &mut rules);
     rules.normal_trust_equilibrium = scaled_define_or(
         defines,
         "NDiplomacy",

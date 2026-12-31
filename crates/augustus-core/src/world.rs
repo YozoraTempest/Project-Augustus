@@ -1331,6 +1331,7 @@ impl World {
         self.collect_capacity_penalty(tag, key, modifiers);
         self.collect_imperial_modifiers(tag, key, modifiers);
         self.collect_papal_modifiers(tag, key, modifiers);
+        self.collect_marriage_modifiers(tag, key, modifiers);
         self.collect_rival_modifiers(tag, key, modifiers);
         self.collect_great_power_modifiers(tag, key, modifiers);
         self.collect_estate_modifiers(tag, key, modifiers);

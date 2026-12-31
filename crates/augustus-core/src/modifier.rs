@@ -736,6 +736,9 @@ pub enum ModifierSource {
     Infrastructure {
         levels: u32,
     },
+    RoyalMarriages {
+        count: u32,
+    },
 }
 
 pub type ModifierValue = modifier::ModifierValue<Money>;

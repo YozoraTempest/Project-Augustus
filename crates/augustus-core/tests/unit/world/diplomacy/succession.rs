@@ -91,12 +91,37 @@ fn act(w: &mut World, a: &str, b: &str, x: A) {
 }
 #[test]
 fn marriage_single_slot_and_trigger() {
-    let mut w = realm();
+    use ModifierKey::{HeirChance, ImproveRelationModifier, YearlyLegitimacy};
+    use augustus_engine::modifier::ModifierValue::{Flat, Permille};
+    let mut w = realm().with_diplomacy_rules(DiplomacyRules {
+        marriage_modifiers: std::collections::BTreeMap::from([
+            (YearlyLegitimacy, Flat(Money::new(1, 1))),
+            (HeirChance, Permille(50)),
+            (ImproveRelationModifier, Permille(10)),
+        ]),
+        ..Default::default()
+    });
+    let gains = |w: &World, tag: &str| {
+        (
+            w.political_changes(tag).unwrap().2,
+            w.country_rate(tag, HeirChance),
+            w.country_rate(tag, ImproveRelationModifier),
+        )
+    };
+    let base = gains(&w, "AAA");
     w.diplomacy.add_alliance("BBB", "AAA");
     act(&mut w, "AAA", "BBB", A::RoyalMarriage);
     for t in ["AAA", "BBB"] {
         assert_eq!(w.diplomacy.used_relation_slots(t), 1);
     }
+    assert_eq!(gains(&w, "AAA"), (base.0 + 8, base.1 + 50, base.2 + 10));
+    assert_eq!(gains(&w, "BBB"), gains(&w, "AAA"));
+    assert_eq!(gains(&w, "CCC"), base);
+    act(&mut w, "CCC", "AAA", A::RoyalMarriage);
+    assert_eq!(gains(&w, "AAA"), (base.0 + 17, base.1 + 100, base.2 + 20));
+    w.country_mut("AAA").unwrap().legitimacy_milli = 50000;
+    w.settle_monthly_politics();
+    assert_eq!(w.country("AAA").unwrap().legitimacy_milli, 50017);
     let expr = TriggerExpr::MarriageWith(ScopeRef::CountryTag("AAA".into()));
     let eval = |w: &World| {
         Evaluator::new(w, day(1510), None).eval_tri(&ScopeContext::country("BBB"), &expr)
@@ -106,9 +131,11 @@ fn marriage_single_slot_and_trigger() {
     let json = serde_json::to_string(&snapshot).unwrap();
     act(&mut w, "BBB", "AAA", A::BreakMarriage);
     assert_eq!(eval(&w), TriBool::False);
+    assert_eq!(gains(&w, "BBB"), base);
     w.restore_marriages_and_succession(serde_json::from_str(&json).unwrap())
         .unwrap();
     assert_eq!(eval(&w), TriBool::True);
+    assert_eq!(gains(&w, "AAA"), (base.0 + 17, base.1 + 100, base.2 + 20));
 }
 #[test]
 fn marriage_without_union() {
