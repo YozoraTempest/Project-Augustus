@@ -4911,14 +4911,14 @@ fn real_eu4_government_mechanics_assembly_counts() {
             .any(|v| v.power_id == "militarized_society" && v.amount == -1_000_000)
     );
     check_static_power_sources(&ContentStack::single_base(&root), &catalog);
-    // 新增九个静态段共十个生成键，其中平均自治同时影响两种资源。
+    // 十个实时基数共十一个生成键，含由省份汇总的文化扣减。
     let added = catalog
         .country_power_bases
         .keys()
         .map(|id| catalog.modifiers[id].power_values.len())
         .filter(|n| *n > 0)
         .collect::<Vec<_>>();
-    assert_eq!((added.len(), added.iter().sum::<usize>()), (9, 10));
+    assert_eq!((added.len(), added.iter().sum::<usize>()), (10, 11));
     assert_eq!(modifiers_with_power_values, 62);
     assert_eq!(modifier_power_values, 117);
     for (id, power, amount) in [

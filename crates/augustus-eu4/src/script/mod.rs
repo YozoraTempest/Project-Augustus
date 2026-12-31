@@ -244,10 +244,7 @@ pub(crate) fn compile_with_macros(
                 });
                 return;
             }
-            if is_country_power_source(name)
-                && name != "non_accepted_culture"
-                && !referenced_static.contains(name)
-            {
+            if is_country_power_source(name) && !referenced_static.contains(name) {
                 compile_power_fields(c, f, &mut catalog, &government_rules);
             } else {
                 event_modifiers::compile(c, f, &mut catalog, &government_rules);
@@ -403,6 +400,20 @@ fn link_static_power_sources(
         .iter()
         .filter_map(|id| Some((id.clone(), country_power_basis(id)?)))
         .collect();
+    // 同段的税收、水手等仍是省份效果，只有生成键按所有者汇总。
+    let culture = "non_accepted_culture";
+    if compiled.contains(culture)
+        && !catalog.ambiguous_modifiers.contains(culture)
+        && catalog
+            .modifiers
+            .get(culture)
+            .is_some_and(|def| !def.power_values.is_empty() || !def.invalid_keys.is_empty())
+    {
+        catalog.country_power_bases.insert(
+            culture.into(),
+            augustus_core::script::CountryPowerBasis::OtherGroupProvinces,
+        );
+    }
     catalog.tradition_modifiers.clear();
     for id in TRADITIONS {
         if !compiled.contains(id) || catalog.ambiguous_modifiers.contains(id) {
