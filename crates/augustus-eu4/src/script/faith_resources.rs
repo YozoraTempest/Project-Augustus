@@ -22,7 +22,8 @@ use jomini::text::{ObjectReader, Operator, TextToken, ValueReader};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 
-const PASSIVE_SEGMENTS: [&str; 17] = [
+const PASSIVE_SEGMENTS: [&str; 18] = [
+    "doom",
     "positive_piety",
     "negative_piety",
     "karma",
@@ -1112,8 +1113,17 @@ fn read_params(
         ("NDiplomacy", "DEFENDER_OF_FAITH_PENALTY_DAYS"),
     ];
     let defender = rules.defender_of_faith.is_some();
+    let doom = rules
+        .features
+        .values()
+        .any(|f| f.special_switches.get("doom") == Some(&true));
     for (section, key) in specs
         .into_iter()
+        .chain(
+            [("NReligion", "YEARLY_DOOM_INCREASE")]
+                .into_iter()
+                .filter(|_| doom),
+        )
         .chain(defender_specs.into_iter().filter(|_| defender))
     {
         if values.contains_key(key) {
@@ -1175,6 +1185,7 @@ fn read_params(
         });
     }
     let get = |key: &str| values.get(key).copied().flatten();
+    rules.params.yearly_doom_micro = get("YEARLY_DOOM_INCREASE");
     if let Some(ruleset) = &mut rules.defender_of_faith {
         match (
             get("DEFENDER_OF_FAITH_COST"),
@@ -1229,7 +1240,7 @@ fn read_params(
 fn parameter_in_range(key: &str, micro: i64) -> bool {
     match key {
         "PIETY_PERCENTAGE_AT_NEW_RULER" => (0..=FAITH_MICRO_PER_UNIT).contains(&micro),
-        "PIETY_COST" | "DEFENDER_OF_FAITH_COST" => micro >= 0,
+        "YEARLY_DOOM_INCREASE" | "PIETY_COST" | "DEFENDER_OF_FAITH_COST" => micro >= 0,
         "DEFENDER_OF_FAITH_MONTHS" | "DEFENDER_OF_FAITH_PENALTY_DAYS" => {
             micro % FAITH_MICRO_PER_UNIT == 0 && u32::try_from(micro / FAITH_MICRO_PER_UNIT).is_ok()
         }

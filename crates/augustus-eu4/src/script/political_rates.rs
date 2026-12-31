@@ -110,6 +110,9 @@ fn compile_political_rates(
                     .key
                     .strip_suffix("_influence")
                     .is_some_and(|id| catalog.faction_effects.contains_key(id))
+                    || augustus_core::government::mechanics::GOVERNMENT_BALANCE_RATES
+                        .iter()
+                        .any(|&(id, name, _)| id == f.key && name == item.key)
                     || (item.key.starts_with("allowed_") && item.key.ends_with("_fraction")))
                 {
                     continue;
@@ -181,16 +184,20 @@ fn foreign_advisor_growth(block: &Field) -> Option<i64> {
     parse_power_modifier_amount(modifier.text("monthly_russian_modernization")?)
 }
 
-fn trade_flag_bonus(field: &Field, advisor: bool) -> Option<(String, i64)> {
+fn conditional_bonus(
+    field: &Field,
+    advisor: bool,
+    monthly: &str,
+    condition: &str,
+) -> Option<(String, i64)> {
     let key = if advisor {
         "skill_scaled_modifier"
     } else {
         "conditional_modifier"
     };
-    let mut bonuses = field.named(key).filter(|f| {
-        f.get("modifier")
-            .is_some_and(|m| m.get("monthly_arabic_trade_influence_power").is_some())
-    });
+    let mut bonuses = field
+        .named(key)
+        .filter(|f| f.get("modifier").is_some_and(|m| m.get(monthly).is_some()));
     let block = bonuses.next()?;
     if bonuses.next().is_some() || block.fields.len() != 2 {
         return None;
@@ -207,15 +214,24 @@ fn trade_flag_bonus(field: &Field, advisor: bool) -> Option<(String, i64)> {
     if owner.fields.len() != 1 {
         return None;
     }
-    let flag = owner.text("has_country_flag")?;
+    if [
+        block,
+        trigger,
+        owner,
+        owner.get(condition)?,
+        block.get("modifier")?,
+        block.get("modifier")?.get(monthly)?,
+    ]
+    .iter()
+    .any(|f| f.op != Operator::Equal)
+    {
+        return None;
+    }
+    let flag = owner.text(condition)?;
     if block.get("modifier")?.fields.len() != 1 {
         return None;
     }
-    let amount = parse_power_modifier_amount(
-        block
-            .get("modifier")?
-            .text("monthly_arabic_trade_influence_power")?,
-    )?;
+    let amount = parse_power_modifier_amount(block.get("modifier")?.text(monthly)?)?;
     Some((flag.to_owned(), amount))
 }
 
@@ -272,6 +288,8 @@ pub(super) fn scan_uncovered_power_modifier_keys(
     static_compiled: &std::collections::BTreeSet<String>,
     catalog: &mut ScriptCatalog,
 ) -> std::collections::BTreeSet<String> {
+    const BLOOD: &str = "monthly_blood";
+    const PERSIAN: &str = "monthly_persian_influence";
     const TRADE: &str = "monthly_arabic_trade_influence_power";
     const MODERN: &str = "monthly_russian_modernization";
     const AUTHORITY: &str = "monthly_authority_power";
@@ -389,6 +407,12 @@ pub(super) fn scan_uncovered_power_modifier_keys(
                             | "common/technologies/dip.txt"
                             | "common/technologies/mil.txt"
                     ) | (AUTHORITY, "common/great_projects/01_monuments.txt")
+                        | (
+                            "blood_gain_modifier" | PERSIAN,
+                            "common/great_projects/01_monuments.txt"
+                        )
+                        | (PERSIAN, "common/ideas/00_basic_ideas.txt")
+                        | ("monthly_blood", "common/ruler_personalities/00_core.txt")
                 )
             {
                 partial.insert(key);
@@ -399,7 +423,7 @@ pub(super) fn scan_uncovered_power_modifier_keys(
     }
     for ((advisors, _), (_, field)) in &conditional {
         let advisors = *advisors;
-        let trade_bonus = trade_flag_bonus(field, advisors);
+        let trade_bonus = conditional_bonus(field, advisors, TRADE, "has_country_flag");
         if !advisors {
             let mut missing = std::collections::BTreeSet::new();
             collect_generated_key_values(std::slice::from_ref(field), &generated, &mut missing);
@@ -424,13 +448,25 @@ pub(super) fn scan_uncovered_power_modifier_keys(
                     .insert(field.key.clone(), bonus.clone());
             }
 
+            let blood = conditional_bonus(field, true, BLOOD, "has_country_flag");
+            let persian = conditional_bonus(field, true, PERSIAN, "has_government_mechanic")
+                .filter(|(m, _)| m == "persian_influence_mechanic");
+            if let Some(bonus) = &blood {
+                catalog
+                    .blood_advisors
+                    .insert(field.key.clone(), bonus.clone());
+            }
+            if let Some((_, amount)) = &persian {
+                catalog.persian_advisors.insert(field.key.clone(), *amount);
+            }
             let mut amount = 0i64;
             for child in &field.fields {
-                if trade_bonus.is_some()
-                    && child.key == "skill_scaled_modifier"
-                    && child
-                        .get("modifier")
-                        .is_some_and(|m| m.get(TRADE).is_some())
+                if child.key == "skill_scaled_modifier"
+                    && child.get("modifier").is_some_and(|m| {
+                        trade_bonus.is_some() && m.get(TRADE).is_some()
+                            || blood.is_some() && m.get(BLOOD).is_some()
+                            || persian.is_some() && m.get(PERSIAN).is_some()
+                    })
                 {
                     continue;
                 }

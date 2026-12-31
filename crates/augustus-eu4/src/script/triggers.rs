@@ -587,6 +587,7 @@ impl Compiler<'_> {
             return compare(f, Metric::InstitutionProgress(k.into()), 1000);
         }
         if let Some(metric) = faith_metric(k).map(Metric::FaithResource).or(match k {
+            "doom" => Some(Metric::Doom),
             "corruption" => Some(Metric::Corruption),
             "army_tradition" => Some(Metric::ArmyTradition),
             "navy_tradition" => Some(Metric::NavyTradition),
@@ -1127,7 +1128,7 @@ impl Compiler<'_> {
                 T::IsSubjectOfType("tributary_state".into()),
                 T::IsSubjectOfType("cultural_sphere_of_influence_subject".into()),
             ]))?,
-            "uses_doom" => boolean(T::Religion("nahuatl".into()))?,
+            "uses_doom" => boolean(T::UsesDoom)?,
             "is_subject" => boolean(T::IsSubject)?,
             "is_in_war" if f.fields.len() == 1 => match f.fields[0].key.as_str() {
                 "attacker_leader" => T::WarLeader(scope(f.text("attacker_leader")?)?, true),

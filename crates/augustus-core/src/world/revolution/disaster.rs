@@ -102,7 +102,7 @@ impl World {
             && tag != "PAP"
             && !self.diplomacy().subjects.contains_key(tag)
             && self.is_revolutionary(tag) != Some(true)
-            && self.government_flag(tag, "uses_doom") != Some(true)
+            && self.doom_micro(tag).is_none()
             && self.is_great_power(tag) == Some(true)
             && (capital || self.european_capital(tag))
             && if french {

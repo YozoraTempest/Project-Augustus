@@ -13,6 +13,10 @@ use std::collections::BTreeSet;
 use std::fs;
 
 pub(super) fn opening(files: &[(&str, &str)], date: &str) -> OpeningWorld {
+    opening_with_dlcs(files, date, &[])
+}
+
+fn opening_with_dlcs(files: &[(&str, &str)], date: &str, dlcs: &[&str]) -> OpeningWorld {
     let overlay = tempfile::tempdir().unwrap();
     for (relative, text) in files {
         let file = overlay.path().join(relative);
@@ -30,6 +34,16 @@ pub(super) fn opening(files: &[(&str, &str)], date: &str) -> OpeningWorld {
         source: MountSource::Directory(overlay.path().into()),
         replace_paths: vec![],
     });
+    for dlc in dlcs {
+        let dir = overlay.path().join("dlc_layers").join(dlc);
+        fs::create_dir_all(&dir).unwrap();
+        layers.push(ContentLayer {
+            id: (*dlc).into(),
+            kind: LayerKind::Dlc,
+            source: MountSource::Directory(dir),
+            replace_paths: vec![],
+        });
+    }
     OpeningWorld::load_requested(&ContentStack::from_layers(layers), Some(date), None, None)
         .unwrap()
         .0
@@ -345,7 +359,7 @@ fn disaster_candidates_follow_subject_and_faith_rules_before_eruption() {
         DiplomacyState, LedgerPolicy, QueryRequest, QueryResponse, Simulation, SubjectKind,
         SubjectTypeRules, World, sync::SeatSyncTarget,
     };
-    let scenario = opening(
+    let scenario = opening_with_dlcs(
         &[
             (
                 "history/countries/FRA - Fen.txt",
@@ -357,7 +371,7 @@ fn disaster_candidates_follow_subject_and_faith_rules_before_eruption() {
             ),
             (
                 "common/religions/sky.txt",
-                "heavens = { sky = { icon = 1 } nahuatl = { icon = 2 } }",
+                "heavens = { sky = { icon = 1 } nahuatl = { icon = 2 doom = yes religious_reforms = yes } }",
             ),
             (
                 "common/disasters/weather.txt",
@@ -381,6 +395,7 @@ fn disaster_candidates_follow_subject_and_faith_rules_before_eruption() {
             ),
         ],
         "1444.11.11",
+        &["El Dorado"],
     );
     let mut world = scenario.state().clone();
     let date = scenario.start_date();
@@ -4919,8 +4934,8 @@ fn real_eu4_government_mechanics_assembly_counts() {
         .filter(|n| *n > 0)
         .collect::<Vec<_>>();
     assert_eq!((added.len(), added.iter().sum::<usize>()), (10, 11));
-    assert_eq!(modifiers_with_power_values, 64);
-    assert_eq!(modifier_power_values, 119);
+    assert_eq!(modifiers_with_power_values, 65);
+    assert_eq!(modifier_power_values, 120);
     assert_eq!(
         catalog.modifiers["knowledge_sharing"].power_values,
         [PowerModifierValue {
@@ -4955,15 +4970,19 @@ fn real_eu4_government_mechanics_assembly_counts() {
             "{report:?}"
         );
     }
-    for (mid, pid) in [
-        ("persian_influence_mechanic", "persian_influence"),
-        ("the_three_royal_fires_mechanic", "asha_vahishta"),
-    ] {
-        assert_eq!(
-            catalog.power_support(mid, pid).first_block,
-            Some(SupportGapCode::UnverifiedSource)
-        );
-    }
+    assert_eq!(
+        catalog
+            .power_support("the_three_royal_fires_mechanic", "asha_vahishta")
+            .first_block,
+        Some(SupportGapCode::UnverifiedSource)
+    );
+    assert!(
+        catalog
+            .power_support("persian_influence_mechanic", "persian_influence")
+            .gaps
+            .iter()
+            .any(|gap| gap.code == SupportGapCode::UnverifiedSource && !gap.category.is_blocking())
+    );
     assert_eq!(
         catalog.modifiers["non_accepted_culture"].power_values,
         [PowerModifierValue {
@@ -16763,8 +16782,20 @@ fn check_static_power_sources(
         },
     );
     println!("resources {groups:?} gain {gain}");
+    for (mid, pid) in [
+        ("blood_gathering_mechanic", "blood"),
+        ("egyptian_westernization", "egyptian_westernization"),
+        ("cultural_unity_mechanic", "cultural_unity"),
+        ("persian_influence_mechanic", "persian_influence"),
+    ] {
+        println!("{pid} {:?}", catalog.power_support(mid, pid));
+    }
+    println!(
+        "letting {:?}",
+        catalog.interaction_support("blood_gathering_mechanic", "blood_letting")
+    );
     // 拒绝护教已登记限时来源，圣火账户仍有祝福等未核实来源。
-    assert_eq!(groups, [1, 29, 8, 46]);
+    assert_eq!(groups, [0, 21, 8, 55]);
     assert_eq!(groups.iter().sum::<usize>(), 84);
     assert_eq!(gain, 2);
 }

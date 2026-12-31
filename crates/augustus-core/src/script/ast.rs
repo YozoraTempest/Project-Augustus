@@ -256,6 +256,7 @@ pub enum Metric {
     Trust(ScopeRef),
     /// 当前国家欠指定国家的人情，单位为千分点。
     OwesFavors(ScopeRef),
+    Doom,
 }
 
 /// `has_active_fervor` 的选择器：空集合、非空集合或具体焦点成员。
@@ -604,6 +605,7 @@ pub enum TriggerExpr {
     HasReligiousSchoolOf(ScopeRef),
     SamePrimaryCulture(ScopeRef),
     CompareModifiers(ModifierKey, ModifierKey),
+    UsesDoom,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -1010,6 +1012,7 @@ pub enum EffectStmt {
     AddSubjectsDevelopmentDucats(i64),
     AddSubjectsDevelopmentManpower(i64),
     JoinTradeLeague(ScopeRef),
+    AddDoom(i64),
 }
 
 /// 与当前国家有关系的国家范围，作用域会改变当前国家及 PREV。
@@ -1469,6 +1472,7 @@ impl EffectStmt {
             AddArmyProfessionalism(_) => push(out, "add_army_professionalism"),
             AddLegitimacy(_) => push(out, "add_legitimacy"),
             AddWarExhaustion(_) => push(out, "add_war_exhaustion"),
+            AddDoom(_) => push(out, "add_doom"),
             AddCorruption(_) => push(out, "add_corruption"),
             AddSubjectsDevelopmentDucats(_) => push(out, "add_subjects_development_ducats"),
             AddSubjectsDevelopmentManpower(_) => push(out, "add_subjects_development_manpower"),
@@ -1713,6 +1717,7 @@ impl EffectStmt {
             ChurchAspect(_)
             | AddPatriarchAuthority(_)
             | AddFaithResource { .. }
+            | AddDoom(_)
             | ChangeReligion(_)
             | ChangeReligionScoped(_)
             | InvalidFaithEffect(_) => true,
@@ -1758,8 +1763,8 @@ impl TriggerExpr {
         use TriggerExpr::*;
         match self {
             HasAspect(..) | AspectCount(_) | UsesFaithResource(_) | HasActiveFervor(_)
-            | IsReformationCenter => true,
-            Compare(Metric::FaithResource(_), ..) => true,
+            | IsReformationCenter | UsesDoom => true,
+            Compare(Metric::FaithResource(_) | Metric::Doom, ..) => true,
             And(terms) | Or(terms) => terms.iter().any(Self::references_faith_lexeme),
             FirstMatch(arms) => arms
                 .iter()
@@ -2299,6 +2304,10 @@ pub struct ScriptCatalog {
     pub culture_permits: BTreeMap<String, BTreeSet<crate::ModifierKey>>,
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     pub port_permits: BTreeSet<crate::ModifierKey>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub blood_advisors: BTreeMap<String, (String, i64)>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub persian_advisors: BTreeMap<String, i64>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub trade_advisors: BTreeMap<String, (String, i64)>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]

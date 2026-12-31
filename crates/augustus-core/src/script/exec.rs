@@ -2086,6 +2086,13 @@ impl Runner<'_> {
                         self.clear_script_caches();
                     }
                 }
+                AddDoom(delta_micro) => {
+                    let tag = c.current.country().ok_or(ScriptError::InvalidScope)?;
+                    let delta = i128::from(*delta_micro) * 12;
+                    if self.world.adjust_doom(tag, delta)? {
+                        self.clear_script_caches();
+                    }
+                }
                 AddCorruption(delta_micro) => {
                     let tag = c.current.country().ok_or(ScriptError::InvalidScope)?;
                     if self.world.adjust_corruption(tag, *delta_micro) {

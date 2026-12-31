@@ -236,6 +236,7 @@ pub(crate) fn parse_modifier_key(key: &str) -> Option<ModifierKey> {
         "war_exhaustion" => WarExhaustion,
         "prestige" => YearlyPrestige,
         "legitimacy" => YearlyLegitimacy,
+        "yearly_doom_reduction" => YearlyDoomReduction,
         "devotion" => YearlyDevotion,
         "republican_tradition" => YearlyRepublicanTradition,
         "horde_unity" => YearlyHordeUnity,
@@ -284,6 +285,9 @@ pub(crate) fn parse_modifier_key(key: &str) -> Option<ModifierKey> {
         "same_religion_advisor_cost" => SameReligionAdvisorCost,
         "same_culture_advisor_cost" => SameCultureAdvisorCost,
         "tolerance_of_heretics_capacity" => ToleranceOfHereticsCapacity,
+        "manpower_in_own_culture_provinces" => ManpowerInOwnCultureProvinces,
+        "manpower_in_accepted_culture_provinces" => ManpowerInAcceptedCultureProvinces,
+        "yearly_innovativeness" => YearlyInnovativeness,
         "manpower_in_true_faith_provinces" => ManpowerInTrueFaithProvinces,
         "morale_damage" => MoraleDamage,
         "army_tradition_from_battle" => ArmyTraditionFromBattle,
@@ -477,6 +481,8 @@ pub(crate) fn modifier_value(
         | WarExhaustion
         | YearlyPrestige
         | YearlyLegitimacy
+        | YearlyInnovativeness
+        | YearlyDoomReduction
         | YearlyDevotion
         | YearlyRepublicanTradition
         | YearlyHordeUnity

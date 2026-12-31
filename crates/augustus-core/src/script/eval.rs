@@ -1922,6 +1922,7 @@ impl<'a> Evaluator<'a> {
                     d.ideas.iter().take(n).any(|i| i.id == *x) || (full && d.ambition.id == *x)
                 })
             }
+            UsesDoom => w.doom_micro(tag?).is_some(),
             Religion(x) => faith()? == x,
             ReligionGroup(x) => {
                 w.religion_rules()
@@ -2245,6 +2246,7 @@ impl<'a> Evaluator<'a> {
                     .max()
                     .unwrap_or(0)
             }
+            Doom => w.doom_micro(t?)?,
             Corruption => i64::try_from(w.corruption(t?)? * Money::from(1_000_000)).ok()?,
             Prestige => a()?.prestige_milli.into(),
             Inflation => i64::try_from(a()?.finances.inflation * crate::Money::from(1000)).ok()?,

@@ -226,6 +226,14 @@ pub fn resolve_binding(block: &str, field: &str, scope: ModifierScope) -> Option
         return Some(Modifier(MonthlyHeirClaimIncrease));
     }
     let key = loyalty_key(field).or_else(|| script::parse_modifier_key(field))?;
+    if augustus_core::government::mechanics::GOVERNMENT_BALANCE_RATES.contains(&(block, field, key))
+        || matches!(
+            (block, key),
+            ("doom", TechnologyCost | IdeaCost | AeImpact) | ("devotion", YearlyDoomReduction)
+        )
+    {
+        return Some(Modifier(key));
+    }
     if campaign_block(block) {
         return Some(Modifier(key));
     }
