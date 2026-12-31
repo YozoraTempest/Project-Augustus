@@ -359,22 +359,18 @@ impl SessionRead<'_> {
             if world.province_owner(id).is_none_or(|c| c.tag() != country) {
                 return Err(args.invalid("province_id"));
             }
-            for class in [RegimentClass::Samurai, RegimentClass::Tercio] {
-                if let Ok(q) =
-                    world.quote_regiment(country, id, crate::UnitKind::Infantry, class, date)
-                {
-                    actions.push(action(
-                        "start_recruitment",
-                        json!({"province_id":id,"kind":"infantry","class":class,"expected":q}),
-                        Ok(json!(q)),
-                    ));
+            for class in RegimentClass::SPECIAL_CONSTRUCTION {
+                for kind in [crate::UnitKind::Infantry, crate::UnitKind::Cavalry] {
+                    if let Ok(q) = world.quote_regiment(country, id, kind, class, date) {
+                        actions.push(action(
+                            "start_recruitment",
+                            json!({"province_id":id,"kind":kind.id(),"class":class,"expected":q}),
+                            Ok(json!(q)),
+                        ));
+                    }
                 }
             }
-            for class in [
-                crate::SpecialShip::Geobukseon,
-                crate::SpecialShip::Galleass,
-                crate::SpecialShip::VocIndiamen,
-            ] {
+            for class in crate::SpecialShip::ALL {
                 if let Ok(q) = world.quote_special_ship(country, id, class, date) {
                     actions.push(action("build_special_ship",json!({"province_id":id,"class":class}),Ok(json!({"model":q.model,"cost":q.cost,"sailors":q.sailors,"completes_on":q.task.completes_on}))));
                 }

@@ -44,6 +44,7 @@ mod trade;
 mod trade_centers;
 pub mod trade_companies;
 pub mod ui_budget;
+mod unit_effects;
 mod war_goals;
 mod wars;
 pub use preview::CountryCard;

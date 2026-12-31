@@ -36,12 +36,32 @@ pub(super) fn seed_opening_forces(
         Ok(amount)
     };
     let mut cavalry_support = Money::ZERO;
+    let mut effects = augustus_core::revolution::guard::UnitEffects::default();
     let mut guard = crate::script::revolution::GuardRules::default();
     for file in content.ordered_text_files("common/static_modifiers") {
         let file = file?;
         let tape = crate::script::parse(&file)?;
         for (key, op, value) in tape.eu4_reader().fields() {
             let name = key.read_str();
+            if let Some(block) = super::unit_effects::Block::identify(&name) {
+                crate::script::equal(&file, op, &name)?;
+                block.reset(&mut effects);
+                let object = value
+                    .read_object()
+                    .map_err(|e| Error::invalid(&file.path, e.to_string()))?;
+                for (key, op, raw) in object.fields() {
+                    let key = key.read_str();
+                    if block
+                        .assign(&mut effects, &key, raw.read_str().ok().as_deref())
+                        .ok_or_else(|| {
+                            Error::invalid(&file.path, format!("invalid {name}.{key}"))
+                        })?
+                    {
+                        crate::script::equal(&file, op, &key)?;
+                    }
+                }
+                continue;
+            }
             if matches!(
                 name.as_ref(),
                 "revolutionary_guard_regiment"
@@ -121,7 +141,10 @@ pub(super) fn seed_opening_forces(
         Some(Money::ONE),
     )?;
     install_guard_rules(world, defines, &guard)?;
+    world.guard_rules_mut().unit_effects = effects;
     install_special_construction(world, defines)?;
+    super::unit_effects::install_enlistment(world, defines)?;
+    super::unit_effects::install_levies(world, defines)?;
     if world.guard_rules_mut().emperor {
         install_guard_shares(world, content)?;
     }
@@ -132,18 +155,34 @@ pub(super) fn seed_opening_forces(
 
 fn install_special_construction(world: &mut World, defines: &crate::Defines) -> Result<(), Error> {
     use augustus_core::revolution::guard::ConstructionTerms;
-    if !world.script_catalog().enabled_dlcs.contains("Domination") {
-        return Ok(());
-    }
     for (key, personnel, extra) in [
+        ("QIZILBASH", "MANPOWER", Some("LEGITIMACY_COST")),
+        ("MAMLUKS", "MANPOWER", Some("LEGITIMACY_COST")),
+        ("HUSSARS", "MANPOWER", None),
         ("SAMURAI", "MANPOWER", Some("LEGITIMACY_COST")),
         ("TERCIO", "MANPOWER", Some("ARMY_TRADITION_COST")),
+        ("MUSKETEER", "MANPOWER", Some("PRESTIGE_COST")),
+        ("MAN_OF_WAR", "SAILORS", None),
+        ("CARAVEL", "SAILORS", None),
+        ("GALLEON", "SAILORS", None),
         ("GEOBUKSEON", "SAILORS", None),
         ("GALLEASS", "SAILORS", None),
         ("VOC_INDIAMEN", "SAILORS", None),
     ] {
+        let pack = match key {
+            "QIZILBASH" | "MAMLUKS" => "King of Kings",
+            "HUSSARS" => "Lions of the North",
+            _ => "Domination",
+        };
+        if !world.script_catalog().enabled_dlcs.contains(pack) {
+            continue;
+        }
         let read = |suffix: &str| defines.money("NMilitary", &format!("{key}_{suffix}"));
-        if read("USES_CONSTRUCTION")? != Some(Money::ONE) {
+        if read("USES_CONSTRUCTION")? != Some(Money::ONE)
+            || (key == "HUSSARS"
+                && defines.money("NMilitary", "CREATE_HUSSARS_MIL_COST")? != Some(Money::ZERO))
+            || (key == "MUSKETEER" && read("ABSOLUTISM_COST")? != Some(Money::ZERO))
+        {
             continue;
         }
         if let Some(extra) = extra

@@ -225,11 +225,22 @@ pub struct Recruitment {
     pub completes_on: GameDate,
     pub(crate) paid_cost: Money,
     pub(crate) paid_manpower: u64,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::military::paid_sailors"
+    )]
+    pub(crate) paid_sailors: Option<u32>,
     /// Model and pips are fixed when the order is accepted.
     #[serde(default)]
     pub unit: Option<(String, Option<UnitPips>)>,
 }
 
+pub(crate) fn paid_sailors<'de, D: serde::Deserializer<'de>>(
+    d: D,
+) -> Result<Option<u32>, D::Error> {
+    u32::deserialize(d).map(Some)
+}
 impl Recruitment {
     /// 订单编号，同时是这支部队完成时可能使用的军队编号。
     pub fn id(&self) -> u32 {
@@ -435,6 +446,14 @@ pub struct RecruitmentQuote {
     pub country: String,
     pub kind: UnitKind,
     pub class: RegimentClass,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub levy: Option<crate::revolution::guard::LevyCost>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::military::paid_sailors"
+    )]
+    pub sailors: Option<u32>,
     pub queue_tail: Option<u32>,
     pub quota: Option<crate::world::revolution::guard::quota::Quota>,
     pub eligibility_version: u64,
@@ -448,6 +467,7 @@ pub struct RecruitmentQuote {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RecruitmentRefund {
+    pub sailors: u32,
     pub cost: Money,
     pub manpower: u64,
 }
@@ -677,6 +697,8 @@ pub enum RecruitmentError {
     InsufficientManpower { cost: u64, available: u64 },
     #[error("recruitment completion date is outside the game calendar")]
     DateOutOfRange,
+    #[error("insufficient sailors: required {cost}, available {available}")]
+    InsufficientSailors { cost: u32, available: u32 },
     #[error("army identifier limit reached")]
     ArmyLimit,
     #[error(
@@ -707,6 +729,7 @@ impl RecruitmentError {
             Self::InsufficientFunds { .. } => "recruitment.insufficient_funds",
             Self::InsufficientManpower { .. } => "recruitment.insufficient_manpower",
             Self::DateOutOfRange => "recruitment.date_out_of_range",
+            Self::InsufficientSailors { .. } => "recruitment.insufficient_sailors",
             Self::ArmyLimit => "recruitment.army_limit",
             Self::NoUnit { .. } => "recruitment.no_unit",
         }

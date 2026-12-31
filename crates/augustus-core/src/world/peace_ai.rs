@@ -347,10 +347,18 @@ impl PeaceAiDecision {
                 unit: unit.clone(),
             },
             PeaceAiAction::StartRecruitment {
-                class:
-                    class @ (super::revolution::guard::RegimentClass::RevolutionaryGuard
-                    | super::revolution::guard::RegimentClass::Samurai
-                    | super::revolution::guard::RegimentClass::Tercio),
+                class: super::revolution::guard::RegimentClass::Regular,
+                province,
+                unit_kind,
+            } => Command::StartRecruitment {
+                class: Default::default(),
+                expected: None,
+                country,
+                province: *province,
+                kind: *unit_kind,
+            },
+            PeaceAiAction::StartRecruitment {
+                class,
                 province,
                 unit_kind,
             } => {
@@ -362,17 +370,6 @@ impl PeaceAiDecision {
                     .map_err(CommandError::Recruitment)?;
                 return Ok(action);
             }
-            PeaceAiAction::StartRecruitment {
-                class: super::revolution::guard::RegimentClass::Regular,
-                province,
-                unit_kind,
-            } => Command::StartRecruitment {
-                class: Default::default(),
-                expected: None,
-                country,
-                province: *province,
-                kind: *unit_kind,
-            },
             PeaceAiAction::DeclareMandateWar {
                 defender,
                 allies,

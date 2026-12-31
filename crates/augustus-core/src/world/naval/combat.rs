@@ -441,13 +441,24 @@ impl World {
                 } else {
                     Money::ZERO
                 };
+                let offense = self.ship_effects(ship);
+                let target_stats = self.ship_effects(target);
+                use crate::revolution::guard::ShipEffects;
                 let power = Money::from(attack.cannons)
+                    * ShipEffects::factor(offense.cannons)
+                    * ShipEffects::factor(offense.power)
                     * Money::from(health.hull)
                     * (Money::ONE + bonus)
                     * self.naval_leader_damage_factor(id, enemy, attack.kind)
-                    / (Money::from(defense.hull) * Money::from(20));
+                    / (Money::from(defense.hull)
+                        * Money::from(20)
+                        * ShipEffects::factor(target_stats.hull).max(Money::new(1, 3)));
                 let hull = u32::try_from(power.ceil()).unwrap_or(0);
                 let morale = 20u32.saturating_add(hull.saturating_mul(2));
+                let morale = u32::try_from(
+                    (Money::from(morale) * ShipEffects::factor(offense.morale_damage)).ceil(),
+                )
+                .unwrap_or(u32::MAX);
                 let total = damage.entry((enemy, target)).or_default();
                 total.0 = total.0.saturating_add(hull);
                 total.1 = total.1.saturating_add(morale);
@@ -466,8 +477,8 @@ impl World {
         }
         for ((id, ship), (hull, morale, attackers)) in damage {
             let tag = &self.fleets()[&id].country;
-            let durability = self
-                .country_factor(tag, crate::ModifierKey::ShipDurability)
+            let durability = (self.country_factor(tag, crate::ModifierKey::ShipDurability)
+                + self.ship_effects(ship).durability)
                 .max(1) as u64;
             let hull = (u64::from(hull) * 1000).div_ceil(durability).min(1000) as u32;
             let hit = (self.country_factor(tag, crate::ModifierKey::SunkShipMoraleHitRecieved) / 20)

@@ -9,6 +9,51 @@ use augustus_core::{
 pub(crate) fn parse_modifier_key(key: &str) -> Option<ModifierKey> {
     use ModifierKey::*;
     Some(match key {
+        "local_has_man_of_war" => LocalHasManOfWar,
+        "has_man_of_war" => HasManOfWar,
+        "allowed_man_of_war_fraction" => AllowedManOfWarFraction,
+        "amount_of_man_of_war" => AmountOfManOfWar,
+        "local_has_galleon" => LocalHasGalleon,
+        "has_galleon" => HasGalleon,
+        "allowed_galleon_fraction" => AllowedGalleonFraction,
+        "amount_of_galleon" => AmountOfGalleon,
+        "local_has_caravel" => LocalHasCaravel,
+        "has_caravel" => HasCaravel,
+        "allowed_caravel_fraction" => AllowedCaravelFraction,
+        "amount_of_caravel" => AmountOfCaravel,
+        "local_has_musketeers" => LocalHasMusketeer,
+        "has_musketeer" => HasMusketeer,
+        "allowed_musketeer_fraction" => AllowedMusketeerFraction,
+        "amount_of_musketeer" => AmountOfMusketeer,
+        "local_has_qizilbash" => LocalHasQizilbash,
+        "has_qizilbash" => HasQizilbash,
+        "allowed_qizilbash_fraction" => AllowedQizilbashFraction,
+        "amount_of_qizilbash" => AmountOfQizilbash,
+        "local_has_mamluks" => LocalHasMamluks,
+        "has_mamluks" => HasMamluks,
+        "allowed_mamluks_fraction" => AllowedMamluksFraction,
+        "amount_of_mamluks" => AmountOfMamluks,
+        "has_streltsy" => HasStreltsy,
+        "local_has_streltsy" => LocalHasStreltsy,
+        "has_carolean" => HasCarolean,
+        "local_has_carolean" => LocalHasCarolean,
+        "can_recruit_cossacks" => CanRecruitCossacks,
+        "can_recruit_rajputs" => CanRecruitRajputs,
+        "allowed_streltsy_fraction" => AllowedStreltsyFraction,
+        "amount_of_streltsy" => AmountOfStreltsy,
+        "amount_of_carolean" => AmountOfCarolean,
+        "allowed_cossack_fraction" => AllowedCossackFraction,
+        "allowed_rajput_fraction" => AllowedRajputFraction,
+        "can_recruit_janissaries" => CanRecruitJanissaries,
+        "allow_janissaries_from_own_faith" => JanissariesOwnFaith,
+        "has_banners" => HasBanners,
+        "local_has_banners" => LocalHasBanners,
+        "can_recruit_banners_from_primary_culture_provinces" => PrimaryCultureBanners,
+        "amount_of_banners" => AmountOfBanners,
+        "amount_of_cawa" => AmountOfCawa,
+        "allowed_marine_fraction" => AllowedMarineFraction,
+        "can_recruit_hussars" => CanRecruitHussars,
+        "amount_of_hussars" => AmountOfHussars,
         "local_has_samurai" => LocalHasSamurai,
         "local_has_tercio" => LocalHasTercio,
         "local_has_geobukseon" => LocalHasGeobukseon,
@@ -370,6 +415,27 @@ pub(crate) fn modifier_value(
         | AmountOfGalleass
         | AllowedVocIndiamenFraction
         | AmountOfVocIndiamen
+        | AmountOfHussars
+        | AllowedMarineFraction
+        | AmountOfBanners
+        | AmountOfCawa
+        | AllowedStreltsyFraction
+        | AmountOfStreltsy
+        | AmountOfCarolean
+        | AllowedCossackFraction
+        | AllowedRajputFraction
+        | AllowedMamluksFraction
+        | AmountOfMamluks
+        | AllowedQizilbashFraction
+        | AmountOfQizilbash
+        | AllowedMusketeerFraction
+        | AmountOfMusketeer
+        | AllowedCaravelFraction
+        | AmountOfCaravel
+        | AllowedGalleonFraction
+        | AmountOfGalleon
+        | AllowedManOfWarFraction
+        | AmountOfManOfWar
         | HostileAttrition
         | LocalMonthlyDevastation
         | LocalProsperityGrowth

@@ -125,6 +125,7 @@ fn over_limit_keeps_orders_until_final_loss_refunds_original_payments_once() {
             (
                 (2, 2),
                 RecruitmentRefund {
+                    sailors: 0,
                     cost: Money::new(6172, 3),
                     manpower: 751
                 }
@@ -132,6 +133,7 @@ fn over_limit_keeps_orders_until_final_loss_refunds_original_payments_once() {
             (
                 (3, 3),
                 RecruitmentRefund {
+                    sailors: 0,
                     cost: Money::new(12345, 3),
                     manpower: 0
                 }

@@ -15,10 +15,17 @@ impl World {
     pub(crate) fn protection_power(&self, f: &Fleet) -> Money {
         let ships = f
             .ships
-            .values()
-            .filter_map(|m| self.ship_definition(m))
-            .filter(|s| s.kind == ShipKind::Light)
-            .map(|s| s.trade_power)
+            .iter()
+            .filter_map(|(&id, m)| {
+                self.ship_definition(m)
+                    .filter(|s| s.kind == ShipKind::Light)
+                    .map(|s| {
+                        s.trade_power
+                            * crate::revolution::guard::ShipEffects::factor(
+                                self.ship_effects(id).trade_power,
+                            )
+                    })
+            })
             .sum();
         self.country_modifier_breakdown(&f.country, ModifierKey::GlobalShipTradePower)
             .unwrap()

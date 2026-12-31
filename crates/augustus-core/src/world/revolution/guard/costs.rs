@@ -16,15 +16,17 @@ pub struct RegimentCost {
     pub class: RegimentClass,
     /// MilitaryRules::cost(kind)，不含所在地折扣。
     pub base: Money,
+    pub maintenance_rate: i64,
     pub land_maintenance_factor: Money,
     pub guard: GuardFactors,
 }
 
 impl RegimentCost {
     fn factor(self, guard_factor: Money) -> Money {
-        match self.class {
-            RegimentClass::Regular | RegimentClass::Samurai | RegimentClass::Tercio => Money::ONE,
-            RegimentClass::RevolutionaryGuard => guard_factor,
+        if self.class == RegimentClass::RevolutionaryGuard {
+            guard_factor
+        } else {
+            Money::ONE
         }
     }
 
@@ -75,6 +77,7 @@ impl Maintenance {
             let modifier = self.country_modifier + cost.class.guard_only(self.guard_modifier);
             let upkeep = cost.annual_base()
                 * cost.factor(cost.guard.maintenance)
+                * Money::new((1000 + cost.maintenance_rate).max(0), 3)
                 * (Money::ONE + modifier).max(Money::ZERO);
             base_annual += if drilling { upkeep } else { upkeep * slider };
             count += u64::from(counts);

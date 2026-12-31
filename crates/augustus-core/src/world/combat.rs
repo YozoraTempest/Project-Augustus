@@ -519,7 +519,10 @@ impl World {
     }
 
     fn combatant_max(&self, unit: &CombatantRef) -> u32 {
-        self.army_morale_milli(unit.army_id)
+        self.guard_rules().unit_effects.morale_cap(
+            self.army_rows()[&unit.army_id].regiments[unit.index].class,
+            self.army_morale_milli(unit.army_id),
+        )
     }
 
     fn combatant_tactics(&self, unit: &CombatantRef) -> i64 {
@@ -574,6 +577,11 @@ impl World {
         };
         let mut changed = false;
         for regiment in &mut army.regiments {
+            let max = self
+                .military
+                .guard_rules
+                .unit_effects
+                .morale_cap(regiment.class, max);
             let current = i64::from(regiment.effective_morale(max));
             let next = recovered_morale(current, i64::from(max), 1_000, rate);
             let next = u32::try_from(next).unwrap_or(max).min(max);
@@ -1426,7 +1434,7 @@ impl World {
         };
         let (morale_off, _) = attacker_unit.morale_pips();
         let (_, morale_def) = defender_unit.morale_pips();
-        let tech = thousandths(match phase {
+        let mut tech = thousandths(match phase {
             PhaseKind::Fire => attacker_unit.fire_damage,
             PhaseKind::Shock => attacker_unit.shock_damage,
         });
@@ -1441,6 +1449,10 @@ impl World {
                 &self.army_rows()[&defender.army_id].regiments[defender.index],
             ),
         };
+        let intrinsic = self.regiment_effects(strikes.attacker.class);
+        if matches!(phase, PhaseKind::Shock) && attacker_regiment.kind == UnitKind::Cavalry {
+            tech = (tech + intrinsic.cavalry_shock).max(0);
+        }
         let attack = |key| self.combat_unit_rate(attacker.army_id, key);
         let defend = |key| self.combat_unit_rate(defender.army_id, key);
         let discipline = (strikes.attacker.discipline() + attack("discipline")).max(0);
@@ -1515,6 +1527,7 @@ impl World {
             elapsed_days: elapsed,
             defender_received: defend("morale_damage_received"),
             attacker_dealt: attack("morale_damage")
+                + intrinsic.morale_damage
                 + self.country_rate(tag, crate::ModifierKey::MoraleDamage),
         }));
         self.add_pending(defender, men * exposure, morale * exposure);
@@ -1552,6 +1565,11 @@ impl World {
             for regiment in &mut army.regiments {
                 let drop_men = regiment.strength_pending.min(regiment.strength);
                 regiment.strength -= drop_men;
+                let max = self
+                    .military
+                    .guard_rules
+                    .unit_effects
+                    .morale_cap(regiment.class, max);
                 let current = regiment.effective_morale(max);
                 let drop_morale = regiment.morale_pending.min(current);
                 regiment.morale = current - drop_morale;
@@ -1897,13 +1915,18 @@ impl World {
             .to_vec();
         for army_id in armies {
             let max = self.army_morale_milli(army_id);
-            let floor = winner_morale_floor(loser_joined, winner_joined, i64::from(max));
-            let floor = u32::try_from(floor.max(0)).unwrap_or(0).min(max);
             let Some(army) = self.military.armies.get_mut(&army_id) else {
                 continue;
             };
             for regiment in &mut army.regiments {
+                let max = self
+                    .military
+                    .guard_rules
+                    .unit_effects
+                    .morale_cap(regiment.class, max);
                 let current = regiment.effective_morale(max);
+                let floor = winner_morale_floor(loser_joined, winner_joined, i64::from(max));
+                let floor = u32::try_from(floor.max(0)).unwrap_or(0).min(max);
                 regiment.morale = current.max(floor).min(max);
             }
         }

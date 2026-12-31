@@ -5,6 +5,7 @@ use RegimentClass::{Regular, RevolutionaryGuard as Guard};
 
 fn cost(class: RegimentClass) -> RegimentCost {
     RegimentCost {
+        maintenance_rate: 0,
         class,
         base: 12.into(),
         land_maintenance_factor: Money::new(25, 2),

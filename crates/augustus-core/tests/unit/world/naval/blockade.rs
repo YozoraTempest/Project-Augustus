@@ -654,3 +654,5 @@ fn infrastructure_offsets_partial_blockade_once_for_both_queues() {
     change(&mut w, false);
     assert_eq!(days(&w), (10, 10));
 }
+#[path = "unit_effects.rs"]
+mod unit_effects;
