@@ -356,6 +356,18 @@ fn sharing_moves_one_fee_and_only_advances_the_recipient_until_expiry() {
             opening_date: date,
             game: SavedGame::capture(&w, &sim, "AAA"),
         };
+        let mut data = serde_json::to_value(&save.game).unwrap();
+        assert_eq!(data["required_state"]["knowledge_sharing"], 1);
+        data["required_state"]
+            .as_object_mut()
+            .unwrap()
+            .remove("knowledge_sharing");
+        assert!(
+            serde_json::from_value::<SavedGame>(data)
+                .unwrap()
+                .restore(&content)
+                .is_err()
+        );
         let bytes = SaveCodec::encode_json(&save).unwrap();
         let mut restored = SaveCodec::decode_current_json(&bytes)
             .unwrap()

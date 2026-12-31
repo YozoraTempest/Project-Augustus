@@ -233,11 +233,13 @@ impl SavedGame {
         let (countries, provinces) = world.capture_entities();
         let wars = world.clone_wars();
         Self {
-            required_state: RequiredState::collect(&countries, &wars).or_else(|| {
-                world
-                    .has_unfortified_capital_occupation()
-                    .then(RequiredState::default)
-            }),
+            required_state: RequiredState::collect(&countries, &wars, world.diplomacy()).or_else(
+                || {
+                    world
+                        .has_unfortified_capital_occupation()
+                        .then(RequiredState::default)
+                },
+            ),
             infrastructure_payments: world.infrastructure_payments.clone(),
             court: world.capture_court(),
             campaign: world.campaign.clone(),
@@ -342,7 +344,7 @@ impl SavedGame {
         content: &World,
         allow_observer: bool,
     ) -> Result<RestoredGame, SaveError> {
-        let counted = RequiredState::collect(&self.countries, &self.wars);
+        let counted = RequiredState::collect(&self.countries, &self.wars, &self.diplomacy);
         let occupation_marker = self.required_state == Some(RequiredState::default());
         if self.required_state.unwrap_or_default() != counted.unwrap_or_default() {
             return Err(SaveError::InvalidDomain("required_state".into()));
@@ -579,13 +581,18 @@ impl SaveError {
 struct RequiredState {
     war_taxes: usize,
     truce_victors: usize,
+    // 旧读端会忽略外交表中的新增关系，但会拒绝未识别的必需状态。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    knowledge_sharing: Option<std::num::NonZeroUsize>,
 }
 
 impl RequiredState {
-    fn collect(countries: &[Country], wars: &WarState) -> Option<Self> {
+    fn collect(countries: &[Country], wars: &WarState, diplomacy: &DiplomacyState) -> Option<Self> {
         let war_taxes = countries.iter().filter(|c| c.finances.war_taxes).count();
         let truce_victors = wars.truces.iter().filter(|t| t.victor.is_some()).count();
-        (war_taxes != 0 || truce_victors != 0).then_some(Self {
+        let knowledge_sharing = std::num::NonZeroUsize::new(diplomacy.knowledge_sharing.len());
+        (war_taxes != 0 || truce_victors != 0 || knowledge_sharing.is_some()).then_some(Self {
+            knowledge_sharing,
             war_taxes,
             truce_victors,
         })

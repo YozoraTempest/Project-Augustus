@@ -1353,7 +1353,8 @@ impl World {
 
 impl SiegeProgress {
     fn valid_capital_phase(&self) -> bool {
-        if self.days >= OCCUPATION_PHASE_DAYS
+        if self.assault.is_some()
+            || self.days >= OCCUPATION_PHASE_DAYS
             || self.status > max_siege_status(2)
             || !breach_count_allowed(self.breaches)
             || self.status < self.breaches * BREACH_STATUS_BONUS

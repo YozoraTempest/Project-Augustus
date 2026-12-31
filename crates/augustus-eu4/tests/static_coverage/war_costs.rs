@@ -866,3 +866,54 @@ fn assault_landing_and_flagship_terms_follow_the_visible_layer() {
         );
     }
 }
+
+#[test]
+fn assault_needs_a_live_fort_and_its_own_binding_even_with_war_taxes() {
+    use serde_json::json;
+
+    let (_, save) = capital_siege();
+    let mut data = serde_json::to_value(save).unwrap();
+    data["provinces"]["5"]["garrison"] = json!(990);
+    data["provinces"]["5"]["siege"]["breaches"] = json!(1);
+    let restore = |data, level| {
+        serde_json::from_value::<SavedGame>(data)
+            .unwrap()
+            .restore(capital_game(level).state())
+    };
+    let assault = Command::AssaultFort {
+        country: "FRA".into(),
+        province: 5,
+    };
+    let mut plain = restore(data.clone(), 0).unwrap();
+    assert_eq!(plain.resumed_capital_occupations[0].siege.breaches, 1);
+    assert_eq!(plain.world.quote_assault("FRA", 5), None);
+    assert!(
+        plain
+            .world
+            .execute(assault.clone(), plain.simulation.clock().date())
+            .is_err()
+    );
+
+    let mut fortified = restore(data, 2).unwrap();
+    let date = fortified.simulation.clock().date();
+    fortified.world.execute(taxes(true), date).unwrap();
+    fortified.world.execute(assault, date).unwrap();
+    let active = serde_json::to_value(SavedGame::capture(
+        &fortified.world,
+        &fortified.simulation,
+        "FRA",
+    ))
+    .unwrap();
+    assert_eq!(active["required_state"]["war_taxes"], 1);
+    assert!(!active["special_bindings"].as_array().unwrap().is_empty());
+    let restored = restore(active.clone(), 2).unwrap();
+    assert!(restored.world.war_taxes_enabled("FRA"));
+    assert!(restored.world.province_siege(5).unwrap().assault.is_some());
+    assert!(restore(active.clone(), 0).is_err());
+
+    // 删除配对记录后，强攻不能伪装成旧版首都围城。
+    let mut missing = active;
+    missing["special_bindings"] = json!([]);
+    assert!(restore(missing.clone(), 2).is_err());
+    assert!(restore(missing, 0).is_err());
+}
