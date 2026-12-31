@@ -33,7 +33,7 @@ mod modifier_consumption;
 mod papacy;
 mod reformation;
 pub mod rivalry;
-mod special_units;
+pub(crate) mod special_units;
 mod trade;
 pub(crate) use trade::TradeLedger;
 mod trade_companies;

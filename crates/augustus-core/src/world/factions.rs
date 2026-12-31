@@ -176,11 +176,17 @@ impl World {
                 return Err(invalid());
             }
         }
-        if next
-            .values()
-            .any(|row| row.len() < 2 || row.values().sum::<i64>() != TOTAL)
-        {
-            return Err(invalid());
+        // 改革切换到下次月结之间可以暂存旧组合。只认完整声明，
+        // 即使缺少的是零份额派系、总量恰好不变，也不能把剩下的行当作新组合。
+        for row in next.values() {
+            let declared = self.government_rules().reforms.values().any(|reform| {
+                std::iter::once(&reform.factions)
+                    .chain(reform.conditionals.iter().map(|c| &c.factions))
+                    .any(|ids| ids.len() == row.len() && row.keys().all(|id| ids.contains(id)))
+            });
+            if !declared || row.len() < 2 || row.values().sum::<i64>() != TOTAL {
+                return Err(invalid());
+            }
         }
         self.faction_accounts = next.into();
         Ok(())

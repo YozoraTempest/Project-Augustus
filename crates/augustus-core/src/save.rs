@@ -148,6 +148,8 @@ pub struct SavedGame {
     diplomacy_rules: Option<crate::DiplomacyRules>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     exploration: BTreeMap<String, BTreeSet<u32>>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    special_bindings: Vec<crate::world::special_units::SpecialBinding>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -274,6 +276,7 @@ impl SavedGame {
             diplomacy: world.diplomacy().clone(),
             diplomacy_rules: Some(world.diplomacy_rules().clone()),
             exploration: world.exploration_memory().clone(),
+            special_bindings: world.special_bindings(),
         }
     }
 
@@ -365,6 +368,10 @@ impl SavedGame {
         world.restore_force_bindings()?;
         if let Some(guard) = self.revolutionary_guard {
             world.restore_guard(guard, self.clock.date)?;
+        }
+        // 订单、陆军身份和船号都恢复后再双向比对，不能用读档当日价格重算历史付款。
+        if self.special_bindings != world.special_bindings() {
+            return Err(SaveError::InvalidDomain("game.special_bindings".into()));
         }
         if !(allow_observer && self.player_country.is_empty())
             && world.country(&self.player_country).is_none()

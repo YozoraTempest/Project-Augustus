@@ -8788,6 +8788,15 @@ fn government_factions_settle_opening_tradition_and_apply_only_the_leader() {
         .restore(&world)
         .unwrap();
     assert_eq!(decoded.world.government_factions("AAA"), Some(shares));
+    let mut partial: Value = serde_json::from_slice(&encoded).unwrap();
+    partial["game"]["faction_accounts"] = json!([
+        ["AAA", "temples", 50_000_000],
+        ["AAA", "bureaucrats", 50_000_000]
+    ]);
+    let partial = SaveCodec::decode_current_json(&serde_json::to_vec(&partial).unwrap()).unwrap();
+    assert!(
+        matches!(partial.game.restore(&world),Err(augustus_core::SaveError::InvalidDomain(key)) if key=="game.faction_accounts")
+    );
     let mut malformed: Value = serde_json::from_slice(&encoded).unwrap();
     let accounts = malformed["game"]["faction_accounts"]
         .as_array_mut()

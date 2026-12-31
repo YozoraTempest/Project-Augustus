@@ -1,5 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
+mod bindings;
+pub(crate) use bindings::SpecialBinding;
+
 use super::{
     World,
     revolution::guard::{RegimentClass, quota::Quota},
