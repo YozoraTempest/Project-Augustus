@@ -127,7 +127,6 @@ jobs:
       - *toolchain
       - *cache
       - run: cargo test --locked -p augustus-core -p augustus-engine -p augustus-sample-module
-      - run: cargo run --locked -p augustus-sample-module --bin augustus-sample
 
   content:
     name: EU4 content and plugin
@@ -158,7 +157,7 @@ jobs:
           --exclude augustus-eu4 --exclude augustus-godot
 
   windows:
-    name: Windows files, visibility and transport
+    name: Windows CLI, files, visibility and transport
     needs: changes
     if: needs.changes.outputs.code == 'true'
     runs-on: windows-latest
@@ -168,8 +167,8 @@ jobs:
       - *toolchain
       - *cache
       - run: >-
-          cargo test --locked -p augustus-engine -p augustus-net -p augustus-server
-          --lib --bins --test mini_eu4_multiplayer_privacy --test relay_transport
+          cargo test --locked -p augustus-engine -p augustus-net -p augustus-server -p augustus-cli
+          --lib --bins --test mini_eu4_multiplayer_privacy --test relay_transport --test mini_eu4_simulation
 
   check:
     name: Check (${{ matrix.os }})
@@ -190,6 +189,8 @@ jobs:
       - *cache
       - name: Build workspace and native plugin
         run: cargo build --config .github/ci.toml --workspace --locked
+      - name: Run sample module self-check
+        run: ./target/debug/augustus-sample
       - name: Cache Godot
         uses: actions/cache@v6
         with:

@@ -78,9 +78,9 @@ git push -u origin feat/your-topic
 
 PR 创建、更新、重新打开及合入 `main` 时，`Detect Changes` 先识别改动范围。代码、工作流、工具链或 `tests/` 改动会并行运行以下检查：
 
-- `Lint & Guard` 检查架构与格式。Linux 和 Windows 各自运行全工作区 Clippy、构建和 Godot 五项校验。
-- Linux 运行全部公开 Rust 测试。核心、引擎与示例一组，EU4 内容与插件测试一组。其余工作区成员（包括新增包）归入应用与网络组。示例自检在 Linux 运行。
-- Windows 另跑引擎、网络库与服务器单元测试，以及 `relay_transport`、`mini_eu4_multiplayer_privacy`，覆盖归档读取、启动器配置、视野、传输和重连。
+- `Lint & Guard` 检查架构与格式。Linux 和 Windows 各自运行全工作区 Clippy、构建和 Godot 五项校验，并直接运行构建出的示例程序，检查 ZIP 覆盖和两次存读档。
+- Linux 运行全部公开 Rust 测试。核心、引擎与示例一组，EU4 内容与插件测试一组。其余工作区成员（包括新增包）归入应用与网络组。
+- Windows 另跑引擎、网络库、服务器与 CLI 单元测试，以及 `relay_transport`、`mini_eu4_multiplayer_privacy`、`mini_eu4_simulation`，覆盖归档读取、启动器配置、视野、传输、重连和 CLI 子进程的路径与存档往返。
 
 `CI Gate` 要求上述检查全部成功。仅文档改动时，所有检查都应跳过。下列命令在本地串行覆盖同一范围，保留开发环境的调试信息。
 
