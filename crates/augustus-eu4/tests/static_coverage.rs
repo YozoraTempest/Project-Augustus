@@ -2818,10 +2818,20 @@ fn joint_real_subject_prices_and_wartime_income() {
     let mut religion = w.religion_rules().clone();
     let goods = religion.intolerance_goods_permille;
     assert_eq!(goods, 100);
-    for (rate, december, january_eve, january) in [(0, 3236, 3223, 3224), (goods, 3234, 3222, 3222)]
-    {
+    // 保留原来的两组无派系对照，再核对执政派系参与国家贸易后的实际值。
+    for (factions, rate, december, january_eve, january) in [
+        (false, 0, 3236, 3223, 3224),
+        (false, goods, 3234, 3222, 3222),
+        (true, 0, 3236, 3223, 3223),
+        (true, goods, 3234, 3220, 3220),
+    ] {
         religion.intolerance_goods_permille = rate;
         let mut w = w.clone().with_religion_rules(religion.clone());
+        if !factions {
+            let mut catalog = w.script_catalog().clone();
+            catalog.faction_effects.clear();
+            w = w.with_script_catalog(catalog);
+        }
         let mut sim = Simulation::new(date);
         for (days, eve_trade, opening_trade, production, sailors) in [
             (20, december, december, 3714, 23),
@@ -2854,8 +2864,13 @@ fn joint_real_subject_prices_and_wartime_income() {
             assert_eq!(w.sailors("FRA").0, sailors);
             assert_eq!(forecast.production, Money::new(production, 3));
             eprintln!(
-                "goods_rate={rate} eve={} settlement={}",
+                "factions={factions} goods_rate={rate} eve={} settlement={}",
                 forecast.trade, bill.trade
+            );
+            assert_eq!(
+                w.country_tags()
+                    .any(|tag| w.government_factions(tag).is_some()),
+                factions
             );
             assert_eq!(forecast.trade, Money::new(eve_trade, 3));
             assert_eq!(bill.production, forecast.production);
