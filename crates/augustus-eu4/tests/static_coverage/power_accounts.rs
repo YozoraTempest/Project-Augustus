@@ -255,63 +255,7 @@ fn real_country_power_rows_change_next_month_balance() {
         .unwrap()
         .unwrap();
     let nation = |reform: &str, inflation: Money| {
-        let gov = catalog.government_rules.government("monarchy").unwrap();
-        let mut slots = vec![None; gov.tiers.len()];
-        slots[gov.reform_tiers[reform]] = Some(reform.into());
-        let mut c = Country::new("RIV");
-        c.capital = Some(1);
-        if reform == "system_of_councils_reform" {
-            c.monarch = Some(augustus_core::CourtPerson {
-                name: "Elm".into(),
-                adm: 2,
-                dip: 3,
-                mil: 4,
-                dynasty: None,
-                birth_date: None,
-                female: false,
-                culture: None,
-                religion: None,
-            });
-        }
-        c.finances.inflation = inflation;
-        c.legitimacy_milli = 80_000;
-        c.war_exhaustion_milli = 2500;
-        c.government = Some(GovernmentPublic {
-            kind: "monarchy".into(),
-            base_rank: 1,
-            slots,
-            legacy: None,
-        });
-        let history = augustus_core::default_government_history(
-            &catalog.government_rules,
-            c.government.as_ref().unwrap(),
-        );
-        let mut neighbor = Country::new("SEA");
-        neighbor.capital = Some(2);
-        let lands = [(1, "RIV"), (2, "SEA")].map(|(p, tag)| {
-            let mut land = Province::new(ProvinceKind::Land);
-            land.owner = Some(tag.into());
-            land.controller = land.owner.clone();
-            land.development.tax = Some(20);
-            land.development.production = Some(3);
-            land.development.manpower = Some(2);
-            (p, land)
-        });
-        World::new(
-            [c, neighbor],
-            lands.into(),
-            [1, 2],
-            [],
-            base.state().military_rules().clone(),
-            [],
-        )
-        .unwrap()
-        .with_script_catalog(catalog.clone())
-        .with_government_history([("RIV".into(), history)].into())
-        .with_government_progress_rules(augustus_core::GovernmentProgressRules {
-            development_scale,
-            ..Default::default()
-        })
+        constructed_monarchy(&catalog, &base, development_scale, reform, inflation, 0)
     };
     let make = |reform: &str| nation(reform, Money::ZERO);
     // 已选改革与可供选择的改革不同。只验证已持有时的授予，逐一撤掉生成键。
@@ -1018,6 +962,35 @@ fn doom_balance_drives_gain_only_on_positive_actions_and_survives_checkpoint() {
     );
     let doom = count * 12_000_001 / 12;
     assert_eq!(w.doom_micro("FRA"), Some(doom));
+    use augustus_core::sync::{SeatFrame, SeatSyncTarget};
+    for seat in ["FRA", "ENG"] {
+        let (baseline, _) = w.extract_seat_baseline(
+            SeatSyncTarget::Country(seat.into()),
+            &[0, 2, 2, 2, 2, 2, 2],
+            SeatFrame {
+                date,
+                humans: &["FRA", "ENG"],
+                events: &[],
+            },
+        );
+        let mut shadow = initial.clone();
+        shadow
+            .apply_authoritative_baseline(initial, &baseline)
+            .unwrap();
+        assert_eq!(
+            shadow.faith_resources("FRA").unwrap().doom_twelfths(),
+            (seat == "FRA").then_some(count * 12_000_001)
+        );
+    }
+    let mut ai = initial.clone();
+    Simulation::new(game.start_date()).advance_days(&mut ai, 20, Some("ENG"));
+    assert_eq!(ai.doom_micro("FRA"), Some(doom));
+    assert_eq!(
+        ai.power_balance("FRA", "mint", "blood", date, None)
+            .unwrap()
+            .value_milli,
+        101
+    );
     let mut capped = w.clone();
     let run = |id: &str| augustus_core::Command::EnactDecision {
         country: "FRA".into(),
@@ -1323,5 +1296,414 @@ NDefines.NReligion.YEARLY_DOOM_INCREASE = 1",
     assert_eq!(
         w.faith_resources("FRA").unwrap().doom_twelfths(),
         Some(count * 1_000_000 - 250_000)
+    );
+}
+#[test]
+fn doom_variants_change_actual_spending_and_war_income() {
+    use augustus_core::{Command, MonarchPowerKind};
+    let (base, _base) = layer(
+        "calendar",
+        &[
+            (
+                "common/governments/ink.txt",
+                "monarchy = { reform_levels = { office = { reforms = { mint } } } }",
+            ),
+            (
+                "common/government_reforms/ink.txt",
+                "mint = { monarchy = yes government_abilities = { ledger } }",
+            ),
+            (
+                "common/government_mechanics/ink.txt",
+                "ledger = { available = { always = yes } powers = { blood = { max = 100 } } }",
+            ),
+            (
+                "common/religions/ink.txt",
+                "ink = { reed = { icon = 1 doom = yes religious_reforms = yes } }",
+            ),
+            (
+                "history/countries/FRA - Fen.txt",
+                "capital = 2 technology_group = belt government = monarchy add_government_reform = mint religion = reed",
+            ),
+            (
+                "common/defines/ink.lua",
+                "NDefines.NReligion.YEARLY_DOOM_INCREASE = 1",
+            ),
+            (
+                "common/technologies/adm.txt",
+                "technology = { year = 1444 allowed_idea_groups = 1 } technology = { year = 1444 }",
+            ),
+            (
+                "common/ideas/ink.txt",
+                "ink_ideas = { category = ADM quill = { prestige = 1 } bonus = { global_unrest = -1 } }",
+            ),
+            (
+                "decisions/ink.txt",
+                "country_decisions = { pledge = { effect = { add_doom = 50 add_adm_power = 800 add_dip_power = 300 } ai_will_do = { factor = 0 } } }",
+            ),
+            (
+                "common/static_modifiers/ink.txt",
+                "doom = { technology_cost = 0.5 idea_cost = 0.2 ae_impact = -1 blood_gain_modifier = 1 } war = { monthly_blood = 0.3 }",
+            ),
+            (
+                "history/provinces/4 - Rose.txt",
+                "owner = ENG controller = FRA add_core = ENG base_tax = 2 base_production = 2 base_manpower = 1 trade_goods = reed",
+            ),
+            (
+                "history/provinces/5 - Ash.txt",
+                "owner = ENG controller = FRA add_core = ENG base_tax = 2 base_production = 2 base_manpower = 1 trade_goods = reed",
+            ),
+            (
+                "history/provinces/6 - Moss.txt",
+                "owner = ENG controller = FRA add_core = ENG base_tax = 2 base_production = 2 base_manpower = 1 trade_goods = reed",
+            ),
+        ],
+    );
+    let (mut dlc, _d) = layer("El Dorado", &[]);
+    dlc.kind = LayerKind::Dlc;
+    let mut receipts = vec![];
+    for (label, text) in [
+        ("standard", ""),
+        (
+            "double",
+            "doom = { technology_cost = 0.5 idea_cost = 0.2 ae_impact = -1 blood_gain_modifier = 2 }",
+        ),
+        ("clear", "doom = {}"),
+    ] {
+        let (overlay, _dir) = layer(label, &[("common/static_modifiers/revision.txt", text)]);
+        let game = opening(&stack(&[dlc.clone(), base.clone(), overlay])).unwrap();
+        let date = game.start_date();
+        let mut w = game.into_world().with_opening_wars(
+            vec![OpeningWarSpec {
+                started_on: date,
+                casus_belli: CasusBelli::NoCb,
+                attackers: vec![("FRA".into(), date)],
+                defenders: vec![("ENG".into(), date)],
+            }],
+            vec![],
+        );
+        let country = String::from("FRA");
+        w.execute(
+            Command::EnactDecision {
+                country: country.clone(),
+                decision_id: "pledge".into(),
+            },
+            date,
+        )
+        .unwrap();
+        assert_eq!(w.doom_micro("FRA"), Some(50_000_000));
+        let adm = |w: &World| w.country("FRA").unwrap().monarch_power.adm;
+        let before = adm(&w);
+        let tech = w
+            .quote_technology("FRA", MonarchPowerKind::Adm, date)
+            .unwrap();
+        w.execute(
+            Command::AdvanceTechnology {
+                country: country.clone(),
+                branch: MonarchPowerKind::Adm,
+                level: tech.next_level,
+                quoted_cost: tech.cost,
+            },
+            date,
+        )
+        .unwrap();
+        let paid = before - adm(&w);
+        let group = String::from("ink_ideas");
+        w.execute(
+            Command::SelectIdeaGroup {
+                country: country.clone(),
+                group: group.clone(),
+            },
+            date,
+        )
+        .unwrap();
+        let before = adm(&w);
+        w.execute(
+            Command::BuyIdea {
+                country,
+                group,
+                idea: "quill".into(),
+                quoted_cost: w.idea_cost("FRA"),
+            },
+            date,
+        )
+        .unwrap();
+        let idea = before - adm(&w);
+        w.change_government_power(
+            "FRA",
+            "ledger",
+            "blood",
+            PowerChange::AddMilli(15000),
+            date,
+            None,
+            None,
+        )
+        .unwrap();
+        let read = |w: &World, d| {
+            w.power_balance("FRA", "ledger", "blood", d, None)
+                .unwrap()
+                .value_milli
+        };
+        let blood = read(&w, date);
+        let mut trial = w.clone();
+        let mut sim = Simulation::new(date);
+        sim.advance_days(&mut trial, 20, Some("FRA"));
+        let war = read(&trial, sim.clock().date()) - blood;
+        println!("{label} tech={paid} idea={idea} blood={blood} war={war}");
+        assert_eq!(war, 300);
+        w.make_peace("FRA", "ENG", &[4], date).unwrap();
+        let ae = w.diplomacy().aggressive_expansion_milli("ENG", "FRA");
+        println!("{label} ae={ae}");
+        receipts.push((paid, idea, blood, ae));
+    }
+    assert_eq!(receipts[0].2, 22500);
+    assert_eq!(receipts[1].2, 30000);
+    assert_eq!(receipts[2].2, 15000);
+    assert!(receipts[0].0 > receipts[2].0 && receipts[0].1 > receipts[2].1);
+    assert!(receipts[0].3 > 0 && receipts[0].3 < receipts[2].3);
+}
+
+#[test]
+#[ignore = "requires EU4_GAME_DIR with King of Kings"]
+fn real_rules_egypt_and_persia_use_current_ruler_and_prestige_in_constructed_countries() {
+    let root = std::path::PathBuf::from(std::env::var_os("EU4_GAME_DIR").unwrap());
+    let mut selection = RulesPreset::Base1375Free.selection();
+    selection
+        .dlcs
+        .push("dlc/dlc128_king_of_kings/dlc128.zip".into());
+    let mounted = assemble_rules(&root, &ModCatalog::default(), selection).unwrap();
+    let (catalog, _) = augustus_eu4::compile_script_catalog(&mounted.stack);
+    let catalog = std::sync::Arc::new(catalog);
+    let date = GameDate::new(1444, 11, 30).unwrap();
+    let base = opening(&stack(&[])).unwrap();
+    let scale = augustus_eu4::Defines::load(&mounted.stack)
+        .unwrap()
+        .i64("NCountry", "COUNTRY_DEVELOPMENT_SCALE")
+        .unwrap()
+        .unwrap();
+    let nation =
+        |reform: &str| constructed_monarchy(&catalog, &base, scale, reform, Money::ZERO, 50000);
+    for (reform, mid, pid, expected) in [
+        (
+            "egyptian_government_reform",
+            "egyptian_westernization",
+            "egyptian_westernization",
+            400_000,
+        ),
+        (
+            "court_of_art_and_culture_reform",
+            "persian_influence_mechanic",
+            "persian_influence",
+            125_000,
+        ),
+    ] {
+        let initial = nation(reform);
+        assert!(
+            nation("tsardom")
+                .power_balance("RIV", mid, pid, date, None)
+                .is_err()
+        );
+        for human in [Some("RIV"), Some("SEA")] {
+            let mut w = initial.clone();
+            let mut sim = Simulation::new(date);
+            let quote = w
+                .power_monthly_breakdown("RIV", mid, pid, date, None)
+                .unwrap();
+            println!("constructed {pid} {human:?} {quote:?}");
+            sim.advance_days(&mut w, 1, human);
+            let b = w
+                .power_balance("RIV", mid, pid, sim.clock().date(), None)
+                .unwrap();
+            println!("actual {pid} {} {}", b.value_milli, b.remainder_micro);
+            assert_eq!(quote.monthly_micro, expected);
+            // 政治结算先更新威望，机制只取更新后的数值。
+            let actual = b.value_milli * 1000 + i64::from(b.remainder_micro);
+            if pid == "persian_influence" {
+                assert_eq!(w.country("RIV").unwrap().prestige_milli, 49812);
+                assert_eq!(actual, 124530);
+            } else {
+                assert_eq!(actual, expected);
+            }
+            for (id, amount) in if pid == "persian_influence" {
+                &[("prestige", 124530)][..]
+            } else {
+                &[
+                    ("ruler_adm", 100000),
+                    ("ruler_dip", 150000),
+                    ("ruler_mil", 200000),
+                ][..]
+            } {
+                let mut removed = (*catalog).clone();
+                assert!(removed.country_power_modifiers.remove(*id));
+                let mut other = initial.clone().with_script_catalog(removed);
+                let mut clock = Simulation::new(date);
+                clock.advance_days(&mut other, 1, human);
+                let balance = other
+                    .power_balance("RIV", mid, pid, clock.clock().date(), None)
+                    .unwrap();
+                assert_eq!(
+                    actual - balance.value_milli * 1000 - i64::from(balance.remainder_micro),
+                    *amount
+                );
+            }
+        }
+    }
+}
+
+fn constructed_monarchy(
+    catalog: &std::sync::Arc<augustus_core::script::ScriptCatalog>,
+    base: &OpeningWorld,
+    development_scale: i64,
+    reform: &str,
+    inflation: Money,
+    prestige_milli: i32,
+) -> World {
+    let gov = catalog.government_rules.government("monarchy").unwrap();
+    let mut slots = vec![None; gov.tiers.len()];
+    slots[gov.reform_tiers[reform]] = Some(reform.into());
+    let mut c = Country::new("RIV");
+    c.capital = Some(1);
+    c.prestige_milli = prestige_milli;
+    if matches!(
+        reform,
+        "system_of_councils_reform" | "egyptian_government_reform"
+    ) {
+        c.monarch = Some(augustus_core::CourtPerson {
+            name: "Elm".into(),
+            adm: 2,
+            dip: 3,
+            mil: 4,
+            dynasty: None,
+            birth_date: None,
+            female: false,
+            culture: None,
+            religion: None,
+        });
+    }
+    c.finances.inflation = inflation;
+    c.legitimacy_milli = 80_000;
+    c.war_exhaustion_milli = 2500;
+    c.government = Some(GovernmentPublic {
+        kind: "monarchy".into(),
+        base_rank: 1,
+        slots,
+        legacy: None,
+    });
+    let history = augustus_core::default_government_history(
+        &catalog.government_rules,
+        c.government.as_ref().unwrap(),
+    );
+    let mut neighbor = Country::new("SEA");
+    neighbor.capital = Some(2);
+    let lands = [(1, "RIV"), (2, "SEA")].map(|(p, tag)| {
+        let mut land = Province::new(ProvinceKind::Land);
+        land.owner = Some(tag.into());
+        land.controller = land.owner.clone();
+        land.development.tax = Some(20);
+        land.development.production = Some(3);
+        land.development.manpower = Some(2);
+        (p, land)
+    });
+    World::new(
+        [c, neighbor],
+        lands.into(),
+        [1, 2],
+        [],
+        base.state().military_rules().clone(),
+        [],
+    )
+    .unwrap()
+    .with_script_catalog(catalog.clone())
+    .with_government_history([("RIV".into(), history)].into())
+    .with_government_progress_rules(augustus_core::GovernmentProgressRules {
+        development_scale,
+        ..Default::default()
+    })
+}
+
+#[test]
+fn persian_monthly_sources_require_distinct_cultures_and_live_subjects() {
+    let (content, _dir) = layer(
+        "poets",
+        &[
+            (
+                "common/governments/poets.txt",
+                "monarchy = { basic_reform = loom }",
+            ),
+            (
+                "common/government_reforms/poets.txt",
+                "loom = { basic_reform = yes monarchy = yes government_abilities = { persian_influence_mechanic } }",
+            ),
+            (
+                "common/government_mechanics/poets.txt",
+                "persian_influence_mechanic = { available = { always = yes } powers = { persian_influence = { max = 5 base_monthly_growth = 1 } } }",
+            ),
+            (
+                "common/subject_types/poets.txt",
+                "vassal = { modifier_overlord = { modifier = culturally_influencing_countries trigger = { overlord = { NOT = { primary_culture = PREV } } } } }",
+            ),
+            (
+                "common/static_modifiers/poets.txt",
+                "culturally_influencing_countries = { monthly_persian_influence = -0.2 } non_accepted_culture = { monthly_persian_influence = -0.01 }",
+            ),
+            (
+                "history/countries/FRA - Fen.txt",
+                "capital = 2 technology_group = belt primary_culture = fern government = monarchy",
+            ),
+            (
+                "history/countries/ENG - Ember.txt",
+                "capital = 5 technology_group = belt primary_culture = dune",
+            ),
+            (
+                "history/provinces/1 - Dawn.txt",
+                "owner = FRA controller = FRA culture = dune base_tax = 1 base_production = 1 base_manpower = 1",
+            ),
+        ],
+    );
+    let game = opening(&stack(std::slice::from_ref(&content))).unwrap();
+    for (group, subject, expected) in [
+        ("west", false, 1000),
+        ("east", false, 990),
+        ("west", true, 800),
+        ("east", true, 790),
+    ] {
+        let mut w = game.state().clone().with_culture_groups(
+            [
+                ("fern".into(), "west".into()),
+                ("dune".into(), group.into()),
+            ]
+            .into(),
+        );
+        if subject {
+            let mut ties = w.diplomacy().clone();
+            ties.add_subject("FRA", "ENG", augustus_core::SubjectKind::Vassal);
+            w = w.with_diplomacy(ties);
+        }
+        let mut sim = Simulation::new(game.start_date());
+        sim.advance_days(&mut w, 20, Some("FRA"));
+        let balance = w
+            .power_balance(
+                "FRA",
+                "persian_influence_mechanic",
+                "persian_influence",
+                sim.clock().date(),
+                None,
+            )
+            .unwrap();
+        assert_eq!(balance.value_milli, expected, "{group} subject={subject}");
+    }
+    let (unknown, _dir) = layer(
+        "unknown",
+        &[(
+            "common/advisortypes/poets.txt",
+            "bard = { monarch_power = ADM skill_scaled_modifier = { trigger = { owner = { has_government_mechanic = persian_influence_mechanic another_condition = yes } } modifier = { monthly_persian_influence = 0.1 } } }",
+        )],
+    );
+    let game = opening(&stack(&[content, unknown])).unwrap();
+    assert!(
+        !game
+            .state()
+            .script_catalog()
+            .power_support("persian_influence_mechanic", "persian_influence")
+            .supported
     );
 }
