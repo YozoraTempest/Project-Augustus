@@ -2246,6 +2246,10 @@ impl<'a> Evaluator<'a> {
                     .max()
                     .unwrap_or(0)
             }
+            Isolationism => match w.isolationism(t?) {
+                crate::Isolationism::Known(level) => i64::from(level) * crate::FAITH_MICRO_PER_UNIT,
+                _ => return None,
+            },
             Doom => w.doom_micro(t?)?,
             Corruption => i64::try_from(w.corruption(t?)? * Money::from(1_000_000)).ok()?,
             Prestige => a()?.prestige_milli.into(),
@@ -2441,7 +2445,9 @@ impl<'a> Evaluator<'a> {
             | HasAspect(..)
             | AspectCount(_)
             | IsReformationCenter
-            | Compare(Metric::FaithResource(_), ..) => crate::FaithBlock::UnknownCondition.into(),
+            | Compare(Metric::FaithResource(_) | Metric::Isolationism, ..) => {
+                crate::FaithBlock::UnknownCondition.into()
+            }
             _ => ScriptError::Unavailable,
         }
     }

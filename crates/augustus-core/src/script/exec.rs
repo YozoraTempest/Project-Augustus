@@ -2086,6 +2086,12 @@ impl Runner<'_> {
                         self.clear_script_caches();
                     }
                 }
+                AddIsolationism(delta) => {
+                    let tag = c.current.country().ok_or(ScriptError::InvalidScope)?;
+                    if self.world.adjust_isolationism(tag, *delta)? {
+                        self.clear_script_caches();
+                    }
+                }
                 AddDoom(delta_micro) => {
                     let tag = c.current.country().ok_or(ScriptError::InvalidScope)?;
                     let delta = i128::from(*delta_micro) * 12;

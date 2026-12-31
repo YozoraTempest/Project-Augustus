@@ -232,14 +232,20 @@ impl SavedGame {
         let clock = simulation.clock();
         let (countries, provinces) = world.capture_entities();
         let wars = world.clone_wars();
+        let identity = world.capture_identity();
         Self {
-            required_state: RequiredState::collect(&countries, &wars, world.diplomacy()).or_else(
-                || {
-                    world
-                        .has_unfortified_capital_occupation()
-                        .then(RequiredState::default)
-                },
-            ),
+            required_state: RequiredState::collect(
+                &countries,
+                &wars,
+                world.diplomacy(),
+                &identity,
+                &world.script_catalog().faith_rules,
+            )
+            .or_else(|| {
+                world
+                    .has_unfortified_capital_occupation()
+                    .then(RequiredState::default)
+            }),
             infrastructure_payments: world.infrastructure_payments.clone(),
             court: world.capture_court(),
             campaign: world.campaign.clone(),
@@ -252,7 +258,7 @@ impl SavedGame {
             company_investments: world.capture_company_investments(),
             trading_policies: world.capture_trading_policies(),
             trade_propagation: world.capture_trade_propagation(),
-            identity: world.capture_identity(),
+            identity,
             lineage: world.capture_identity_lineage(),
             trade_centers: world.capture_trade_centers_and_ports(),
             rivalry: world.capture_rivalry(),
@@ -344,7 +350,13 @@ impl SavedGame {
         content: &World,
         allow_observer: bool,
     ) -> Result<RestoredGame, SaveError> {
-        let counted = RequiredState::collect(&self.countries, &self.wars, &self.diplomacy);
+        let counted = RequiredState::collect(
+            &self.countries,
+            &self.wars,
+            &self.diplomacy,
+            &self.identity,
+            &content.script_catalog().faith_rules,
+        );
         let occupation_marker = self.required_state == Some(RequiredState::default());
         if self.required_state.unwrap_or_default() != counted.unwrap_or_default() {
             return Err(SaveError::InvalidDomain("required_state".into()));
@@ -579,6 +591,9 @@ impl SaveError {
 #[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct RequiredState {
+    // 只核对国家代次和生效声明，等级真值仍在国家私有行内。
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    isolation: BTreeMap<String, (u64, Option<String>)>,
     war_taxes: usize,
     truce_victors: usize,
     // 旧读端会忽略外交表中的新增关系，但会拒绝未识别的必需状态。
@@ -587,11 +602,34 @@ struct RequiredState {
 }
 
 impl RequiredState {
-    fn collect(countries: &[Country], wars: &WarState, diplomacy: &DiplomacyState) -> Option<Self> {
+    fn collect(
+        countries: &[Country],
+        wars: &WarState,
+        diplomacy: &DiplomacyState,
+        identity: &crate::identity::IdentityHistory,
+        rules: &crate::FaithResourceRules,
+    ) -> Option<Self> {
         let war_taxes = countries.iter().filter(|c| c.finances.war_taxes).count();
         let truce_victors = wars.truces.iter().filter(|t| t.victor.is_some()).count();
         let knowledge_sharing = std::num::NonZeroUsize::new(diplomacy.knowledge_sharing.len());
-        (war_taxes != 0 || truce_victors != 0 || knowledge_sharing.is_some()).then_some(Self {
+        let isolation: BTreeMap<_, _> = countries
+            .iter()
+            .filter(|c| c.faith_resources().has_isolation_record())
+            .map(|c| {
+                let id = c
+                    .faith_resources()
+                    .isolation_level()
+                    .and_then(|n| rules.isolationism.get(n as usize))
+                    .map(|l| l.id.clone());
+                (c.tag().to_owned(), (identity.generation(c.tag()), id))
+            })
+            .collect();
+        (!isolation.is_empty()
+            || war_taxes != 0
+            || truce_victors != 0
+            || knowledge_sharing.is_some())
+        .then_some(Self {
+            isolation,
             knowledge_sharing,
             war_taxes,
             truce_victors,

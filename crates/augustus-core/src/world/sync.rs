@@ -1659,6 +1659,10 @@ impl World {
             let public = CountryPublicPatch::between(old, c);
             if view.own(tag) {
                 private = CountryOwnPatch::between(old, c);
+                // 再改入资格仅在权威端判定，不传历史。
+                if let Some(state) = private.as_mut().and_then(|p| p.faith_resources.as_mut()) {
+                    state.omit_isolation_history();
+                }
                 if controller.is_none()
                     && let Some(row) = &mut private
                 {
@@ -1666,8 +1670,12 @@ impl World {
                     if row
                         .faith_resources
                         .as_ref()
-                        .and_then(FaithResourceState::balance)
-                        .is_some_and(|b| b.kind() == FaithResourceKind::ChurchPower)
+                        .is_some_and(|s| s.isolation_level().is_some())
+                        || row
+                            .faith_resources
+                            .as_ref()
+                            .and_then(FaithResourceState::balance)
+                            .is_some_and(|b| b.kind() == FaithResourceKind::ChurchPower)
                     {
                         row.faith_resources = if old.is_none() {
                             Some(FaithResourceState::default())
@@ -2496,6 +2504,9 @@ impl AuthoritativeDelta {
                 .own
                 .as_ref()
                 .and_then(|own| own.faith_resources.as_ref());
+            if observer && own_faith.is_some_and(|state| state.has_isolation_record()) {
+                return Err(InvalidPatch);
+            }
             if observer
                 && own_faith
                     .and_then(FaithResourceState::balance)

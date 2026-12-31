@@ -23,7 +23,6 @@ pub const KNOWN_UNSUPPORTED_FAITH_EFFECTS: &[&str] = &[
     "add_cardinal",
     "add_harmonization_progress",
     "add_harmonized_religion",
-    "add_isolationism",
     "add_patriarch_authority",
     "add_scaled_republican_tradition",
     "change_cult",
@@ -256,6 +255,7 @@ pub enum Metric {
     Trust(ScopeRef),
     /// 当前国家欠指定国家的人情，单位为千分点。
     OwesFavors(ScopeRef),
+    Isolationism,
     Doom,
 }
 
@@ -1012,6 +1012,7 @@ pub enum EffectStmt {
     AddSubjectsDevelopmentDucats(i64),
     AddSubjectsDevelopmentManpower(i64),
     JoinTradeLeague(ScopeRef),
+    AddIsolationism(i32),
     AddDoom(i64),
 }
 
@@ -1472,6 +1473,7 @@ impl EffectStmt {
             AddArmyProfessionalism(_) => push(out, "add_army_professionalism"),
             AddLegitimacy(_) => push(out, "add_legitimacy"),
             AddWarExhaustion(_) => push(out, "add_war_exhaustion"),
+            AddIsolationism(_) => push(out, "add_isolationism"),
             AddDoom(_) => push(out, "add_doom"),
             AddCorruption(_) => push(out, "add_corruption"),
             AddSubjectsDevelopmentDucats(_) => push(out, "add_subjects_development_ducats"),
@@ -1717,6 +1719,7 @@ impl EffectStmt {
             ChurchAspect(_)
             | AddPatriarchAuthority(_)
             | AddFaithResource { .. }
+            | AddIsolationism(_)
             | AddDoom(_)
             | ChangeReligion(_)
             | ChangeReligionScoped(_)
@@ -1764,7 +1767,7 @@ impl TriggerExpr {
         match self {
             HasAspect(..) | AspectCount(_) | UsesFaithResource(_) | HasActiveFervor(_)
             | IsReformationCenter | UsesDoom => true,
-            Compare(Metric::FaithResource(_) | Metric::Doom, ..) => true,
+            Compare(Metric::FaithResource(_) | Metric::Isolationism | Metric::Doom, ..) => true,
             And(terms) | Or(terms) => terms.iter().any(Self::references_faith_lexeme),
             FirstMatch(arms) => arms
                 .iter()
@@ -2440,6 +2443,7 @@ pub struct ScriptSupportGap {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum FaithWriteRef {
+    AdjustIsolationism(i32),
     Aspect(crate::AspectChange),
     Adjust {
         kind: FaithResourceKind,
@@ -3127,6 +3131,9 @@ impl<'a> ScriptAuditor<'a> {
                 self.faith_writes.push(FaithWriteRef::Invalid(key.clone()));
                 self.push_unsupported_effect(key);
             }
+            AddIsolationism(delta) => self
+                .faith_writes
+                .push(FaithWriteRef::AdjustIsolationism(*delta)),
             ChurchAspect(action) => self
                 .faith_writes
                 .push(FaithWriteRef::Aspect(action.clone())),

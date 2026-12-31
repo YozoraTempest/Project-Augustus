@@ -1293,3 +1293,25 @@ fn faith_state_record_preserves_doom_and_rejects_an_invalid_balance() {
         assert!(decode_faith_state(&dict, &w.bytes).is_err());
     }
 }
+
+#[test]
+fn isolationism_preserves_zero_and_rejects_mixed_rows() {
+    let dict = test_dict();
+    let state = FaithResourceState::new_isolation(3, 0).unwrap();
+    let bytes = encode_faith_state(&dict, &state);
+    assert_eq!(bytes, [3, 7, 0, 0]);
+    assert_eq!(decode_faith_state(&dict, &bytes).unwrap(), state);
+    for bytes in [
+        &[0, 7, 0, 0][..],
+        &[3, 7, 1, 1],
+        &[3, 7, 128, 0, 0],
+        &[3, 7],
+        &[3, 7, 255, 255, 255, 255, 16, 0],
+    ] {
+        assert!(decode_faith_state(&dict, bytes).is_err());
+    }
+    let mut mixed = serde_json::to_value(state).unwrap();
+    mixed["doom_twelfths"] = 1.into();
+    let mixed: FaithResourceState = serde_json::from_value(mixed).unwrap();
+    assert!(mixed.encode(&mut Writer::new(&dict)).is_err());
+}

@@ -6,6 +6,9 @@
 //! 收益与脚本写链由后续实现接入同一状态。
 
 mod doom;
+mod isolationism;
+use isolationism::IsolationRecord;
+pub use isolationism::Isolationism;
 mod piety;
 
 use piety::PietyLastUsed;
@@ -113,6 +116,8 @@ impl FaithBalance {
 pub struct FaithResourceState {
     #[serde(skip_serializing_if = "Option::is_none")]
     doom_twelfths: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    isolation: Option<IsolationRecord>,
     revision: u64,
     balance: Option<FaithBalance>,
     active_foci: BTreeSet<String>,
@@ -132,6 +137,7 @@ impl FaithResourceState {
     ) -> Self {
         Self {
             doom_twelfths: None,
+            isolation: None,
             revision,
             balance,
             active_foci,
@@ -153,6 +159,9 @@ impl FaithResourceState {
         if next.piety_last_used.is_empty() {
             next.piety_last_used = self.piety_last_used;
         }
+        if self.isolation.is_some() && next.isolation.is_none() {
+            next.isolation = Some(IsolationRecord::Previous);
+        }
         next.propagation = self.propagation.take();
         next.defender_terms = std::mem::take(&mut self.defender_terms);
         std::mem::replace(self, next)
@@ -172,12 +181,18 @@ impl FaithResourceState {
 
     /// 语义为空且修订号为零的规范空壳。
     pub fn is_empty(&self) -> bool {
-        self.revision == 0 && !self.has_content() && self.piety_last_used.is_empty()
+        self.revision == 0
+            && self.isolation.is_none()
+            && !self.has_content()
+            && self.piety_last_used.is_empty()
     }
 
     /// 是否携带需要资格的余额或焦点事实。
     pub fn has_content(&self) -> bool {
-        self.doom_twelfths.is_some() || self.balance.is_some() || !self.active_foci.is_empty()
+        self.isolation_level().is_some()
+            || self.doom_twelfths.is_some()
+            || self.balance.is_some()
+            || !self.active_foci.is_empty()
     }
 }
 
@@ -217,6 +232,7 @@ impl<'de> Deserialize<'de> for FaithResourceState {
             "active_foci",
             "piety_last_used",
             "doom_twelfths",
+            "isolation",
         ];
         struct StateVisitor;
 
@@ -233,6 +249,7 @@ impl<'de> Deserialize<'de> for FaithResourceState {
                 let mut active_foci: Option<BTreeSet<String>> = None;
                 let mut piety_last_used = None;
                 let mut doom_twelfths = None;
+                let mut isolation = None;
                 while let Some(key) = access.next_key::<String>()? {
                     match key.as_str() {
                         "revision" => {
@@ -254,6 +271,12 @@ impl<'de> Deserialize<'de> for FaithResourceState {
                             let UniqueFocusSet(set) = access.next_value()?;
                             active_foci = Some(set);
                         }
+                        "isolation" => {
+                            if isolation.is_some() {
+                                return Err(de::Error::duplicate_field("isolation"));
+                            }
+                            isolation = Some(access.next_value::<IsolationRecord>()?);
+                        }
                         "doom_twelfths" => {
                             if doom_twelfths.is_some() {
                                 return Err(de::Error::duplicate_field("doom_twelfths"));
@@ -271,6 +294,7 @@ impl<'de> Deserialize<'de> for FaithResourceState {
                 }
                 Ok(FaithResourceState {
                     doom_twelfths,
+                    isolation,
                     piety_last_used: piety_last_used.unwrap_or_default(),
                     defender_terms: Vec::new(),
                     propagation: None,
@@ -312,7 +336,7 @@ pub struct FaithBalanceView {
     pub gaps: Vec<FaithSupportGap>,
 }
 
-/// 国家改教来源；仅用于事务域标记与后续脚本/事件接线，不改变首期默认重置语义。
+/// 国家改教来源。历史回放不授予运行时首次改入的锁国等级。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum FaithChangeOrigin {
@@ -650,6 +674,16 @@ impl World {
         let religion = country.religion.as_deref().filter(|id| !id.is_empty());
         let enabled = religion.is_some_and(|id| self.enabled_religions.contains(id));
         let playable = self.is_playable_country(tag);
+        if let Some(level) = state.isolation_level()
+            && (state.revision == 0
+                || state.balance.is_some()
+                || state.doom_twelfths.is_some()
+                || !state.active_foci.is_empty()
+                || self.isolationism(tag) == Isolationism::Ineligible
+                || level as usize >= rules.isolationism.len())
+        {
+            return Err(FaithStateError::InactiveState);
+        }
         if let Some(value) = state.doom_twelfths
             && (FaithResourceState::new_doom(state.revision, value).is_none()
                 || state.balance.is_some()
@@ -722,12 +756,14 @@ impl World {
         let mut kind: Option<FaithResourceKind> = None;
         let mut balance: Option<FaithBalance> = None;
 
+        let mut previous_isolation = false;
         for op in ops {
             match op {
                 FaithHistoryOp::SetReligion(religion) => {
                     if current_religion.as_deref() == Some(religion.as_str()) {
                         continue;
                     }
+                    previous_isolation |= self.uses_isolationism(religion);
                     current_religion = Some(religion.clone());
                     kind = replay_resource_kind(&rules, &religion_rules, religion, &mut issues);
                     balance = None;
@@ -865,6 +901,13 @@ impl World {
                 ));
                 state = FaithResourceState::default();
             }
+        }
+        if previous_isolation
+            && !final_religion
+                .as_deref()
+                .is_some_and(|id| self.uses_isolationism(id))
+        {
+            state.isolation = Some(IsolationRecord::Previous);
         }
         if let Some(country) = self.country_mut(tag) {
             country.faith_resources.reset_resources(state);
@@ -1152,7 +1195,8 @@ impl World {
                         .and_then(|religion| self.script_catalog.faith_rules.feature(religion))
                         .is_some_and(|feature| {
                             feature.active_resource().is_some()
-                                || country.faith_resources().has_content()
+                                || (country.faith_resources().has_content()
+                                    && country.faith_resources().isolation_level().is_none())
                         })
             })
             .map(|(tag, _)| tag.clone())
@@ -1484,7 +1528,27 @@ impl World {
             .revision
             .checked_add(1)
             .ok_or(FaithBlock::Overflow)?;
-        let new_state = FaithResourceState::new(revision, None, BTreeSet::new());
+        let mut new_state = FaithResourceState::new(revision, None, BTreeSet::new());
+        if old_religion
+            .as_deref()
+            .is_some_and(|id| self.uses_isolationism(id))
+            || old_state.isolation.is_some()
+        {
+            new_state.isolation = Some(IsolationRecord::Previous);
+        } else if !matches!(origin, FaithChangeOrigin::History)
+            && self.is_playable_country(tag)
+            && self.enabled_religions.contains(target)
+            && self.uses_isolationism(target)
+        {
+            new_state.isolation = self
+                .script_catalog
+                .faith_rules
+                .initial_isolationism
+                .filter(|&level| {
+                    (level as usize) < self.script_catalog.faith_rules.isolationism.len()
+                })
+                .map(IsolationRecord::Level);
+        }
         let domains = self.faith_change_domains(&old_state, &new_state);
         self.end_defender_term(tag, date);
         self.clear_church(tag);
@@ -1838,6 +1902,7 @@ impl World {
         let rules = &self.script_catalog.faith_rules;
         if rules.church.aspects.is_empty()
             && rules.passive.is_empty()
+            && rules.isolationism.is_empty()
             && rules.foci.is_empty()
             && rules.defender_of_faith.is_none()
         {
@@ -1848,6 +1913,7 @@ impl World {
         }
         self.collect_defender_modifiers(tag, key, out);
         self.collect_doom_modifiers(tag, key, out);
+        self.collect_isolation_modifiers(tag, key, out);
         // 统一度只输出不参与其自身计算的修正，避免宽容度等输入递归。
         use ModifierKey::*;
         let unity_segment = match key {
@@ -2112,6 +2178,25 @@ impl World {
     ) -> DirtyDomains {
         let mut domains = DirtyDomains::FAITH | DirtyDomains::SCRIPT | DirtyDomains::MODIFIERS;
         let rules = &self.script_catalog.faith_rules;
+        if old.isolation != new.isolation {
+            for level in [old.isolation_level(), new.isolation_level()]
+                .into_iter()
+                .flatten()
+            {
+                if let Some(segment) = rules.isolationism.get(level as usize) {
+                    for &(key, _) in &segment.modifiers {
+                        domains.insert(modifier_key_domains(key));
+                    }
+                }
+            }
+            domains.insert(
+                DirtyDomains::DIPLOMACY
+                    | DirtyDomains::MONARCH_PWR
+                    | DirtyDomains::TREASURY
+                    | DirtyDomains::MILITARY
+                    | DirtyDomains::GOVERNMENT_MECHANICS,
+            );
+        }
         if old.doom_twelfths != new.doom_twelfths {
             domains = domains
                 | DirtyDomains::GOVERNMENT_MECHANICS
@@ -3101,6 +3186,12 @@ fn loyalty_target(key: ModifierKey) -> ModifierKey {
 
 fn faith_modifier_keys_for(rules: &FaithResourceRules) -> BTreeSet<ModifierKey> {
     let mut keys = BTreeSet::new();
+    keys.extend(
+        rules
+            .isolationism
+            .iter()
+            .flat_map(|l| l.modifiers.iter().map(|(k, _)| *k)),
+    );
     if let Some(defender) = &rules.defender_of_faith {
         for tier in &defender.tiers {
             keys.extend(
