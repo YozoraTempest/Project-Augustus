@@ -175,7 +175,10 @@ func _bind_order(row: Control, order: Dictionary, is_new: bool) -> void:
 	_icon(row, KINDS.find(order.kind))
 	var band := _ui.view.get_control_in(row, "qband_regiment")
 	if band != null:
-		if is_new: band.gui_input.connect(_order_input.bind(band))
+		# 列表为新订单分配的行可能来自回收池，控件仍保留已有连接。
+		var handler := _order_input.bind(band)
+		if not band.gui_input.is_connected(handler):
+			band.gui_input.connect(handler)
 		_order_hint(band, order)
 
 func _order_name(order: Dictionary) -> String:
@@ -208,7 +211,17 @@ func _build(kind: String) -> void:
 	var epoch: int = GameSession.backend.get_ui_read_version().epoch
 	var port := _port
 	var presentation := _presentation
-	var command := "build_flagship" if Input.is_key_pressed(KEY_SHIFT) else "build_ship"
+	var command := "build_ship"
+	if Input.is_key_pressed(KEY_SHIFT):
+		var info: Dictionary = GameSession.backend.get_shipyard(port)
+		var available: bool = info.get("offers", []).any(func(offer: Dictionary) -> bool:
+			return offer.get("kind") == kind and offer.has("flagship_cost"))
+		if not available:
+			_failure = tr("AUG_FLAGSHIP_UNAVAILABLE")
+			GameSession.ui_feedback.play_cue("illegal_moveorder")
+			GameSession.ui_refresh.request(_refresh_id, false)
+			return
+		command = "build_flagship"
 	var result := await GameSession.dispatch_command(command, {"province_id": port, "kind": kind})
 	if epoch != int(GameSession.backend.get_ui_read_version().epoch):
 		return

@@ -660,6 +660,9 @@ msgstr "Dismantle the Revolution"
 msgid "AUG_FLAGSHIP_ORDER"
 msgstr "Shift-click to build this class as a flagship for {cost}¤ and {crew} sailors. Ready {date}."
 
+msgid "AUG_FLAGSHIP_UNAVAILABLE"
+msgstr "No flagship order is available for this ship."
+
 msgid "AUG_FLAGSHIP_CANCEL"
 msgstr "Right-click to cancel flagship construction."
 
