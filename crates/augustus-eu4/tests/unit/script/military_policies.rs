@@ -32,6 +32,70 @@ fn real_military_policy_consumers() {
             );
         }
     }
+    use ModifierKey::*;
+    use augustus_core::Money;
+    for (id, target, value) in [
+        (
+            "innovative_payment_techniques_act",
+            MercenaryCost,
+            ModifierValue::Permille(-330),
+        ),
+        (
+            "mercenary_registration_act",
+            MercMaintenanceModifier,
+            ModifierValue::Permille(-200),
+        ),
+        (
+            "the_mercenary_registration_act",
+            MercenaryManpower,
+            ModifierValue::Permille(200),
+        ),
+        (
+            "mobile_siege_engines_act",
+            ArtilleryLevelsAvailableVsFort,
+            ModifierValue::Flat(Money::TWO),
+        ),
+        (
+            "the_naval_supremacy_act",
+            BlockadeEfficiency,
+            ModifierValue::Permille(500),
+        ),
+        (
+            "omne_datum_optimum_policy",
+            ManpowerInTrueFaithProvinces,
+            ModifierValue::Permille(150),
+        ),
+    ]
+    .into_iter()
+    .chain(
+        [
+            "maritime_expertise_act",
+            "the_recruiting_act",
+            "trained_marines_act",
+        ]
+        .map(|id| {
+            (
+                id,
+                AllowedMarineFraction,
+                ModifierValue::Flat(Money::new(1, 1)),
+            )
+        }),
+    ) {
+        let def = rules.definition(id).unwrap();
+        assert!(
+            def.modifiers
+                .iter()
+                .any(|m| m.target == Some(target) && m.value == Some(value) && m.is_consumed()),
+            "{id}"
+        );
+    }
+    for id in [
+        "innovative_payment_techniques_act",
+        "the_mercenary_registration_act",
+        "mobile_siege_engines_act",
+    ] {
+        assert!(rules.definition(id).unwrap().is_executable(), "{id}");
+    }
     let def = rules.definition("the_best_defense_policy").unwrap();
     assert!(!def.is_executable());
     assert!(def.support.has_gap(
