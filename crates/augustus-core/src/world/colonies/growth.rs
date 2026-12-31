@@ -32,12 +32,25 @@ impl World {
             .sites
             .get(&id)
             .map_or(0, |s| s.placement_penalty_bp);
-        Some(
-            (500 + i64::from(c.population) * 5
-                + self.country_rate(&c.owner, K::ColonistPlacementChance) * 10
-                - climate)
-                .clamp(0, 10000) as u64,
-        )
+        let rules = &self.colony_rules.settlement;
+        let mut chance = Money::new(self.country_rate(&c.owner, K::ColonistPlacementChance), 3);
+        // Standalone maps without a settlement curve keep their population model.
+        if let Some(rate) = rules.level_placement {
+            chance += rate * Money::from(c.population / 100);
+        } else if !rules.level_declared {
+            chance += Money::new(500 + i64::from(c.population) * 5, 4);
+        }
+        if let Some(rate) = rules.efficiency_placement {
+            chance += rate * Money::new(self.country_rate(&c.owner, K::ProductionEfficiency), 3);
+        }
+        if let Some(rate) = rules.aggressive_placement
+            && self.native_population(id) > 0
+            && let Some(site) = self.colony_rules.sites.get(&id)
+        {
+            chance += rate * Money::from(site.aggressiveness);
+        }
+        let bp = chance * Money::from(10000) - Money::from(climate);
+        u64::try_from(bp.clamp(Money::ZERO, Money::from(10000)).trunc()).ok()
     }
     pub(crate) fn settle_colonies(
         &mut self,
@@ -101,6 +114,13 @@ impl World {
             let _ = self.abandon_colony(&owner, id, date);
             return;
         }
+        if c.population / 100 != size / 100 {
+            self.change_log.province(
+                D::PROVINCE_ECO | D::MODIFIERS | D::TREASURY,
+                id,
+                Some(&owner),
+            );
+        }
         c.population = size.clamp(10, 1000);
         self.change_log.province(D::COLONIES, id, Some(&owner));
         if size >= 400 && !c.trade_good_revealed {
@@ -113,6 +133,7 @@ impl World {
         self.end_native_raids(id, date);
         let stocks = self.stocks_before_local_changes([id]);
         self.colonies.active_colonies.remove(&id);
+        self.assimilate_natives(id, &owner);
         let autonomy = if self.capital_connected(&owner, id) {
             0
         } else {
@@ -169,10 +190,11 @@ impl World {
             .sites
             .get(&id)
             .map_or(0, |s| s.aggressiveness);
-        let chance = u64::from(aggression)
-            * u64::from(self.colony_rules.uprising_per_point_bp)
-            * self.country_factor(&c.owner, K::NativeUprisingChance) as u64
+        let chance = u128::from(aggression)
+            * u128::from(self.colony_rules.uprising_per_point_bp)
+            * self.country_factor(&c.owner, K::NativeUprisingChance) as u128
             / 1000;
+        let chance = chance.min(10000) as u64;
         if chance == 0 || self.colonies.rng.next_bounded(10000) >= chance {
             return;
         }

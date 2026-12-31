@@ -171,6 +171,11 @@ impl<'a> Text<'a> {
                     };
                     (key, String::new())
                 }
+                ModifierSource::TimedModifier { id }
+                    if id.starts_with("augustus_native_policy_") =>
+                {
+                    (id.trim_start_matches("augustus_").into(), String::new())
+                }
                 ModifierSource::HreStatus { role: id }
                 | ModifierSource::GoldenBull { bull_id: id }
                 | ModifierSource::HreReform { reform_id: id }
@@ -234,6 +239,9 @@ impl<'a> Text<'a> {
                         InCapitalState => "in_capital_state",
                         ProvincialTaxIncome => "provincial_tax_income",
                         ActiveMissionary => "active_missionary",
+                        ColonyLevel => "colony_level",
+                        NoAdjacentControlled => "no_adjacent_controlled",
+                        NativeAssimilation => "native_assimilation",
                     };
                     (name.into(), String::new())
                 }
@@ -1683,6 +1691,9 @@ pub(crate) fn colonist_send(
 ) -> String {
     let q = match quote {
         Ok(q) => q,
+        Err(augustus_core::ColonyError::NativePolicy) => {
+            return label(opening, "alert_no_native_policy_delayed").to_owned();
+        }
         Err(e) => return crate::error_text::project(e.error_code(), &[]),
     };
     let loc = |key: &str| english(opening, key);

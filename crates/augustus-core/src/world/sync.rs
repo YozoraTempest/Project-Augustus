@@ -1989,6 +1989,21 @@ impl AuthoritativeDelta {
     }
 
     fn validate(&self, w: &World, baseline_states: Option<&[u8]>) -> Result<(), InvalidPatch> {
+        if self
+            .tables
+            .country_modifiers
+            .values()
+            .flatten()
+            .any(|row| !w.valid_native_row(row, true))
+            || self
+                .tables
+                .province_modifiers
+                .values()
+                .flatten()
+                .any(|row| !w.valid_native_row(row, false))
+        {
+            return Err(InvalidPatch);
+        }
         let baseline = baseline_states.is_some();
         let len = baseline_states.map_or_else(|| w.player_visibility().len(), <[u8]>::len);
         let mut states =

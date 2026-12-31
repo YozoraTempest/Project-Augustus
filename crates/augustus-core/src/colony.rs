@@ -111,6 +111,7 @@ pub struct ColonialRegionDef {
 
 #[derive(Debug, Clone, Serialize)]
 pub struct ColonyRules {
+    pub settlement: SettlementRules,
     pub region_defs: BTreeMap<String, ColonialRegionDef>,
     pub max_colonial_nations: usize,
     pub max_crown_colonies: usize,
@@ -133,6 +134,7 @@ pub struct ColonyRules {
 impl Default for ColonyRules {
     fn default() -> Self {
         Self {
+            settlement: SettlementRules::default(),
             region_defs: BTreeMap::new(),
             max_colonial_nations: 75,
             max_crown_colonies: 4,
@@ -173,6 +175,10 @@ pub enum ColonyError {
     Unassigned,
     #[error("arrival date out of range")]
     Date,
+    #[error("native policy unavailable or already active")]
+    NativePolicy,
+    #[error("not enough stability to change native policy")]
+    Stability,
 }
 impl ColonyError {
     pub fn error_code(self) -> &'static str {
@@ -183,6 +189,31 @@ impl ColonyError {
             Self::Range => "colonies.range",
             Self::Unassigned => "colonies.unassigned",
             Self::Date => "colonies.date",
+            Self::NativePolicy => "colonies.native_policy",
+            Self::Stability => "colonies.stability",
         }
     }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum NativePolicy {
+    Coexist,
+    Trade,
+    Hostile,
+}
+
+#[derive(Debug, Clone, Default, Serialize)]
+pub struct SettlementRules {
+    pub level_declared: bool,
+    pub isolated_growth: Option<crate::Money>,
+    pub level_tax: Option<crate::Money>,
+    pub level_placement: Option<crate::Money>,
+    pub aggressive_placement: Option<crate::Money>,
+    pub efficiency_placement: Option<crate::Money>,
+    pub assimilated_goods: Option<crate::Money>,
+    pub trade_assimilation: Option<crate::Money>,
+    pub coexist_uprising: Option<crate::Money>,
+    pub trade_uprising: Option<crate::Money>,
+    pub hostile_growth: Option<crate::Money>,
 }

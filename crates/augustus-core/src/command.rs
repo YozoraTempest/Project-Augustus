@@ -856,6 +856,10 @@ pub enum Command {
         province: u32,
         kind: crate::ShipKind,
     },
+    SetNativePolicy {
+        country: String,
+        policy: crate::NativePolicy,
+    },
 }
 
 /// 交互报价锁定的支付快照；无付费动作必须显式声明 `None`。
@@ -933,7 +937,8 @@ impl Command {
     /// 返回实际发令国；命令目标和受益方不授予控制权。
     pub fn actor_country(&self) -> &str {
         match self {
-            Self::SendColonist { country, .. }
+            Self::SetNativePolicy { country, .. }
+            | Self::SendColonist { country, .. }
             | Self::RecallColonist { country, .. }
             | Self::AbandonColony { country, .. }
             | Self::CompleteMission { country, .. }
@@ -1522,6 +1527,10 @@ impl World {
             }
             Command::StrengthenGovernment { country, expected } => {
                 self.strengthen_government(&country, expected, date)?;
+                Ok(CommandOutcome::Applied)
+            }
+            Command::SetNativePolicy { country, policy } => {
+                self.set_native_policy(&country, policy)?;
                 Ok(CommandOutcome::Applied)
             }
             Command::SendColonist { country, province } => {

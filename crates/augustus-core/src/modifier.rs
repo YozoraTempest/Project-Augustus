@@ -520,6 +520,9 @@ pub enum LocalYieldSource {
     InCapitalState,
     ProvincialTaxIncome,
     ActiveMissionary,
+    ColonyLevel,
+    NoAdjacentControlled,
+    NativeAssimilation,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]

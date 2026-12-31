@@ -917,7 +917,9 @@ impl World {
                 duration,
                 hidden,
             } => {
-                if !self.script_catalog.modifiers.contains_key(id) {
+                if Self::reserved_settlement_modifier(id)
+                    || !self.script_catalog.modifiers.contains_key(id)
+                {
                     return Err(ScriptError::Unavailable);
                 }
                 let expires_on = duration
@@ -963,6 +965,9 @@ impl World {
                 }
             }
             RemoveModifier(id) => {
+                if Self::reserved_settlement_modifier(id) {
+                    return Err(ScriptError::Unavailable);
+                }
                 let removed = match &c.current {
                     ScopeTarget::Country(t) => remove_modifier(&mut state.country_modifiers, t, id),
                     ScopeTarget::Province(p) => {

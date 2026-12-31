@@ -232,6 +232,7 @@ pub fn colonies(world: &World, tag: &str) -> Value {
     let tasks = state.tasks(tag);
     json!({
     "tag": tag,
+    "native_policy":world.native_policy(tag),
     "capacity": capacity,
     "free": capacity.saturating_sub(tasks.len() as u32),
     "tasks": tasks,
