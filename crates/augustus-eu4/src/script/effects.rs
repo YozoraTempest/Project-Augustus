@@ -833,6 +833,16 @@ impl Compiler<'_> {
             "add_treasury" => E::AddTreasury(f.number(1000)?),
             "add_years_of_income" => E::AddYearsOfIncome(f.number(1000)?),
             "add_war_exhaustion" => E::AddWarExhaustion(f.number(1000)?),
+            "add_isolationism" => match scalar_arg(f)
+                .filter(|_| f.op == jomini::text::Operator::Equal)
+                .and_then(|v| v.parse::<i32>().ok())
+            {
+                Some(delta) => E::AddIsolationism(delta),
+                None => {
+                    self.invalid(f);
+                    E::InvalidFaithEffect(k.to_owned())
+                }
+            },
             "add_doom" => match effect_micro(f) {
                 Some(delta) => E::AddDoom(delta),
                 None => {
