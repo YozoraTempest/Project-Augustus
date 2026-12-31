@@ -39,7 +39,7 @@ impl World {
             .collect()
     }
 
-    pub(super) fn privateering_permitted_by_truce(
+    pub(in crate::world) fn privateering_permitted_by_truce(
         &self,
         tag: &str,
         id: &str,

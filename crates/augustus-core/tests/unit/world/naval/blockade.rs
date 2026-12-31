@@ -22,12 +22,16 @@ fn fleet(tag: &str, ship: u32) -> Fleet {
 }
 
 fn conflict(speed: u32) -> World {
+    conflict_between(speed, "BBB", "AAA")
+}
+
+fn conflict_between(speed: u32, attacker: &str, defender: &str) -> World {
     let mut w = maritime(realm()).with_opening_wars(
         vec![OpeningWarSpec {
             started_on: date(),
             casus_belli: CasusBelli::Covert(CovertWarGoal::BlockadePorts),
-            attackers: vec![("BBB".into(), date())],
-            defenders: vec![("AAA".into(), date())],
+            attackers: vec![(attacker.into(), date())],
+            defenders: vec![(defender.into(), date())],
         }],
         vec![],
     );
@@ -498,9 +502,18 @@ fn privateering_stops_blockading_and_lost_light_ships_end_the_order() {
         collection: Money::ONE,
         truce_threshold: Money::ONE,
     });
-    assert!(w.blockade_coverage(1) > Money::ZERO);
+    let raid = || Command::AssignFleetPrivateer {
+        country: "BBB".into(),
+        fleet_id: 10,
+        node_id: "bay".into(),
+    };
+    let blocked = Money::new(5, 1);
+    assert_eq!(w.blockade_coverage(1), blocked);
+    w.execute(raid(), date()).unwrap();
+    assert_eq!(w.blockade_coverage(1), Money::ZERO);
+    assert_eq!(w.country_rate("AAA", ModifierKey::GlobalTradePower), 0);
     w.execute(
-        Command::AssignFleetPrivateer {
+        Command::AssignFleetProtectTrade {
             country: "BBB".into(),
             fleet_id: 10,
             node_id: "bay".into(),
@@ -508,6 +521,21 @@ fn privateering_stops_blockading_and_lost_light_ships_end_the_order() {
         date(),
     )
     .unwrap();
+    assert_eq!(w.blockade_coverage(1), blocked);
+    assert_eq!(w.country_rate("AAA", ModifierKey::GlobalTradePower), -375);
+    assert!(w.trade_projection().nodes["bay"].privateer_power.is_empty());
+    w.execute(raid(), date()).unwrap();
+    w.execute(
+        Command::CancelFleetMission {
+            country: "BBB".into(),
+            fleet_id: 10,
+        },
+        date(),
+    )
+    .unwrap();
+    assert_eq!(w.blockade_coverage(1), blocked);
+    assert!(w.trade_projection().nodes["bay"].privateer_power.is_empty());
+    w.execute(raid(), date()).unwrap();
     assert_eq!(w.blockade_coverage(1), Money::ZERO);
     assert!(w.trade_projection().nodes["bay"].privateer_power["BBB"] > Money::ZERO);
     w.naval_rules.sailor_shortage_attrition = Money::from(100);
@@ -515,4 +543,65 @@ fn privateering_stops_blockading_and_lost_light_ships_end_the_order() {
     assert!(w.trade_projection().nodes["bay"].privateer_power.is_empty());
     assert!(!w.fleets().contains_key(&10));
     assert_eq!(w.blockade_coverage(1), Money::ZERO);
+}
+
+#[test]
+fn a_defeat_cancels_an_existing_raid_at_or_above_the_truce_threshold() {
+    use crate::{Command, CovertTerm, PrivateeringRules, query::OwnedPeaceTerms};
+    for (threshold, allowed) in [(500, false), (501, true)] {
+        let mut w = conflict_between(48, "AAA", "BBB");
+        w.economy_rules.privateering = Some(PrivateeringRules {
+            power: Money::ONE,
+            monopoly: Money::ZERO,
+            collection: Money::ONE,
+            truce_threshold: Money::new(threshold, 3),
+        });
+        let raid = Command::AssignFleetPrivateer {
+            country: "BBB".into(),
+            fleet_id: 10,
+            node_id: "bay".into(),
+        };
+        w.execute(raid.clone(), date()).unwrap();
+        assert!(
+            w.trade_projection().nodes["bay"]
+                .privateer_power
+                .contains_key("BBB")
+        );
+        w.set_province_controller(3, "AAA");
+        let (quote, expected) = w
+            .covert_peace_order(
+                1,
+                "AAA",
+                "BBB",
+                OwnedPeaceTerms {
+                    covert: vec![CovertTerm::SteerTrade],
+                    ..Default::default()
+                },
+                date(),
+            )
+            .unwrap();
+        assert!(quote.accepted);
+        w.execute(
+            Command::ConcludeCovertPeace {
+                proposer: "AAA".into(),
+                expected: Box::new(expected),
+            },
+            date(),
+        )
+        .unwrap();
+        assert_eq!(w.blockade_coverage(1), Money::ZERO);
+        assert_eq!(
+            w.truce_between("AAA", "BBB").unwrap().victor.as_deref(),
+            Some("AAA")
+        );
+        assert_eq!(w.trade_node_power("bay").for_country("AAA").unwrap().0, 500);
+        assert_eq!(
+            w.trade_projection().nodes["bay"]
+                .privateer_power
+                .contains_key("BBB"),
+            allowed
+        );
+        assert_eq!(w.fleets()[&10].mission.is_some(), allowed);
+        assert_eq!(w.execute(raid, date()).is_ok(), allowed);
+    }
 }

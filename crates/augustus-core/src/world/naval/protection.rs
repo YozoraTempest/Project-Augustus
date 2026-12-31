@@ -62,6 +62,28 @@ impl World {
         })
     }
 
+    pub(in crate::world) fn cancel_prohibited_raids(
+        &mut self,
+        defeated: &BTreeSet<String>,
+        date: GameDate,
+    ) {
+        let cancelled: Vec<_> = self
+            .fleets()
+            .iter()
+            .filter_map(|(id, fleet)| {
+                let FleetMission::Privateer { node_id } = fleet.mission.as_ref()? else {
+                    return None;
+                };
+                (defeated.contains(&fleet.country)
+                    && !self.privateering_permitted_by_truce(&fleet.country, node_id, date))
+                .then_some(*id)
+            })
+            .collect();
+        for id in cancelled {
+            self.clear_protection(id);
+        }
+    }
+
     pub(super) fn clear_protection(&mut self, id: u32) {
         if self.fleets()[&id].mission.is_some() {
             let f = self.naval.fleets.get_mut(&id).unwrap();

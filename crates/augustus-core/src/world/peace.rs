@@ -2126,6 +2126,14 @@ impl World {
         for tag in owners {
             self.check_and_form_colonial_nation(&tag, date, sink.as_deref_mut());
         }
+        if let Some(winner) = victor {
+            let defeated = if attackers.contains(winner) {
+                &defenders
+            } else {
+                &attackers
+            };
+            self.cancel_prohibited_raids(defeated, date);
+        }
         Ok(scope.separate.map(|side| {
             if side == WarSide::Attacker {
                 attackers
