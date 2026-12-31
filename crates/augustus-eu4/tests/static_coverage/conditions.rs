@@ -347,13 +347,14 @@ fn capacity_is_per_faith_and_country_bonus_is_added_once() {
         let (rules,_dir)=layer("capacity",&[
             ("common/religions/sky.txt","sky = { dawn = { icon = 1 } dusk = { icon = 2 } } earth = { grove = { icon = 3 } }"),
             ("history/countries/FRA - Fen.txt","capital = 2 technology_group = belt religion = dawn"),
+            ("history/countries/ENG - Ember.txt","capital = 4 technology_group = belt religion = dawn"),
             ("history/provinces/1 - Dawn.txt","owner = FRA controller = FRA add_core = FRA base_tax = 8 base_production = 6 base_manpower = 5 religion = dusk trade_goods = reed"),
             ("history/provinces/2 - Lark.txt","owner = FRA controller = FRA add_core = FRA base_tax = 8 base_production = 6 base_manpower = 5 religion = dawn trade_goods = reed"),
             ("history/provinces/3 - Gale.txt","owner = FRA controller = FRA add_core = FRA base_tax = 8 base_production = 6 base_manpower = 5 religion = grove trade_goods = reed"),
             ("common/static_modifiers/faith.txt",&format!("base_values = {{ tolerance_own = {points} tolerance_heretic = {points} tolerance_heathen = {points} tolerance_of_heretics_capacity = {h} tolerance_of_heathens_capacity = {p} }}
             tolerance = {{ local_unrest = -0.5 }} intolerance = {{ local_unrest = -1 local_tax_modifier = 0.125 trade_goods_size_modifier = 0.2 }}")),
             ("common/event_modifiers/perks.txt","permit = { tolerance_of_heretics_capacity = 1 tolerance_of_heathens_capacity = 2 }"),
-            ("decisions/permit.txt","country_decisions = { convert = { potential = { tag = FRA } effect = { 1 = { change_religion = dawn } } } issue = { effect = { add_country_modifier = { name = permit duration = -1 } } } cancel = { effect = { remove_country_modifier = permit } } }"),
+            ("decisions/permit.txt","country_decisions = { transfer = { potential = { tag = FRA } effect = { 1 = { cede_province = ENG } 3 = { cede_province = ENG } } } convert = { potential = { tag = FRA } effect = { 1 = { change_religion = dawn } } } issue = { effect = { add_country_modifier = { name = permit duration = -1 } } } cancel = { effect = { remove_country_modifier = permit } } }"),
         ]);
         let game = opening(&stack(&[rules])).unwrap();
         let date = game.start_date();
@@ -393,7 +394,10 @@ fn capacity_is_per_faith_and_country_bonus_is_added_once() {
                 .unwrap();
             assert_eq!(paid.tax, Money::new(if points < 0 { 15 } else { 20 }, 1));
             assert_eq!(paid.production, quote.production);
-            assert!(paid.production > Money::ZERO);
+            assert_eq!(
+                paid.production,
+                Money::new(if points < 0 { 36 } else { 60 }, 2)
+            );
             eprintln!(
                 "tolerance={points} tax={} production={}",
                 paid.tax, paid.production
@@ -429,6 +433,19 @@ fn capacity_is_per_faith_and_country_bonus_is_added_once() {
             .restore(game.state())
             .unwrap();
         assert_eq!(values(&resumed.world), values(&w));
+        if points == 9 && h == 3 && p == 3 {
+            // 国教相同，只切换省主。原省主的容量加成不能留在转出的省份。
+            let mut transferred = resumed.world.clone();
+            transferred.execute(decision("transfer"), date).unwrap();
+            for id in [1, 3] {
+                assert_eq!(
+                    transferred.province(id).unwrap().owner.as_deref(),
+                    Some("ENG")
+                );
+            }
+            assert_eq!(values(&transferred), [3, 9, 3].map(Money::from));
+            assert_eq!(values(&resumed.world), [4, 9, 5].map(Money::from));
+        }
         resumed.world.execute(decision("cancel"), date).unwrap();
         assert_eq!(values(&resumed.world), expected.map(Money::from));
     }
