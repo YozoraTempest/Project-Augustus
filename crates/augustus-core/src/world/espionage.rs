@@ -359,7 +359,13 @@ impl World {
             pool.assign_spy(row.slot, task);
         }
         let mut operations = BTreeMap::new();
+        let mut modifiers = std::collections::BTreeSet::new();
         for op in snapshot.operations {
+            if let crate::espionage::CovertEffect::Modifier(id) = &op.effect
+                && !modifiers.insert((op.target.clone(), id.clone()))
+            {
+                return Err(SpyError::InvalidState);
+            }
             if op.id == 0
                 || op.id > snapshot.serial
                 || op.started_on > date
