@@ -15,9 +15,9 @@ use crate::{
 pub(crate) mod fingerprint;
 pub use fingerprint::{StateFingerprint, content_fingerprint};
 
-// Checkpoints carry the protocol alone and must reject the previous simulation rules.
-pub const PROTOCOL_VERSION: u32 = 67;
-pub const RULES_VERSION: u32 = 66;
+// Checkpoints validate the simulation protocol separately from the save schema.
+pub const PROTOCOL_VERSION: u32 = 76;
+pub const RULES_VERSION: u32 = 75;
 pub const RANDOM_VERSION: u32 = 1;
 pub type SeatId = u32;
 pub type PeerId = u32;
@@ -145,6 +145,14 @@ struct FrameState {
 }
 
 impl FrameState {
+    fn control_roster(&self, world: &World) -> crate::campaign::ControlRoster {
+        world.control_roster(
+            self.ai_enabled,
+            self.seats
+                .values()
+                .map(|s| (s.country.as_str(), s.peer.is_some())),
+        )
+    }
     fn seat_for_peer(&self, peer: PeerId) -> Option<SeatId> {
         self.seats
             .iter()
@@ -306,6 +314,13 @@ impl FrameState {
                 Control::Assign { seat, peer } => self.seats.get_mut(&seat).unwrap().peer = peer,
             }
         }
+        if frame
+            .controls
+            .iter()
+            .any(|c| matches!(c, Control::Assign { .. }))
+        {
+            world.apply_control(self.control_roster(world));
+        }
         let days = if frame.advance {
             let humans = self
                 .seats
@@ -351,7 +366,9 @@ impl FrameState {
             GameClock::restore(clock.date(), clock.speed(), Duration::ZERO),
         );
         Ok(Checkpoint {
+            schema_version: crate::SAVE_SCHEMA_VERSION,
             protocol: PROTOCOL_VERSION,
+            rules_selection: world.rules_selection().clone(),
             frame: self.clone(),
             paused: clock.is_paused(),
             game: SavedGame::capture_observing(world, &normalized),
@@ -430,6 +447,7 @@ impl Host {
             ai_enabled,
         };
         state.validate_roster(world)?;
+        world.apply_control(state.control_roster(world));
         if !local {
             world.enable_lockstep_exploration();
         }
@@ -594,7 +612,9 @@ impl Host {
 /// 帧边界的存档，不含本地视角、显示进度或调试数据。
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Checkpoint {
+    schema_version: u32,
     protocol: u32,
+    rules_selection: crate::RulesSelection,
     frame: FrameState,
     paused: bool,
     game: SavedGame,
@@ -615,16 +635,21 @@ impl Checkpoint {
         content: &World,
         buffer_window: usize,
     ) -> Result<(World, Simulation, Replica), FrameError> {
-        if self.protocol != PROTOCOL_VERSION {
+        if self.schema_version != crate::SAVE_SCHEMA_VERSION || self.protocol != PROTOCOL_VERSION {
             return Err(FrameError::Checkpoint);
         }
-        let restored = self.game.restore_with_observer(content)?;
+        let restored = self
+            .game
+            .restore_checkpoint(content, self.rules_selection)?;
         let mut world = restored.world;
         let mut simulation = restored.simulation;
         if !restored.player_country.is_empty() {
             return Err(FrameError::Checkpoint);
         }
         self.frame.validate_roster(&world)?;
+        if !world.has_control(&self.frame.control_roster(&world)) {
+            return Err(FrameError::Checkpoint);
+        }
         world.restore_lockstep_exploration();
         simulation.set_paused(self.paused);
         Ok((

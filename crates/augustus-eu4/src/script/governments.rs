@@ -606,6 +606,7 @@ fn reform_definition(
         government_abilities: Vec::new(),
         states_general_mechanic: false,
         factions: Vec::new(),
+        declares_factions: false,
         factions_frame: None,
         disallowed_trade_goods: Vec::new(),
         duration: None,
@@ -654,7 +655,11 @@ fn reform_definition(
             "post_removed_effect" => parse_effects(c, child, &mut def.post_removed_effect),
             "custom_attributes" => parse_custom_attributes(c, child, &mut def.custom_attributes),
             "government_abilities" => parse_list_block(c, child, &mut def.government_abilities),
-            "factions" => parse_list_block(c, child, &mut def.factions),
+            "factions" => {
+                def.declares_factions = true;
+                def.factions.clear();
+                parse_list_block(c, child, &mut def.factions)
+            }
             "disallowed_trade_goods" => parse_list_block(c, child, &mut def.disallowed_trade_goods),
             "states_general_mechanic" => {
                 def.states_general_mechanic |= parse_states_general_mechanic(c, child);
@@ -817,6 +822,7 @@ fn conditional(
         unsupported_modifiers,
         states_general_mechanic,
         factions,
+        declares_factions: f.get("factions").is_some(),
         duration,
         trade_city_reform,
         unsupported_keys,

@@ -27,6 +27,7 @@ pub struct Simulation {
 enum AiControl<'a> {
     Disabled,
     Enabled(&'a [&'a str]),
+    Sealed(&'a [&'a str]),
 }
 
 impl<'a> AiControl<'a> {
@@ -203,7 +204,7 @@ impl Simulation {
         if !self.clock.step_sealed_day() {
             return false;
         }
-        let ai = human_countries.map_or(AiControl::Disabled, AiControl::Enabled);
+        let ai = human_countries.map_or(AiControl::Disabled, AiControl::Sealed);
         run_day(world, self.clock.date(), ai, self.opening_date, sink);
         true
     }

@@ -44,7 +44,7 @@ EU4 1.37.5 的**零付费基础预设**包含三个扩展（Art of War、Common 
 
 开房时在正式大厅选择规则 DLC，专用服可用 `serve --list-rules-dlc` 查询本机可选项，再用 `--rules-dlc` 逐个指定。天朝和议会等功能取决于实际启用的规则。加入者需有匹配的本地内容，房间不会传送游戏资产。
 
-当前使用**存档 27、锁步协议 67、规则 66、随机算法 1、TCP v4**。单机和联机只读取 v27。联机还要求内容匹配、未经调试修改。如需保留 v1–v26 的进度，请先用仍支持迁移到 v27 的旧构建，按原游戏版本、Mod 顺序、DLC 与脚本设置读档，另存为新的 v27 文件并保留原件。详见[联机与存档](docs/模拟与联机框架.md#普通议会的存档与联机)。
+当前使用**存档 28、锁步协议 76、规则 75、随机算法 1、TCP v4**。单机和联机只读取 v28。联机还要求内容匹配、未经调试修改。旧版及未来版本存档均拒绝加载，不提供导入或转存。原文件保持不变。详见[联机与存档](docs/模拟与联机框架.md#普通议会的存档与联机)。
 
 **已知限制**。1618 年 5 月 23 日开局存在[存档恢复问题](docs/模拟与联机框架.md#恢复世界)。当前版本在真实游戏内容下出现过断线后未能恢复可见世界的情况。专服隐私与带宽检查还未完整通过，详见[已知限制](docs/模拟与联机框架.md#联机已知限制)。
 
@@ -110,9 +110,10 @@ cargo run --release --locked -p augustus-server -- serve --game-dir "<EU4_DIR>" 
 
 | 入口 | 关键参数 | 说明 |
 | --- | --- | --- |
-| `headless-sim` / Godot | `--start-date` / `--bookmark` | 指定开局日期（如 `1618.5.23`）或书签名，二者互斥；省略时采用当前内容默认书签，`--load-save` 仅接受 v27 JSON 并沿用存档日期。 |
+| `headless-sim` / Godot | `--start-date` / `--bookmark` | 指定开局日期（如 `1618.5.23`）或书签名，二者互斥；省略时采用当前内容默认书签，`--load-save` 仅接受 v28 JSON 并沿用存档日期。 |
+| `headless-sim` / `observe` / `mcp`（无头）/ `augustus-server serve` | `--difficulty` / `--lucky-nations` / `--luck-seed` | [开局难度和幸运国家](docs/GAMEPLAY_RULES.md#开局难度和幸运国家)。默认普通且关闭幸运。例如 `--difficulty hard --lucky-nations random --luck-seed 42`。 |
 | `headless-sim` | `--no-scripts` / `--mod` / `--overlays` | 关闭脚本、按顺序指定 .mod 描述符，或传入 DLC 与 Mod 内容层的 JSON 清单。 |
-| [`augustus-server`](apps/augustus-server/src/main.rs) | `--bookmark` / `--save` | `--bookmark` 同时接受日期或书签名；省略时选用当前内容默认书签（仅空目录回退 `1444.11.11`），显式传日期则作手动开局。`--save` 仅接受干净 v27 存档且与 `--bookmark` 互斥。 |
+| [`augustus-server`](apps/augustus-server/src/main.rs) | `--bookmark` / `--save` | `--bookmark` 同时接受日期或书签名；省略时选用当前内容默认书签（仅空目录回退 `1444.11.11`），显式传日期则作手动开局。`--save` 仅接受干净 v28 存档且与 `--bookmark` 互斥。 |
 | `augustus-server serve` | `--mods` / `--playset` / `--no-scripts` | 通过逗号分隔 Mod 或读取 Paradox Playset 配置内容栈；另支持 `--bind` 或互斥的 `--relay relay(s)://host:port`（可配 `--tls-ca`）、`--password`、`--admin-password`、`--max-humans`、`--observers`、`--limited-ledger`、`--auto-start-when-ready`、`--autosave-months`。 |
 | `augustus-server relay` | `--bind` / `--tls-cert` / `--tls-key` | 在主机与客户端之间配对并透明转发 v4 字节流；默认仅监听 `127.0.0.1:17780`，对外监听须同时提供证书与私钥。另支持 `--max-rooms`、`--max-rooms-per-source`、`--max-peers-per-room`、`--pending-timeout`、`--idle-timeout`。 |
 

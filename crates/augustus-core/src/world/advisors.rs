@@ -872,6 +872,34 @@ impl World {
             .sum()
     }
 
+    pub(super) fn employed_advisor_levels<'a>(
+        &'a self,
+        tag: &'a str,
+        date: GameDate,
+    ) -> impl Iterator<Item = (&'a str, u32)> + 'a {
+        self.staff(tag)
+            .filter(move |(_, p)| p.historical.is_none_or(|h| date < h.until))
+            .map(|(_, p)| (p.kind, p.skill))
+    }
+    pub(super) fn foreign_advisor_growth<'a>(
+        &'a self,
+        tag: &'a str,
+        date: GameDate,
+    ) -> impl Iterator<Item = (&'a str, Option<i64>)> + 'a {
+        self.staff(tag).filter_map(move |(slot, p)| {
+            let amount = self.script_catalog.modernization_advisors.get(p.kind)?;
+            if p.historical.is_some_and(|h| date >= h.until) {
+                return None;
+            }
+            let primary =
+                self.script_culture_group(self.country(tag)?.primary_culture.as_deref()?)?;
+            let mut rng = self.advisors.catalog.as_ref()?.origin_rng(tag, slot, p.id);
+            let (_, culture, _, _) = self.advisor_origin(tag, &p, &mut rng);
+            (self.script_culture_group(culture)? != primary)
+                .then(|| (p.kind, amount.checked_mul(p.skill.into())))
+        })
+    }
+
     pub(super) fn advisor_skills(&self, tag: &str, date: GameDate) -> [u32; 3] {
         let mut skills = [0; 3];
         for (i, p) in self.staff(tag) {

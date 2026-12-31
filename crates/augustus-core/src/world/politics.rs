@@ -879,14 +879,15 @@ impl World {
             .autonomy_changed_until
             .is_some_and(|until| date < until)
             && let Some(action) = province.autonomy_action
+            && let Some(unrest) = match action {
+                AutonomyAction::Raise => self.economy_rules.autonomy_increased_unrest,
+                AutonomyAction::Lower => self.economy_rules.autonomy_decreased_unrest,
+            }
         {
             modifiers.push(ModifierEntry {
                 scope: ModifierScope::Province,
                 source: ModifierSource::AutonomyChange,
-                value: ModifierValue::Flat(Money::from(match action {
-                    AutonomyAction::Raise => -10,
-                    AutonomyAction::Lower => 10,
-                })),
+                value: ModifierValue::Flat(unrest),
             });
         }
         Some(modifiers.finish())
@@ -960,7 +961,7 @@ impl World {
             }
         }
         let peace = rules.peace_modifiers.get(&key).copied().or_else(|| {
-            (key == ModifierKey::GlobalAutonomy).then(|| {
+            (!rules.peace_declared && key == ModifierKey::GlobalAutonomy).then(|| {
                 ModifierValue::Flat(-Money::new(
                     i64::from(self.politics_rules.autonomy_peace_decay_milli),
                     3,

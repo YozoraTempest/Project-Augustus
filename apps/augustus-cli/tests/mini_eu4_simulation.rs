@@ -4504,7 +4504,11 @@ fn session_load_reuses_opening_content_after_dynamic_colonial_nation() {
     assert_eq!(saved_after["ok"], true, "{saved_after}");
 
     let incompatible = directory.path().join("incompatible.json");
-    for version in [13, augustus_core::SAVE_SCHEMA_VERSION + 1] {
+    for version in [
+        13,
+        augustus_core::SAVE_SCHEMA_VERSION - 1,
+        augustus_core::SAVE_SCHEMA_VERSION + 1,
+    ] {
         let bytes = serde_json::to_vec(&json!({"schema_version":version})).unwrap();
         fs::write(&incompatible, &bytes).unwrap();
         let rejected = client.call("session_load", json!({"path": incompatible}));

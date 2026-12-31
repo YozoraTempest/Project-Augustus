@@ -13,6 +13,14 @@ pub enum ShipKind {
     Transport,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SpecialShip {
+    Geobukseon,
+    Galleass,
+    VocIndiamen,
+}
+
 impl ShipKind {
     pub const ALL: [Self; 4] = [Self::Light, Self::Heavy, Self::Galley, Self::Transport];
     pub const fn id(self) -> &'static str {
@@ -144,7 +152,20 @@ pub(crate) struct PendingShipLoss {
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub(crate) struct NavalState {
+    #[serde(
+        default,
+        skip_serializing_if = "BTreeMap::is_empty",
+        deserialize_with = "crate::unique_map::deserialize"
+    )]
+    pub special_ships: BTreeMap<u32, SpecialShip>,
+    #[serde(
+        default,
+        skip_serializing_if = "BTreeMap::is_empty",
+        deserialize_with = "crate::unique_map::deserialize"
+    )]
+    pub ship_payments: BTreeMap<u32, (Money, u32)>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub pending_ship_losses: BTreeMap<u32, PendingShipLoss>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
@@ -155,7 +176,7 @@ pub(crate) struct NavalState {
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub cargo: BTreeMap<u32, BTreeMap<u32, Army>>,
     pub orders: BTreeMap<u32, Vec<ShipOrder>>,
-    // Absent entries are full pools, including when opening old v4 saves.
+    // Absent entries are full pools.
     pub sailors: BTreeMap<String, u32>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub months_at_sea: BTreeMap<u32, u32>,

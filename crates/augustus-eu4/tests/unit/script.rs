@@ -4910,8 +4910,9 @@ fn real_eu4_government_mechanics_assembly_counts() {
             .iter()
             .any(|v| v.power_id == "militarized_society" && v.amount == -1_000_000)
     );
-    assert_eq!(modifiers_with_power_values, 44);
-    assert_eq!(modifier_power_values, 90);
+    check_static_power_sources(&ContentStack::single_base(&root), &catalog);
+    assert_eq!(modifiers_with_power_values, 53);
+    assert_eq!(modifier_power_values, 107);
     for (id, power, amount) in [
         ("army_tradition", "militarized_society", 100_000),
         ("navy_tradition", "arabic_trade_influence_power", 200_000),
@@ -4939,7 +4940,6 @@ fn real_eu4_government_mechanics_assembly_counts() {
         );
     }
     for (mid, pid) in [
-        ("council_of_ten", "authority_power"),
         ("persian_influence_mechanic", "persian_influence"),
         ("the_three_royal_fires_mechanic", "asha_vahishta"),
     ] {
@@ -5055,26 +5055,14 @@ fn real_eu4_government_mechanics_assembly_counts() {
         )
     );
     let arabic = catalog.mechanic_support("arabic_trade_influence");
-    assert!(!arabic.supported);
-    assert!(
-        arabic
-            .gaps
-            .iter()
-            .any(|gap| gap.code == SupportGapCode::UnsupportedTrigger)
-    );
-    assert!(
-        arabic
-            .gaps
-            .iter()
-            .any(|gap| gap.code == SupportGapCode::UnverifiedSource)
-    );
+    assert!(arabic.supported, "{arabic:?}");
+    assert!(arabic.gaps.iter().all(|gap| !gap.category.is_blocking()));
     let modernization =
         catalog.power_support("russian_modernization_mechanic", "russian_modernization");
-    assert!(!modernization.supported);
-    assert_eq!(
-        modernization.first_block,
-        Some(SupportGapCode::UnverifiedSource)
-    );
+    assert!(modernization.supported, "{modernization:?}");
+    let authority = catalog.power_support("council_of_ten", "authority_power");
+    assert!(authority.supported, "{authority:?}");
+    assert_eq!(catalog.modernization_advisors.len(), 21);
     assert!(
         catalog
             .interaction_support("russian_mechanic", "RUSABIL_SUDEBNIK")
@@ -5091,7 +5079,7 @@ fn real_eu4_government_mechanics_assembly_counts() {
     );
     let arabic_power =
         catalog.power_support("arabic_trade_influence", "arabic_trade_influence_power");
-    assert!(!arabic_power.supported);
+    assert!(arabic_power.supported, "{arabic_power:?}");
     let arabic_def = rules
         .mechanic("arabic_trade_influence")
         .unwrap()
@@ -5116,17 +5104,13 @@ fn real_eu4_government_mechanics_assembly_counts() {
         }));
     }
     assert!(
-        arabic_power
+        !arabic_power
             .gaps
             .iter()
             .any(|gap| gap.code == SupportGapCode::UnsupportedTrigger)
     );
-    assert!(
-        arabic_power
-            .gaps
-            .iter()
-            .any(|gap| gap.code == SupportGapCode::UnverifiedSource)
-    );
+    assert_eq!(catalog.trade_advisors.len(), 1);
+    assert_eq!(catalog.trade_privileges.len(), 1);
 
     let summary = format!(
         "mechanics={} declarations={} powers={} unique_powers={} interactions={} unique_interactions={}\nrefs={} direct_refs={} conditional_refs={} direct_blocks={} conditional_blocks={} unique_ref_ids={} counts_sum={} missing_refs={}\nblocks both={} only_interactions={} only_powers={} alert_icons={}\npower fields min={} default={} base_growth={} monarch={} reset={} reset_yes={} dev_scaled={} dev_capped={} dev_cap={} increases_no={} is_good_yes={} is_good_no={} show_before={} gui={} modifiers={} scaled={} reverse={} range={} mechanic_power_values={} on_max={} on_min={}\ninteraction fields cost_type={} cost={} cooldown={} zero={} positive={} missing={} token={} desc={} gui={} icon={} center={} ai_chance={} ai_empty={} ai_missing={} effect_empty={}\ngaps missing_cooldown={} missing_cost_amount={} cost_without_type={} unsupported_trigger={} unsupported_effect={} unsupported_key={} supported_interactions={}\nmodifiers_with_power_values={} modifier_power_values={} mechanics_diagnostics={} mechanics_invalid={}\nsupport_gap_codes={gap_codes:?}\n",
@@ -15524,6 +15508,91 @@ fn real_prussian_stages_settle_only_the_enabled_power_over_capacity() {
     };
     let make_world =
         |reform: &str, tax, limit| nation_with("monarchy", reform, tax, limit, Money::ZERO);
+    let mut winds = RulesPreset::Base1375Free.selection();
+    winds
+        .dlcs
+        .push("dlc/dlc136_winds_of_change/dlc136.zip".into());
+    let winds_stack =
+        assemble_rules(std::path::Path::new(&root), &ModCatalog::default(), winds).unwrap();
+    let (winds, _) = crate::compile_script_catalog(&winds_stack.stack);
+    assert!(winds.enabled_dlcs.contains("Winds of Change"));
+    let winds = std::sync::Arc::new(winds);
+    for (kind, reform, mid, pid) in [
+        (
+            "republic",
+            "venice_merchants_reform",
+            "council_of_ten",
+            "authority_power",
+        ),
+        (
+            "monarchy",
+            "arabic_plutocracy_reform",
+            "arabic_trade_influence",
+            "arabic_trade_influence_power",
+        ),
+    ] {
+        let inactive = nation_with(kind, reform, 10, 20, Money::ZERO);
+        assert_ne!(inactive.has_government_mechanic("RIV", mid), Some(true));
+        let mut world = inactive.with_script_catalog(winds.clone());
+        assert_eq!(world.has_government_mechanic("RIV", mid), Some(true));
+        let report = winds.power_support(mid, pid);
+        assert!(report.supported, "{report:?}");
+        let merchant_base = world
+            .country_modifier_breakdown("RIV", ModifierKey::PlacedMerchantPower)
+            .unwrap()
+            .flat_total;
+        let start = if kind == "republic" { 95_000 } else { 50_000 };
+        world
+            .change_government_power(
+                "RIV",
+                mid,
+                pid,
+                PowerChange::AddMilli(start),
+                date,
+                None,
+                None,
+            )
+            .unwrap();
+        let before = world
+            .power_monthly_breakdown("RIV", mid, pid, date, None)
+            .unwrap();
+        println!("{pid} {before:?}");
+        assert!(before.monthly_micro < 0);
+        if kind == "republic" {
+            assert_eq!(
+                world
+                    .country_modifier_breakdown("RIV", ModifierKey::MinLocalAutonomy)
+                    .unwrap()
+                    .flat_total,
+                Money::from(19)
+            );
+            assert!(
+                world
+                    .country_modifier_breakdown("RIV", ModifierKey::CannotDeclareWar)
+                    .unwrap()
+                    .flat_total
+                    > Money::ZERO
+            );
+        } else {
+            assert_eq!(
+                world
+                    .country_modifier_breakdown("RIV", ModifierKey::PlacedMerchantPower)
+                    .unwrap()
+                    .flat_total,
+                merchant_base + Money::new(75, 1)
+            );
+        }
+        let mut sim = Simulation::new(date);
+        sim.advance_days(&mut world, 1, Some("RIV"));
+        let actual = world
+            .power_balance("RIV", mid, pid, sim.clock().date(), None)
+            .unwrap();
+        println!("{pid} {} {}", actual.value_milli, actual.remainder_micro);
+        assert!(actual.value_milli < start);
+        if kind == "republic" {
+            assert_eq!(world.government_factions("RIV").unwrap().len(), 3);
+        }
+    }
     let modern = "russian_modernization_mechanic";
     let power = "russian_modernization";
     let def = catalog
@@ -15554,29 +15623,80 @@ fn real_prussian_stages_settle_only_the_enabled_power_over_capacity() {
                 "{reform}"
             );
             assert_eq!(state.country("RIV").unwrap().finances.inflation, amount);
+            let mut unverified = catalog.as_ref().clone();
+            unverified.partial_monthly_keys.clear();
+            let blocked = state.clone().with_script_catalog(unverified);
+            assert!(matches!(
+                blocked.power_monthly_breakdown("RIV", modern, power, date, None),
+                Err(augustus_core::MechanicError::Unsupported {
+                    first: augustus_core::SupportGapCode::UnverifiedSource,
+                    ..
+                })
+            ));
+            assert!(
+                blocked
+                    .government_mechanics("RIV")
+                    .unwrap()
+                    .power(modern, power)
+                    .is_none()
+            );
+            state
+                .change_government_power(
+                    "RIV",
+                    modern,
+                    power,
+                    PowerChange::AddMilli(50_000),
+                    date,
+                    None,
+                    None,
+                )
+                .unwrap();
+            let mut without_inflation = catalog.as_ref().clone();
+            without_inflation
+                .country_power_modifiers
+                .remove("inflation");
+            let mut control = state.clone().with_script_catalog(without_inflation);
+            let mut expected_delta = 0;
+            let mut control_sim = Simulation::new(date);
             let mut sim = Simulation::new(date);
             for days in [1, 31] {
                 let now = sim.clock().date();
-                assert!(matches!(
-                    state.power_monthly_breakdown("RIV", modern, power, now, None),
-                    Err(augustus_core::MechanicError::Unsupported {
-                        first: augustus_core::SupportGapCode::UnverifiedSource,
-                        ..
-                    })
-                ));
+                let preview = state
+                    .power_monthly_breakdown("RIV", modern, power, now, None)
+                    .unwrap();
+                assert!(preview.ruler_unverified);
+                if days == 1 {
+                    assert_eq!(
+                        preview.monthly_sources_micro,
+                        if amount.is_zero() { 0 } else { -12500 }
+                    );
+                }
                 sim.advance_days(&mut state, days, Some("RIV"));
                 let restored = augustus_core::SavedGame::capture(&state, &sim, "RIV")
                     .restore(&state)
                     .unwrap();
                 state = restored.world;
                 sim = restored.simulation;
-                assert!(
-                    state
-                        .government_mechanics("RIV")
-                        .unwrap()
-                        .power(modern, power)
-                        .is_none()
+                let actual = state
+                    .power_balance("RIV", modern, power, sim.clock().date(), None)
+                    .unwrap();
+                println!(
+                    "{reform} {amount} {days} {} {}",
+                    actual.value_milli, actual.remainder_micro
                 );
+                control_sim.advance_days(&mut control, days, Some("RIV"));
+                let other = control
+                    .power_balance("RIV", modern, power, sim.clock().date(), None)
+                    .unwrap();
+                let difference = (actual.value_milli - other.value_milli) * 1000
+                    + i64::from(actual.remainder_micro)
+                    - i64::from(other.remainder_micro);
+                let inflation = state.country("RIV").unwrap().finances.inflation;
+                println!("inflation {inflation} delta {difference}");
+                expected_delta +=
+                    i64::try_from((inflation * Money::from(-10_000)).round()).unwrap();
+                assert_eq!(difference, expected_delta);
+                assert!(actual.value_milli < preview.balance.value_milli);
             }
             let mut lost = state.government_rules().clone();
             for condition in &mut lost.reforms.get_mut(reform).unwrap().conditionals {
@@ -16201,4 +16321,178 @@ fn country_power_links_respect_layer_order_invalid_amounts_and_event_names() {
     );
     assert!(!event.country_power_modifiers.contains("war_exhaustion"));
     assert!(!event.tradition_modifiers.contains("navy_tradition"));
+}
+
+#[test]
+fn political_rates_follow_layer_replacement_and_reject_unknown_power_conditions() {
+    let (access, _) = layered_declaration_catalog(&[&[
+        (
+            "common/cultures/islands.txt",
+            "coastal = { country = { has_samurai = yes } province = { local_has_samurai = yes } east = { primary = AAA } west = { province = { local_has_samurai = no } } }",
+        ),
+        (
+            "common/static_modifiers/port.txt",
+            "port = { local_has_geobukseon = yes local_has_geobukseon = no local_has_voc_indiamen = yes }",
+        ),
+    ]]);
+    assert!(access.culture_permits["east"].contains(&ModifierKey::LocalHasSamurai));
+    assert!(!access.culture_permits["west"].contains(&ModifierKey::LocalHasSamurai));
+    assert!(access.culture_permits["west"].contains(&ModifierKey::HasSamurai));
+    assert_eq!(
+        access.port_permits,
+        [ModifierKey::LocalHasVocIndiamen].into()
+    );
+    let base = [
+        (
+            "common/government_mechanics/court.txt",
+            "russian_modernization_mechanic = { available = { always = yes } powers = { russian_modernization = { max = 100 } } }",
+        ),
+        (
+            "common/factions/court.txt",
+            "guild = { always = yes modifier = { global_tax_modifier = 0.12 } }",
+        ),
+        (
+            "common/static_modifiers/base.txt",
+            "army_tradition = { guild_influence = 0.7 allowed_samurai_fraction = 0.7 }",
+        ),
+        (
+            "common/advisortypes/court.txt",
+            "scribe = { skill_scaled_modifier = { trigger = { owner = { has_government_mechanic = russian_modernization_mechanic NOT = { culture_group = PREV } } } modifier = { monthly_russian_modernization = 0.025 } } }",
+        ),
+        (
+            "common/estate_privileges/court.txt",
+            "scribe_rights = { benefits = { russian_modernization_gain_modifier = 0.12 } }",
+        ),
+    ];
+    for (body, expected) in [
+        ("guild_influence = 1 guild_influence = 0.2", Some(2)),
+        ("guild_influence = 0", Some(0)),
+        ("guild_influence = bad", None),
+        ("", None),
+    ] {
+        let text = format!("army_tradition = {{ {body} }}");
+        let (catalog, _) =
+            layered_declaration_catalog(&[&base, &[("common/static_modifiers/zzz.txt", &text)]]);
+        let rates = catalog.political_rates.get("army_tradition");
+        assert_eq!(
+            rates.and_then(|v| v.get("guild_influence")).copied(),
+            expected.map(|v| augustus_core::Money::new(v, 1))
+        );
+        assert!(rates.is_none_or(|v| !v.contains_key("allowed_samurai_fraction")));
+        assert_eq!(catalog.modernization_advisors["scribe"], 25_000);
+        assert_eq!(
+            catalog.modernization_privileges["scribe_rights"][0].amount,
+            120_000
+        );
+        assert!(
+            catalog
+                .power_support("russian_modernization_mechanic", "russian_modernization")
+                .supported
+        );
+    }
+    let (catalog, _) = layered_declaration_catalog(&[
+        &base,
+        &[(
+            "common/advisortypes/court.txt",
+            "scribe = { skill_scaled_modifier = { trigger = { always = yes } modifier = { monthly_russian_modernization = 0.02 } } }",
+        )],
+    ]);
+    assert!(catalog.modernization_advisors.is_empty());
+    assert!(
+        !catalog
+            .power_support("russian_modernization_mechanic", "russian_modernization")
+            .supported
+    );
+}
+
+fn check_static_power_sources(
+    stack: &ContentStack,
+    catalog: &augustus_core::script::ScriptCatalog,
+) {
+    let rules = &catalog.government_rules;
+    let mut groups = [0usize; 4];
+    let mut gain = 0;
+    super::for_file(
+        stack,
+        "common/static_modifiers",
+        &mut Vec::new(),
+        |_, fields, _| {
+            for block in fields {
+                for entry in block.fields {
+                    let Some(key) = rules.resolve_generated_power_key(&entry.key) else {
+                        continue;
+                    };
+                    let (mid, power) = rules
+                        .mechanics
+                        .iter()
+                        .find_map(|(mid, m)| m.power(&key.power_id).map(|p| (mid, p)))
+                        .unwrap();
+                    let linked = catalog.modifiers.get(&block.key).is_some_and(|def| {
+                        def.power_values
+                            .iter()
+                            .any(|v| v.power_id == key.power_id && v.kind == key.kind)
+                    });
+                    let monthly = key.kind == augustus_core::PowerModifierValueKind::Monthly;
+                    gain += usize::from(!monthly);
+                    let group = if !linked {
+                        0
+                    } else if !catalog.power_support(mid, &key.power_id).supported {
+                        1
+                    } else if monthly && power.increases_with_global == Some(false) {
+                        2
+                    } else {
+                        3
+                    };
+                    groups[group] += 1;
+                    println!("{} {} {}", block.key, entry.key, group);
+                }
+            }
+        },
+    );
+    println!("resources {groups:?} gain {gain}");
+    assert_eq!(groups, [13, 26, 6, 39]);
+    assert_eq!(groups.iter().sum::<usize>(), 84);
+    assert_eq!(gain, 2);
+}
+
+#[test]
+#[ignore = "requires local EU4 1.37.5 with the full DLC set"]
+fn real_power_sources_with_default_and_all_packs() {
+    use crate::assets::{
+        dlc::{RulesPreset, assemble_rules, rule_packs},
+        mods::ModCatalog,
+    };
+    let root = std::path::PathBuf::from(std::env::var_os("EU4_GAME_DIR").unwrap());
+    let mut all = RulesPreset::PureFiles.selection();
+    all.dlcs = rule_packs(&root)
+        .unwrap()
+        .into_iter()
+        .map(|pack| pack.id)
+        .collect();
+    for (selection, n) in [(RulesPreset::Base1375Free.selection(), 7), (all, 67)] {
+        let mounted = assemble_rules(&root, &ModCatalog::default(), selection).unwrap();
+        assert_eq!(mounted.selection.dlcs.len(), n);
+        println!("DLC count {n}");
+        let (catalog, _) = crate::compile_script_catalog(&mounted.stack);
+        check_static_power_sources(&mounted.stack, &catalog);
+        assert!(catalog.culture_permits["togoku"].contains(&ModifierKey::HasSamurai));
+        assert!(catalog.culture_permits["togoku"].contains(&ModifierKey::LocalHasSamurai));
+        assert!(catalog.culture_permits["castillian"].contains(&ModifierKey::LocalHasTercio));
+        assert!(
+            catalog
+                .port_permits
+                .contains(&ModifierKey::LocalHasGeobukseon)
+        );
+        assert!(
+            catalog
+                .port_permits
+                .contains(&ModifierKey::LocalHasVocIndiamen)
+        );
+        assert!(catalog.faction_effects.contains_key("rr_jacobins"));
+        assert!(catalog.faction_effects.contains_key("mr_aristocrats"));
+        assert_eq!(
+            catalog.political_rates["army_tradition"]["allowed_samurai_fraction"],
+            augustus_core::Money::new(1, 1)
+        );
+    }
 }

@@ -17,6 +17,24 @@ pub enum StaticBinding {
     Unsupported,
 }
 
+pub(crate) fn campaign_block(block: &str) -> bool {
+    matches!(
+        block,
+        "ai_nation"
+            | "luck"
+            | "difficulty_very_easy_player"
+            | "difficulty_easy_player"
+            | "difficulty_normal_player"
+            | "difficulty_hard_player"
+            | "difficulty_very_hard_player"
+            | "difficulty_very_easy_ai"
+            | "difficulty_easy_ai"
+            | "difficulty_normal_ai"
+            | "difficulty_hard_ai"
+            | "difficulty_very_hard_ai"
+    )
+}
+
 /// 未纳入此处装配的块、键或作用域返回 None，不能据此推断其他领域不支持。
 pub fn resolve_binding(block: &str, field: &str, scope: ModifierScope) -> Option<StaticBinding> {
     use ModifierKey::*;
@@ -45,6 +63,9 @@ pub fn resolve_binding(block: &str, field: &str, scope: ModifierScope) -> Option
             ("devastation" | "prosperity", "local_development_cost") => {
                 Some(Modifier(LocalDevelopmentCost))
             }
+            ("autonomy_increased" | "autonomy_decreased", "local_unrest") => {
+                Some(Modifier(LocalUnrest))
+            }
             ("prosperity", "local_autonomy") => Some(Modifier(MonthlyAutonomyChange)),
             ("devastation", "supply_limit_modifier") => Some(Modifier(SupplyLimitModifier)),
             ("occupied" | "under_siege" | "devastation", "local_institution_spread") => {
@@ -71,6 +92,9 @@ pub fn resolve_binding(block: &str, field: &str, scope: ModifierScope) -> Option
         return Some(Modifier(MonthlyHeirClaimIncrease));
     }
     let key = loyalty_key(field).or_else(|| script::parse_modifier_key(field))?;
+    if campaign_block(block) {
+        return Some(Modifier(key));
+    }
     Some(match (block, key) {
         (
             "army_tradition",
@@ -95,6 +119,8 @@ pub fn resolve_binding(block: &str, field: &str, scope: ModifierScope) -> Option
             | BurghersLoyaltyModifier
             | VaisyasLoyaltyModifier,
         ) => Modifier(key),
+        ("low_army_professionalism", MercenaryCost | MercenaryManpower)
+        | ("high_army_professionalism", SiegeAbility) => Settlement(key),
         ("navy_tradition", PrivateerEfficiency) => Unsupported,
         ("bankruptcy" | "corruption", MonthlyMandate)
         | ("bankruptcy", GreatProjectUpgradeCost | MonthlyFervorIncrease) => Settlement(key),
@@ -168,8 +194,6 @@ pub fn resolve_binding(block: &str, field: &str, scope: ModifierScope) -> Option
         ("base_values", GlobalMissionaryStrength) if field == "local_missionary_strength" => {
             Unsupported
         }
-        // TraditionAccount 使用固定基础衰减，不读取该声明。独立来源仍可调整衰减率。
-        ("base_values", NavyTraditionDecay) => Unsupported,
         ("base_values", MonthlyMandate | YearlyMeritocracy | VassalIncome) => Settlement(key),
         (
             "base_values",

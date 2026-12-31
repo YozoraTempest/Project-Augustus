@@ -55,6 +55,7 @@ mod modifier;
 mod movement;
 mod naval;
 pub mod script;
+pub use naval::SpecialShip;
 pub use naval::{
     Fleet, FleetMission, NavalError, NavalRules, ShipCondition, ShipDefinition, ShipKind,
     ShipOrder, ShipQuote, TransportLoad, Voyage,
@@ -110,6 +111,7 @@ mod unique_map;
 mod war;
 mod world;
 pub use court::{CourtSyncSnapshot, MonarchDeathOutcome, PersonId};
+pub use world::campaign;
 pub use world::capital::{CapitalAction, CapitalRules, TradeCenter, TradeCentersAndPorts};
 pub use world::{
     AspectChange, CenterProgress, ChurchAccount, ChurchState, FaithInteractionsSyncSnapshot, court,
@@ -149,7 +151,9 @@ pub use diplomacy::{
 pub use dirty::{DirtyDomains, WorldChangeLog};
 pub use economy::{CountryFinances, MonthlyBudget, MonthlySettlement};
 pub use events::{EventKind, EventSink, EventType, FervorFocusChangeReason, SimulationEvent};
-pub use loan::{BankruptcyState, EconomyError, EconomyRules, Loan};
+pub use loan::{
+    BankruptcyState, EconomyError, EconomyRules, Loan, SubjectBenefit, SubjectBenefits,
+};
 pub use manpower::{ManpowerPool, ManpowerRules, ManpowerSummary};
 pub use military::{
     Army, ArmyRows, Leader, LeaderError, LeaderHistory, LeaderKind, MilitaryRules, MilitaryState,

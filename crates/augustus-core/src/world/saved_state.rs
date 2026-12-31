@@ -725,6 +725,7 @@ impl World {
         restore: crate::save::WorldRestore,
     ) -> Result<Self, SaveError> {
         let crate::save::WorldRestore {
+            campaign,
             court,
             church,
             administration,
@@ -743,6 +744,7 @@ impl World {
             wars,
             rebels,
             exploration,
+            faction_accounts,
             traditions,
             government,
             script,
@@ -1063,6 +1065,7 @@ impl World {
             .map_err(SaveError::InvalidDomain)?;
         // Government state must exist before estates, absolutism and derived checks read it.
         restored.validate_government_state(government)?;
+        restored.restore_factions(faction_accounts)?;
         restored.restore_government_mechanics(date)?;
         restored.restore_faith_resources(date)?;
         restored.restore_estates(script.estates)?;
@@ -1086,6 +1089,9 @@ impl World {
         }
         // The great-power restore validates the generations before rebuilding its scoreboard.
         restored.restore_great_powers(date, great_powers)?;
+        restored.campaign_rules = self.campaign_rules.clone();
+        restored.modifier_keys.sources.take();
+        restored.restore_campaign(campaign)?;
         if lineage.history.last().is_some_and(|edge| edge.date > date) {
             return Err(SaveError::InvalidDomain("game.lineage".into()));
         }

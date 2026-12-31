@@ -9,6 +9,26 @@ use augustus_core::{
 pub(crate) fn parse_modifier_key(key: &str) -> Option<ModifierKey> {
     use ModifierKey::*;
     Some(match key {
+        "local_has_samurai" => LocalHasSamurai,
+        "local_has_tercio" => LocalHasTercio,
+        "local_has_geobukseon" => LocalHasGeobukseon,
+        "local_has_galleass" => LocalHasGalleass,
+        "local_has_voc_indiamen" => LocalHasVocIndiamen,
+        "has_samurai" => HasSamurai,
+        "allowed_samurai_fraction" => AllowedSamuraiFraction,
+        "amount_of_samurai" => AmountOfSamurai,
+        "has_tercio" => HasTercio,
+        "allowed_tercio_fraction" => AllowedTercioFraction,
+        "amount_of_tercio" => AmountOfTercio,
+        "has_geobukseon" => HasGeobukseon,
+        "allowed_geobukseon_fraction" => AllowedGeobukseonFraction,
+        "amount_of_geobukseon" => AmountOfGeobukseon,
+        "has_galleass" => HasGalleass,
+        "allowed_galleass_fraction" => AllowedGalleassFraction,
+        "amount_of_galleass" => AmountOfGalleass,
+        "has_voc_indiamen" => HasVocIndiamen,
+        "allowed_voc_indiamen_fraction" => AllowedVocIndiamenFraction,
+        "amount_of_voc_indiamen" => AmountOfVocIndiamen,
         "movement_speed" => MovementSpeed,
         "land_attrition" => LandAttrition,
         "reinforce_speed" => ReinforceSpeed,
@@ -23,6 +43,8 @@ pub(crate) fn parse_modifier_key(key: &str) -> Option<ModifierKey> {
         "transport_cost" => TransportCost,
         "infantry_cost" => InfantryCost,
         "mercenary_cost" => MercenaryCost,
+        "mercenary_manpower" => MercenaryManpower,
+        "merc_maintenance_modifier" => MercMaintenanceModifier,
         "global_regiment_cost" => GlobalRegimentCost,
         "naval_maintenance_modifier" => NavalMaintenanceModifier,
         "global_ship_cost" => GlobalShipCost,
@@ -228,6 +250,7 @@ pub(crate) fn parse_modifier_key(key: &str) -> Option<ModifierKey> {
         "free_dip_policy" => FreeDipPolicy,
         "free_mil_policy" => FreeMilPolicy,
         "move_capital_cost_modifier" => MoveCapitalCostModifier,
+        "army_tradition_decay" => ArmyTraditionDecay,
         "navy_tradition_decay" => NavyTraditionDecay,
         "allowed_num_of_buildings" => AllowedNumOfBuildings,
         "local_sailors_modifier" => LocalSailorsModifier,
@@ -289,12 +312,10 @@ pub(super) fn parse_personality_modifier(
 ) -> Option<(ModifierKey, ModifierValue)> {
     use ModifierKey::*;
     let kind = match key {
-        "army_tradition_decay" => ArmyTraditionDecay,
         "available_province_loot" => AvailableProvinceLoot,
         "leader_land_manuever" => LeaderLandManeuver,
         "leader_land_shock" => LeaderLandShock,
         "leader_naval_shock" => LeaderNavalShock,
-        "merc_maintenance_modifier" => MercMaintenanceModifier,
         "monthly_blood" => MonthlyBlood,
         "raze_power_gain" => RazePowerGain,
         "ship_durability" => ShipDurability,
@@ -336,7 +357,17 @@ pub(crate) fn modifier_value(
         return Some((kind, ModifierValue::Flat(amount)));
     }
     let value = match kind {
-        HostileAttrition
+        AllowedSamuraiFraction
+        | AmountOfSamurai
+        | AllowedTercioFraction
+        | AmountOfTercio
+        | AllowedGeobukseonFraction
+        | AmountOfGeobukseon
+        | AllowedGalleassFraction
+        | AmountOfGalleass
+        | AllowedVocIndiamenFraction
+        | AmountOfVocIndiamen
+        | HostileAttrition
         | LocalMonthlyDevastation
         | LocalProsperityGrowth
         | GoverningCapacity

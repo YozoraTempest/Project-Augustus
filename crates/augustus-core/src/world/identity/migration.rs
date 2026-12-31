@@ -241,8 +241,10 @@ impl World {
                 m.tag(&mut x.besieger)
             }
         }
+        self.campaign.migrate(m);
         m.account(&mut self.administration_expansions);
         m.account(&mut self.land_conditions.states);
+        m.account(&mut self.faction_accounts);
         m.account(&mut self.traditions);
         m.account(&mut self.corruption);
         m.account(&mut self.government_attributes);

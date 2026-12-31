@@ -192,7 +192,9 @@ impl<'de> Visitor<'de> for Check<'_> {
                     "government_balances" => parent == "game.countries",
                     "devotion_milli" | "republican_tradition_milli" | "horde_unity_milli" => false,
                     "rules_selection" => parent.is_empty(),
-                    "administration" | "trade_companies" | "traditions" => parent == "game",
+                    "campaign" | "administration" | "trade_companies" | "traditions" => {
+                        parent == "game"
+                    }
                     "state_maintenance_remainder" => parent == "game.countries.finances",
                     "state_maintenance" => parent == "game.countries.finances.last_settlement",
                     "global_flag_dates" => parent == "game.script",
@@ -267,6 +269,8 @@ impl<'de> Visitor<'de> for Check<'_> {
         let required: &[&str] = match parent {
             "game.diplomacy" => &["succession"],
             "game" => &[
+                "campaign",
+                "naval",
                 "administration",
                 "trade_companies",
                 "traditions",

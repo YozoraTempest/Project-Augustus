@@ -6,6 +6,7 @@ use super::{ModifierKey, World};
 #[derive(Debug, Clone, Copy, Default)]
 pub(super) struct Sources {
     pub age: bool,
+    pub campaign: bool,
     pub institution: bool,
     pub center_province: bool,
     pub center_area: bool,
@@ -22,6 +23,7 @@ pub(super) struct Sources {
     pub technology: bool,
     pub colony: bool,
     pub subject_overlord: bool,
+    pub subject: bool,
 }
 
 impl World {
@@ -45,6 +47,11 @@ impl World {
             }
             mark(&mut entries[i]);
         };
+        for values in self.campaign_rules.modifiers.values() {
+            for &key in values.keys() {
+                include(key, |s| s.campaign = true)
+            }
+        }
         let age = &self.age_rules;
         for &(key, _) in age
             .golden_era_modifiers
@@ -104,6 +111,14 @@ impl World {
             .flat_map(|r| &r.modifier_overlord)
         {
             include(key, |s| s.subject_overlord = true);
+        }
+        for pair in self.economy_rules.subject_benefits.values() {
+            for &key in pair.subject.values().flat_map(|b| b.values.keys()) {
+                include(key, |s| s.subject = true);
+            }
+            for &key in pair.overlord.values().flat_map(|b| b.values.keys()) {
+                include(key, |s| s.subject_overlord = true);
+            }
         }
         let ideas = &self.idea_rules;
         for effect in ideas.national.values().flat_map(|n| &n.traditions).chain(

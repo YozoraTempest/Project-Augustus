@@ -134,6 +134,7 @@ impl<'a> Text<'a> {
         for (source, value) in entries {
             let reform = capacity && matches!(&source, ModifierSource::GovernmentReform { .. });
             let (source, level) = match source {
+                ModifierSource::Campaign { block } => (block, String::new()),
                 ModifierSource::AnnexedSubjects => ("annexers_legacy".into(), String::new()),
                 ModifierSource::LargeColonialNation { .. } => {
                     ("large_colonial_nation".into(), String::new())
@@ -145,6 +146,7 @@ impl<'a> Text<'a> {
                 } => (upgrade_id, subject_tag),
                 ModifierSource::Prestige => ("prestige".into(), String::new()),
                 ModifierSource::Mercantilism => ("mercantilism".into(), String::new()),
+                ModifierSource::GovernmentBasis { id } => (id.clone(), String::new()),
                 ModifierSource::Legitimacy => ("legitimacy".into(), String::new()),
                 ModifierSource::BaseRule => ("base_values".into(), String::new()),
                 ModifierSource::GoldenEra => ("in_golden_era".into(), String::new()),
@@ -236,6 +238,15 @@ impl<'a> Text<'a> {
                 }
                 ModifierSource::GovernmentRank { rank } => ("GOV_RANK".into(), format!(" {rank}")),
                 ModifierSource::Tradition { id, .. } => (id, String::new()),
+                ModifierSource::ArmyProfessionalism { high, .. } => (
+                    (if high {
+                        "high_army_professionalism"
+                    } else {
+                        "low_army_professionalism"
+                    })
+                    .into(),
+                    String::new(),
+                ),
                 ModifierSource::GovernmentPower { power_id, .. } => (power_id, String::new()),
                 ModifierSource::FaithResource { section, .. } => (section, String::new()),
                 ModifierSource::FervorFocus { focus_id } => (focus_id, String::new()),

@@ -17,6 +17,15 @@ use std::{
 
 #[derive(Args, Clone, Debug, Default)]
 pub struct ContentArgs {
+    /// 新局难度 very_easy、easy、normal、hard 或 very_hard
+    #[arg(long)]
+    pub difficulty: Option<String>,
+    /// 新局幸运国家 off、historical 或 random
+    #[arg(long)]
+    pub lucky_nations: Option<String>,
+    /// 随机幸运国家独立种子
+    #[arg(long)]
+    pub luck_seed: Option<u64>,
     /// 新开局仅使用本体文件，不挂载规则 DLC
     #[arg(long)]
     pub pure_files: bool,
@@ -45,6 +54,13 @@ enum OverlayKind {
 }
 
 impl ContentArgs {
+    pub fn campaign(&self) -> Result<augustus_core::campaign::CampaignOptions, &'static str> {
+        augustus_core::campaign::CampaignOptions::parse(
+            self.difficulty.as_deref().unwrap_or("normal"),
+            self.lucky_nations.as_deref().unwrap_or("off"),
+            self.luck_seed,
+        )
+    }
     pub fn rules(
         &self,
         game: &Path,

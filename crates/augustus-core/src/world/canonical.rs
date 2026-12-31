@@ -48,6 +48,7 @@ struct ConditionalSemantics<'a> {
     #[serde(skip_serializing_if = "Option::is_none")]
     power_values: Option<&'a [PowerModifierValue]>,
     states_general_mechanic: bool,
+    declares_factions: bool,
     factions: &'a [String],
     duration: Option<u32>,
     trade_city_reform: Option<&'a str>,
@@ -63,6 +64,7 @@ fn conditional_semantics(conditional: &ReformConditional) -> ConditionalSemantic
         modifiers: &conditional.modifiers,
         power_values: semantic_power_values(&conditional.power_values),
         states_general_mechanic: conditional.states_general_mechanic,
+        declares_factions: conditional.declares_factions,
         factions: &conditional.factions,
         duration: conditional.duration,
         trade_city_reform: conditional.trade_city_reform.as_deref(),
@@ -90,6 +92,7 @@ struct ReformSemantics<'a> {
     custom_attributes: &'a [(String, bool)],
     government_abilities: &'a [String],
     states_general_mechanic: bool,
+    declares_factions: bool,
     factions: &'a [String],
     factions_frame: Option<u32>,
     disallowed_trade_goods: &'a [String],
@@ -126,6 +129,7 @@ fn reform_semantics(reform: &ReformDef) -> ReformSemantics<'_> {
         custom_attributes: &reform.custom_attributes,
         government_abilities: &reform.government_abilities,
         states_general_mechanic: reform.states_general_mechanic,
+        declares_factions: reform.declares_factions,
         factions: &reform.factions,
         factions_frame: reform.factions_frame,
         disallowed_trade_goods: &reform.disallowed_trade_goods,
@@ -827,6 +831,7 @@ impl World {
         &self,
         target: &mut StateFingerprint,
     ) -> Result<(), FrameError> {
+        target.field("campaign", &self.campaign)?;
         target.entries("countries", self.country_entries())?;
         target.entries("provinces", self.province_entries())?;
         // Includes global targets and the local targets of pending and scheduled events.
@@ -847,6 +852,7 @@ impl World {
         target.field("revolutionary_guard", self.capture_guard())?;
         target.field("espionage", self.capture_espionage())?;
         target.field("defender_of_faith", self.capture_defender_of_faith())?;
+        target.field("faction_accounts", &*self.faction_accounts)?;
         target.field("traditions", self.capture_traditions())?;
         target.field("land_conditions", &self.land_conditions)?;
         target.field("advisors", &*self.advisors.accounts)?;
@@ -952,6 +958,16 @@ impl World {
                 &catalog.four_year_events,
                 &catalog.enabled_dlcs,
                 &catalog.modifiers,
+                &catalog.faction_effects,
+                &catalog.political_rates,
+                (&catalog.culture_permits, &catalog.port_permits),
+                &catalog.modernization_advisors,
+                &catalog.trade_advisors,
+                &catalog.trade_privileges,
+                &catalog.modernization_privileges,
+                &catalog.partial_monthly_keys,
+                &catalog.country_power_modifiers,
+                &catalog.uncovered_power_modifier_keys,
                 &catalog.decisions,
                 &catalog.events,
                 &catalog.custom_guis,
@@ -976,6 +992,7 @@ impl World {
         target.field("religion_rules", &self.religion_rules)?;
         target.field("culture_groups", &self.culture_groups)?;
         target.field("trade_graph", &self.trade_graph)?;
+        target.field("campaign_rules", self.campaign_rules.as_ref())?;
         target.field("rules_selection", self.rules_selection())?;
         target.field("administration_rules", &*self.administration_rules)?;
         target.field("maintenance_rules", self.state_maintenance.as_deref())?;

@@ -268,6 +268,28 @@ pub enum ModifierKey {
     GhulamsLoyaltyModifier,
     MonthlyHeirClaimIncrease,
     PlacedMerchantPower,
+    MercenaryManpower,
+    HasSamurai,
+    AllowedSamuraiFraction,
+    AmountOfSamurai,
+    HasTercio,
+    AllowedTercioFraction,
+    AmountOfTercio,
+    HasGeobukseon,
+    AllowedGeobukseonFraction,
+    AmountOfGeobukseon,
+    HasGalleass,
+    AllowedGalleassFraction,
+    AmountOfGalleass,
+    HasVocIndiamen,
+    AllowedVocIndiamenFraction,
+    AmountOfVocIndiamen,
+    CannotDeclareWar,
+    LocalHasSamurai,
+    LocalHasTercio,
+    LocalHasGeobukseon,
+    LocalHasGalleass,
+    LocalHasVocIndiamen,
 }
 impl ModifierKey {
     /// 判断修正是否是脚本许可项。每个来源以 0 或 1 计入，合计大于零即生效。
@@ -275,7 +297,22 @@ impl ModifierKey {
         use ModifierKey::*;
         matches!(
             self,
-            MayExplore | CanChainClaim | CanClaimStates | NoClaimCostIncreasement | HasMarines
+            CannotDeclareWar
+                | MayExplore
+                | CanChainClaim
+                | CanClaimStates
+                | NoClaimCostIncreasement
+                | HasMarines
+                | HasSamurai
+                | HasTercio
+                | HasGeobukseon
+                | HasGalleass
+                | HasVocIndiamen
+                | LocalHasSamurai
+                | LocalHasTercio
+                | LocalHasGeobukseon
+                | LocalHasGalleass
+                | LocalHasVocIndiamen
         )
     }
 
@@ -297,6 +334,7 @@ impl ModifierKey {
             LandAttrition
                 | InfantryCost
                 | MercenaryCost
+                | MercMaintenanceModifier
                 | CavalryCost
                 | ArtilleryCost
                 | HeavyShipCost
@@ -364,6 +402,7 @@ impl ModifierKey {
                 | CenterOfTradeUpgradeCost
                 | LocalCenterOfTradeUpgradeCost
                 | MoveCapitalCostModifier
+                | ArmyTraditionDecay
                 | NavyTraditionDecay
                 | AeImpact
                 | LocalGoverningCost
@@ -388,6 +427,12 @@ pub enum ModifierScope {
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ModifierSource {
+    Campaign {
+        block: String,
+    },
+    GovernmentBasis {
+        id: String,
+    },
     CelestialReform {
         reform_id: String,
     },
@@ -566,6 +611,10 @@ pub enum ModifierSource {
     TradeCompanyBonus {
         region: String,
         owner: String,
+    },
+    ArmyProfessionalism {
+        high: bool,
+        balance: Money,
     },
     LeftTradeCompany {
         until: crate::GameDate,

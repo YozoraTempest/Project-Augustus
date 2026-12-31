@@ -200,7 +200,7 @@ fn dated_colony_and_saved_explicit_absence_survive_idea_directory_replacement() 
         debug_tainted: false,
         game: SavedGame::capture(world, &sim, "ENG"),
     };
-    // A v27 save converted before the upgrade may explicitly keep no group.
+    // An explicitly empty group must survive a reload.
     let mut saved = json!(capture(content));
     saved["game"]["lineage"]["countries"]["ENG"] =
         json!({"definition_id":null,"no_national_ideas":true,"is_former_colonial_nation":false});

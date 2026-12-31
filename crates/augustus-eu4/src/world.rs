@@ -1092,6 +1092,7 @@ impl OpeningWorld {
         diplomacy_rules.rivals = rivals::load(defines)?;
         let subjects = subject_types::load(stack, &macros, &catalog, &mut script_diagnostics)?;
         economy_rules.subject_nation_by_type = subjects.subject_nation;
+        economy_rules.subject_benefits = subjects.benefits;
         diplomacy_rules.subject_types = subjects.rules;
         diplomacy_rules.subject_upgrades =
             subject_upgrades::load(stack, &macros, &mut script_diagnostics)?;
@@ -1527,6 +1528,15 @@ impl OpeningWorld {
         }
         opening.state.finalize_opening_manpower(manpower_baseline);
         opening.state.settle_opening_power(&landed);
+        let campaign = crate::script::campaign::load(
+            stack,
+            opening.geography.defines.as_ref(),
+            &macros,
+            &mut opening.script_diagnostics,
+            &opening.state,
+            opening_date,
+        )?;
+        opening.state = opening.state.with_campaign_rules(campaign);
         Ok(opening)
     }
 

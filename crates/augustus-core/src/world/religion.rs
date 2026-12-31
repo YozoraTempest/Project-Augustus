@@ -254,40 +254,60 @@ impl super::World {
         }
     }
     pub fn province_tolerance(&self, id: u32) -> Option<Money> {
-        self.tolerance_with(id, |key| {
-            Some(self.province_modifier_breakdown(id, key)?.flat_total)
+        let owner = self.province(id)?.owner.as_deref()?;
+        let (_, _, kind) = self.faith_pair(owner, id)?;
+        self.province_tolerance_for(id, owner, kind)
+    }
+
+    pub(crate) fn country_tolerances(&self, tag: &str) -> [Option<Money>; 3] {
+        std::array::from_fn(|kind| {
+            self.tolerance_for(tag, kind, |key, _| {
+                Some(self.country_modifier_breakdown(tag, key)?.flat_total)
+            })
+        })
+    }
+
+    fn province_tolerance_for(&self, id: u32, owner: &str, kind: usize) -> Option<Money> {
+        self.tolerance_for(owner, kind, |key, scope| {
+            if scope == crate::ModifierScope::Country {
+                Some(self.country_flat(owner, key))
+            } else {
+                Some(self.province_modifier_breakdown(id, key)?.flat_total)
+            }
         })
     }
 
     pub(super) fn tolerance_with(
         &self,
         id: u32,
-        local: impl FnOnce(crate::ModifierKey) -> Option<Money>,
+        read: impl FnMut(crate::ModifierKey, crate::ModifierScope) -> Option<Money>,
     ) -> Option<Money> {
         let owner = self.province(id)?.owner.as_deref()?;
         let (_, _, kind) = self.faith_pair(owner, id)?;
-        self.tolerance_for(owner, kind, local)
+        self.tolerance_for(owner, kind, read)
     }
 
     fn tolerance_for(
         &self,
         owner: &str,
         kind: usize,
-        local: impl FnOnce(crate::ModifierKey) -> Option<Money>,
+        mut read: impl FnMut(crate::ModifierKey, crate::ModifierScope) -> Option<Money>,
     ) -> Option<Money> {
         use crate::ModifierKey::*;
         let key = [ToleranceOwn, ToleranceHeretic, ToleranceHeathen][kind];
         let penalty = self.rebels.tolerance_penalty_until.contains_key(owner);
-        let tolerance = local(key)? - Money::from(i32::from(penalty));
+        let tolerance =
+            read(key, crate::ModifierScope::Province)? - Money::from(i32::from(penalty));
         Some(if kind == 0 {
             tolerance
         } else {
-            let cap = if kind == 1 {
-                self.country_flat(owner, ToleranceOfHereticsCapacity)
+            // 国家明细已含基础上限，处罚作用于裁剪前的容忍。
+            let capacity = if kind == 1 {
+                ToleranceOfHereticsCapacity
             } else {
-                Money::ZERO
+                ToleranceOfHeathensCapacity
             };
-            tolerance.min(Money::from(3) + cap)
+            tolerance.min(read(capacity, crate::ModifierScope::Country)?)
         })
     }
 
@@ -324,9 +344,7 @@ impl super::World {
         match self.faith_pair_for(tag, faith) {
             None | Some((_, _, 0)) => 1_000,
             Some((_, _, kind)) => {
-                let tolerance = self.tolerance_for(tag, kind, |key| {
-                    Some(self.province_modifier_breakdown(id, key)?.flat_total)
-                });
+                let tolerance = self.province_tolerance_for(id, tag, kind);
                 let weight = (Money::ONE + tolerance.unwrap_or_default()) * Money::from(250);
                 let weight =
                     i64::try_from(weight.max(Money::ZERO).min(Money::from(1000)).round()).unwrap();

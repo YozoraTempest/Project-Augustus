@@ -2903,6 +2903,7 @@ impl World {
         fresh.shadow_great_powers = Default::default();
         fresh.great_powers.standings = Default::default();
         fresh.companies = Default::default();
+        fresh.faction_accounts = Default::default();
         fresh.traditions = Default::default();
         fresh.espionage = Default::default();
         fresh.trading_policies = Default::default();

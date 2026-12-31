@@ -1017,7 +1017,7 @@ thread_local! {
     static MECHANIC_STACK: RefCell<Vec<(String, String)>> = const { RefCell::new(Vec::new()) };
 }
 
-fn conditional_applies(
+pub(super) fn conditional_applies(
     world: &World,
     tag: &str,
     reform_id: &str,
@@ -1096,7 +1096,7 @@ impl GovernmentRules {
     }
 }
 
-fn government_reform_layers<'a>(
+pub(super) fn government_reform_layers<'a>(
     rules: &'a GovernmentRules,
     government: &'a GovernmentPublic,
     definition: Option<&'a GovernmentDef>,
@@ -1599,6 +1599,16 @@ impl World {
         date: GameDate,
         humans: Option<&[&str]>,
     ) -> Option<bool> {
+        self.has_attribute_with_evaluator(tag, name, &Evaluator::new(self, date, humans))
+    }
+
+    /// 保留调用方对条件可读事实的限制，避免政体条件重入修正归集。
+    pub(crate) fn has_attribute_with_evaluator(
+        &self,
+        tag: &str,
+        name: &str,
+        eval: &Evaluator<'_>,
+    ) -> Option<bool> {
         self.country(tag)?;
         if !self.has_government_content() {
             return Some(
@@ -1607,7 +1617,7 @@ impl World {
                     .is_some_and(|set| set.contains(name)),
             );
         }
-        let state = self.resolve_government_attribute(tag, name, date, humans)?;
+        let state = self.resolve_government_attribute(tag, name, eval)?;
         match state {
             ResolvedFlag::Unknown => None,
             ResolvedFlag::Known(true) => Some(true),
@@ -1690,8 +1700,11 @@ impl World {
             );
         }
         let name = format!("disables_{estate_id}");
-        let state =
-            self.resolve_government_attribute(tag, &name, self.government_eval_date(), None)?;
+        let state = self.resolve_government_attribute(
+            tag,
+            &name,
+            &Evaluator::new(self, self.government_eval_date(), None),
+        )?;
         match state {
             ResolvedFlag::Known(value) => Some(value),
             ResolvedFlag::Unknown => None,
@@ -2014,8 +2027,7 @@ impl World {
         &self,
         tag: &str,
         name: &str,
-        date: GameDate,
-        humans: Option<&[&str]>,
+        eval: &Evaluator<'_>,
     ) -> Option<ResolvedFlag> {
         let country = self.country(tag)?;
         let rules = self.government_rules();
@@ -2045,15 +2057,7 @@ impl World {
                 let Some(value) = value else {
                     continue;
                 };
-                match conditional_applies_with_humans(
-                    self,
-                    tag,
-                    &reform.id,
-                    index,
-                    conditional,
-                    date,
-                    humans,
-                ) {
+                match evaluate_conditional(eval, tag, &reform.id, index, conditional) {
                     TriBool::True => state = ResolvedFlag::Known(value),
                     TriBool::False => {}
                     TriBool::Unknown => state = ResolvedFlag::Unknown,
@@ -2061,13 +2065,8 @@ impl World {
             }
         }
         if name == "is_nomad" {
-            let flag = self.resolve_government_flag_state(
-                government,
-                definition,
-                "nomad",
-                tag,
-                &Evaluator::new(self, date, humans),
-            );
+            let flag =
+                self.resolve_government_flag_state(government, definition, "nomad", tag, eval);
             state = match (state, flag) {
                 (ResolvedFlag::Known(true), _) | (_, ResolvedFlag::Known(true)) => {
                     ResolvedFlag::Known(true)

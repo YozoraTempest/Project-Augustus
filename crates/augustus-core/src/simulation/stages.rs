@@ -334,8 +334,11 @@ pub(super) fn run_day(
 ) -> (Vec<WarAiDecision>, Vec<PeaceAiDecision>) {
     let humans = match ai {
         AiControl::Disabled => None,
-        AiControl::Enabled(humans) => Some(humans),
+        AiControl::Enabled(humans) | AiControl::Sealed(humans) => Some(humans),
     };
+    if let AiControl::Enabled(players) = ai {
+        world.set_local_control(players.first().copied());
+    }
     world.modifier_date = Some(date);
     world.expire_leaders(date);
     world.tick_great_powers(date);
@@ -449,6 +452,7 @@ pub(super) fn run_day(
                 world.settle_court_accounts(date);
                 world.settle_land_conditions(land_month.take());
                 world.settle_monthly_government(date);
+                world.settle_factions(date);
                 world.settle_monthly_mechanics(date, humans, sink.as_deref_mut());
                 world.settle_monthly_faith(date, humans, sink.as_deref_mut());
                 world.settle_monthly_parliament_seats(date, humans, sink.as_deref_mut());

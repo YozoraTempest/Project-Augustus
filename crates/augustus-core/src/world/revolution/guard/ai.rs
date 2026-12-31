@@ -36,6 +36,15 @@ impl World {
         {
             return Some(guard);
         }
+        if kind == UnitKind::Infantry && self.special_units_enabled() {
+            for class in [RegimentClass::Samurai, RegimentClass::Tercio] {
+                if let Ok(q) = self.quote_regiment(tag, province, kind, class, date)
+                    && affordable(&q)
+                {
+                    return Some(q);
+                }
+            }
+        }
         regular.filter(affordable)
     }
 

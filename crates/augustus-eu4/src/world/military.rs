@@ -37,8 +37,8 @@ pub(super) fn seed_opening_forces(
     };
     let mut cavalry_support = Money::ZERO;
     let mut guard = crate::script::revolution::GuardRules::default();
-    for path in content.text_files("common/static_modifiers")? {
-        let file = content.read(path)?;
+    for file in content.ordered_text_files("common/static_modifiers") {
+        let file = file?;
         let tape = crate::script::parse(&file)?;
         for (key, op, value) in tape.eu4_reader().fields() {
             let name = key.read_str();
@@ -49,20 +49,39 @@ pub(super) fn seed_opening_forces(
                     | "regiment_drill_modifier"
                     | "army_drill_modifier"
                     | "high_army_professionalism"
+                    | "low_army_professionalism"
             ) {
                 crate::script::equal(&file, op, &name)?;
                 let object = value
                     .read_object()
                     .map_err(|e| Error::invalid(&file.path, e.to_string()))?;
-                let entries = object
-                    .fields()
-                    .filter_map(|(key, _, v)| {
-                        Some(crate::script::revolution::GuardValue {
-                            key: key.read_str().into_owned(),
-                            value: v.read_string().ok()?.parse().ok()?,
-                        })
-                    })
-                    .collect();
+                let mut entries = Vec::new();
+                for (key, op, raw) in object.fields() {
+                    let key = key.read_str();
+                    let amount = raw.read_str().ok().and_then(|v| v.parse::<Money>().ok());
+                    if matches!(
+                        super::static_modifiers::country(&name, &key),
+                        Some(super::static_modifiers::StaticBinding::Settlement(_))
+                    ) {
+                        crate::script::equal(&file, op, &key)?;
+                        if amount
+                            .and_then(|n| n.checked_mul(Money::from(1000)))
+                            .and_then(|n| i32::try_from(n.trunc()).ok())
+                            .is_none()
+                        {
+                            return Err(Error::invalid(
+                                &file.path,
+                                format!("invalid {name}.{key}"),
+                            ));
+                        }
+                    }
+                    if let Some(value) = amount {
+                        entries.push(crate::script::revolution::GuardValue {
+                            key: key.into_owned(),
+                            value,
+                        });
+                    }
+                }
                 guard.static_sources.insert(name.into_owned(), entries);
                 continue;
             }
@@ -102,11 +121,61 @@ pub(super) fn seed_opening_forces(
         Some(Money::ONE),
     )?;
     install_guard_rules(world, defines, &guard)?;
+    install_special_construction(world, defines)?;
     if world.guard_rules_mut().emperor {
         install_guard_shares(world, content)?;
     }
     world.spawn_scenario_armies(rebel_threat, cavalry_support, artillery, artillery_tech);
     world.spawn_scenario_fleets(navy, transport, bigship, galley_coast);
+    Ok(())
+}
+
+fn install_special_construction(world: &mut World, defines: &crate::Defines) -> Result<(), Error> {
+    use augustus_core::revolution::guard::ConstructionTerms;
+    if !world.script_catalog().enabled_dlcs.contains("Domination") {
+        return Ok(());
+    }
+    for (key, personnel, extra) in [
+        ("SAMURAI", "MANPOWER", Some("LEGITIMACY_COST")),
+        ("TERCIO", "MANPOWER", Some("ARMY_TRADITION_COST")),
+        ("GEOBUKSEON", "SAILORS", None),
+        ("GALLEASS", "SAILORS", None),
+        ("VOC_INDIAMEN", "SAILORS", None),
+    ] {
+        let read = |suffix: &str| defines.money("NMilitary", &format!("{key}_{suffix}"));
+        if read("USES_CONSTRUCTION")? != Some(Money::ONE) {
+            continue;
+        }
+        if let Some(extra) = extra
+            && read(extra)? != Some(Money::ZERO)
+        {
+            continue;
+        }
+        let (Some(cost), Some(personnel), Some(strength), Some(morale)) = (
+            read("BASE_COST_MODIFIER")?,
+            read(&format!("{personnel}_COST_MODIFIER"))?,
+            read("STARTING_STRENGTH")?,
+            read("STARTING_MORALE")?,
+        ) else {
+            continue;
+        };
+        if cost < Money::ZERO
+            || personnel < Money::ZERO
+            || !(Money::new(1, 3)..=Money::ONE).contains(&strength)
+            || !(Money::ZERO..=Money::ONE).contains(&morale)
+        {
+            continue;
+        }
+        world.guard_rules_mut().special_construction.insert(
+            key.to_ascii_lowercase(),
+            ConstructionTerms {
+                cost,
+                personnel,
+                strength,
+                morale,
+            },
+        );
+    }
     Ok(())
 }
 
@@ -219,6 +288,32 @@ fn install_guard_rules(
     rules.guard_received = phase(intrinsic, received);
     rules.full_received = phase("regiment_drill_modifier", received);
     rules.full_dealt = phase("regiment_drill_modifier", dealt);
+    if cradle {
+        let range = |min_key, max_key, default_max| -> Result<_, Error> {
+            let min = defines.money("NCountry", min_key)?.unwrap_or_default();
+            let max = defines.money("NCountry", max_key)?.unwrap_or(default_max);
+            if min < Money::ZERO || min >= max {
+                return Err(Error::invalid(
+                    defines.source_path("NCountry", max_key),
+                    format!("expected 0 <= {min_key} < {max_key}"),
+                ));
+            }
+            Ok(Some([min, max]))
+        };
+        rules.low_range = range(
+            "LOW_ARMY_PROFESSIONALISM_MIN_RANGE",
+            "LOW_ARMY_PROFESSIONALISM_MAX_RANGE",
+            Money::new(5, 1),
+        )?;
+        rules.high_range = range(
+            "HIGH_ARMY_PROFESSIONALISM_MIN_RANGE",
+            "HIGH_ARMY_PROFESSIONALISM_MAX_RANGE",
+            Money::ONE,
+        )?;
+        rules.mercenary_cost = milli(value("low_army_professionalism", "mercenary_cost"));
+        rules.mercenary_manpower = milli(value("low_army_professionalism", "mercenary_manpower"));
+        rules.professional_siege = milli(value("high_army_professionalism", "siege_ability"));
+    }
     rules.professional_dealt = phase("high_army_professionalism", dealt);
     rules.professional_decay = milli(value("high_army_professionalism", "drill_decay_modifier"));
     rules.drill_budget = defines
