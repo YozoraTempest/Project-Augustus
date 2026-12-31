@@ -270,8 +270,11 @@ fn status_trace_keeps_signed_sources_and_the_combined_estate_target_separate() {
         assert_eq!(sample["estate"]["equilibrium_milli"], 50800);
     }
     assert_eq!(trace("prestige", 1)["target"], "accrue_heir_claim");
-    assert_eq!(trace("navy_tradition", 0)["blocker"], "明确未支持");
-    assert!(trace("navy_tradition", 0)["consumer"].is_null());
+    assert_eq!(trace("navy_tradition", 0)["blocker"], "当前规则未启用私掠");
+    assert_eq!(
+        trace("navy_tradition", 0)["consumer"],
+        "collect_tradition_modifiers"
+    );
     assert_eq!(
         trace("positive_stability", 0)["observation"],
         "同源分量无法区分"
@@ -437,13 +440,9 @@ fn privateering_aggregate_does_not_imply_a_payout() {
         .unwrap();
         let t = trace(&w, "navy_tradition");
         assert_eq!(t["assembly"], "一致", "{t}");
-        assert_eq!(
-            t["sample"]["entry"]["value"]["permille"].as_i64(),
-            rate,
-            "{t}"
-        );
+        assert_eq!(t["sample"]["value"]["permille"].as_i64(), rate, "{t}");
         assert_eq!(t["aggregate_reader"], "collect_tradition_modifiers");
-        assert_eq!(t["consumption"], "明确未支持");
+        assert_eq!(t["consumption"], "受限");
         assert_eq!(t["settlement"], "未执行");
     }
     assert_eq!(trace(&w, "defender_of_faith")["consumption"], "未消费");
@@ -594,10 +593,22 @@ fn campaign_entries_follow_the_actual_roster_without_assigning_an_inactive_sourc
     w.configure_campaign(CampaignOptions::parse("hard", "historical", None).unwrap())
         .unwrap();
     let before = audit::report(&blocks, Some(&w));
-    assert_eq!(
-        current_trace(&before, "luck", "siege_ability")["assembly"],
-        "未知"
-    );
+    let unassigned = current_trace(&before, "luck", "siege_ability");
+    assert_eq!(unassigned["assembly"], "一致");
+    assert_eq!(unassigned["eligibility"], "尚未分配控制");
+    assert!(unassigned["sample"].is_null());
+    let mut edited = w.campaign_rules().clone();
+    edited
+        .modifiers
+        .get_mut("luck")
+        .unwrap()
+        .insert(ModifierKey::SiegeAbility, ModifierValue::Permille(80));
+    let wrong = w.clone().with_campaign_rules(edited);
+    let changed = audit::report(&blocks, Some(&wrong));
+    let mismatch = current_trace(&changed, "luck", "siege_ability");
+    assert_eq!(mismatch["assembly"], "不一致");
+    assert!(mismatch["consumer"].is_null());
+    assert!(!w.campaign_control_assigned());
     w.set_local_control(Some("ENG"));
     let rows = audit::report(&blocks, Some(&w));
     for (name, key) in [
@@ -646,7 +657,7 @@ fn political_coefficients_keep_shares_separate_from_the_current_quota() {
             ),
             (
                 "common/static_modifiers/civic.txt",
-                "army_tradition = { guild_influence = 2 allowed_samurai_fraction = 1 } base_values = { army_tradition_decay = 0.09 navy_tradition_decay = 0.05 }",
+                "privateering = { guild_influence = 2 } army_tradition = { guild_influence = 2 allowed_samurai_fraction = 1 } base_values = { army_tradition_decay = 0.09 navy_tradition_decay = 0.05 }",
             ),
         ],
     );
@@ -689,6 +700,28 @@ fn political_coefficients_keep_shares_separate_from_the_current_quota() {
     let rows = audit::report_at(&blocks, Some(&w), Some(sim.clock().date()));
     let guild = current_trace(&rows, "army_tradition", "guild_influence");
     assert_eq!(guild["sample"]["share_micro"], 50_980_392, "{guild}");
+    let privateering = current_trace(&rows, "privateering", "guild_influence");
+    assert_eq!(privateering["sample"]["share_micro"], 50_980_392);
+    assert_eq!(privateering["observation"], "当前派系账户");
+    assert_eq!(privateering["settlement"], "未执行");
+    assert_eq!(privateering["blocker"], "当前规则未启用私掠");
+    let mut enabled = w.economy_rules().clone();
+    enabled.privateering = Some(augustus_core::PrivateeringRules {
+        power: Money::ONE,
+        monopoly: Money::ZERO,
+        collection: Money::ONE,
+        truce_threshold: Money::new(2, 1),
+    });
+    let raids = w.clone().with_economy_rules(enabled);
+    let trace = current_trace(
+        &audit::report(&blocks, Some(&raids)),
+        "privateering",
+        "guild_influence",
+    );
+    assert_eq!(trace["consumer"], "next_factions");
+    assert_eq!(trace["privateering"]["active"], false);
+    assert_eq!(trace["sample"]["share_micro"], 50_980_392);
+    assert_eq!(trace["settlement"], "未执行");
     let quota = current_trace(&rows, "army_tradition", "allowed_samurai_fraction");
     let tag = quota["sample"]["country"].as_str().unwrap();
     assert_eq!(
@@ -763,5 +796,405 @@ fn professionalism_requires_the_range_and_contract_cost_is_not_live_upkeep() {
             serde_json::json!(quote.monthly)
         );
         assert_eq!(after["settlement"], "未执行");
+    }
+}
+
+#[test]
+fn permissions_and_political_rates_keep_uncertain_bases_out_of_receipts() {
+    let (extra,_d)=layer("horizon",&[
+        ("common/factions/test.txt","harbour = { always = yes modifier = {} }"),
+        ("common/static_modifiers/roles.txt","port = { local_has_geobukseon = yes local_has_geobukseon = no local_has_voc_indiamen = yes }
+            war = { harbour_influence = 1 } peace = { harbour_influence = 2 }
+            mystery = { harbour_influence = 2 }
+            arctic = { local_colonial_growth = 0 }
+            nationalism = { local_unrest = -0.5 }
+            friendly_regiments = { local_unrest = -1 }
+            in_golden_era = { max_revolutionary_zeal = 2.25 }")
+    ]);
+    let content = stack(&[extra]);
+    let game = opening(&content).unwrap();
+    let rows = audit::report_at(
+        &scan::scan(&content).unwrap(),
+        Some(game.state()),
+        Some(game.start_date()),
+    );
+    let fields = &rows
+        .iter()
+        .find(|b| b["name"] == "port" && b["layer_id"] == "horizon")
+        .unwrap()["fields"];
+    assert_eq!(fields[0]["trace"]["selection"], "被覆盖");
+    assert_eq!(fields[1]["trace"]["actual"], false);
+    assert_eq!(fields[2]["trace"]["actual"], true);
+    for id in ["war", "peace", "mystery"] {
+        let t = current_trace(&rows, id, "harbour_influence");
+        assert_eq!(
+            t["consumer"].is_string(),
+            matches!(id, "war" | "peace"),
+            "{t}"
+        );
+        assert!(t["sample"].is_null());
+        assert_eq!(t["settlement"], "未执行");
+    }
+    for (id, key) in [
+        ("arctic", "local_colonial_growth"),
+        ("nationalism", "local_unrest"),
+        ("friendly_regiments", "local_unrest"),
+        ("in_golden_era", "max_revolutionary_zeal"),
+    ] {
+        let t = current_trace(&rows, id, key);
+        assert_eq!(t["assembly"], "一致", "{t}");
+        assert_eq!(t["settlement"], "未执行");
+        if id == "in_golden_era" {
+            assert!(t["blocker"].is_string());
+        } else {
+            assert_eq!(t["reader_origin"], "玩法接入");
+        }
+    }
+}
+
+#[test]
+#[ignore = "requires EU4_GAME_DIR"]
+fn real_installed_campaign_rules_survive_seat_changes_without_duplicate_sources() {
+    use augustus_core::campaign::CampaignOptions;
+    use augustus_eu4::assets::{
+        dlc::{RulesPreset, assemble_rules},
+        mods::ModCatalog,
+    };
+    let root = std::path::PathBuf::from(std::env::var_os("EU4_GAME_DIR").unwrap());
+    let rules = assemble_rules(
+        &root,
+        &ModCatalog::default(),
+        RulesPreset::Base1375Free.selection(),
+    )
+    .unwrap();
+    let game = rules.opening(None, None, None).unwrap();
+    let mut blocks = scan::scan(&rules.stack).unwrap();
+    blocks.retain(|b| {
+        b.name.starts_with("difficulty_")
+            || matches!(b.name.as_str(), "port" | "luck" | "ai_nation")
+    });
+    let opening = audit::report(&blocks, Some(game.state()));
+    let mut seen = std::collections::BTreeSet::new();
+    for difficulty in ["very_easy", "easy", "normal", "hard", "very_hard"] {
+        let mut w = game.state().clone();
+        w.configure_campaign(CampaignOptions::parse(difficulty, "historical", None).unwrap())
+            .unwrap();
+        for (seat, n) in [("ENG", 1), ("FRA", 0), ("ENG", 1)] {
+            w.set_local_control(Some(seat));
+            for b in &opening {
+                let id = b["name"].as_str().unwrap();
+                if !(id == format!("difficulty_{difficulty}_player")
+                    || id == format!("difficulty_{difficulty}_ai")
+                    || difficulty == "hard" && matches!(id, "luck" | "ai_nation" | "port"))
+                {
+                    continue;
+                }
+                for f in b["fields"].as_array().unwrap() {
+                    let t = &f["trace"];
+                    let name = f["raw_key"].as_str().unwrap();
+                    if id == "port" {
+                        if name.starts_with("local_has_") {
+                            assert_eq!(t["actual"], true, "{t}");
+                        }
+                        continue;
+                    }
+                    if t["provider"] != "campaign_rules.modifiers" {
+                        continue;
+                    }
+                    assert_eq!(t["assembly"], "一致", "{t}");
+                    assert_eq!(t["control_assigned"], false);
+                    assert!(t["sample"].is_null());
+                    let (key, value) = augustus_eu4::world::static_modifiers::parse_value(
+                        name,
+                        f["raw"].as_str().unwrap(),
+                    )
+                    .unwrap();
+                    let tag = if id.ends_with("_player") {
+                        "ENG"
+                    } else {
+                        "FRA"
+                    };
+                    let q = w.country_modifier_breakdown(tag, key).unwrap();
+                    let count = q
+                        .entries
+                        .iter()
+                        .filter(|e| {
+                            matches!(&e.source,ModifierSource::Campaign{block} if block==id)
+                                && e.value == value
+                        })
+                        .count();
+                    assert_eq!(count, n, "{id} {name} {seat}");
+                    seen.insert((id, name));
+                }
+            }
+        }
+    }
+    assert_eq!(seen.len(), 69);
+}
+
+#[test]
+fn timed_power_requires_the_current_account_and_expires_before_monthly_income() {
+    use augustus_core::Simulation;
+    let (extra, _d) = layer(
+        "horizon",
+        &[
+            (
+                "history/countries/FRA - Fen.txt",
+                "capital = 2 technology_group = belt government = monarchy",
+            ),
+            (
+                "common/governments/civic.txt",
+                "monarchy = { basic_reform = crown }",
+            ),
+            (
+                "common/government_reforms/civic.txt",
+                "crown = { basic_reform = yes monarchy = yes government_abilities = { guild } }",
+            ),
+            (
+                "common/government_mechanics/civic.txt",
+                "guild = { available = { NOT = { has_country_flag = suspended } } powers = { credit = { max = 1 } } }",
+            ),
+            (
+                "common/static_modifiers/credit.txt",
+                "merchants_slandered = { monthly_credit = 0.125 } trade_company_strong = { monthly_credit = 0.25 }",
+            ),
+        ],
+    );
+    let content = stack(&[extra]);
+    let game = opening(&content).unwrap();
+    let date = game.start_date();
+    let blocks = scan::scan(&content).unwrap();
+    let view = |w: &augustus_core::World, day, id: &str| {
+        current_trace(
+            &audit::report_at(&blocks, Some(w), Some(day)),
+            id,
+            "monthly_credit",
+        )
+    };
+    let id = "merchants_slandered";
+    let base = view(game.state(), date, id);
+    assert_eq!(base["consumer"], "power_monthly_breakdown", "{base}");
+    assert!(base["sample"].is_null());
+    let company = view(game.state(), date, "trade_company_strong");
+    assert_eq!(company["blocker"], "贸易公司未启用", "{company}");
+    for (days, expected) in [(20, 0), (21, 125)] {
+        let mut w = game.state().clone().with_initial_country_modifiers(
+            [("FRA".into(), vec![(id.into(), date.checked_add_days(days))])].into(),
+        );
+        let preview = view(&w, date, id);
+        assert_eq!(preview["sample"]["projected_delta"], 125000, "{preview}");
+        assert_eq!(preview["settlement"], "未执行");
+        let mut sim = Simulation::new(date);
+        sim.advance_days(&mut w, 20, None);
+        let day = sim.clock().date();
+        let balance = w
+            .power_monthly_breakdown("FRA", "guild", "credit", day, None)
+            .unwrap()
+            .balance;
+        assert_eq!(balance.value_milli, expected);
+        assert_eq!(view(&w, day, id)["sample"].is_null(), days == 20);
+    }
+}
+
+#[test]
+fn local_and_war_entries_keep_owner_recipient_and_activation_separate() {
+    use augustus_core::Command;
+    let (extra, _dir) = layer(
+        "horizon",
+        &[
+            (
+                "history/provinces/1 - Dawn.txt",
+                "owner = FRA controller = ENG add_core = FRA base_tax = 8 base_production = 6 base_manpower = 5",
+            ),
+            (
+                "common/static_modifiers/harbor.txt",
+                "city = { local_tax_modifier = 0.25 garrison_growth = 0.05 }
+        manpower = { garrison_growth = 0.01 } land_province = { local_manpower_modifier = 0.25 }
+        core = { local_tax_modifier = 0.75 } capital_city = { fort_level = 4 }
+        blockaded = { ship_recruit_speed = 0.2 } total_blockaded = { trade_steering = -0.75 }
+        war_taxes = { land_maintenance_modifier = -0.15 }",
+            ),
+        ],
+    );
+    let content = stack(&[extra]);
+    let blocks = scan::scan(&content).unwrap();
+    let game = opening(&content).unwrap();
+    let date = game.start_date();
+    let mut w = game.into_world();
+    let rows = audit::report_at(&blocks, Some(&w), Some(date));
+    let core = current_trace(&rows, "core", "local_tax_modifier");
+    assert_eq!(core["sample"]["owner"], "FRA");
+    assert_eq!(core["sample"]["tax_country"], "ENG");
+    assert_eq!(
+        core["sample"]["result"]["annual"],
+        serde_json::json!(w.province_annual_tax(1))
+    );
+    for (id, key) in [
+        ("city", "local_tax_modifier"),
+        ("city", "garrison_growth"),
+        ("manpower", "garrison_growth"),
+        ("land_province", "local_manpower_modifier"),
+        ("capital_city", "fort_level"),
+    ] {
+        let t = current_trace(&rows, id, key);
+        assert_eq!(t["reader_origin"], "玩法接入", "{t}");
+        assert!(!t["sample"].is_null(), "{t}");
+        assert_eq!(t["settlement"], "未执行");
+    }
+    for (id, key) in [
+        ("blockaded", "ship_recruit_speed"),
+        ("total_blockaded", "trade_steering"),
+        ("war_taxes", "land_maintenance_modifier"),
+    ] {
+        let t = current_trace(&rows, id, key);
+        assert!(t["sample"].is_null() && t["consumer"].is_string(), "{t}");
+    }
+    w.declare_war("ENG", "FRA", date).unwrap();
+    w.execute(
+        Command::SetWarTaxes {
+            country: "FRA".into(),
+            active: true,
+            monthly_mil: 2,
+        },
+        date,
+    )
+    .unwrap();
+    let t = current_trace(
+        &audit::report(&blocks, Some(&w)),
+        "war_taxes",
+        "land_maintenance_modifier",
+    );
+    assert_eq!(t["sample"]["mil_due"], 2);
+    assert_eq!(t["consumption"], "预览");
+    assert_eq!(t["settlement"], "未执行");
+}
+
+#[test]
+fn live_power_keeps_unknown_source_until_an_empty_higher_layer() {
+    let (low, _a) = layer(
+        "horizon",
+        &[
+            (
+                "common/government_mechanics/forge.txt",
+                "forge = { available = { always = yes } powers = { tokens = { max = 10 } } }",
+            ),
+            (
+                "common/static_modifiers/z.txt",
+                "reverse_average_global_autonomy = { monthly_tokens = 0.02 } unknown_seals = { monthly_tokens = 1 }",
+            ),
+        ],
+    );
+    let (high, _b) = layer(
+        "clear",
+        &[("common/static_modifiers/a.txt", "unknown_seals = {}")],
+    );
+    for (layers, blocked) in [(vec![low.clone()], true), (vec![low, high], false)] {
+        let content = stack(&layers);
+        let game = opening(&content).unwrap();
+        let rows = audit::report_at(
+            &scan::scan(&content).unwrap(),
+            Some(game.state()),
+            Some(game.start_date()),
+        );
+        let t = current_trace(&rows, "reverse_average_global_autonomy", "monthly_tokens");
+        assert_eq!(t["country_basis"], "InverseAverageAutonomy", "{t}");
+        assert_eq!(t["unverified_sources"].is_array(), blocked, "{t}");
+        assert_eq!(t["first_block"].is_string(), blocked, "{t}");
+        assert_eq!(t["consumer"].is_string(), !blocked, "{t}");
+        assert!(t["sample"].is_null());
+        assert_eq!(t["accounts"]["eligible_mechanics"], 0);
+    }
+}
+
+#[test]
+fn slot_exports_compare_fractional_capacity_and_mission_claims_separately() {
+    use augustus_core::{Command, MissionStatus};
+    let (extra,_dir)=layer("horizon",&[
+        ("common/subject_types/charter.txt","charter = { modifier_overlord = { modifier = register } }"),
+        ("history/diplomacy/tie.txt","dependency = { first = FRA second = ENG start_date = 1444.11.11 subject_type = charter }"),
+        ("common/static_modifiers/charter.txt","register = { soyurghals_amount_check_influence = 1 diplomatic_reputation = 1 num_of_soyurghals = 0.5 }
+        diplomatic_reputation = { num_of_soyurghals = 0.5 }"),
+        ("missions/slots.txt","charters = { slot = 1 claim_slot = { trigger = { variable_arithmetic_trigger = {
+            export_to_variable = { variable_name = total value = modifier:num_of_soyurghals }
+            export_to_variable = { variable_name = used value = modifier:soyurghals_amount_check_influence }
+            check_variable = { which = used which = total }
+        } } effect = { set_country_flag = claimed_slot } } }"),
+    ]);
+    let content = stack(&[extra]);
+    let blocks = scan::scan(&content).unwrap();
+    let game = opening(&content).unwrap();
+    let date = game.start_date();
+    let mut w = game.into_world();
+    let trace = |world: &augustus_core::World| {
+        current_trace(
+            &audit::report(&blocks, Some(world)),
+            "register",
+            "soyurghals_amount_check_influence",
+        )
+    };
+    let t = trace(&w);
+    assert_eq!(t["eligible_count"], 1, "{t}");
+    assert_eq!(t["comparison"]["used_micro"], 1_000_000, "{t}");
+    assert_eq!(t["comparison"]["limit_micro"], 1_000_000);
+    assert_eq!(t["comparison"]["used_ge_limit"], true);
+    assert_eq!(
+        w.country_mission_tree("FRA", date)[0].status,
+        MissionStatus::Available
+    );
+    assert!(!w.missions().contains("FRA", "claim_slot"));
+    w.execute(
+        Command::CompleteMission {
+            country: "FRA".into(),
+            mission_id: "claim_slot".into(),
+        },
+        date,
+    )
+    .unwrap();
+    assert!(w.missions().contains("FRA", "claim_slot"));
+    let removed = trace(&w.with_diplomacy(Default::default()));
+    assert_eq!(removed["eligible_count"], 0);
+    assert!(removed["comparison"].is_null());
+}
+
+#[test]
+fn special_unit_observation_separates_contracts_from_unimplemented_actions() {
+    let (rules, _dir) = layer(
+        "horizon",
+        &[(
+            "common/static_modifiers/z.txt",
+            "
+        samurai_regiment = { discipline = 0.25 }
+        voc_indiamen_ship = { ship_trade_power_modifier = 0.2 }
+        marine_regiment = { regiment_disembark_speed = 0.5 }
+        janissary_regiment = { assault_fort_ability = 0.5 }
+    ",
+        )],
+    );
+    let content = stack(&[rules]);
+    let game = opening(&content).unwrap();
+    let rows = audit::report(&scan::scan(&content).unwrap(), Some(game.state()));
+    for (id, key, endpoint, value) in [
+        ("samurai_regiment", "discipline", "regiment_effects", 250),
+        (
+            "voc_indiamen_ship",
+            "ship_trade_power_modifier",
+            "ship_effects",
+            200,
+        ),
+    ] {
+        let t = current_trace(&rows, id, key);
+        assert_eq!(t["actual"]["permille"], value, "{t}");
+        assert_eq!(t["consumer"], endpoint);
+        assert!(t["blocker"].is_string());
+        assert!(t["sample"].is_null());
+        assert_eq!(t["settlement"], "未执行");
+    }
+    for (id, key) in [
+        ("marine_regiment", "regiment_disembark_speed"),
+        ("janissary_regiment", "assault_fort_ability"),
+    ] {
+        let t = current_trace(&rows, id, key);
+        assert!(t["consumer"].is_null());
+        assert_eq!(t["consumption"], "未消费");
     }
 }

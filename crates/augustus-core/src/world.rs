@@ -45,9 +45,11 @@ pub use ideas::{
     NationalIdeaRules, NationalIdeaSelector,
 };
 mod colonies;
+mod infrastructure;
 mod institutions;
 pub mod leaders;
 mod loans;
+mod local_yields;
 mod manpower;
 mod mechanics;
 pub mod mercenaries;
@@ -88,6 +90,7 @@ mod visibility;
 pub use visibility::{MultiSeatFog, SeatViewKind, SeatVisibility, SightDelta};
 pub mod sync;
 mod war;
+mod war_taxes;
 
 use snapshot::{Shared, SnapshotTable};
 use std::collections::{BTreeMap, BTreeSet, btree_map::Entry};
@@ -323,6 +326,7 @@ pub struct World {
     military: MilitaryState,
     pub(crate) naval: Shared<crate::naval::NavalState>,
     naval_rules: Shared<crate::NavalRules>,
+    blockade_cache: naval::blockade::Cache,
     war_state: WarState,
     pub(crate) diplomacy: Shared<crate::DiplomacyState>,
     subject_upgrade_ties: BTreeMap<String, BTreeSet<String>>,
@@ -353,6 +357,8 @@ pub struct World {
     shadow_competition: Box<sync::PublicCompetition>,
     pub(crate) shadow_great_powers: sync::SeatGreatPowers,
     pub(crate) shadow_administration: sync::SeatAdministration,
+    pub(crate) infrastructure_payments:
+        BTreeMap<u32, crate::infrastructure::InfrastructurePayments>,
     pub(crate) shadow_target: Option<crate::sync::SeatSyncTarget>,
 }
 
@@ -476,8 +482,13 @@ impl World {
             {
                 return Err(WorldError::InvalidOccupation { province: id });
             }
-            let sources = siege::fort_sources(province, id, |tag| registry.get(tag), &definitions);
-            let fort_level = sources.level;
+            let fort_level = siege::fort_level(
+                province,
+                id,
+                |tag| registry.get(tag),
+                &definitions,
+                military_rules.war_costs.capital_level,
+            );
             if let Some(progress) = &province.siege
                 && (fort_level == 0
                     || province.kind != ProvinceKind::Land
@@ -491,7 +502,7 @@ impl World {
             if province.fort_mothballed && fort_level == 0 {
                 return Err(WorldError::InvalidSiege { province: id });
             }
-            if province.garrison.is_some() && sources.regiments == 0 {
+            if province.garrison.is_some() && fort_level == 0 {
                 return Err(WorldError::InvalidSiege { province: id });
             }
         }
@@ -500,8 +511,14 @@ impl World {
         let owner_permille =
             siege::garrison_permille_by_owner(|id| provinces.get(&id), &monument_garrison_permille);
         for (&id, province) in &mut provinces {
-            let sources = siege::fort_sources(province, id, |tag| registry.get(tag), &definitions);
-            if sources.regiments == 0 {
+            let fort_level = siege::fort_level(
+                province,
+                id,
+                |tag| registry.get(tag),
+                &definitions,
+                military_rules.war_costs.capital_level,
+            );
+            if fort_level == 0 {
                 continue;
             }
             let permille = province
@@ -509,7 +526,7 @@ impl World {
                 .as_ref()
                 .and_then(|owner| owner_permille.get(owner).copied())
                 .unwrap_or(0);
-            let cap = siege::garrison_cap(sources.regiments, permille);
+            let cap = siege::garrison_cap(fort_level, permille);
             if province.garrison.is_some_and(|men| men > cap) {
                 province.garrison = Some(cap);
             }
@@ -666,6 +683,7 @@ impl World {
             technology_rules: Shared::default(),
             military: MilitaryState::default(),
             naval: Default::default(),
+            blockade_cache: Default::default(),
             naval_rules: Default::default(),
             war_state: WarState::default(),
             diplomacy: Shared::default(),
@@ -693,6 +711,7 @@ impl World {
             shadow_competition: Default::default(),
             shadow_great_powers: Default::default(),
             shadow_administration: Default::default(),
+            infrastructure_payments: Default::default(),
             shadow_target: None,
         };
         for tag in world.country_tags().cloned().collect::<Vec<_>>() {
@@ -1135,7 +1154,11 @@ impl World {
         tolerance: impl FnOnce() -> Option<Money>,
         context: LocalContext<'_>,
     ) -> ModifierAccumulator {
+        self.collect_blockaded(id, key, &mut modifiers);
+        self.collect_fort_modifiers(id, province, key, &mut modifiers);
         let sources = self.modifier_sources(key);
+        self.collect_local_yields(id, key, &mut modifiers);
+        self.collect_infrastructure(id, province, key, &mut modifiers);
         if sources.land_goods {
             self.collect_land_goods(id, province, &mut modifiers, context.production_month);
         }
@@ -1212,13 +1235,14 @@ impl World {
         if key == ModifierKey::GlobalColonialGrowth
             && let Some(site) = self.colony_rules.sites.get(&id)
             && let Some(climate) = &site.climate
+            && let Some(&growth) = self.colony_rules.climate_growth.get(climate)
         {
             modifiers.push(crate::ModifierEntry {
                 scope: crate::ModifierScope::Province,
                 source: crate::ModifierSource::Climate {
                     id: climate.clone(),
                 },
-                value: crate::ModifierValue::Flat(Money::from(-site.growth_penalty())),
+                value: crate::ModifierValue::Flat(growth),
             });
         }
         if matches!(
@@ -1278,6 +1302,8 @@ impl World {
             self.collect_company_merchants(tag, modifiers);
         }
         self.collect_center_global(tag, key, modifiers);
+        self.collect_total_blockaded(tag, key, modifiers);
+        self.collect_war_taxes(tag, key, modifiers);
         self.collect_faction_modifiers(tag, key, modifiers);
         self.collect_tradition_modifiers(tag, key, modifiers);
         self.collect_professionalism_modifiers(tag, key, modifiers);
@@ -1451,6 +1477,7 @@ impl World {
         self.rebels.province_occupiers.remove(&id);
         self.rebels.occupied_since.remove(&id);
         let domains = DirtyDomains::REBELS
+            | DirtyDomains::BLOCKADES
             | DirtyDomains::MANPOWER
             | DirtyDomains::MODIFIERS
             | DirtyDomains::MAP_CONTROL

@@ -276,6 +276,25 @@ fn privilege(c: &mut Compiler<'_>, f: &Field, owner: Option<&EstateDef>) -> Esta
         }
         effects
     };
+    let mechanics: BTreeSet<_> = items(f, "mechanics").into_iter().collect();
+    let mut benefits = c.estate_bundle(f, "benefits");
+    for (flag, key) in [
+        (
+            "enables_cossack_regiments",
+            augustus_core::ModifierKey::CanRecruitCossacks,
+        ),
+        (
+            "enables_rajput_regiments",
+            augustus_core::ModifierKey::CanRecruitRajputs,
+        ),
+    ] {
+        if mechanics.contains(flag) {
+            benefits.modifiers.push((
+                key,
+                augustus_core::ModifierValue::Flat(augustus_core::Money::ONE),
+            ));
+        }
+    }
     EstatePrivilegeDef {
         id: f.key.clone(),
         estate_id: owner.map(|d| d.id.clone()).unwrap_or_default(),
@@ -285,11 +304,11 @@ fn privilege(c: &mut Compiler<'_>, f: &Field, owner: Option<&EstateDef>) -> Esta
         land_share_milli: number(f, "land_share", 1000),
         max_absolutism: number(f, "max_absolutism", 1),
         cooldown_years: number(f, "cooldown_years", 1),
-        mechanics: items(f, "mechanics").into_iter().collect(),
+        mechanics,
         is_valid: c.condition(f, "is_valid"),
         can_select: c.condition(f, "can_select"),
         can_revoke: c.condition(f, "can_revoke"),
-        benefits: c.estate_bundle(f, "benefits"),
+        benefits,
         penalties: c.estate_bundle(f, "penalties"),
         modifier_by_land_ownership: c.estate_bundle(f, "modifier_by_land_ownership"),
         conditional_modifiers,

@@ -104,6 +104,11 @@ pub fn decode(kind: &str, values: &Map<String, Value>, country: &str) -> Result<
     let province = || id("province_id");
     let army = || id("army_id");
     Ok(match kind {
+        "set_war_taxes" => Command::SetWarTaxes {
+            country,
+            active: args.boolean("active")?,
+            monthly_mil: integer("monthly_mil")?,
+        },
         "change_church_aspect" => Command::ChangeChurchAspect {
             country,
             action: args.required("action")?,
@@ -283,6 +288,10 @@ pub fn decode(kind: &str, values: &Map<String, Value>, country: &str) -> Result<
             country,
             institution: text("institution")?,
         },
+        "change_infrastructure" => Command::ChangeInfrastructure {
+            country,
+            expected: args.quoted_expected(&["expected"])?,
+        },
         "develop_province" => Command::DevelopProvince {
             country,
             province: if args.has("province") {
@@ -414,6 +423,15 @@ pub fn decode(kind: &str, values: &Map<String, Value>, country: &str) -> Result<
             country,
             province: province()?,
             order_id: id("order_id")?,
+        },
+        "assign_fleet_privateer" => Command::AssignFleetPrivateer {
+            country,
+            fleet_id: id("fleet_id")?,
+            node_id: text("node_id")?,
+        },
+        "cancel_fleet_mission" => Command::CancelFleetMission {
+            country,
+            fleet_id: id("fleet_id")?,
         },
         "build_ship" => Command::BuildShip {
             country,

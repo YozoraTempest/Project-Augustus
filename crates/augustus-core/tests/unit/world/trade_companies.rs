@@ -1411,3 +1411,126 @@ fn hot_rejoin_reindexes_without_replaying_annexations() {
     );
     assert!(rejoined.capture_administration().revisions.is_empty());
 }
+
+#[test]
+fn state_quote_and_port_accounts_include_forced_company_exit() {
+    use ModifierKey::*;
+    use augustus_engine::modifier::ModifierValue::*;
+    let mut r = rules();
+    r.member_modifiers.extend([
+        (MinLocalAutonomy, Flat(Money::from(10))),
+        (LocalTaxModifier, Permille(-500)),
+        (LocalManpowerModifier, Permille(-500)),
+        (LocalSailorsModifier, Permille(-500)),
+    ]);
+    let mut w = islands(&[], r).with_naval_rules(NavalRules {
+        ports: [(2, 9)].into(),
+        sailors_per_development: 100,
+        recovery_months: 10,
+        ..Default::default()
+    });
+    w.military_rules.manpower.per_development = 250;
+    w.economy_rules.local_yields.insert(
+        LocalYieldSource::NonCore,
+        [
+            (MinLocalAutonomy, Flat(Money::from(20))),
+            (LocalTaxModifier, Permille(750)),
+            (LocalManpowerModifier, Permille(750)),
+            (LocalSailorsModifier, Permille(750)),
+        ]
+        .into(),
+    );
+    join(&mut w, "AAA", 2);
+    let expected = w.quote_area_status("AAA", "isles", true, day()).unwrap();
+    let row = *expected.provinces.iter().find(|p| p.id == 2).unwrap();
+    assert!(row.leaves_trade_company && w.is_in_trade_company(2));
+    assert_eq!(row.autonomy_before_milli, 90_000);
+    let available = w.sailors("AAA").0;
+    w.execute(
+        Command::SetAreaStatus {
+            country: "AAA".into(),
+            expected,
+        },
+        day(),
+    )
+    .unwrap();
+    assert!(!w.is_in_trade_company(2));
+    assert_eq!(w.province_effective_autonomy_milli(2), Some(20_000));
+    assert_eq!(row.autonomy_after_milli, 20_000);
+    assert_eq!(w.province_annual_tax(2), Some(Money::from(8)));
+    assert_eq!(w.province_manpower(2), Some(400));
+    assert_eq!(w.province_sailors(2), Some(1760));
+    assert_eq!(w.sailors("AAA"), (available, 1760));
+}
+
+#[test]
+fn forced_company_exit_keeps_paid_levels_and_reprices_only_current_capacity() {
+    use ModifierKey::*;
+    let mut r = rules();
+    r.member_modifiers
+        .insert(MinLocalAutonomy, ModifierValue::Flat(Money::from(10)));
+    let mut w = islands(&[], r).with_naval_rules(NavalRules {
+        ports: [(2, 9)].into(),
+        sailors_per_development: 100,
+        recovery_months: 10,
+        ..Default::default()
+    });
+    w.military_rules.manpower.per_development = 250;
+    w.economy_rules.local_yields.insert(
+        LocalYieldSource::NonCore,
+        [(MinLocalAutonomy, ModifierValue::Flat(Money::from(20)))].into(),
+    );
+    w.economy_rules.infrastructure = Some(InfrastructureRules {
+        development_per_level: 15u32.try_into().unwrap(),
+        adm_cost: 50,
+        effects: [
+            LocalTaxModifier,
+            LocalManpowerModifier,
+            LocalSailorsModifier,
+        ]
+        .map(|k| (k, ModifierValue::Permille(250)))
+        .into(),
+    });
+    w.countries.get_mut("AAA").unwrap().monarch_power.adm = 100;
+    join(&mut w, "AAA", 2);
+    let change = |w: &mut World, expand| {
+        let expected = w.quote_infrastructure("AAA", 2, expand).unwrap();
+        w.execute(
+            Command::ChangeInfrastructure {
+                country: "AAA".into(),
+                expected,
+            },
+            day(),
+        )
+        .unwrap();
+    };
+    change(&mut w, true);
+    let before = w.sailors("AAA").0;
+    let expected = w.quote_area_status("AAA", "isles", true, day()).unwrap();
+    assert_eq!(
+        expected
+            .provinces
+            .iter()
+            .find(|p| p.id == 2)
+            .unwrap()
+            .autonomy_after_milli,
+        20000
+    );
+    w.execute(
+        Command::SetAreaStatus {
+            country: "AAA".into(),
+            expected,
+        },
+        day(),
+    )
+    .unwrap();
+    assert!(!w.is_in_trade_company(2));
+    assert_eq!(w.province_annual_tax(2), Some(Money::TEN));
+    assert_eq!(w.province_manpower(2), Some(500));
+    assert_eq!(w.sailors("AAA"), (before, 2200));
+    change(&mut w, false);
+    assert_eq!(w.province_annual_tax(2), Some(Money::from(8)));
+    assert_eq!(w.province_manpower(2), Some(400));
+    assert_eq!(w.sailors("AAA"), (before, 1760));
+    assert_eq!(w.country("AAA").unwrap().monarch_power.adm, 50);
+}

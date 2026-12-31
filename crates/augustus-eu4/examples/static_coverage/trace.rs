@@ -7,12 +7,16 @@ use super::{
 use augustus_core::GameDate;
 #[path = "conditions.rs"]
 mod conditions;
+#[path = "infrastructure.rs"]
+mod infrastructure;
 #[path = "live.rs"]
 mod live;
 #[path = "powers.rs"]
 mod powers;
 #[path = "quotes.rs"]
 mod quotes;
+#[path = "routes.rs"]
+mod routes;
 #[path = "samples.rs"]
 mod samples;
 #[path = "scalars.rs"]
@@ -21,6 +25,8 @@ mod scalars;
 mod subjects;
 #[path = "tables.rs"]
 mod tables;
+#[path = "units.rs"]
+mod units;
 
 #[derive(Clone, Copy, Debug)]
 enum Order {
@@ -69,6 +75,7 @@ pub(super) fn annotate(
     date: Option<GameDate>,
 ) {
     let mut accounts = std::collections::BTreeMap::new();
+    let mut units = std::collections::BTreeMap::new();
     let mut groups = std::collections::BTreeMap::new();
     for (i, b) in blocks.iter().enumerate() {
         groups.entry(&b.name).or_insert_with(Vec::new).push(i);
@@ -81,6 +88,10 @@ pub(super) fn annotate(
             let mut t = json!({"selection":"未知","assembly":"未知","provider":null,"scope":null,"consumer":null,
                 "eligibility":"未检查","observation":"未检查","blocker":null,"reason":"未定位此来源的读取器"});
             if let Some(w) = world {
+                if out["power_id"].is_string() {
+                    t["first_block"] = out["first_block"].clone();
+                    t["unverified_sources"] = out["unverified_sources"].clone();
+                }
                 if let (Some(mid), Some(power), Some(date)) =
                     (out["mechanic_id"].as_str(), out["power_id"].as_str(), date)
                 {
@@ -90,15 +101,13 @@ pub(super) fn annotate(
                         .clone();
                 }
                 let unsupported = super::binding(b, f) == Some(super::StaticBinding::Unsupported);
-                let privateer = b.name == "navy_tradition"
-                    && f.raw_key == "privateer_efficiency"
-                    && w.script_catalog().tradition_modifiers.contains(&b.name);
-                if (!unsupported || privateer)
+                if !unsupported
                     && let Some(r) = scalars::read(w, &b.name, f).or_else(|| tables::read(w, b, f))
                 {
                     let winner = selected(blocks, ids, i, f, r.order);
                     if apply(&mut t, r, winner, f.assignment) {
                         samples::observe(w, b, f, date, &mut t);
+                        routes::local(w, b, date, &mut t);
                     }
                 } else {
                     legacy(b, f, out, &mut t);
@@ -122,7 +131,8 @@ pub(super) fn annotate(
                             "未能把此键归到当前段的提供者"
                         });
                     }
-                    if b.name == "base_values" && t["assembly"] == "一致" {
+                    if matches!(b.name.as_str(), "base_values" | "peace") && t["assembly"] == "一致"
+                    {
                         conditions::observe(w, b, f, date, &mut t);
                     }
                     if b.name == "subject_nation" && t["assembly"] == "一致" {
@@ -132,6 +142,15 @@ pub(super) fn annotate(
                         powers::observe(w, b, out, date, &mut t);
                     }
                 }
+                units::observe(
+                    w,
+                    b,
+                    f,
+                    date,
+                    selected(blocks, ids, i, f, Order::LayerBlockLast),
+                    &mut units,
+                    &mut t,
+                );
                 live::observe(
                     w,
                     b,
@@ -143,11 +162,16 @@ pub(super) fn annotate(
                 subjects::observe(w, b, f, i == last, ids.last() == Some(&i), &mut t);
                 if t["assembly"] == "一致" {
                     match (b.name.as_str(), f.raw_key.as_str()) {
-                        ("navy_tradition", "privateer_efficiency") if privateer => {
+                        ("navy_tradition", "privateer_efficiency") => {
                             t["aggregate_reader"] = json!("collect_tradition_modifiers");
-                            t["blocker"] = json!("明确未支持");
-                            t["reason"] = json!("传统系数进入国家汇总，未定位收入分配");
-                            t["consumption"] = json!("明确未支持");
+                            if w.economy_rules().privateering.is_some() {
+                                t["target"] = json!("privateer_weights");
+                                live::privateering(w, &mut t);
+                                t["reason"] = json!("私掠效率参与舰队权重计算，未核对实际分账");
+                            } else {
+                                t["blocker"] = json!("当前规则未启用私掠");
+                                t["reason"] = json!("传统系数进入国家汇总，但当前规则没有私掠分账");
+                            }
                         }
                         ("defender_of_faith", _) => {
                             t["blocker"] = json!("护教资格使用分级规则");
@@ -172,6 +196,7 @@ pub(super) fn annotate(
             } else {
                 t["reason"] = json!("开局失败，未核对规则");
             }
+            routes::annotate(b, f, &mut t);
             summarize(&mut t);
             out["trace"] = t;
         }
@@ -258,7 +283,13 @@ fn selected(blocks: &[Block], ids: &[usize], i: usize, f: &Field, order: Order) 
     let mapped = |x: &Field| {
         x.raw
             .as_deref()
-            .and_then(|raw| parse_value(&x.raw_key, raw))
+            .and_then(|raw| {
+                if blocks[i].name == "expanded_infrastructure" {
+                    augustus_eu4::world::static_modifiers::infrastructure_value(&x.raw_key, raw)
+                } else {
+                    parse_value(&x.raw_key, raw)
+                }
+            })
             .map(|x| x.0)
     };
     let canonical = matches!(order, LayerBlockLastMapped | PathBlockLastMapped)

@@ -50,7 +50,11 @@ impl World {
             }
         }
         let manpower = project.paid_manpower;
-        Ok(RecruitmentRefund { cost, manpower })
+        Ok(RecruitmentRefund {
+            cost,
+            manpower,
+            sailors: project.paid_sailors.unwrap_or_default(),
+        })
     }
 
     pub fn cancel_recruitment(
@@ -106,6 +110,14 @@ impl World {
         reschedule_queue(queue, date);
         if queue.is_empty() {
             self.military.recruitments.remove(&province);
+        }
+        if refund.sailors != 0 {
+            let (available, cap) = self.sailors(country);
+            self.store_sailors(
+                country,
+                available.saturating_add(refund.sailors).min(cap),
+                cap,
+            );
         }
         let country = self.countries.get_mut(country).expect("core_text");
         country.finances.refund(refund.cost);

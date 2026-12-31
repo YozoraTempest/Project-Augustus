@@ -719,6 +719,7 @@ impl World {
 
     pub(crate) fn restore_state(
         &self,
+        military: &crate::MilitaryState,
         countries: Vec<Country>,
         mut provinces: BTreeMap<u32, Province>,
         date: GameDate,
@@ -797,7 +798,8 @@ impl World {
             }
             let finances = &country.finances;
             let mut ids = BTreeSet::new();
-            if finances.army_maintenance_permille() > 1_000
+            if (finances.war_taxes && tag == crate::REBEL_TAG)
+                || finances.army_maintenance_permille() > 1_000
                 || finances.next_loan_id == 0
                 || finances
                     .bankrupt_until()
@@ -850,6 +852,14 @@ impl World {
             }
         }
         for (id, province) in &mut provinces {
+            if province.infrastructure.is_some_and(|state| {
+                !state.valid()
+                    || !self.is_active_land(*id)
+                    || province.owner.is_none()
+                    || self.economy_rules.infrastructure.is_none()
+            }) {
+                return Err(SaveError::InvalidConstruction(*id));
+            }
             if let Some(definitions) = self.buildings.rules.great_projects.get(id) {
                 if province.great_projects.is_empty() {
                     province.great_projects = definitions
@@ -934,6 +944,15 @@ impl World {
             province.terrain_supply = self.provinces[id].terrain_supply;
             province.terrain_defence = self.provinces[id].terrain_defence;
             province.terrain_building_slots = self.provinces[id].terrain_building_slots;
+        }
+        for country in &countries {
+            if let Some(id) = country.capital
+                && let Some(p) = provinces.get_mut(&id)
+                && p.owner.as_deref() == Some(country.tag())
+            {
+                let level = self.preview_fort_level(id, p, country);
+                super::siege::reconcile_saved_capital(id, p, level, &wars, military);
+            }
         }
         // Construction clamps to the opening cap. Restore saved men against the
         // actual cap after attaching ideas, religion and institution modifiers.

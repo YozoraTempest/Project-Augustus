@@ -827,6 +827,20 @@ pub enum Command {
         province: u32,
         order_id: u32,
     },
+    SetWarTaxes {
+        country: String,
+        active: bool,
+        monthly_mil: i64,
+    },
+    AssignFleetPrivateer {
+        country: String,
+        fleet_id: u32,
+        node_id: String,
+    },
+    ChangeInfrastructure {
+        country: String,
+        expected: crate::InfrastructureQuote,
+    },
 }
 
 /// 交互报价锁定的支付快照；无付费动作必须显式声明 `None`。
@@ -875,6 +889,7 @@ impl Command {
     /// The authority still re-quotes the entire order after this seat check.
     pub fn administration_targets_visible(&self, mut visible: impl FnMut(u32) -> bool) -> bool {
         match self {
+            Self::ChangeInfrastructure { expected, .. } => visible(expected.province),
             Self::CoreAll { expected, .. } | Self::UpgradeCore { expected, .. } => {
                 expected.targets.iter().all(|p| visible(p.province))
             }
@@ -953,6 +968,8 @@ impl Command {
             | Self::UpgradeGreatProject { country, .. }
             | Self::StartConstruction { country, .. }
             | Self::BuildSpecialShip { country, .. }
+            | Self::SetWarTaxes { country, .. }
+            | Self::ChangeInfrastructure { country, .. }
             | Self::CancelSpecialShip { country, .. }
             | Self::BuildShip { country, .. }
             | Self::CastImperialVote { country, .. }
@@ -976,6 +993,7 @@ impl Command {
             | Self::DemoteCulture { country, .. }
             | Self::PromoteCulture { country, .. }
             | Self::CancelFleetMission { country, .. }
+            | Self::AssignFleetPrivateer { country, .. }
             | Self::AssignFleetProtectTrade { country, .. }
             | Self::SelectEstateAgenda { country, .. }
             | Self::TriggerCrownLandInteraction { country, .. }
@@ -1201,6 +1219,10 @@ pub enum CommandError {
     Policy(#[from] crate::PolicyBlock),
     #[error(transparent)]
     Celestial(#[from] crate::CelestialBlock),
+    #[error("war taxes unavailable or quote changed")]
+    WarTaxes,
+    #[error("infrastructure: {0}")]
+    Infrastructure(&'static str),
 }
 
 impl From<crate::peace::TreatyError> for CommandError {
@@ -1227,6 +1249,7 @@ impl CommandError {
         match self {
             Self::Colony(e) => e.error_code(),
             Self::RebelAction => "rebels.unavailable",
+            Self::WarTaxes => "war_taxes.unavailable",
             Self::Script(error) => error.error_code(),
             Self::Idea(error) => error.error_code(),
             Self::Technology(error) => error.error_code(),
@@ -1250,6 +1273,7 @@ impl CommandError {
             Self::Espionage(_) => "espionage.unavailable",
             Self::Defender(_) => "faith.defender",
             Self::TradeCompany(_) => "trade.company",
+            Self::Infrastructure(code) => code,
             Self::Construction(error) => error.error_code(),
             Self::IdentityChanged => "country.identity_changed",
             Self::Rivalry => "rivalry.unavailable",
@@ -1320,6 +1344,7 @@ impl World {
         let previous = self.change_log().revision;
         let mut ledger = ledger;
         let local = match &command {
+            Command::ChangeInfrastructure { expected, .. } => Some(vec![expected.province]),
             Command::DevelopProvince { province, .. }
             | Command::ChangeAutonomy { province, .. } => Some(vec![*province]),
             Command::SetAreaStatus { country, expected } => {
@@ -1600,6 +1625,10 @@ impl World {
                 self.apply_capital_action(&country, province, action, quoted_cost)?;
                 Ok(CommandOutcome::Applied)
             }
+            Command::ChangeInfrastructure { country, expected } => {
+                self.change_infrastructure(&country, expected)?;
+                Ok(CommandOutcome::Applied)
+            }
             Command::DevelopProvince {
                 country,
                 province,
@@ -1675,6 +1704,14 @@ impl World {
             }
             Command::CancelConversion { country, province } => {
                 self.cancel_conversion(&country, province, date)?;
+                Ok(CommandOutcome::Applied)
+            }
+            Command::SetWarTaxes {
+                country,
+                active,
+                monthly_mil,
+            } => {
+                self.set_war_taxes(&country, active, monthly_mil)?;
                 Ok(CommandOutcome::Applied)
             }
             Command::SetAutomaticMissionaries { country, count } => {
@@ -1916,11 +1953,31 @@ impl World {
                 Ok(CommandOutcome::Applied)
             }
             Command::CancelFleetMission { country, fleet_id } => {
-                self.set_protection(&country, fleet_id, None, date)?;
+                self.set_trade_mission(&country, fleet_id, None, date)?;
                 emit(sink, date, || EventKind::FleetMissionChanged {
                     country,
                     fleet_id,
                     node_id: None,
+                });
+                Ok(CommandOutcome::Applied)
+            }
+            Command::AssignFleetPrivateer {
+                country,
+                fleet_id,
+                node_id,
+            } => {
+                self.set_trade_mission(
+                    &country,
+                    fleet_id,
+                    Some(crate::FleetMission::Privateer {
+                        node_id: node_id.clone(),
+                    }),
+                    date,
+                )?;
+                emit(sink, date, || EventKind::FleetMissionChanged {
+                    country,
+                    fleet_id,
+                    node_id: Some(node_id),
                 });
                 Ok(CommandOutcome::Applied)
             }
@@ -1929,7 +1986,14 @@ impl World {
                 fleet_id,
                 node_id,
             } => {
-                self.set_protection(&country, fleet_id, Some(&node_id), date)?;
+                self.set_trade_mission(
+                    &country,
+                    fleet_id,
+                    Some(crate::FleetMission::ProtectTrade {
+                        node_id: node_id.clone(),
+                    }),
+                    date,
+                )?;
                 emit(sink, date, || EventKind::FleetMissionChanged {
                     country,
                     fleet_id,

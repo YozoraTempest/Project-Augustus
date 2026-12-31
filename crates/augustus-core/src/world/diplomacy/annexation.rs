@@ -669,6 +669,7 @@ impl World {
                 Some(FleetMission::ProtectTrade { node_id }) => {
                     !protected_nodes.insert(node_id.clone())
                 }
+                Some(FleetMission::Privateer { .. }) => true,
                 _ => false,
             };
             if conflict {

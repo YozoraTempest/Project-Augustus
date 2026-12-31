@@ -212,7 +212,7 @@ impl World {
         if rules.colony_cost_per_inflation.is_some() {
             include(ColonyCostModifier, |s| s.economy = true);
         }
-        for key in [AdvisorCost]
+        for key in [AdvisorCost, NumOfPronoiars, NumOfSoyurghals]
             .into_iter()
             .chain(rules.bankruptcy_modifiers.keys().copied())
             .chain(rules.base_modifiers.keys().copied())

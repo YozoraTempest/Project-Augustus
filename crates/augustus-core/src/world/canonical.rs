@@ -833,6 +833,12 @@ impl World {
     ) -> Result<(), FrameError> {
         target.field("campaign", &self.campaign)?;
         target.entries("countries", self.country_entries())?;
+        if !self.infrastructure_payments.is_empty() {
+            target.entries(
+                "infrastructure_payments",
+                self.infrastructure_payments.iter(),
+            )?;
+        }
         target.entries("provinces", self.province_entries())?;
         // Includes global targets and the local targets of pending and scheduled events.
         target.field("rebels", &self.rebels)?;
@@ -952,6 +958,15 @@ impl World {
         if !catalog.on_actions.is_empty() {
             target.field("on_actions", &catalog.on_actions)?;
         }
+        if !catalog.unverified_static_power_sources.is_empty() {
+            target.field(
+                "unverified_static_power_sources",
+                &catalog.unverified_static_power_sources,
+            )?;
+        }
+        if !catalog.country_power_bases.is_empty() {
+            target.field("country_power_bases", &catalog.country_power_bases)?;
+        }
         target.field(
             "script_catalog",
             (
@@ -959,7 +974,7 @@ impl World {
                 &catalog.enabled_dlcs,
                 &catalog.modifiers,
                 &catalog.faction_effects,
-                &catalog.political_rates,
+                (&catalog.political_rates, &catalog.privateering_source),
                 (&catalog.culture_permits, &catalog.port_permits),
                 &catalog.modernization_advisors,
                 &catalog.trade_advisors,

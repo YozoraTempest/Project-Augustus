@@ -24,9 +24,25 @@ pub(super) fn observe(w: &World, b: &Block, out: &Value, date: Option<GameDate>,
         && w.indexed_tradition_power(id, power)
         && kind == Monthly;
     let capacity = w.governing_penalty_source() == Some(id) && kind == Monthly;
-    let automatic = country || tradition || capacity || id == "over_extension";
+    let company = id == "trade_company_strong" && !catalog.ambiguous_modifiers.contains(id);
+    let slander = id == "merchants_slandered" && !catalog.ambiguous_modifiers.contains(id);
+    let automatic = country || tradition || capacity || id == "over_extension" || company;
+    if company {
+        t["requires"] = json!("每个强势贸易公司区域各一次");
+    } else if slander {
+        t["requires"] = json!("国家限时实例尚未到期");
+    } else if capacity {
+        t["requires"] = json!("治理惩罚可用且超额比例为正");
+    } else if id == "over_extension" && kind == Gain {
+        t["requires"] = json!("主动正增量，负值及反向增益受 UncalibratedGain 限制");
+    }
     t["provider"] = json!("script_catalog.power_values");
     t["country_power"] = json!(country);
+    if country && !out["country_basis"].is_null() {
+        t["country_basis"] = out["country_basis"].clone();
+        t["requires"] =
+            json!("country_power_inputs 中存在有效实时基数，另查资源资格与冻结、抑制和上下限");
+    }
     t["kind"] = json!(kind);
     t["assembly"] = json!("一致");
     t["actual"] = out["amount_micro"].clone();
@@ -48,7 +64,10 @@ pub(super) fn observe(w: &World, b: &Block, out: &Value, date: Option<GameDate>,
         Monthly => "power_monthly_breakdown",
         Gain => "PowerChange::AddMilli（主动正增）",
     };
-    if automatic {
+    if company && !w.trade_company_rules().enabled && t["blocker"].is_null() {
+        t["blocker"] = json!("贸易公司未启用");
+    }
+    if automatic || slander {
         t["consumer"] = json!(receiver);
     }
     let Some(date) = date else { return };
@@ -73,6 +92,7 @@ pub(super) fn observe(w: &World, b: &Block, out: &Value, date: Option<GameDate>,
                 S::TimedModifier { id: name } => !automatic && name == id,
                 S::Overextension { .. } => id == "over_extension",
                 S::OverGoverningCapacity => capacity,
+                S::TradeCompanyStrong { .. } => company,
                 _ => false,
             }
         };
@@ -101,6 +121,9 @@ pub(super) fn observe(w: &World, b: &Block, out: &Value, date: Option<GameDate>,
         {
             t["observation"] = json!("同源分量无法区分");
             continue;
+        }
+        if t["consumer"].is_null() {
+            t["reader_origin"] = json!("当前状态");
         }
         t["consumer"] = json!(receiver);
         let mut sample = json!({"country":tag,"date":date,"stored":w.government_mechanics(tag).and_then(|s|s.power(mid,power)).is_some(),"balance":q.balance,"source":row,"frozen":q.held_frozen,"ratio":input.map(|x|x.1)});

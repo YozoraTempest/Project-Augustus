@@ -26,12 +26,12 @@ impl World {
         {
             return Some(0);
         }
-        // Each point of climate growth penalty also costs 0.1 percentage points.
+        // Placement is a separate probability, not annual population.
         let climate = self
             .colony_rules
             .sites
             .get(&id)
-            .map_or(0, |s| s.growth_penalty() * 10);
+            .map_or(0, |s| s.placement_penalty_bp);
         Some(
             (500 + i64::from(c.population) * 5
                 + self.country_rate(&c.owner, K::ColonistPlacementChance) * 10
@@ -111,6 +111,7 @@ impl World {
         }
         let _ = self.recall_colonist(&owner, id, date);
         self.end_native_raids(id, date);
+        let stocks = self.stocks_before_local_changes([id]);
         self.colonies.active_colonies.remove(&id);
         let autonomy = if self.capital_connected(&owner, id) {
             0
@@ -124,6 +125,7 @@ impl World {
         p.cores.insert(owner.clone());
         p.local_autonomy_milli = autonomy;
         self.colony_changed(&owner, id);
+        self.settle_port_stocks(stocks);
         self.scoped_hook(
             crate::script::OnAction::ColonyFinished,
             crate::script::ScopeTarget::Province(id),

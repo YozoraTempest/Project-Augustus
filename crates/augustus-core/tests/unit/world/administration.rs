@@ -688,3 +688,114 @@ fn exhaustion_requotes_core_all_but_keeps_paid_dates_and_refunds() {
         assert_eq!(w.core_grade("AAA", 2), Some(Full));
     }
 }
+
+#[test]
+fn local_yields_follow_area_quotes_core_completion_and_saved_stocks() {
+    use crate::{EconomyRules, LocalYieldSource::*, ModifierKey::*, NavalRules};
+    use augustus_engine::modifier::ModifierValue::*;
+    let rate = |n, floor| {
+        [
+            (LocalTaxModifier, Permille(n)),
+            (LocalSailorsModifier, Permille(n)),
+            (MinLocalAutonomy, Flat(Money::from(floor))),
+            (GlobalMissionaryStrength, Permille(-20)),
+        ]
+        .into_iter()
+        .collect::<std::collections::BTreeMap<_, _>>()
+    };
+    let initial = map(false, 500)
+        .with_economy_rules(EconomyRules {
+            local_yields: [
+                (
+                    City,
+                    [
+                        (LocalTaxModifier, Permille(250)),
+                        (LocalSailorsModifier, Permille(250)),
+                    ]
+                    .into(),
+                ),
+                (
+                    FullCore,
+                    [
+                        (LocalTaxModifier, Permille(750)),
+                        (LocalSailorsModifier, Permille(750)),
+                    ]
+                    .into(),
+                ),
+                (PartialCore, rate(550, 40u32)),
+                (TerritoryCore, rate(350, 80)),
+                (
+                    TerritoryNonCore,
+                    [(MinLocalAutonomy, Flat(Money::from(60)))].into(),
+                ),
+            ]
+            .into(),
+            ..Default::default()
+        })
+        .with_naval_rules(NavalRules {
+            ports: [(3, 8)].into(),
+            sailors_per_development: 100,
+            recovery_months: 10,
+            ..Default::default()
+        });
+    let initial = initial
+        .with_state_maintenance(
+            maintenance::StateMaintenanceRules::default(),
+            100,
+            (1..=10).map(|i| (i, [i, 0])).collect(),
+        )
+        .unwrap();
+    let maintenance = initial.monthly_state_maintenance("AAA").unwrap();
+    let mut w = initial.clone();
+    let mut sim = Simulation::new(day(1));
+    let check = |w: &World, autonomy, tax, available, capacity, strength: i64| {
+        assert_eq!(w.province_effective_autonomy_milli(3), Some(autonomy));
+        assert_eq!(w.province_annual_tax(3), Some(Money::new(tax, 1)));
+        assert_eq!(w.sailors("AAA"), (available, capacity));
+        assert_eq!(
+            w.province_trade_power(3).unwrap().effective_autonomy_milli,
+            autonomy
+        );
+        assert_eq!(
+            w.province_modifier_breakdown(3, GlobalMissionaryStrength)
+                .unwrap()
+                .permille_total,
+            20 + strength
+        );
+    };
+    check(&w, 12_000, 44, 880, 880, 0);
+    let quote = w.quote_area_status("AAA", "bay", false, day(1)).unwrap();
+    assert_eq!(
+        quote
+            .provinces
+            .iter()
+            .map(|p| p.autonomy_after_milli)
+            .collect::<Vec<_>>(),
+        [80_000, 60_000]
+    );
+    change(&mut w, "bay", false, day(1));
+    assert!(w.monthly_state_maintenance("AAA").unwrap() < maintenance);
+    check(&w, 80_000, 6, 120, 120, -20);
+    assert_eq!(w.province_annual_tax(4), Some(Money::new(5, 1)));
+    change(&mut w, "bay", true, day(1));
+    assert_eq!(w.monthly_state_maintenance("AAA").unwrap(), maintenance);
+    check(&w, 40_000, 24, 120, 480, -20);
+    let expected = w.quote_upgrade_core("AAA", 3, day(1)).unwrap();
+    w.execute(
+        Command::UpgradeCore {
+            country: "AAA".into(),
+            expected,
+        },
+        day(1),
+    )
+    .unwrap();
+    let mut restored = SavedGame::capture(&w, &sim, "AAA")
+        .restore(&initial)
+        .unwrap()
+        .world;
+    check(&restored, 40_000, 24, 120, 480, -20);
+    sim.advance_days(&mut restored, 31, Some("AAA"));
+    assert_eq!(restored.core_grade("AAA", 3), Some(Full));
+    // The month recovers 48 against the partial core before the upgrade completes.
+    check(&restored, 12_000, 44, 168, 880, 0);
+}

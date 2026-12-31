@@ -89,6 +89,15 @@ pub(crate) struct WorldRestore {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct SavedGame {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    required_state: Option<RequiredState>,
+    // A top-level field makes v28 readers unaware of paid levels reject the save.
+    #[serde(
+        default,
+        skip_serializing_if = "BTreeMap::is_empty",
+        deserialize_with = "crate::unique_map::deserialize"
+    )]
+    infrastructure_payments: BTreeMap<u32, crate::infrastructure::InfrastructurePayments>,
     campaign: crate::campaign::Campaign,
     court: crate::CourtSyncSnapshot,
     church: crate::ChurchState,
@@ -212,7 +221,10 @@ impl SavedGame {
     pub fn capture(world: &World, simulation: &Simulation, player_country: &str) -> Self {
         let clock = simulation.clock();
         let (countries, provinces) = world.capture_entities();
+        let wars = world.clone_wars();
         Self {
+            required_state: RequiredState::collect(&countries, &wars),
+            infrastructure_payments: world.infrastructure_payments.clone(),
             court: world.capture_court(),
             campaign: world.campaign.clone(),
             church: world.capture_church_power_and_reformation(),
@@ -275,7 +287,7 @@ impl SavedGame {
                 n.blockade_participation = world.capture_blockades();
                 n
             },
-            wars: world.clone_wars(),
+            wars,
             diplomacy: world.diplomacy().clone(),
             diplomacy_rules: Some(world.diplomacy_rules().clone()),
             exploration: world.exploration_memory().clone(),
@@ -316,6 +328,9 @@ impl SavedGame {
         content: &World,
         allow_observer: bool,
     ) -> Result<RestoredGame, SaveError> {
+        if self.required_state != RequiredState::collect(&self.countries, &self.wars) {
+            return Err(SaveError::InvalidDomain("required_state".into()));
+        }
         if &self.rules_selection != content.rules_selection() {
             return Err(SaveError::IncompatibleContent);
         }
@@ -326,8 +341,26 @@ impl SavedGame {
                     && self.clock.opening_date <= self.clock.date
             })
             .ok_or(SaveError::InvalidClock)?;
+        let payments = self.infrastructure_payments;
+        let mut count = 0;
+        for (&id, p) in &self.provinces {
+            if let Some(state) = p.infrastructure {
+                count += 1;
+                if !payments
+                    .get(&id)
+                    .zip(content.economy_rules().infrastructure.as_ref())
+                    .is_some_and(|(row, rules)| row.matches(state, rules))
+                {
+                    return Err(SaveError::InvalidConstruction(id));
+                }
+            }
+        }
+        if count != payments.len() {
+            return Err(SaveError::InvalidDomain("infrastructure_payments".into()));
+        }
         let tracked = self.exploration.contains_key(&self.player_country);
         let mut world = content.restore_state(
+            &self.military,
             self.countries,
             self.provinces,
             self.clock.date,
@@ -378,6 +411,7 @@ impl SavedGame {
             },
         )?;
         world.monarch_rng = self.monarch_rng;
+        world.infrastructure_payments = payments;
         world.restore_colonies(self.colonies, self.clock.date)?;
         // 军队路线校验依赖已恢复的战争关系和通行权。
         world.restore_navy(self.naval, self.clock.date)?;
@@ -509,5 +543,26 @@ impl SaveError {
             Self::InvalidPolicies => "save.invalid_policies",
             Self::InvalidWorld(_) => "save.invalid_world",
         }
+    }
+}
+
+// Published v28 readers reject unknown SavedGame fields but ignore unknown
+// nested fields. Only require newer readers when those fields carry state.
+// Fleet missions already use a closed enum, so unknown missions fail decoding.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RequiredState {
+    war_taxes: usize,
+    truce_victors: usize,
+}
+
+impl RequiredState {
+    fn collect(countries: &[Country], wars: &WarState) -> Option<Self> {
+        let war_taxes = countries.iter().filter(|c| c.finances.war_taxes).count();
+        let truce_victors = wars.truces.iter().filter(|t| t.victor.is_some()).count();
+        (war_taxes != 0 || truce_victors != 0).then_some(Self {
+            war_taxes,
+            truce_victors,
+        })
     }
 }

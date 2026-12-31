@@ -18,11 +18,14 @@ TRACE = {
     "country_power": "国家资源段", "suppressed": "月增抑制",
     "mechanic_id": "机制", "power_id": "资源", "power_supported": "资源支持",
     "first_block": "首个阻断",
+    "country_basis": "国家实时基数", "unverified_sources": "未核来源",
+    "privateering": "私掠资格与节点预览", "comparison": "名额比较", "site": "扩建层数与报价", "unit_state": "单位资格与报价",
     "aggregate": "汇总", "consumption": "消费", "settlement": "结算",
     "accounts": "资源账户", "overlord": "并行宗主路径",
     "aggregate_reader": "汇总入口", "subject": "并行属国路径",
     "overlord_fallback": "宗主旧表回落", "subject_missing": "属国缺表",
     "fallback": "使用旧表", "contract": "在役合同", "relation": "合格关系样本",
+    "requires": "适用条件", "reader_origin": "读取分类", "control_assigned": "控制已分配",
 }
 
 
@@ -34,14 +37,14 @@ def compare(report, history):
         for field in block["fields"]:
             current[block["name"], field["raw_key"]].append((block, field))
     for number, old in enumerate(history, 1):
-        pair = old["修正块"], old["键"]
+        pair = old.get("修正块") or old["块"], old["键"]
         rows = current.pop(pair, [])
-        status = old.get("主状态", old.get("五轮", ""))
+        status = old.get("主状态", old.get("六轮", old.get("五轮", "")))
         previous = old.get("工具有效", old.get("五轮旧口径", ""))
         exact = [
             (b, f)
             for b, f in rows
-            if b["layer"] == 0 and b["path"] == old["来源"]
+            if b["layer"] == 0 and b["path"] == (old.get("来源") or old["路径"])
             and (not old.get("块行") or b["line"] == int(old["块行"]))
             and f["line"] == int(old["行"])
         ]
@@ -69,6 +72,32 @@ def observation(block, field, previous=""):
             int(bool(field.get("effective"))), *(value(k) for k in TRACE))
 
 
+def reader_changes(report, history):
+    """Count each historical pair once, even if several layers declare it."""
+    current = defaultdict(set)
+    for block in report["blocks"]:
+        for field in block["fields"]:
+            pair = block["name"], field["raw_key"]
+            origins = current[pair]
+            trace = field.get("trace", {})
+            if isinstance(trace.get("consumer"), str) and trace.get("blocker") is None:
+                origins.add(trace.get("reader_origin") or "未分类")
+
+    previous = {(r["块"], r["键"]): r["七包读"] == "1" for r in history}
+    for pair, read in previous.items():
+        if pair not in current:
+            yield "声明缺失"
+        elif read:
+            yield "保留读点" if current[pair] else "读点撤销或受阻"
+        elif not current[pair]:
+            yield "仍无未阻断读点"
+        elif len(current[pair]) > 1:
+            yield "多路径待核"
+        else:
+            origin, = current[pair]
+            yield "新增·" + ("配置或其他变化待核" if origin == "既有入口" else origin)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     for arg in ("report", "history", "output"):
@@ -76,7 +105,8 @@ def main():
     args = parser.parse_args()
     report = json.loads(args.report.read_text(encoding="utf-8"))
     with args.history.open(encoding="utf-8-sig", newline="") as file:
-        rows = list(compare(report, csv.DictReader(file)))
+        history = list(csv.DictReader(file))
+        rows = list(compare(report, history))
     with args.output.open("x", encoding="utf-8-sig", newline="") as file:
         writer = csv.writer(file)
         writer.writerow(["历史序号", "块", "原始键", "旧主状态", "匹配", "位置", "现行归属", "本次观察",
@@ -84,6 +114,8 @@ def main():
         writer.writerows(rows)
     print(Counter(row[4] for row in rows))
     print(Counter(row[7] for row in rows))
+    if history and "七包读" in history[0]:
+        print("与历史七包相比（同配置才可归因）", Counter(reader_changes(report, history)))
 
 
 if __name__ == "__main__":

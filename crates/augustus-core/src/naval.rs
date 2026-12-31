@@ -13,12 +13,15 @@ pub enum ShipKind {
     Transport,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialOrd, Ord, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum SpecialShip {
     Geobukseon,
     Galleass,
     VocIndiamen,
+    Galleon,
+    Caravel,
+    ManOfWar,
 }
 
 impl ShipKind {
@@ -316,6 +319,8 @@ pub enum NavalError {
     Landing,
     #[error("Naval order exceeds the game limit")]
     Limit,
+    #[error("Cannot privateer in this trade node")]
+    PrivateeringUnavailable,
 }
 
 impl NavalError {
@@ -345,6 +350,7 @@ impl NavalError {
             Self::EmbarkPort => "naval.embark_port",
             Self::Capacity { .. } => "naval.transport_capacity",
             Self::Landing => "naval.illegal_landing",
+            Self::PrivateeringUnavailable => "naval.privateering_unavailable",
             Self::Limit => "naval.limit",
             Self::NoActiveMission => "naval.no_active_mission",
         }
@@ -352,9 +358,17 @@ impl NavalError {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(tag = "kind", rename_all = "snake_case")]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum FleetMission {
     ProtectTrade { node_id: String },
+    Privateer { node_id: String },
+}
+impl FleetMission {
+    pub fn node_id(&self) -> &str {
+        match self {
+            Self::ProtectTrade { node_id } | Self::Privateer { node_id } => node_id,
+        }
+    }
 }
 
 fn no_captures(counts: &[u32; 4]) -> bool {

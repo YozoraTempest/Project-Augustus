@@ -7,7 +7,7 @@ use std::{
 
 use super::{World, economy::ForceLimit};
 mod attrition;
-mod blockade;
+pub(super) mod blockade;
 mod combat;
 mod expedition;
 mod protection;
@@ -57,6 +57,7 @@ struct NavalAiRoutes {
 impl World {
     pub fn with_naval_rules(mut self, rules: NavalRules) -> Self {
         self.naval_rules = rules.into();
+        self.blockade_cache = Default::default();
         self
     }
 
@@ -79,7 +80,7 @@ impl World {
     pub fn province_sailors(&self, id: u32) -> Option<u32> {
         let p = self.province(id)?;
         p.owner.as_ref()?;
-        if self.port_sea(id).is_none() {
+        if self.port_sea(id).is_none() || !self.is_city(id) {
             return Some(0);
         }
         let factor = self.autonomy_factor(id, self.autonomy_curve(id).sailors);
@@ -123,6 +124,16 @@ impl World {
             .into_iter()
             .map(|tag| (tag.to_owned(), self.sailors(tag).0))
             .collect()
+    }
+
+    pub(super) fn stocks_before_local_changes(
+        &self,
+        ids: impl IntoIterator<Item = u32>,
+    ) -> Vec<(String, u32)> {
+        self.sailors_before_ports(ids.into_iter().filter_map(|id| {
+            self.port_sea(id)?;
+            self.provinces[&id].owner.as_deref()
+        }))
     }
 
     pub(super) fn settle_port_stocks(&mut self, stocks: Vec<(String, u32)>) {
@@ -170,8 +181,27 @@ impl World {
             crate::ModifierKey::LocalSailorsModifier,
         ];
         let mut affected = BTreeSet::new();
+        if self.economy_rules.local_yields != next.local_yields {
+            affected.extend(
+                self.naval_rules
+                    .ports
+                    .keys()
+                    .filter_map(|id| self.provinces.get(id)?.owner.as_ref()),
+            );
+        }
         for rules in [self.economy_rules(), next] {
             let key = crate::ModifierKey::LocalSailorsModifier;
+            if rules
+                .infrastructure
+                .as_ref()
+                .is_some_and(|r| r.effects.contains_key(&key))
+            {
+                affected.extend(self.naval_rules.ports.keys().filter_map(|id| {
+                    let p = self.provinces.get(id)?;
+                    p.infrastructure.filter(|s| s.levels > 0)?;
+                    p.owner.as_ref()
+                }));
+            }
             if rules.occupied_modifiers.contains_key(&key)
                 || rules.devastation_permille.contains_key(&key)
             {
@@ -277,7 +307,9 @@ impl World {
                 * (Money::new(
                     self.country_factor(tag, crate::ModifierKey::GlobalShipRecruitSpeed),
                     3,
-                ) + port.map_or(Money::ZERO, |id| self.blockade_recruit_time(id)))
+                ) + port.map_or(Money::ZERO, |id| {
+                    self.local_recruit_time(id, crate::ModifierKey::ShipRecruitSpeed)
+                }))
                 .max(Money::new(1, 3)))
             .ceil(),
         )
@@ -488,8 +520,8 @@ impl World {
     fn naval_leg(&self, fleet: &Fleet, target: u32, date: GameDate) -> Result<TimedTask, E> {
         let speed = fleet
             .ships
-            .values()
-            .map(|ship| self.naval_rules.ships[ship].speed)
+            .iter()
+            .map(|(&id, ship)| self.naval_rules.ships[ship].speed + self.ship_effects(id).speed)
             .min()
             .unwrap();
         let speed = ((speed
@@ -671,11 +703,8 @@ impl World {
             return Err(E::Split);
         }
         let available = self.transport_slots(
-            fleet
-                .ships
-                .iter()
-                .filter(|(key, _)| !keys.contains(key))
-                .map(|(_, model)| model),
+            fleet.ships.iter().filter(|(key, _)| !keys.contains(key)),
+            &self.naval.special_ships,
         );
         let required = self.transport_load(id).unwrap().loaded;
         if available < required {
@@ -774,6 +803,28 @@ impl World {
             u32::try_from(i128::from(base) * i128::from(speed) / 1000).unwrap_or(u32::MAX)
         }
     }
+    fn sailor_upkeep(&self, fleet: &Fleet) -> Money {
+        fleet
+            .ships
+            .values()
+            .map(|m| {
+                Money::from(self.naval_rules.ships[m].sailors) * self.naval_rules.sailor_upkeep
+            })
+            .sum()
+    }
+
+    pub(super) fn sailors_before_reinforcement(&self, tag: &str) -> u32 {
+        let (old, cap) = self.sailors(tag);
+        let upkeep: Money = self
+            .fleets()
+            .values()
+            .filter(|f| f.country == tag && self.port_sea(f.province).is_none())
+            .map(|f| self.sailor_upkeep(f))
+            .sum();
+        old.saturating_add(self.monthly_sailors(tag, cap))
+            .saturating_sub(u32::try_from(upkeep.ceil()).unwrap_or(u32::MAX))
+            .min(cap)
+    }
     pub(crate) fn recover_sailors(&mut self) {
         let mut at_sea = BTreeMap::<String, Money>::new();
         for fleet in self
@@ -781,13 +832,7 @@ impl World {
             .values()
             .filter(|f| self.port_sea(f.province).is_none())
         {
-            *at_sea.entry(fleet.country.clone()).or_default() += fleet
-                .ships
-                .values()
-                .map(|id| {
-                    Money::from(self.naval_rules.ships[id].sailors) * self.naval_rules.sailor_upkeep
-                })
-                .sum::<Money>();
+            *at_sea.entry(fleet.country.clone()).or_default() += self.sailor_upkeep(fleet);
         }
         // 常驻、政策等来源可能没有触发库存写入。让这些国家从港口余额开始正常恢复。
         let unrecorded = self.landed_country_tags().filter(|tag| {
@@ -862,11 +907,7 @@ impl World {
                 voyage.leg = leg;
                 self.naval.fleets.get_mut(&id).unwrap().movement = Some(voyage);
             }
-            let domains = if self.fleets()[&id].mission.is_some() {
-                D::MILITARY | D::BLOCKADES | D::TRADE
-            } else {
-                D::MILITARY | D::BLOCKADES
-            };
+            let domains = D::MILITARY | D::BLOCKADES | D::TRADE | D::MODIFIERS;
             self.change_log.country(domains | D::PROVINCE_ECO, &country);
         }
         self.patrol_trade(date);
@@ -1207,12 +1248,8 @@ impl World {
             {
                 return Err(crate::SaveError::InvalidNaval);
             }
-            if let Some(crate::FleetMission::ProtectTrade { node_id }) = &fleet.mission
-                && (fleet.retreating
-                    || state.cargo.contains_key(&id)
-                    || !self.fleet_has_light(fleet)
-                    || !self.trade_graph.nodes().contains_key(node_id)
-                    || self.trade_seas(node_id).is_empty())
+            if !self.valid_fleet_mission(fleet)
+                || (fleet.mission.is_some() && state.cargo.contains_key(&id))
             {
                 return Err(crate::SaveError::InvalidNaval);
             }
@@ -1346,13 +1383,14 @@ impl World {
                     .values()
                     .map(|army| army.regiments.len())
                     .sum::<usize>()
-                    > self.transport_slots(fleet.ships.values())
+                    > self.transport_slots(fleet.ships.iter(), &state.special_ships)
                 || armies.values().any(|army| army.country != fleet.country)
             {
                 return Err(crate::SaveError::InvalidNaval);
             }
         }
         self.naval = state.into();
+        self.blockade_cache = Default::default();
         Ok(())
     }
 }

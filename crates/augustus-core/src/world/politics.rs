@@ -70,7 +70,7 @@ impl World {
         Some([
             i64::from(adm),
             i64::from(dip) - i64::from(self.relation_slot_penalty(tag)) - i64::from(navy),
-            i64::from(mil) - i64::from(land),
+            i64::from(mil) - i64::from(land) - self.war_taxes_due(tag),
         ])
     }
 
@@ -284,6 +284,7 @@ impl World {
         for tag in reduced_morale {
             self.clamp_country_army_morale(&tag);
         }
+        let mut stocks = std::collections::BTreeMap::new();
         for id in &self.active_provinces {
             let bonus = self
                 .province_modifier_breakdown(*id, ModifierKey::MonthlyAutonomyChange)
@@ -294,31 +295,30 @@ impl World {
                     .saturating_add(
                         bonus.permille_total.clamp(i32::MIN.into(), i32::MAX.into()) as i32
                     );
-            let province = self
-                .provinces
-                .get_mut(id)
-                .expect("active province is defined");
+            let province = &self.provinces[id];
             let Some(owner) = &province.owner else {
                 continue;
             };
             let delta = delta.saturating_add(monthly[owner].1);
             let before = province.local_autonomy_milli;
-            if self.countries[owner].capital == Some(*id) {
-                province.local_autonomy_milli = 0;
-            } else if delta != 0 {
-                province.local_autonomy_milli = province
-                    .local_autonomy_milli
-                    .saturating_add_signed(delta)
-                    .min(crate::MAX_AUTONOMY_MILLI);
-            }
-            if before != province.local_autonomy_milli {
+            let after = if self.countries[owner].capital == Some(*id) {
+                0
+            } else {
+                before.saturating_add_signed(delta).min(MAX_AUTONOMY_MILLI)
+            };
+            if before != after {
+                if self.port_sea(*id).is_some() && !stocks.contains_key(owner) {
+                    stocks.insert(owner.clone(), self.sailors(owner).0);
+                }
                 self.change_log.province(
-                    D::PROVINCE_ECO | D::TREASURY | D::MANPOWER | D::MODIFIERS,
+                    D::PROVINCE_ECO | D::TREASURY | D::MANPOWER | D::MODIFIERS | D::TRADE,
                     *id,
                     Some(owner),
                 );
+                self.provinces.get_mut(id).unwrap().local_autonomy_milli = after;
             }
         }
+        self.settle_port_stocks(stocks.into_iter().collect());
     }
 
     pub(super) fn reindex_owned_land(&mut self) {
@@ -585,10 +585,12 @@ impl World {
 
     pub(crate) fn set_province_core(&mut self, id: u32, tag: &str, has_core: bool) {
         let grade = self.owner_core_target(tag, id);
-        let province = self.provinces.get_mut(&id).unwrap();
-        if has_core == province.cores.contains(tag) {
+        if has_core == self.provinces[&id].cores.contains(tag) {
             return;
         }
+        let owner_core_changed = self.provinces[&id].owner.as_deref() == Some(tag);
+        let stocks = self.stocks_before_local_changes(owner_core_changed.then_some(id));
+        let province = self.provinces.get_mut(&id).unwrap();
         if province
             .coring
             .as_ref()
@@ -598,7 +600,6 @@ impl World {
         }
         province.set_core_grade(tag, has_core.then_some(grade));
         province.administration_revision += 1;
-        let owner_core_changed = province.owner.as_deref() == Some(tag);
         let mut domains = D::PROVINCE_ECO | D::MODIFIERS | D::SCRIPT;
         if owner_core_changed {
             domains.insert(D::MANPOWER | D::TREASURY | D::TRADE);
@@ -607,6 +608,7 @@ impl World {
             .province(domains, id, province.owner.as_deref());
         if owner_core_changed {
             self.reindex_owned_land();
+            self.settle_port_stocks(stocks);
         } else {
             self.change_log.country(domains, tag);
         }
@@ -633,6 +635,7 @@ impl World {
                 })
             })
             .collect();
+        let stocks = self.stocks_before_local_changes(completed.iter().map(|(id, _)| *id));
         let mut completed_countries = std::collections::BTreeSet::new();
         for (id, target) in completed {
             let province = self.provinces.get_mut(&id).expect("known province");
@@ -660,6 +663,7 @@ impl World {
                 Some(&project.country),
             );
         }
+        self.settle_port_stocks(stocks);
         for tag in completed_countries {
             self.check_and_form_colonial_nation(&tag, date, sink.as_deref_mut());
         }
@@ -684,9 +688,49 @@ impl World {
         let Some(owner) = province.owner.as_deref() else {
             return 0;
         };
-        let floor =
-            self.administrative_floor(self.land_status(owner, id), province.core_grade(owner));
-        let delta = modifiers().finish().flat_total;
+        let status = self.land_status(owner, id);
+        let grade = self.yield_grade(owner, id);
+        let values = modifiers().finish();
+        let floor = if values
+            .entries
+            .iter()
+            .any(|entry| matches!(entry.source, ModifierSource::LocalYield { .. }))
+        {
+            0
+        } else {
+            self.administrative_floor(status, grade)
+        };
+        Self::combine_autonomy_floor(floor, values.flat_total)
+    }
+
+    pub(in crate::world) fn projected_floor(
+        &self,
+        id: u32,
+        status: LandStatus,
+        grade: Option<CoreGrade>,
+    ) -> u32 {
+        let values = self
+            .province_modifiers(id, &self.provinces[&id], ModifierKey::MinLocalAutonomy)
+            .finish();
+        let mut delta = values.flat_total;
+        for entry in values.entries {
+            if matches!(entry.source, ModifierSource::LocalYield { .. })
+                && let ModifierValue::Flat(amount) = entry.value
+            {
+                delta -= amount;
+            }
+        }
+        let source = crate::LocalYieldSource::administration(status, grade);
+        if self.is_city(id)
+            && let Some(amount) = self.declared_floor(source)
+        {
+            Self::combine_autonomy_floor(0, delta + amount)
+        } else {
+            Self::combine_autonomy_floor(self.administrative_floor(status, grade), delta)
+        }
+    }
+
+    fn combine_autonomy_floor(floor: u32, delta: Money) -> u32 {
         (Money::from(floor) + delta * Money::from(1000))
             .round()
             .clamp(Money::ZERO, Money::from(MAX_AUTONOMY_MILLI))
@@ -741,10 +785,10 @@ impl World {
 
     /// 省份静默调整原始自治值：不走手动路径、不增减专制、不设冷却或叛乱惩罚。
     pub(crate) fn adjust_local_autonomy_no_authority(&mut self, id: u32, delta_milli: i32) -> bool {
-        let Some(province) = self.provinces.get_mut(&id) else {
+        let Some(province) = self.provinces.get(&id) else {
             return false;
         };
-        if province.kind != ProvinceKind::Land || province.owner.is_none() {
+        if province.kind != ProvinceKind::Land {
             return false;
         }
         let Some(owner) = province.owner.clone() else {
@@ -755,11 +799,15 @@ impl World {
         }
         let before = province.local_autonomy_milli;
         let after = i64::from(before) + i64::from(delta_milli);
-        province.local_autonomy_milli = after.clamp(0, i64::from(crate::MAX_AUTONOMY_MILLI)) as u32;
-        if before == province.local_autonomy_milli {
+        let after = after.clamp(0, i64::from(MAX_AUTONOMY_MILLI)) as u32;
+        if before == after {
             return false;
         }
-        let domains = D::SCRIPT | D::PROVINCE_ECO | D::MODIFIERS | D::TREASURY | D::MANPOWER;
+        let stocks = self.stocks_before_local_changes([id]);
+        self.provinces.get_mut(&id).unwrap().local_autonomy_milli = after;
+        self.settle_port_stocks(stocks);
+        let domains =
+            D::SCRIPT | D::PROVINCE_ECO | D::MODIFIERS | D::TREASURY | D::MANPOWER | D::TRADE;
         self.change_log.province(domains, id, Some(owner.as_str()));
         true
     }
@@ -800,10 +848,12 @@ impl World {
             .checked_mul(12)
             .and_then(|months| date.checked_add_months(months))
             .ok_or(PoliticsError::DateOutOfRange)?;
+        let stocks = self.stocks_before_local_changes([id]);
         let province = self.provinces.get_mut(&id).expect("known province");
         province.local_autonomy_milli = autonomy_after;
         province.autonomy_changed_until = Some(until);
         province.autonomy_action = Some(action);
+        self.settle_port_stocks(stocks);
         self.absolutism_action(
             tag,
             match action {
@@ -834,21 +884,26 @@ impl World {
                 value: ModifierValue::Flat(Money::new(unrest, 3)),
             });
         }
-        for (source, amount) in [
+        for (source, rate, basis) in [
             (
                 ModifierSource::Separatism,
-                i64::from(self.separatism_milli(id) / 2),
+                self.rebel_rules.unrest_per_year,
+                Self::separatism_milli as fn(&Self, u32) -> u32,
             ),
             (
                 ModifierSource::RebelSuppression,
-                -i64::from(self.suppression_milli(id)),
+                self.rebel_rules.unrest_per_suppression,
+                Self::suppression_milli,
             ),
         ] {
-            if amount != 0 {
+            if let Some(rate) = rate.filter(|v| !v.is_zero())
+                && let points = basis(self, id)
+                && points > 0
+            {
                 modifiers.push(ModifierEntry {
                     scope: ModifierScope::Province,
                     source,
-                    value: ModifierValue::Flat(Money::new(amount, 3)),
+                    value: ModifierValue::Flat(rate * Money::new(points.into(), 3)),
                 });
             }
         }

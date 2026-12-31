@@ -135,6 +135,20 @@ pub(super) fn read(w: &World, b: &Block, f: &Field) -> Option<Reader> {
             Some(actual == Some(&v)),
         )
     };
+    if let Some(source) = augustus_eu4::world::static_modifiers::yield_source(id)
+        && super::super::binding(b, f) == Some(super::super::StaticBinding::Modifier(key))
+    {
+        let actual = economy.local_yields.get(&source).and_then(|m| m.get(&key));
+        return Some(
+            map(
+                LayerBlockLastMapped,
+                "economy_rules.local_yields",
+                "Province",
+                actual,
+            )
+            .endpoint("collect_local_yields"),
+        );
+    }
     let country = "Country";
     Some(match id {
         "seat_in_parliament" => {

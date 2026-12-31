@@ -45,7 +45,9 @@ pub use estate::*;
 pub use government::*;
 pub use hre::*;
 pub use papacy::*;
+mod infrastructure;
 pub mod institution;
+pub use infrastructure::*;
 mod loan;
 pub mod lockstep;
 mod manpower;
@@ -152,17 +154,18 @@ pub use dirty::{DirtyDomains, WorldChangeLog};
 pub use economy::{CountryFinances, MonthlyBudget, MonthlySettlement};
 pub use events::{EventKind, EventSink, EventType, FervorFocusChangeReason, SimulationEvent};
 pub use loan::{
-    BankruptcyState, EconomyError, EconomyRules, Loan, SubjectBenefit, SubjectBenefits,
+    BankruptcyState, EconomyError, EconomyRules, Loan, PrivateeringRules, SubjectBenefit,
+    SubjectBenefits,
 };
 pub use manpower::{ManpowerPool, ManpowerRules, ManpowerSummary};
 pub use military::{
     Army, ArmyRows, Leader, LeaderError, LeaderHistory, LeaderKind, MilitaryRules, MilitaryState,
     REGIMENT_STRENGTH, Recruitment, RecruitmentError, RecruitmentQuote, RecruitmentRefund,
-    Regiment, UnitKind,
+    Regiment, UnitKind, WarCostRules,
 };
 pub use modifier::{
-    ModifierAccumulator, ModifierBreakdown, ModifierEntry, ModifierKey, ModifierScope,
-    ModifierSource, ModifierValue,
+    LocalYieldSource, ModifierAccumulator, ModifierBreakdown, ModifierEntry, ModifierKey,
+    ModifierScope, ModifierSource, ModifierValue,
 };
 pub use movement::{ArmyMovement, LandConnection, MovementError, MovementLeg};
 pub use organization::{ArmyDisbandQuote, ArmyOrganizationError};

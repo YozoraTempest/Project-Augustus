@@ -26,6 +26,7 @@ impl World {
     ) -> Result<(), crate::SaveError> {
         let invalid = state.active_colonies.iter().any(|(&id, c)| {
             !self.is_active_land(id)
+                || self.provinces[&id].infrastructure.is_some()
                 || self.provinces[&id].owner.as_ref() != Some(&c.owner)
                 || !(10..1000).contains(&c.population)
                 || c.started_on > date
@@ -255,18 +256,19 @@ impl World {
         }
         self.colonial_targets(tag)
             .into_iter()
-            .filter(|(id, _)| {
-                self.provinces[id].owner.is_none()
-                    && self
-                        .colony_rules
-                        .sites
-                        .get(id)
-                        .and_then(|s| s.climate.as_deref())
-                        != Some("arctic")
-            })
+            .filter(|(id, _)| self.provinces[id].owner.is_none())
             .max_by_key(|&(id, d)| {
+                let growth = self
+                    .colony_rules
+                    .sites
+                    .get(&id)
+                    .and_then(|site| site.climate.as_ref())
+                    .and_then(|name| self.colony_rules.climate_growth.get(name))
+                    .copied()
+                    .unwrap_or_default();
                 (
                     self.provinces[&id].development.total(),
+                    growth,
                     std::cmp::Reverse((d, id)),
                 )
             })

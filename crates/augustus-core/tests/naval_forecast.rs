@@ -9,14 +9,14 @@ use augustus_core::{
     *,
 };
 
-#[test]
-fn patrol_reassignment_quotes_income_and_power_with_merchant_and_trade_treaty() {
-    let start = GameDate::new(1450, 1, 2).unwrap();
+fn coast(start: GameDate, adm: u32) -> World {
     let mut a = Country::new("AAA");
     a.capital = Some(1);
+    a.monarch_power.adm = adm;
     a.dip_tech = Some(1);
     let mut b = Country::new("BBB");
     b.capital = Some(4);
+    b.dip_tech = Some(1);
     let mut c = Country::new("CCC");
     c.capital = Some(6);
     let mut provinces: std::collections::BTreeMap<_, _> = [
@@ -60,7 +60,7 @@ fn patrol_reassignment_quotes_income_and_power_with_merchant_and_trade_treaty() 
     )
     .unwrap();
     let light = ShipKind::Light.id().to_owned();
-    let mut world = World::new(
+    World::new(
         [a, b, c],
         provinces,
         1..=7,
@@ -72,12 +72,18 @@ fn patrol_reassignment_quotes_income_and_power_with_merchant_and_trade_treaty() 
     .with_age_rules(common::age_rules(), start)
     .with_trade_graph(graph)
     .with_economy_rules(EconomyRules {
+        privateering: Some(PrivateeringRules {
+            power: Money::ONE,
+            monopoly: Money::ZERO,
+            collection: Money::ONE,
+            truce_threshold: Money::new(2, 1),
+        }),
         merchant_power: Money::from(3),
         home_merchant_income_bonus: Money::new(5, 1),
         ..Default::default()
     })
     .with_naval_rules(NavalRules {
-        ports: [(1, 5), (2, 5)].into(),
+        ports: [(1, 5), (2, 5), (4, 5)].into(),
         sea_edges: [(5, Default::default())].into(),
         ships: [(
             light.clone(),
@@ -106,7 +112,9 @@ fn patrol_reassignment_quotes_income_and_power_with_merchant_and_trade_treaty() 
             defenders: vec![("BBB".into(), start)],
         }],
         vec![],
-    );
+    )
+}
+fn peace(world: &mut World, start: GameDate) {
     let war = world.war_between("AAA", "BBB").unwrap().id();
     let (peace, expected) = world
         .covert_peace_order(
@@ -138,6 +146,13 @@ fn patrol_reassignment_quotes_income_and_power_with_merchant_and_trade_treaty() 
             .unwrap()
             .steer
     );
+}
+
+#[test]
+fn patrol_reassignment_quotes_income_and_power_with_merchant_and_trade_treaty() {
+    let start = GameDate::new(1450, 1, 2).unwrap();
+    let mut world = coast(start, MonarchPowerPool::default().adm);
+    peace(&mut world, start);
     for node in ["home", "outer"] {
         world
             .execute(
@@ -160,9 +175,38 @@ fn patrol_reassignment_quotes_income_and_power_with_merchant_and_trade_treaty() 
             start,
         )
         .unwrap();
+    world
+        .execute(
+            Command::BuildShip {
+                country: "BBB".into(),
+                province: 4,
+                kind: ShipKind::Light,
+            },
+            start,
+        )
+        .unwrap();
     let mut simulation = Simulation::new(start);
     simulation.advance_days(&mut world, 2, None);
     let fleet_id = *world.fleets().keys().next().unwrap();
+    let defeated = *world
+        .fleets()
+        .iter()
+        .find(|(_, f)| f.country == "BBB")
+        .unwrap()
+        .0;
+    let raid = |tag: &str, id| Command::AssignFleetPrivateer {
+        country: tag.into(),
+        fleet_id: id,
+        node_id: "outer".into(),
+    };
+    assert!(matches!(
+        world.execute(raid("BBB", defeated), simulation.clock().date()),
+        Err(CommandError::Naval(NavalError::PrivateeringUnavailable))
+    ));
+    world
+        .clone()
+        .execute(raid("AAA", fleet_id), simulation.clock().date())
+        .unwrap();
     let assign = |node: &str| Command::AssignFleetProtectTrade {
         country: "AAA".into(),
         fleet_id,
@@ -219,4 +263,115 @@ fn patrol_reassignment_quotes_income_and_power_with_merchant_and_trade_treaty() 
     let income_delta = moved.income["AAA"] - current.income["AAA"];
     assert_ne!(income_delta, Money::ZERO);
     assert_eq!(home.projected_monthly_income_delta, income_delta);
+}
+
+fn paid_coast(start: GameDate) -> World {
+    let w = coast(start, 200);
+    let mut economy = w.economy_rules().clone();
+    economy.infrastructure = Some(InfrastructureRules {
+        development_per_level: 15u32.try_into().unwrap(),
+        adm_cost: 50,
+        effects: [(ModifierKey::LocalTaxModifier, ModifierValue::Permille(100))].into(),
+    });
+    w.with_economy_rules(economy)
+}
+
+fn patrol(w: &mut World, sim: &mut Simulation) {
+    w.execute(
+        Command::BuildShip {
+            country: "AAA".into(),
+            province: 1,
+            kind: ShipKind::Light,
+        },
+        sim.clock().date(),
+    )
+    .unwrap();
+    sim.advance_days(w, 2, Some("AAA"));
+    let fleet_id = *w.fleets().keys().next().unwrap();
+    w.execute(
+        Command::AssignFleetPrivateer {
+            country: "AAA".into(),
+            fleet_id,
+            node_id: "outer".into(),
+        },
+        sim.clock().date(),
+    )
+    .unwrap();
+    sim.advance_days(w, 1, Some("AAA"));
+    assert_eq!(
+        w.active_privateer_missions("AAA").next(),
+        Some((fleet_id, "outer"))
+    );
+}
+
+#[test]
+fn paid_levels_and_wartime_state_survive_save_and_checkpoint_together() {
+    use lockstep::{Checkpoint, Host};
+    let start = GameDate::new(1450, 1, 2).unwrap();
+    let initial = paid_coast(start);
+    let mut w = initial.clone();
+    let mut sim = Simulation::new(start);
+    let order = Command::ChangeInfrastructure {
+        country: "AAA".into(),
+        expected: w.quote_infrastructure("AAA", 1, true).unwrap(),
+    };
+    w.execute(order.clone(), start).unwrap();
+    w.execute(
+        Command::SetWarTaxes {
+            country: "AAA".into(),
+            active: true,
+            monthly_mil: 2,
+        },
+        start,
+    )
+    .unwrap();
+    peace(&mut w, start);
+    patrol(&mut w, &mut sim);
+    let host = Host::local(&mut w, 1, Some("AAA")).unwrap();
+    let save = SaveEnvelope {
+        schema_version: 28,
+        module_id: "eu4".into(),
+        content_root: "mini".into(),
+        opening_date: start,
+        rules_selection: w.rules_selection().clone(),
+        debug_tainted: false,
+        game: SavedGame::capture(&w, &sim, "AAA"),
+    };
+    let bytes = SaveCodec::encode_json(&save).unwrap();
+    let loaded = SaveCodec::decode_json(&bytes)
+        .unwrap()
+        .game
+        .restore(&initial)
+        .unwrap();
+    let cp = serde_json::to_value(host.checkpoint(&w, &sim).unwrap()).unwrap();
+    let restore = |data| {
+        serde_json::from_value::<Checkpoint>(data)
+            .unwrap()
+            .restore(&initial, 8)
+    };
+    let (resumed, _, _) = restore(cp.clone()).unwrap();
+    for mut world in [loaded.world, resumed] {
+        assert_eq!(world.infrastructure("AAA", 1).unwrap().levels, 1);
+        assert!(world.war_taxes_enabled("AAA") && !world.war_taxes_active("AAA"));
+        assert_eq!(
+            world.truce_between("AAA", "BBB"),
+            w.truce_between("AAA", "BBB")
+        );
+        assert_eq!(
+            world.active_privateer_missions("AAA").next(),
+            w.active_privateer_missions("AAA").next()
+        );
+        assert!(world.execute(order.clone(), sim.clock().date()).is_err());
+        assert_eq!(world.country("AAA").unwrap().monarch_power.adm, 150);
+    }
+    let mut missing = cp.clone();
+    missing["game"]
+        .as_object_mut()
+        .unwrap()
+        .remove("required_state")
+        .unwrap();
+    assert!(restore(missing).is_err());
+    let mut bad = cp;
+    bad["game"]["infrastructure_payments"]["1"]["charges"][0]["paid"] = serde_json::json!(49);
+    assert!(restore(bad).is_err());
 }

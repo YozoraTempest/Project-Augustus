@@ -65,10 +65,20 @@ impl World {
             if damage == 0 {
                 continue;
             }
-            let fleet = self.naval.fleets.get_mut(&id).unwrap();
+            let state = &mut *self.naval;
+            let fleet = state.fleets.get_mut(&id).unwrap();
             let count = fleet.ships.len();
             let mut lost = Vec::new();
             fleet.ships.retain(|ship, _| {
+                let rate = self
+                    .military
+                    .guard_rules
+                    .unit_effects
+                    .ship(state.special_ships.get(ship).copied())
+                    .attrition;
+                let damage = (u64::from(damage) * (1000 + rate).max(0) as u64)
+                    .div_ceil(1000)
+                    .min(1000) as u32;
                 let health = fleet.condition.entry(*ship).or_default();
                 health.hull = health.hull.saturating_sub(damage);
                 if health.hull == 0 {
@@ -89,7 +99,8 @@ impl World {
                 if !self.has_light(id) {
                     self.clear_protection(id);
                 }
-                self.change_log.country(D::TREASURY, &country);
+                self.change_log
+                    .country(D::TREASURY | D::TRADE | D::BLOCKADES, &country);
             }
             if sunk {
                 self.naval.fleets.remove(&id);

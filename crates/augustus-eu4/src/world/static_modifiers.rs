@@ -2,6 +2,7 @@
 
 //! 静态声明的装配归属。调用方在各自的覆盖顺序中处理声明，保留独立来源。
 
+pub use super::unit_effects::{Block as UnitEffectSource, supports_unit_effect};
 use crate::script;
 use augustus_core::{ModifierKey, ModifierScope, ModifierValue};
 
@@ -35,12 +36,82 @@ pub(crate) fn campaign_block(block: &str) -> bool {
     )
 }
 
+pub fn yield_source(block: &str) -> Option<augustus_core::LocalYieldSource> {
+    use augustus_core::LocalYieldSource::*;
+    Some(match block {
+        "city" => City,
+        "land_province" => Land,
+        "core" => FullCore,
+        "non_core" => NonCore,
+        "colonial_core" => PartialCore,
+        "territory_core" => TerritoryCore,
+        "territory_non_core" => TerritoryNonCore,
+        _ => return None,
+    })
+}
+
+// 城市驻军基数和扩建的驻军加成共用字段名，但后者只按地方千分率累加。
+fn infrastructure_key(field: &str) -> Option<ModifierKey> {
+    use ModifierKey::*;
+    Some(match field {
+        "regiment_recruit_speed" => RegimentRecruitSpeed,
+        "ship_recruit_speed" => ShipRecruitSpeed,
+        "garrison_growth" => GarrisonGrowth,
+        "local_ship_repair" => LocalShipRepair,
+        "allowed_num_of_buildings"
+        | "allowed_num_of_manufactories"
+        | "local_defensiveness"
+        | "local_development_cost"
+        | "local_production_efficiency"
+        | "local_tax_modifier"
+        | "local_manpower_modifier"
+        | "local_sailors_modifier"
+        | "local_autonomy"
+        | "local_build_cost"
+        | "local_build_time"
+        | "province_trade_power_modifier"
+        | "trade_goods_size_modifier"
+        | "local_governing_cost_increase"
+        | "local_governing_cost"
+        | "local_great_project_upgrade_cost" => script::parse_modifier_key(field)?,
+        _ => return None,
+    })
+}
+
+pub fn infrastructure_value(field: &str, raw: &str) -> Option<(ModifierKey, ModifierValue)> {
+    script::modifier_value(infrastructure_key(field)?, field, raw)
+}
+
 /// 未纳入此处装配的块、键或作用域返回 None，不能据此推断其他领域不支持。
 pub fn resolve_binding(block: &str, field: &str, scope: ModifierScope) -> Option<StaticBinding> {
     use ModifierKey::*;
     use StaticBinding::*;
     if scope == ModifierScope::Province {
+        if block == "expanded_infrastructure" {
+            return infrastructure_key(field).map(Modifier);
+        }
+        if block == "city" && field == "allowed_num_of_manufactories" {
+            return Some(Settlement(AllowedNumOfManufactories));
+        }
         return match (block, field) {
+            ("city", "local_tax_modifier" | "local_sailors_modifier")
+            | ("land_province", "local_manpower_modifier")
+            | (
+                "core" | "colonial_core" | "territory_core" | "territory_non_core" | "non_core",
+                "local_tax_modifier"
+                | "local_manpower_modifier"
+                | "local_sailors_modifier"
+                | "min_local_autonomy"
+                | "local_missionary_strength",
+            ) => Some(Modifier(script::parse_modifier_key(field)?)),
+            ("capital_city", "fort_level") => Some(Settlement(FortLevel)),
+            ("city" | "manpower", "garrison_growth") => Some(Settlement(GarrisonGrowth)),
+            ("blockaded", "regiment_recruit_speed") => Some(Modifier(RegimentRecruitSpeed)),
+            ("blockaded", "ship_recruit_speed") => Some(Modifier(ShipRecruitSpeed)),
+            ("blockaded", "local_monthly_devastation") => Some(Modifier(LocalMonthlyDevastation)),
+            ("blockaded", "province_trade_power_modifier") => {
+                Some(Modifier(ProvinceTradePowerModifier))
+            }
             (
                 "same_culture_group" | "non_accepted_culture" | "non_accepted_culture_republic",
                 "local_manpower_modifier" | "local_sailors_modifier" | "local_tax_modifier",
@@ -83,6 +154,20 @@ pub fn resolve_binding(block: &str, field: &str, scope: ModifierScope) -> Option
     if scope != ModifierScope::Country {
         return None;
     }
+    if matches!(
+        (block, field),
+        (
+            "total_blockaded",
+            "war_exhaustion" | "global_trade_power" | "trade_steering"
+        ) | (
+            "war_taxes",
+            "land_maintenance_modifier"
+                | "naval_maintenance_modifier"
+                | "merc_maintenance_modifier"
+        )
+    ) {
+        return Some(Modifier(script::parse_modifier_key(field)?));
+    }
     if block == "corruption" && field == "min_autonomy" {
         return Some(Modifier(MinLocalAutonomy));
     }
@@ -121,7 +206,10 @@ pub fn resolve_binding(block: &str, field: &str, scope: ModifierScope) -> Option
         ) => Modifier(key),
         ("low_army_professionalism", MercenaryCost | MercenaryManpower)
         | ("high_army_professionalism", SiegeAbility) => Settlement(key),
-        ("navy_tradition", PrivateerEfficiency) => Unsupported,
+        ("land_forcelimit", NumOfPronoiars) | ("diplomatic_reputation", NumOfSoyurghals) => {
+            Settlement(key)
+        }
+        ("navy_tradition", PrivateerEfficiency) => Modifier(key),
         ("bankruptcy" | "corruption", MonthlyMandate)
         | ("bankruptcy", GreatProjectUpgradeCost | MonthlyFervorIncrease) => Settlement(key),
         (
@@ -245,6 +333,27 @@ fn movement_key(field: &str) -> Option<ModifierKey> {
 
 /// 普通修正的单位转换。专用基础仍由领域读取器校验。
 pub fn parse_value(field: &str, raw: &str) -> Option<(ModifierKey, ModifierValue)> {
+    match field {
+        "fort_level" => {
+            return Some((
+                ModifierKey::FortLevel,
+                ModifierValue::Flat(raw.parse().ok()?),
+            ));
+        }
+        "garrison_growth" => {
+            return Some((
+                ModifierKey::GarrisonGrowth,
+                ModifierValue::Flat(raw.parse().ok()?),
+            ));
+        }
+        "regiment_recruit_speed" => {
+            return script::modifier_value(ModifierKey::RegimentRecruitSpeed, field, raw);
+        }
+        "ship_recruit_speed" => {
+            return script::modifier_value(ModifierKey::ShipRecruitSpeed, field, raw);
+        }
+        _ => {}
+    }
     if field == "monthly_heir_claim_increase" {
         return Some((
             ModifierKey::MonthlyHeirClaimIncrease,
@@ -287,4 +396,48 @@ pub fn loyalty_key(field: &str) -> Option<ModifierKey> {
         "nobles_loyalty_modifier" => NoblesLoyaltyModifier,
         _ => return None,
     })
+}
+
+/// 可见末段整体替换，段内末项胜出。缺项与显式零在规则表中可区分。
+pub(super) fn local_rates(
+    stack: &crate::content::ContentStack,
+    rebels: &mut augustus_core::RebelRules,
+    diagnostics: &mut Vec<script::ScriptDiagnostic>,
+) -> std::collections::BTreeMap<String, augustus_core::Money> {
+    let mut climate = std::collections::BTreeMap::new();
+    script::for_file(
+        stack,
+        "common/static_modifiers",
+        diagnostics,
+        |path, fields, diagnostics| {
+            for block in fields {
+                let mut value = |key: &str| {
+                    let field = block.fields.iter().rev().find(|v| v.key == key)?;
+                    let amount = field
+                        .value
+                        .as_deref()
+                        .filter(|_| field.op == jomini::text::Operator::Equal)
+                        .and_then(|v| v.parse::<augustus_core::Money>().ok())
+                        .filter(|v| v.abs() <= augustus_core::Money::from(1_000_000));
+                    if amount.is_none() {
+                        diagnostics.push(field.invalid(path.clone()));
+                    }
+                    amount
+                };
+                match block.key.as_str() {
+                    "nationalism" => rebels.unrest_per_year = value("local_unrest"),
+                    "friendly_regiments" => rebels.unrest_per_suppression = value("local_unrest"),
+                    "arctic" | "tropical" | "arid" => {
+                        if let Some(amount) = value("local_colonial_growth") {
+                            climate.insert(block.key, amount);
+                        } else {
+                            climate.remove(&block.key);
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        },
+    );
+    climate
 }

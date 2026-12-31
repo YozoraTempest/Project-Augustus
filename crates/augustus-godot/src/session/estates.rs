@@ -1790,7 +1790,8 @@ pub(super) fn fleet_trade_mission_quote(session: &AugustusSession, fleet_id: i64
             }
         }
     };
-    let nodes = quote_rows(opening, &quotes);
+    let nodes = quote_rows(opening, &quotes, false);
+    let privateers = quote_rows(opening, &quotes, true);
     let has_light = opening
         .state()
         .fleets()
@@ -1801,6 +1802,7 @@ pub(super) fn fleet_trade_mission_quote(session: &AugustusSession, fleet_id: i64
         "fleet_id" => i64::from(fleet_id),
         "has_light_ships" => has_light,
         "nodes" => &nodes,
+        "privateers" => &privateers,
         "description" => localized_or(
             opening,
             "SELECT_TRADENODE_PATROL_DESC",
@@ -1809,9 +1811,28 @@ pub(super) fn fleet_trade_mission_quote(session: &AugustusSession, fleet_id: i64
     }
 }
 
-fn quote_rows(opening: &OpeningWorld, quotes: &[ProtectTradeNodeQuote]) -> Array<VarDictionary> {
+fn quote_rows(
+    opening: &OpeningWorld,
+    quotes: &[ProtectTradeNodeQuote],
+    privateering: bool,
+) -> Array<VarDictionary> {
     let mut nodes = Array::<VarDictionary>::new();
     for quote in quotes {
+        let private;
+        let quote = if privateering {
+            let Some(q) = &quote.privateer else { continue };
+            private = ProtectTradeNodeQuote {
+                current_node_power: q.current_power,
+                fleet_added_power: q.added_power,
+                current_share_permille: q.current_share_permille,
+                projected_share_permille: q.projected_share_permille,
+                projected_monthly_income_delta: q.income_delta,
+                ..quote.clone()
+            };
+            &private
+        } else {
+            quote
+        };
         let name = crate::tooltip::english(opening, &quote.node_id)
             .map(str::to_owned)
             .unwrap_or_else(|| opening.display_name(&quote.node_id));
@@ -1859,7 +1880,14 @@ fn quote_rows(opening: &OpeningWorld, quotes: &[ProtectTradeNodeQuote]) -> Array
         )
         .unwrap_or_else(|| format!("Income: {delta_text}"));
         let mut tooltip_lines = vec![Role::Highlight.paint(&name)];
-        if let Some(text) = crate::tooltip::english(opening, "SELECT_TRADENODE_PATROL_DESC") {
+        if let Some(text) = crate::tooltip::english(
+            opening,
+            if privateering {
+                "START_PRIVATEER_MISSION_DESC"
+            } else {
+                "SELECT_TRADENODE_PATROL_DESC"
+            },
+        ) {
             tooltip_lines.push(text.to_owned());
         }
         tooltip_lines.push(format!(
@@ -1905,25 +1933,24 @@ fn fleet_has_light(opening: &OpeningWorld, fleet: &Fleet) -> bool {
 }
 
 fn fleet_mission_row(opening: &OpeningWorld, fleet: &Fleet) -> Option<VarDictionary> {
-    let Some(FleetMission::ProtectTrade { node_id }) = &fleet.mission else {
-        return None;
+    let mission = fleet.mission.as_ref()?;
+    let node_id = mission.node_id();
+    let (kind, description, frame) = match mission {
+        FleetMission::ProtectTrade { .. } => ("protect_trade", "PROTECT_TRADE_MISSION_DESC", 1i64),
+        FleetMission::Privateer { .. } => ("privateer", "PRIVATEER_MISSION_DESC", 2i64),
     };
     let node_name = crate::tooltip::english(opening, node_id)
         .map(str::to_owned)
         .unwrap_or_else(|| opening.display_name(node_id));
-    let desc = localize(
-        opening,
-        "PROTECT_TRADE_MISSION_DESC",
-        &[("$NODE$", &node_name)],
-    )
-    .unwrap_or_else(|| format!("Protecting Trade Node {node_name}"));
+    let desc = localize(opening, description, &[("$NODE$", &node_name)])
+        .unwrap_or_else(|| format!("{kind} {node_name}"));
     Some(vdict! {
-        "kind" => "protect_trade",
-        "node_id" => node_id.as_str(),
+        "kind" => kind,
+        "node_id" => node_id,
         "node_name" => node_name.as_str(),
         "desc" => desc.as_str(),
         "icon_sprite" => "GFX_naval_missions",
-        "icon_frame" => 1i64,
+        "icon_frame" => frame,
     })
 }
 
@@ -1952,6 +1979,10 @@ pub(super) fn decorate_fleets(opening: &OpeningWorld, rows: &mut Array<VarDictio
             continue;
         };
         row.set("has_light_ships", has_light);
+        row.set(
+            "privateering_enabled",
+            world.economy_rules().privateering.is_some(),
+        );
         match mission {
             Some(mission) => row.set("mission", &mission),
             None => row.set("mission", &Variant::nil()),

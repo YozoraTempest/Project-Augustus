@@ -915,3 +915,30 @@ fn current_save_file_keeps_explicit_ideas_and_empty_faith_across_month_end() {
         );
     }
 }
+
+#[test]
+fn unit_effects_replace_whole_blocks_without_leaking_to_other_classes() {
+    use augustus_core::{SpecialShip::*, revolution::guard::RegimentClass::*};
+    let (stack, _overlay) = opening_fixture(&[
+        (
+            "common/static_modifiers/a_ships.txt",
+            "voc_indiamen_ship = { can_transport_units = yes number_of_cannons_modifier = 0.5 } samurai_regiment = { discipline = 0.2 }",
+        ),
+        (
+            "common/static_modifiers/z_ships.txt",
+            "voc_indiamen_ship = { ship_trade_power_modifier = 0.4 can_transport_units = no } samurai_regiment = { discipline = 0 } galleass_ship = { galley_power = 0.3 can_transport_units = yes }",
+        ),
+    ]);
+    let opening = crate::world::OpeningWorld::load_from_stack(&stack).unwrap();
+    let w = opening.state();
+    let rules = &w.guard_rules().unit_effects;
+    let ship = rules.ships[&VocIndiamen];
+    assert_eq!(
+        (ship.trade_power, ship.cannons, ship.transport),
+        (400, 0, false)
+    );
+    assert_eq!(rules.ships[&Galleass].power, 300);
+    assert!(!rules.ships[&Galleass].transport);
+    assert_eq!(w.regiment_effects(Samurai).discipline, 0);
+    assert_eq!(w.regiment_effects(Regular).discipline, 0);
+}

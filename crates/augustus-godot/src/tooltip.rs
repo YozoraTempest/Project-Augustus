@@ -208,10 +208,30 @@ impl<'a> Text<'a> {
                     format!(" {}%", Money::new(i64::from(permille), 1)),
                 ),
                 ModifierSource::WarExhaustion => ("war_exhaustion".into(), String::new()),
+                ModifierSource::CapitalCity => ("capital_city".into(), String::new()),
+                ModifierSource::City => ("city".into(), String::new()),
+                ModifierSource::BaseManpower => ("manpower".into(), String::new()),
+                ModifierSource::Blockaded => ("blockaded".into(), String::new()),
+                ModifierSource::TotalBlockaded => ("total_blockaded".into(), String::new()),
+                ModifierSource::WarTaxes => ("war_taxes".into(), String::new()),
                 ModifierSource::Overextension { permille } => (
                     "GOVSC_OVEREXTENSION".into(),
                     format!(" {}%", Money::new(i64::from(permille), 1)),
                 ),
+                ModifierSource::ImplicitYieldBase => ("BASE".into(), String::new()),
+                ModifierSource::LocalYield { source } => {
+                    use augustus_core::LocalYieldSource::*;
+                    let name = match source {
+                        City => "city",
+                        Land => "land_province",
+                        FullCore => "core",
+                        PartialCore => "colonial_core",
+                        TerritoryCore => "territory_core",
+                        TerritoryNonCore => "territory_non_core",
+                        NonCore => "non_core",
+                    };
+                    (name.into(), String::new())
+                }
                 ModifierSource::NonCorePenalty => ("non_core".into(), String::new()),
                 ModifierSource::AutonomyChange => ("LOCAL_AUTONOMY_MOD".into(), String::new()),
                 ModifierSource::ArmyMaintenance { permille } => (
@@ -256,6 +276,9 @@ impl<'a> Text<'a> {
                     ("seat_in_parliament".into(), String::new())
                 }
                 ModifierSource::Policy { policy_id } => (policy_id, String::new()),
+                ModifierSource::Infrastructure { levels } => {
+                    ("expanded_infrastructure".into(), format!(" ×{levels}"))
+                }
                 ModifierSource::TradeCompanyInvestment { investment, .. } => (
                     "trade_company_investment".into(),
                     format!(" {}", (self.loc)(&investment).unwrap_or(&investment)),

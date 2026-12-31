@@ -24,6 +24,10 @@ pub(super) fn local(
 
 pub(super) fn observe(w: &World, b: &Block, f: &Field, date: Option<GameDate>, t: &mut Value) {
     let id = b.name.as_str();
+    if t["provider"] == "economy_rules.infrastructure.effects" {
+        infrastructure::observe(w, f, date, t);
+        return;
+    }
     if matches!(id, "occupied" | "under_siege") && f.raw_key == "local_monthly_devastation" {
         let target = w.province_entries().find(|(_, p)| {
             p.kind == augustus_core::ProvinceKind::Land
@@ -97,6 +101,23 @@ pub(super) fn observe(w: &World, b: &Block, f: &Field, date: Option<GameDate>, t
         } else {
             t["observation"] = json!("无样本");
         }
+        return;
+    }
+    if matches!(
+        t["provider"].as_str(),
+        Some("economy_rules.pronoiars_per_hundred" | "economy_rules.soyurghals_per_reputation")
+    ) {
+        let key = if id == "land_forcelimit" {
+            augustus_core::ModifierKey::PronoiaAmountCheckInfluence
+        } else {
+            augustus_core::ModifierKey::SoyurghalsAmountCheckInfluence
+        };
+        t["target"] = json!("CompareModifiers");
+        t["comparison"] = w
+            .country_tags()
+            .filter(|tag| w.is_playable_country(tag))
+            .find_map(|tag| super::subjects::slot_comparison(w, tag, key))
+            .unwrap_or_default();
         return;
     }
     if super::conditions::observe(w, b, f, date, t) {

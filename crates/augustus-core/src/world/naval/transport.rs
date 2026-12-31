@@ -18,15 +18,29 @@ impl World {
             .chain(self.naval.cargo.values().flat_map(|armies| armies.values()))
     }
 
-    pub(super) fn transport_slots<'a>(&self, models: impl Iterator<Item = &'a String>) -> usize {
+    pub(super) fn transport_slots<'a>(
+        &self,
+        models: impl Iterator<Item = (&'a u32, &'a String)>,
+        classes: &BTreeMap<u32, crate::SpecialShip>,
+    ) -> usize {
         models
-            .filter(|model| self.naval_rules.ships[*model].kind == ShipKind::Transport)
+            .filter(|(id, model)| {
+                self.naval_rules.ships[*model].kind == ShipKind::Transport
+                    || self
+                        .guard_rules()
+                        .unit_effects
+                        .ship(classes.get(*id).copied())
+                        .transport
+            })
             .count()
     }
 
     pub fn transport_load(&self, fleet: u32) -> Option<TransportLoad> {
         Some(TransportLoad {
-            capacity: self.transport_slots(self.fleets().get(&fleet)?.ships.values()),
+            capacity: self.transport_slots(
+                self.fleets().get(&fleet)?.ships.iter(),
+                &self.naval.special_ships,
+            ),
             loaded: self
                 .embarked_armies(fleet)
                 .map(|army| army.regiments.len())

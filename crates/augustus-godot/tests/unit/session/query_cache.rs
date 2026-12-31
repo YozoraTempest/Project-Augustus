@@ -195,8 +195,14 @@ fn government_mechanics_reply_marks_private_domain_and_accepts_current_tick() {
             | DirtyDomains::GOVERNMENT
             | DirtyDomains::MODIFIERS
             | DirtyDomains::SCRIPT
+            | DirtyDomains::COURT
+            | DirtyDomains::FAITH
+            | DirtyDomains::PROVINCE_ECO
+            | DirtyDomains::DIPLOMACY
+            | DirtyDomains::MILITARY
+            | DirtyDomains::MAP_CONTROL
+            | DirtyDomains::CLOCK
     );
-    assert!(!invalidation_domain(&req).contains(DirtyDomains::DIPLOMACY));
     let (hit, issued) = cache.request(req.clone(), 5, now);
     assert!(hit.is_none());
     let (id, sent) = issued.expect("initial request");

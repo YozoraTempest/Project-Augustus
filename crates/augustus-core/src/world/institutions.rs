@@ -459,6 +459,8 @@ impl World {
         date: GameDate,
     ) -> Result<(), CommandError> {
         let cost = self.quote_develop_province(tag, id, kind)?;
+        let stock = (self.provinces[&id].infrastructure.is_some() && self.port_sea(id).is_some())
+            .then(|| self.sailors(tag).0);
         let gain = self.development_institution_gain(id);
         let d = &mut self.provinces.get_mut(&id).unwrap().development;
         let (power, slot) = match kind {
@@ -472,6 +474,14 @@ impl World {
             .monarch_power
             .spend(power, cost)?;
         *slot = Some(slot.unwrap() + 1);
+        if let Some(available) = stock {
+            self.preserve_sailors(tag, available);
+        }
+        if self.provinces[&id].infrastructure.is_some() {
+            self.change_log
+                .province(D::MODIFIERS | D::CONSTRUCTION | D::MILITARY, id, Some(tag));
+        }
+
         self.rescore_great_power(tag, date);
         if let Some((key, delta)) = gain {
             self.institutions.advance(id, &key, i64::from(delta));

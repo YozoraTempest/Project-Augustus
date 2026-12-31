@@ -2,8 +2,7 @@
 
 //! 要塞围城与驻军。
 //!
-//! 项目首都的围城等级最低为 2，和建筑 `fort_level` 取较大值。原版 `capital_city.fort_level` 为 1。
-//! 围城惩罚和状态上限用这个较大值。驻军仍按首都的 1 条与各建筑的 `fort_level` 相加。
+//! 围城和驻军共用建筑等级之和与当前首都加成。建筑维护与控制区只看建筑。
 //! 人数 = 条数 × `GARRISON_SIZE` × (1000 + 国家 `garrison_size` 千分比) / 1000，向零截断。
 //! Country and province contributions include monuments owned by the current country.
 //! 奇观易主后上限按新所有者重算，已经在营的人数不立刻下调，只在读档时截到当时上限。
@@ -20,15 +19,14 @@
 //! 达到 `SIEGE_WIN` 投降。自然 1 造成疾病，除非修正后已经达到投降。
 //! 破墙分 = 骰子 + 过时要塞项 / 2 + 炮兵加成 / 2。两项都再向零截断。次数未满 `MAX_BREACH` 且总点数未到投降才破墙。
 //! 过时要塞项在攻方为空或要塞停用时为 0。国家 `fort_level` 还没有来源，调用处传 0，所以这项目前是 0。
-//! 炮兵加成按当前围城一侧的有效炮兵兵力计算；将领取参战军队最高围城点数，封锁尚未接入。
+//! 炮兵加成按当前围城一侧的有效炮兵兵力计算；将领取参战军队最高围城点数，沿海封锁按当前覆盖率减少未封锁惩罚。
 //! 破墙：次数 +1，状态 +2。不改控制者，不改要塞等级。
 //! 驻军按当前人数的整千数扣除：缺补给 10、缺粮 30、缺水及破墙 50、逃兵 100。
 //! 疾病按 `SIEGE_DISEASE_IMPACT` 乘团的最大兵力 `REGIMENT_STRENGTH` 扣除。
 //! 停用会立刻清空驻军，但不取消攻守反转。
-//! 月度恢复以驻军上限为基数：上限 ×（城市 50‰ + 基础人力每点 10‰）/ 1000，向零截断后夹到上限。
+//! 月度恢复以驻军上限为基数，合计城市和基础人力增速后向零截断。
 //! 满员增量为 0，不扣人力池。围城进行中本月不恢复。
 //! 启用且控制者是所有者才恢复，这是产品规则。
-//! `expanded_infrastructure`、叛乱者倍率和国家 `global_garrison_growth` 没有数据来源，不接入。
 //! 围城只改变控制者。状态上限是 `SIEGE_MEMORY + trunc(等级 * SIEGE_MEMORY_SCALED)`，向零截断。
 
 use crate::DirtyDomains as D;
@@ -49,8 +47,6 @@ use super::{World, occupation::ArmiesByProvince};
 
 /// `GARRISON_SIZE`。
 const GARRISON_SIZE: u32 = 1_000;
-/// 项目规则：首都没有堡垒建筑时仍有 2 级防御。
-const CAPITAL_FORT_MIN_LEVEL: u32 = 2;
 /// `SIEGE_FORCE_NEEDED_MULTIPLIER`。
 const SIEGE_FORCE_NEEDED_MULTIPLIER: u64 = 3;
 /// `SIEGE_GARRISON_SURRENDER`。
@@ -84,10 +80,6 @@ const BREACH_STATUS_BONUS: u32 = 2;
 const ARTILLERY_LEVEL_CAP: i64 = 5;
 /// `artillery_level_modifier` 缺省因子。修正为 0 时因子是 1000。
 const ARTILLERY_LEVEL_FACTOR: i64 = 1_000;
-/// 城市静态修正 `garrison_growth`，脚本 0.05，按千分位加一次。
-const CITY_GARRISON_GROWTH_PERMILLE: u64 = 50;
-/// 基础人力发展度每点的 `garrison_growth` 千分位。
-const MANPOWER_GARRISON_GROWTH_PERMILLE: u64 = 10;
 /// 围城骰面数。对 14 取余后加 1。
 const SIEGE_DICE_SIDES: u32 = 14;
 
@@ -134,13 +126,6 @@ struct SiegeSide<'a> {
     includes_owner: bool,
 }
 
-/// 围城等级和驻军条数分开算。等级取较大值，条数相加。
-#[derive(PartialEq, Eq)]
-pub(super) struct FortSources {
-    pub level: u32,
-    pub regiments: u32,
-}
-
 struct PhaseOutcome {
     result: SiegeRoll,
     status_bonus: u32,
@@ -149,33 +134,36 @@ struct PhaseOutcome {
     surrender: bool,
 }
 
-pub(super) fn fort_sources<'a>(
+fn building_levels(province: &Province, buildings: &BTreeMap<String, BuildingDefinition>) -> u32 {
+    province
+        .buildings
+        .iter()
+        .filter_map(|id| buildings.get(id))
+        .fold(0u32, |sum, b| sum.saturating_add(b.fort_level))
+}
+
+pub(super) fn fort_level<'a>(
     province: &Province,
     id: u32,
     country: impl FnOnce(&str) -> Option<&'a Country>,
     buildings: &BTreeMap<String, BuildingDefinition>,
-) -> FortSources {
+    capital_level: Option<i32>,
+) -> u32 {
     if province.kind != ProvinceKind::Land {
-        return FortSources {
-            level: 0,
-            regiments: 0,
-        };
+        return 0;
     }
-    let mut level = 0;
-    let mut regiments: u32 = 0;
-    if let Some(owner) = province.owner.as_deref()
-        && country(owner).and_then(|country| country.capital) == Some(id)
+    let building = building_levels(province, buildings);
+    if province
+        .owner
+        .as_deref()
+        .and_then(country)
+        .and_then(|c| c.capital)
+        == Some(id)
     {
-        level = CAPITAL_FORT_MIN_LEVEL;
-        regiments = 1;
+        building.saturating_add_signed(capital_level.unwrap_or_default())
+    } else {
+        building
     }
-    for building in &province.buildings {
-        if let Some(definition) = buildings.get(building) {
-            level = level.max(definition.fort_level);
-            regiments = regiments.saturating_add(definition.fort_level);
-        }
-    }
-    FortSources { level, regiments }
 }
 
 /// 人数 = 条数 × `GARRISON_SIZE` × (1000 + 千分比) / 1000，向零截断。
@@ -237,6 +225,54 @@ fn province_garrison_permille(world: &World, id: u32) -> i32 {
 /// `SIEGE_MEMORY + trunc(SIEGE_MEMORY_SCALED * level)`。向零截断，1 级是 11。
 pub(super) fn max_siege_status(level: u32) -> u32 {
     SIEGE_MEMORY.saturating_add(level.saturating_mul(SIEGE_MEMORY_SCALED_PERMILLE) / 1_000)
+}
+
+impl SiegeProgress {
+    fn limit_to_fort(&mut self, level: u32) {
+        self.status = self.status.min(max_siege_status(level));
+    }
+}
+
+// v28 capitals could reach the level-two status ceiling without a building.
+// Reconcile only the excess status of a live siege, as for a capital move.
+// A siege cannot be interpreted as an unfortified occupation.
+pub(super) fn reconcile_saved_capital(
+    id: u32,
+    p: &mut Province,
+    level: u32,
+    wars: &crate::WarState,
+    military: &crate::MilitaryState,
+) {
+    if level == 0 {
+        p.garrison = None;
+        return;
+    }
+    let Some(progress) = &mut p.siege else { return };
+    if progress.status > max_siege_status(level)
+        && progress.status <= max_siege_status(2)
+        && p.occupation.is_none()
+        && !p.fort_mothballed
+        && p.garrison.is_some_and(|men| men > 0)
+        && progress
+            .last_roll
+            .is_some_and(|roll| (1..=SIEGE_DICE_SIDES).contains(&u32::from(roll)))
+        && !matches!(progress.last_result, None | Some(SiegeRoll::Surrender))
+        && p.controller.as_ref().is_some_and(|tag| {
+            wars.active
+                .values()
+                .any(|war| war.binds(tag, &progress.besieger))
+        })
+        && military.armies.values().any(|army| {
+            army.country == progress.besieger
+                && army.province == id
+                && army.movement.is_none()
+                && army.strength() > 0
+                && !army.is_exiled()
+                && !army.is_retreating()
+        })
+    {
+        progress.limit_to_fort(level);
+    }
 }
 
 fn breach_bonus(breach: u32) -> u32 {
@@ -411,30 +447,27 @@ fn disease_loss(strength: u32) -> u32 {
 }
 
 impl World {
-    pub(super) fn fort_sources_at(&self, id: u32) -> FortSources {
-        let Some(province) = self.province(id) else {
-            return FortSources {
-                level: 0,
-                regiments: 0,
-            };
-        };
-        fort_sources(province, id, |tag| self.country(tag), &self.buildings)
-    }
-
-    /// 返回省份的围城等级，首都至少为 2；无要塞时返回 0。
     pub fn province_fort_level(&self, id: u32) -> u32 {
-        self.fort_sources_at(id).level
+        self.province(id).map_or(0, |p| {
+            fort_level(
+                p,
+                id,
+                |tag| self.country(tag),
+                &self.buildings,
+                self.military_rules.war_costs.capital_level,
+            )
+        })
     }
 
     /// 按目标日期的省份、所属国和当前内容栈的建筑定义计算预览要塞等级。
     pub fn preview_fort_level(&self, id: u32, province: &Province, country: &Country) -> u32 {
-        fort_sources(
+        fort_level(
             province,
             id,
             |tag| (tag == country.tag()).then_some(country),
             &self.buildings,
+            self.military_rules.war_costs.capital_level,
         )
-        .level
     }
 
     pub fn province_garrison(&self, id: u32) -> Option<u32> {
@@ -443,7 +476,7 @@ impl World {
 
     pub fn province_garrison_cap(&self, id: u32) -> u32 {
         garrison_cap(
-            self.fort_sources_at(id).regiments,
+            self.province_fort_level(id),
             province_garrison_permille(self, id),
         )
     }
@@ -702,15 +735,13 @@ impl World {
         self.hostile_stopped_men(id, &controller).values().sum()
     }
 
-    /// 停用立刻清空驻军。重新启用后靠每月恢复，不立即补满。
-    pub(super) fn building_fort_levels(&self, id: u32) -> u32 {
-        self.provinces[&id]
-            .buildings
-            .iter()
-            .map(|building| self.buildings[building].fort_level)
-            .sum()
+    /// 控制区和维护费只计实际建筑。
+    pub fn building_fort_levels(&self, id: u32) -> u32 {
+        self.province(id)
+            .map_or(0, |p| building_levels(p, &self.buildings))
     }
 
+    /// 停用立刻清空驻军。重新启用后靠每月恢复，不立即补满。
     pub fn set_country_fort_mothballed(
         &mut self,
         tag: &str,
@@ -773,8 +804,8 @@ impl World {
 
     /// 在所有权、首都或要塞建筑变更后同步省份状态。已有驻军只裁到新上限。
     pub(super) fn sync_province_fort(&mut self, id: u32) {
-        let sources = self.fort_sources_at(id);
-        if sources.level == 0 {
+        let level = self.province_fort_level(id);
+        if level == 0 {
             let province = self.provinces.get_mut(&id).expect("core_text");
             province.garrison = None;
             province.fort_mothballed = false;
@@ -782,7 +813,7 @@ impl World {
             return;
         }
 
-        let cap = garrison_cap(sources.regiments, province_garrison_permille(self, id));
+        let cap = garrison_cap(level, province_garrison_permille(self, id));
         let province = self.provinces.get_mut(&id).expect("core_text");
         province.garrison = Some(if province.fort_mothballed {
             0
@@ -791,21 +822,63 @@ impl World {
         });
         province.occupation = None;
         if let Some(progress) = &mut province.siege {
-            progress.status = progress.status.min(max_siege_status(sources.level));
+            progress.limit_to_fort(level);
         }
     }
 
-    /// 每月 1 日恢复驻军。增量 = 上限 × 千分位 / 1000，向零截断，再夹到上限。
-    /// 千分位是城市 `garrison_growth` 50，加上基础人力发展度每点 10。人力字段缺失时不加该项。
-    /// 基数是上限，满员增量为 0，不从人力池扣人。`siege` 存在时本月不恢复。
-    /// 控制者是所有者且未停用才恢复。这是产品规则，不是已证实的原版对应关系。
-    /// 未接入：`expanded_infrastructure` 没有扩建次数，叛乱者控制没有状态，
-    /// 国家 `global_garrison_growth` 没有修正来源。
+    pub(super) fn collect_fort_modifiers(
+        &self,
+        id: u32,
+        p: &Province,
+        key: ModifierKey,
+        out: &mut ModifierAccumulator,
+    ) {
+        let rules = &self.military_rules.war_costs;
+        let mut push = |source, amount| {
+            out.push(ModifierEntry {
+                scope: ModifierScope::Province,
+                source,
+                value: ModifierValue::Flat(amount),
+            })
+        };
+        match key {
+            ModifierKey::FortLevel
+                if p.owner
+                    .as_deref()
+                    .and_then(|tag| self.country(tag))
+                    .and_then(|c| c.capital)
+                    == Some(id) =>
+            {
+                if let Some(level) = rules.capital_level {
+                    push(ModifierSource::CapitalCity, Money::from(level));
+                }
+            }
+            ModifierKey::GarrisonGrowth => {
+                if let Some(rate) = rules.city_growth
+                    && self.is_city(id)
+                {
+                    push(ModifierSource::City, rate);
+                }
+                if let (Some(rate), Some(base)) = (rules.manpower_growth, p.development.manpower) {
+                    push(ModifierSource::BaseManpower, rate * Money::from(base));
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// 城市与基础人力保留原始比例，额外地方修正可沿用千分率。
+    pub fn garrison_growth_rate(&self, id: u32) -> Option<Money> {
+        let rates = self.province_modifier_breakdown(id, ModifierKey::GarrisonGrowth)?;
+        Some(rates.flat_total + Money::new(rates.permille_total, 3))
+    }
+
+    /// 每月 1 日结算，停用、围城、敌占时不补，不扣国家人力。
     pub(crate) fn reinforce_garrisons(&mut self) {
         let ids: Vec<u32> = self.active_provinces.iter().copied().collect();
         for id in ids {
-            let sources = self.fort_sources_at(id);
-            if sources.level == 0 {
+            let level = self.province_fort_level(id);
+            if level == 0 {
                 continue;
             }
             let size_permille = province_garrison_permille(self, id);
@@ -816,15 +889,18 @@ impl World {
             if province.owner.is_none() || province.controller != province.owner {
                 continue;
             }
-            let mut modifier = CITY_GARRISON_GROWTH_PERMILLE;
-            if let Some(manpower) = province.development.manpower {
-                modifier += u64::from(manpower) * MANPOWER_GARRISON_GROWTH_PERMILLE;
-            }
-            let cap = garrison_cap(sources.regiments, size_permille);
+            let cap = garrison_cap(level, size_permille);
             let current = province.garrison.unwrap_or(0);
-            let room = u64::from(cap.saturating_sub(current));
-            // 人力发展度是 u32，与上限相乘后可能超过 u64。
-            let gain = (u128::from(cap) * u128::from(modifier) / 1_000).min(u128::from(room));
+            if current >= cap {
+                continue;
+            }
+            let modifier = self
+                .garrison_growth_rate(id)
+                .unwrap_or_default()
+                .clamp(Money::ZERO, Money::ONE);
+            let gain = u32::try_from((Money::from(cap) * modifier).trunc())
+                .unwrap()
+                .min(cap.saturating_sub(current));
             if gain == 0 {
                 continue;
             }
@@ -836,7 +912,7 @@ impl World {
                 .expect("core_text")
                 .garrison
                 .get_or_insert(0);
-            *garrison = garrison.saturating_add(u32::try_from(gain).unwrap_or(u32::MAX));
+            *garrison += gain;
         }
     }
 

@@ -639,6 +639,7 @@ registry! {
         0 => administration: Option<AdministrationSummary>;
         1 => core_levels: Rows<u32, VisibleCoreLevel>, provinces;
         2 => administration_version: Option<u64>;
+        3 => state_land: Rows<u32, bool>, provinces;
     }
     3 {
         0 => army_tradition_milli: Option<u32>;
@@ -705,6 +706,9 @@ registry! {
 }
 
 impl SentExtensions {
+    pub(in crate::v4) fn has_state_land(&self, id: u32) -> bool {
+        self.state_land.contains(&id)
+    }
     pub(in crate::v4) fn has_core(&self, id: u32) -> bool {
         self.core_levels.contains(&id)
     }

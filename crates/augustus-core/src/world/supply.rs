@@ -103,7 +103,7 @@ impl World {
         })
     }
 
-    pub(super) fn attrition_rates(&self, army: &Army, province: u32) -> (i64, crate::Money) {
+    pub(super) fn attrition_rates(&self, army: &Army, province: u32) -> (i64, crate::Money, i64) {
         let tag = &army.country;
         let local = self.leader_rate(army.general, "land_attrition")
             + self.country_rate(tag, crate::ModifierKey::LandAttrition);
@@ -113,7 +113,12 @@ impl World {
             .filter(|owner| self.at_war(tag, owner))
             .map(|owner| self.country_flat(owner, crate::ModifierKey::HostileAttrition))
             .unwrap_or_default();
-        (local, hostile)
+        (
+            local,
+            hostile,
+            self.regiment_effects(super::revolution::guard::RegimentClass::Cawa)
+                .attrition,
+        )
     }
 
     /// 只在进入 1 日时调用。先完成当天抵达，再按抵达后的省份结算；不从人力池扣人。
@@ -303,7 +308,7 @@ fn army_loss(
     occupation: u32,
     limit: u32,
     modifier: crate::Money,
-    local: (i64, crate::Money),
+    local: (i64, crate::Money, i64),
 ) -> u32 {
     army.regiments.iter().fold(0u32, |total, regiment| {
         total.saturating_add(scoped_regiment_loss(
@@ -317,9 +322,14 @@ pub(super) fn scoped_regiment_loss(
     occupation: u32,
     limit: u32,
     guard: crate::Money,
-    local: (i64, crate::Money),
+    local: (i64, crate::Money, i64),
 ) -> u32 {
-    let (local, hostile) = local;
+    let (local, hostile, cawa) = local;
+    let local = if regiment.class == super::revolution::guard::RegimentClass::Cawa {
+        local + cawa
+    } else {
+        local
+    };
     let extra = i64::try_from(
         (crate::Money::from(regiment.strength) * hostile / crate::Money::from(100)).floor(),
     )

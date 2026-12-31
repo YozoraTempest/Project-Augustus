@@ -153,6 +153,7 @@ impl DeltaExtensions {
                     && self.invalidated_provinces.is_empty()
                     && self.administration.is_none()
                     && self.core_levels.is_empty()
+                    && self.state_land.is_empty()
                     && self.administration_version.is_none()
                     && self.army_tradition_milli.is_none()
                     && self.navy_tradition_milli.is_none()

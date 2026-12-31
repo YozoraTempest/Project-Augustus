@@ -76,7 +76,8 @@ fn load_layered_modifiers(
         let tape = script::parse(&file)?;
         for (key, operator, value) in tape.eu4_reader().fields() {
             let block = key.read_str();
-            if !matches!(
+            let yield_source = static_modifiers::yield_source(&block);
+            let ordinary_block = matches!(
                 block.as_ref(),
                 "bankruptcy"
                     | "peace"
@@ -95,15 +96,19 @@ fn load_layered_modifiers(
                     | "occupied"
                     | "under_siege"
                     | "devastation"
+                    | "expanded_infrastructure"
                     | "prosperity"
-            ) {
+            );
+            if !ordinary_block && yield_source.is_none() {
                 continue;
             }
             script::equal(&file, operator, &block)?;
             let object = value
                 .read_object()
                 .map_err(|e| Error::invalid(&file.path, e.to_string()))?;
-            if matches!(block.as_ref(), "autonomy_increased" | "autonomy_decreased") {
+            if yield_source.is_some()
+                || matches!(block.as_ref(), "autonomy_increased" | "autonomy_decreased")
+            {
                 let rates = filtered_modifier_values(&file, &object, |name, key| {
                     static_modifiers::resolve_binding(
                         &block,
@@ -111,6 +116,10 @@ fn load_layered_modifiers(
                         augustus_core::ModifierScope::Province,
                     ) == Some(StaticBinding::Modifier(key))
                 })?;
+                if let Some(source) = yield_source {
+                    rules.local_yields.insert(source, rates);
+                    continue;
+                }
                 let unrest = match rates.get(&ModifierKey::LocalUnrest) {
                     Some(ModifierValue::Flat(value)) => Some(*value),
                     _ => None,
@@ -157,6 +166,17 @@ fn load_layered_modifiers(
                 subject = filtered_modifier_values(&file, &object, |name, key| {
                     static_modifiers::country(&block, name) == Some(StaticBinding::Settlement(key))
                 })?;
+                continue;
+            }
+            if block == "expanded_infrastructure" {
+                if let Some(r) = rules.infrastructure.as_mut() {
+                    r.effects = read_modifier_values(
+                        &file,
+                        &object,
+                        static_modifiers::infrastructure_value,
+                        |_, _| true,
+                    )?;
+                }
                 continue;
             }
             if matches!(
@@ -369,6 +389,18 @@ pub(super) fn load(
     ] {
         rules.base_modifiers.remove(&key);
     }
+    if let (Some(development_per_level), Some(adm_cost)) = (
+        defines
+            .u32("NCountry", "EXPAND_INFRASTRUCTURE_DEV_LIMIT")?
+            .and_then(std::num::NonZeroU32::new),
+        defines.u32("NGovernment", "EXPAND_INFRASTRUCTURE_ADM_COST")?,
+    ) {
+        rules.infrastructure = Some(augustus_core::InfrastructureRules {
+            development_per_level,
+            adm_cost,
+            effects: BTreeMap::new(),
+        });
+    }
     let subject = load_layered_modifiers(content, &mut rules)?;
     if let Some(rate) = defines.money("NEconomy", "BASE_INTERESTS")? {
         rules.base_interest_permille = rate
@@ -437,6 +469,14 @@ pub(super) fn load(
                     rules.mercantilism_modifiers.clear();
                     "global_prov_trade_power_modifier"
                 }
+                "land_forcelimit" => {
+                    rules.pronoiars_per_hundred = Money::ZERO;
+                    "num_of_pronoiars"
+                }
+                "diplomatic_reputation" => {
+                    rules.soyurghals_per_reputation = Money::ZERO;
+                    "num_of_soyurghals"
+                }
                 "legitimacy" => "",
                 _ => continue,
             };
@@ -484,6 +524,8 @@ pub(super) fn load(
                 }
                 let amount = parse_money(&raw, &file.path, field)?;
                 match field {
+                    "num_of_pronoiars" => rules.pronoiars_per_hundred = amount,
+                    "num_of_soyurghals" => rules.soyurghals_per_reputation = amount,
                     "province_trade_power_value" => rules.trade_power_per_dev = Some(amount),
                     "global_prov_trade_power_modifier" => rules.mercantilism_trade_power = amount,
                     "trade_goods_size" if amount >= Money::ZERO => {

@@ -44,6 +44,15 @@ pub struct AreaProvinceChange {
 impl World {
     /// 直属州以国家和地区共同标识，与繁荣功能的开关无关。
     pub fn is_state(&self, tag: &str, area: &str) -> bool {
+        if let Some(target) = &self.shadow_target {
+            return target.own() == Some(tag)
+                && self.script_regions.get(area).is_some_and(|(_, ids)| {
+                    ids.iter().any(|id| {
+                        self.shadow_administration.state_land.contains_key(id)
+                            && self.area_of(*id) == Some(area)
+                    })
+                });
+        }
         self.land_conditions
             .states
             .get(tag)
@@ -155,6 +164,13 @@ impl World {
             _ => {}
         }
         match self.area_of(id) {
+            Some(_) if self.shadow_target.is_some() => {
+                if self.shadow_administration.state_land.contains_key(&id) {
+                    LandStatus::State
+                } else {
+                    LandStatus::Territory
+                }
+            }
             Some(area) if self.is_state(tag, area) => LandStatus::State,
             Some(_) => LandStatus::Territory,
             None => LandStatus::UnknownGeography,
@@ -221,6 +237,17 @@ impl World {
         state: bool,
         date: GameDate,
     ) -> Result<AreaQuote, PoliticsError> {
+        self.prepare_area_status(tag, area, state, date)
+            .map(|(quote, _)| quote)
+    }
+
+    fn prepare_area_status(
+        &self,
+        tag: &str,
+        area: &str,
+        state: bool,
+        date: GameDate,
+    ) -> Result<(AreaQuote, Option<Self>), PoliticsError> {
         let country = self.country(tag).ok_or(PoliticsError::UnknownCountry)?;
         if self.script_geography.is_empty() || area.is_empty() {
             return Err(PoliticsError::UnknownArea);
@@ -246,11 +273,6 @@ impl World {
             } else {
                 from
             };
-            let status = if state {
-                LandStatus::State
-            } else {
-                LandStatus::Territory
-            };
             provinces.push(AreaProvinceChange {
                 id,
                 revision: p.administration_revision,
@@ -258,22 +280,43 @@ impl World {
                 from,
                 to,
                 autonomy_before_milli: self.province_effective_autonomy_milli(id).unwrap(),
-                autonomy_after_milli: p
-                    .local_autonomy_milli
-                    .max(self.administrative_floor(status, to)),
+                autonomy_after_milli: p.local_autonomy_milli,
             });
         }
         if provinces.is_empty() {
             return Err(PoliticsError::InvalidAreaChange);
         }
-        Ok(AreaQuote {
-            country: tag.into(),
-            area: area.into(),
-            state,
-            date,
-            provinces,
-            prosperity: self.state_prosperity(tag, area),
-        })
+        // Forced exits also remove investments and run hooks. Project all affected
+        // provinces on the same staged world that the command can commit.
+        let mut staged = None;
+        for row in provinces.iter().filter(|p| p.leaves_trade_company) {
+            staged
+                .get_or_insert_with(|| self.clone())
+                .force_company_exit(tag, row.id, date)
+                .map_err(|_| PoliticsError::InvalidAreaChange)?;
+        }
+        let next = staged.as_ref().unwrap_or(self);
+        let status = if state {
+            LandStatus::State
+        } else {
+            LandStatus::Territory
+        };
+        for row in &mut provinces {
+            row.autonomy_after_milli = next.provinces[&row.id]
+                .local_autonomy_milli
+                .max(next.projected_floor(row.id, status, row.to));
+        }
+        Ok((
+            AreaQuote {
+                country: tag.into(),
+                area: area.into(),
+                state,
+                date,
+                provinces,
+                prosperity: self.state_prosperity(tag, area),
+            },
+            staged,
+        ))
     }
 
     pub(crate) fn set_area_status(
@@ -282,15 +325,13 @@ impl World {
         expected: AreaQuote,
         date: GameDate,
     ) -> Result<(), PoliticsError> {
-        if self.quote_area_status(tag, &expected.area, expected.state, date)? != expected {
+        let (quote, staged) =
+            self.prepare_area_status(tag, &expected.area, expected.state, date)?;
+        if quote != expected {
             return Err(PoliticsError::StaleAdministrationQuote);
         }
-        if expected.provinces.iter().any(|p| p.leaves_trade_company) {
-            let mut next = self.clone();
-            for row in expected.provinces.iter().filter(|p| p.leaves_trade_company) {
-                next.force_company_exit(tag, row.id, date)
-                    .map_err(|_| PoliticsError::InvalidAreaChange)?;
-            }
+        let stocks = self.stocks_before_local_changes(expected.provinces.iter().map(|p| p.id));
+        if let Some(next) = staged {
             *self = next;
         }
         let states = &mut self.land_conditions.states;
@@ -324,6 +365,7 @@ impl World {
                 Some(tag),
             );
         }
+        self.settle_port_stocks(stocks);
         self.recall_excess_merchants(std::collections::BTreeSet::from([tag.to_owned()]));
         Ok(())
     }
@@ -468,6 +510,10 @@ impl World {
             let target = new.as_deref().map(|tag| self.owner_core_target(tag, id));
             let p = self.provinces.get_mut(&id).unwrap();
             p.administration_revision += 1;
+            if new.is_none() {
+                self.infrastructure_payments.remove(&id);
+                p.infrastructure = None;
+            }
             if old != new {
                 p.coring = None;
             }

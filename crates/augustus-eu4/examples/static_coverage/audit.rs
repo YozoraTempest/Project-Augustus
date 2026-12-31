@@ -12,7 +12,18 @@ fn binding(block: &Block, field: &Field) -> Option<StaticBinding> {
 fn scope(block: &Block) -> ModifierScope {
     if matches!(
         block.name.as_str(),
-        "occupied"
+        "expanded_infrastructure"
+            | "city"
+            | "land_province"
+            | "core"
+            | "non_core"
+            | "colonial_core"
+            | "territory_core"
+            | "territory_non_core"
+            | "capital_city"
+            | "manpower"
+            | "blockaded"
+            | "occupied"
             | "under_siege"
             | "devastation"
             | "prosperity"
@@ -174,7 +185,22 @@ pub fn report_at(
                 out["binding"] =
                     json!(route.map_or_else(|| "未登记".to_owned(), |r| format!("{r:?}")));
                 out["status"] = json!("定义可见");
-                out["ordinary"] = json!(parsed(field));
+                out["ordinary"] = if block.name == "expanded_infrastructure" {
+                    json!(
+                        field
+                            .raw
+                            .as_deref()
+                            .and_then(|v| {
+                                augustus_eu4::world::static_modifiers::infrastructure_value(
+                                    &field.raw_key,
+                                    v,
+                                )
+                            })
+                            .map(|(_, v)| v)
+                    )
+                } else {
+                    json!(parsed(field))
+                };
                 if (block.name == "war_exhaustion" || scope(block) == ModifierScope::Province)
                     && route.is_none()
                 {
@@ -237,6 +263,8 @@ fn generated(w: &World, blocks: &[Block], i: usize, field: &Field, out: &mut Val
         Gain => "millionths",
     });
     out["first_block"] = json!(report.first_block);
+    out["unverified_sources"] = json!(catalog.unverified_static_power_sources.get(&field.raw_key));
+    out["country_basis"] = json!(catalog.country_power_bases.get(id));
     out["power_supported"] = json!(report.supported);
     let suppressed = key.kind == Monthly
         && rules

@@ -210,6 +210,34 @@ impl SessionRead<'_> {
                     actions.push(row);
                 }
             }
+        } else if scope == "fleet_missions" {
+            let fleet_id = args.required("fleet_id")?;
+            let crate::QueryResponse::FleetTradeMissionQuote(rows) = world.execute_query(
+                &crate::sync::SeatSyncTarget::Country(country.into()),
+                &world.visibility_for(Some(country)),
+                crate::LedgerPolicy::Limited,
+                date,
+                &crate::QueryRequest::FleetTradeMissionQuote { fleet_id },
+            ) else {
+                return Err(args.invalid("fleet_id"));
+            };
+            let fleet = &world.fleets()[&fleet_id];
+            if fleet.mission.is_some() && !fleet.retreating && !world.fleet_engaged(fleet_id) {
+                actions.push(action(
+                    "cancel_fleet_mission",
+                    json!({"fleet_id":fleet_id}),
+                    Ok(json!(fleet.mission)),
+                ));
+            }
+            for row in rows {
+                if let Some(quote) = row.privateer {
+                    actions.push(action(
+                        "assign_fleet_privateer",
+                        json!({"fleet_id":fleet_id,"node_id":row.node_id}),
+                        Ok(json!(quote)),
+                    ));
+                }
+            }
         } else if scope == "admirals" {
             actions.push(action(
                 "recruit_admiral",
@@ -331,22 +359,18 @@ impl SessionRead<'_> {
             if world.province_owner(id).is_none_or(|c| c.tag() != country) {
                 return Err(args.invalid("province_id"));
             }
-            for class in [RegimentClass::Samurai, RegimentClass::Tercio] {
-                if let Ok(q) =
-                    world.quote_regiment(country, id, crate::UnitKind::Infantry, class, date)
-                {
-                    actions.push(action(
-                        "start_recruitment",
-                        json!({"province_id":id,"kind":"infantry","class":class,"expected":q}),
-                        Ok(json!(q)),
-                    ));
+            for class in RegimentClass::SPECIAL_CONSTRUCTION {
+                for kind in [crate::UnitKind::Infantry, crate::UnitKind::Cavalry] {
+                    if let Ok(q) = world.quote_regiment(country, id, kind, class, date) {
+                        actions.push(action(
+                            "start_recruitment",
+                            json!({"province_id":id,"kind":kind.id(),"class":class,"expected":q}),
+                            Ok(json!(q)),
+                        ));
+                    }
                 }
             }
-            for class in [
-                crate::SpecialShip::Geobukseon,
-                crate::SpecialShip::Galleass,
-                crate::SpecialShip::VocIndiamen,
-            ] {
+            for class in crate::SpecialShip::ALL {
                 if let Ok(q) = world.quote_special_ship(country, id, class, date) {
                     actions.push(action("build_special_ship",json!({"province_id":id,"class":class}),Ok(json!({"model":q.model,"cost":q.cost,"sailors":q.sailors,"completes_on":q.task.completes_on}))));
                 }
@@ -523,6 +547,23 @@ impl SessionRead<'_> {
                     .then(|| json!({}))
                     .ok_or_else(|| unavailable(crate::ColonyError::Target)),
             ));
+            if let Some(state) = world.infrastructure(country, id) {
+                for expand in [true, false] {
+                    let quote = world.quote_infrastructure(country, id, expand);
+                    let args = json!({"expected":quote.as_ref().ok()});
+                    let mut row = action(
+                        "change_infrastructure",
+                        args,
+                        quote
+                            .map(|q| json!(q))
+                            .map_err(|e| Failure::new(e.error_code(), e)),
+                    );
+                    row["state"] = json!(state);
+                    row["effective_levels"] = json!(world.effective_infrastructure(country, id));
+                    row["expand"] = json!(expand);
+                    actions.push(row);
+                }
+            }
             use crate::{DevelopmentKind::*, MonarchPowerKind::*};
             for (kind, power) in [(Tax, Adm), (Production, Dip), (Manpower, Mil)] {
                 let quote = world

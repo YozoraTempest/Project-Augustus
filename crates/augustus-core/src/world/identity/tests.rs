@@ -578,3 +578,85 @@ fn formation_moves_campaign_control_and_luck_once() {
     assert_eq!(w.diplomat_capacity("ZZZ"), base + 3);
     assert_eq!(w.diplomat_capacity("AAA"), base);
 }
+
+#[test]
+fn privateering_truce_victor_follows_the_country_after_a_tag_change() {
+    let mut w = world();
+    let mut truce = crate::Truce::new(
+        ["AAA".into(), "CCC".into()],
+        date().checked_add_days(30).unwrap(),
+    );
+    truce.victor = Some("AAA".into());
+    w.war_state.truces.push(truce);
+    w.change_tag_atomic("AAA", "ZZZ", date()).unwrap();
+    let t = w.truce_between("CCC", "ZZZ").unwrap();
+    assert!(t.valid_terms());
+    assert_eq!(t.victor.as_deref(), Some("ZZZ"));
+}
+
+#[test]
+fn v28_rejects_lost_war_taxes_or_truce_terms_after_formation() {
+    use crate::{SaveCodec, SaveEnvelope, SavedGame, Simulation};
+    let opening = world();
+    let mut w = opening.clone();
+    let capture = |w: &World, tag| {
+        serde_json::json!(SaveEnvelope {
+            schema_version: 28,
+            module_id: "eu4".into(),
+            content_root: "mini".into(),
+            rules_selection: w.rules_selection().clone(),
+            opening_date: date(),
+            debug_tainted: false,
+            game: SavedGame::capture(w, &Simulation::new(date()), tag)
+        })
+    };
+    assert!(capture(&w, "AAA")["game"].get("required_state").is_none());
+    w.set_war_taxes("AAA", true, 2).unwrap();
+    let mut truce = crate::Truce::new(
+        ["AAA".into(), "CCC".into()],
+        date().checked_add_days(30).unwrap(),
+    );
+    truce.victor = Some("AAA".into());
+    w.war_state.truces.push(truce);
+    w.change_tag_atomic("AAA", "ZZZ", date()).unwrap();
+    let saved = capture(&w, "ZZZ");
+    let load = |s: &serde_json::Value| {
+        SaveCodec::decode_json(&serde_json::to_vec(s).unwrap())
+            .unwrap()
+            .game
+            .restore(&opening)
+    };
+    assert_eq!(
+        saved["game"]["required_state"],
+        serde_json::json!({"war_taxes":1, "truce_victors":1})
+    );
+    let restored = load(&saved).unwrap().world;
+    assert!(restored.war_taxes_enabled("ZZZ"));
+    assert_eq!(
+        restored
+            .truce_between("ZZZ", "CCC")
+            .unwrap()
+            .victor
+            .as_deref(),
+        Some("ZZZ")
+    );
+    let mut damaged = saved.clone();
+    damaged["game"]["wars"]["truces"][0]
+        .as_object_mut()
+        .unwrap()
+        .remove("victor")
+        .unwrap();
+    assert!(load(&damaged).is_err());
+    let mut damaged = saved;
+    let country = damaged["game"]["countries"]
+        .as_array_mut()
+        .unwrap()
+        .iter_mut()
+        .find(|c| c["finances"]["war_taxes"] == true)
+        .unwrap();
+    country["finances"]
+        .as_object_mut()
+        .unwrap()
+        .remove("war_taxes");
+    assert!(load(&damaged).is_err());
+}

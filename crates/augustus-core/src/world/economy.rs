@@ -217,6 +217,36 @@ impl World {
         key: ModifierKey,
         modifiers: &mut ModifierAccumulator,
     ) {
+        let capacity = match key {
+            ModifierKey::NumOfPronoiars if !self.economy_rules.pronoiars_per_hundred.is_zero() => {
+                Some((
+                    ModifierKey::LandForcelimitFlat,
+                    Money::from(self.force_limit(tag, ForceLimit::Land)) / Money::from(100)
+                        * self.economy_rules.pronoiars_per_hundred,
+                ))
+            }
+            ModifierKey::NumOfSoyurghals
+                if !self.economy_rules.soyurghals_per_reputation.is_zero() =>
+            {
+                Some((
+                    ModifierKey::DiplomaticReputation,
+                    self.country_flat(tag, ModifierKey::DiplomaticReputation)
+                        * self.economy_rules.soyurghals_per_reputation,
+                ))
+            }
+            _ => None,
+        };
+        if let Some((basis, value)) = capacity
+            && !value.is_zero()
+        {
+            modifiers.push(ModifierEntry {
+                scope: ModifierScope::Country,
+                source: ModifierSource::GovernmentBasis {
+                    id: format!("{basis:?}"),
+                },
+                value: ModifierValue::Flat(value),
+            });
+        }
         let per_point = match key {
             ModifierKey::AdvisorCost => Some(self.economy_rules.advisor_cost_per_inflation),
             ModifierKey::ColonyCostModifier => self.economy_rules.colony_cost_per_inflation,
@@ -1173,11 +1203,11 @@ impl World {
 
     /// 有控制者时，扣除自治度后的税额全部归控制者。
     /// 控制者为空时仍归所有者。人力上限和陆军上限仍按所有者计算。
-    pub(super) fn province_tax_country(&self, id: u32) -> Option<&str> {
+    pub fn province_tax_country(&self, id: u32) -> Option<&str> {
         if self.colonies.active_colonies.contains_key(&id) {
             return None;
         }
-        let province = &self.provinces[&id];
+        let province = self.provinces.get(&id)?;
         province
             .controller
             .as_deref()

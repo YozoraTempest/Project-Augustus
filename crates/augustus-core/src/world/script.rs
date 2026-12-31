@@ -1724,7 +1724,16 @@ impl World {
                 domains.insert(D::INSTITUTIONS);
             }
             AddBaseTax(n) | AddBaseProduction(n) | AddBaseManpower(n) => {
-                let d = &mut p.development;
+                if p.infrastructure.is_some() {
+                    domains.insert(D::MODIFIERS | D::MANPOWER | D::CONSTRUCTION | D::TREASURY);
+                }
+                let owner = p.owner.clone();
+                let stock = if p.infrastructure.is_some() && self.port_sea(id).is_some() {
+                    owner.as_deref().map(|tag| self.sailors(tag).0)
+                } else {
+                    None
+                };
+                let d = &mut self.provinces.get_mut(&id).unwrap().development;
                 let x = match e {
                     AddBaseTax(_) => &mut d.tax,
                     AddBaseProduction(_) => &mut d.production,
@@ -1732,20 +1741,16 @@ impl World {
                 };
                 *x = Some(x.unwrap_or_default().saturating_add_signed(*n).max(1));
                 self.reindex_owned_land();
-                if let Some(tag) = self.provinces[&id].owner.clone() {
+                if let Some(tag) = owner {
+                    if let Some(available) = stock {
+                        self.preserve_sailors(&tag, available);
+                    }
                     self.rescore_great_power(&tag, date);
                 }
                 domains.insert(D::TRADE | D::MILITARY)
             }
             AddLocalAutonomy(n) => {
-                if let Some(t) = &p.owner
-                    && self.countries[t].capital != Some(id)
-                {
-                    p.local_autonomy_milli = p
-                        .local_autonomy_milli
-                        .saturating_add_signed(*n)
-                        .min(crate::MAX_AUTONOMY_MILLI)
-                }
+                self.adjust_local_autonomy_no_authority(id, *n);
             }
             ChangeCulture(x) => {
                 let change = |w: &mut Self| {

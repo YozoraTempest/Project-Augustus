@@ -171,7 +171,7 @@ impl super::World {
             .collect();
     }
 
-    fn faith_pair(&self, tag: &str, id: u32) -> Option<(&Faith, &Faith, usize)> {
+    pub(super) fn faith_pair(&self, tag: &str, id: u32) -> Option<(&Faith, &Faith, usize)> {
         self.faith_pair_for(tag, self.province(id)?.religion.as_deref()?)
     }
 

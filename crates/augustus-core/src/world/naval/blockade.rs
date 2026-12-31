@@ -1,15 +1,36 @@
 // SPDX-License-Identifier: GPL-3.0-only
 use super::*;
-use crate::ModifierKey;
+use crate::{
+    ModifierAccumulator, ModifierEntry, ModifierKey, ModifierScope, ModifierSource, ModifierValue,
+};
+use std::sync::{Arc, RwLock};
+
+/// Shared by concurrent readers of one revision. A speculative world owns a fresh cache.
+#[derive(Default, Debug)]
+pub(in crate::world) struct Cache(RwLock<Option<(u64, Arc<Blockades>)>>);
+impl Clone for Cache {
+    fn clone(&self) -> Self {
+        Self::default()
+    }
+}
+
+fn scaled(value: ModifierValue, coverage: Money) -> ModifierValue {
+    match value {
+        ModifierValue::Flat(v) => ModifierValue::Flat(v * coverage),
+        ModifierValue::Permille(v) => {
+            ModifierValue::Permille(i64::try_from((Money::from(v) * coverage).round()).unwrap())
+        }
+    }
+}
 
 const BLOCKADE_FACTOR: u32 = 3;
 const PARTICIPATION_SCORE_BLOCKADE: Money = Money::from_parts(1, 0, 0, false, 3);
 
-#[derive(Default)]
+#[derive(Debug, Default)]
 pub(in crate::world) struct Blockades {
     pub coverage: BTreeMap<u32, Money>,
     pub goals: BTreeSet<u32>,
-    pub exhaustion: BTreeMap<String, u16>,
+    pub fractions: BTreeMap<String, Money>,
     pub participation: BTreeMap<u32, BTreeMap<String, Money>>,
 }
 
@@ -31,7 +52,7 @@ impl World {
 
     /// Fractions of port development in [0, 1]. Pips are keyed by fleet ID.
     pub fn recompute_blockades(&self, siege_pips: impl Fn(u32) -> u8) -> BTreeMap<u32, Money> {
-        self.allocate_blockades(None, siege_pips).coverage
+        self.allocate_blockades(siege_pips).coverage
     }
 
     pub(in crate::world) fn fleet_siege(&self, id: u32) -> u8 {
@@ -50,40 +71,124 @@ impl World {
                 2,
             );
         }
-        let Some(sea) = self.port_sea(port) else {
-            return Money::ZERO;
-        };
-        if !self
-            .province(port)
-            .and_then(|p| p.owner.as_ref())
-            .is_some_and(|owner| self.war_state.by_country.contains_key(owner))
-        {
+        if self.port_sea(port).is_none() || self.war_state.active.is_empty() {
             return Money::ZERO;
         }
-        self.allocate_blockades(Some(sea), |id| self.fleet_siege(id))
+        self.live_blockades()
             .coverage
             .get(&port)
             .copied()
             .unwrap_or_default()
     }
 
-    pub(in crate::world) fn blockade_recruit_time(&self, port: u32) -> Money {
-        self.blockade_coverage(port) * Money::new(2, 1)
+    fn live_blockades(&self) -> Arc<Blockades> {
+        let revision = self.change_log.revision;
+        if let Some((at, data)) = &*self.blockade_cache.0.read().unwrap()
+            && *at == revision
+        {
+            return Arc::clone(data);
+        }
+        let data = Arc::new(self.monthly_blockades());
+        *self.blockade_cache.0.write().unwrap() = Some((revision, Arc::clone(&data)));
+        data
+    }
+
+    pub fn total_blockaded(&self, tag: &str) -> Money {
+        if self.shadow_target.is_some() {
+            let mut coast = Money::ZERO;
+            let mut blocked = Money::ZERO;
+            for id in self.owned_land_provinces(tag) {
+                if self.port_sea(id).is_some() {
+                    let dev =
+                        Money::from(self.provinces[&id].development.total().unwrap_or_default());
+                    coast += dev;
+                    blocked += dev * self.blockade_coverage(id);
+                }
+            }
+            return blocked.checked_div(coast).unwrap_or_default();
+        }
+        if !self.war_state.by_country.contains_key(tag) {
+            return Money::ZERO;
+        }
+        self.live_blockades()
+            .fractions
+            .get(tag)
+            .copied()
+            .unwrap_or_default()
+    }
+
+    pub(in crate::world) fn collect_total_blockaded(
+        &self,
+        tag: &str,
+        key: ModifierKey,
+        out: &mut ModifierAccumulator,
+    ) {
+        if let Some(&value) = self.military_rules.war_costs.total_blockaded.get(&key)
+            && matches!(
+                key,
+                ModifierKey::WarExhaustion
+                    | ModifierKey::GlobalTradePower
+                    | ModifierKey::TradeSteering
+            )
+            && let ratio = self.total_blockaded(tag)
+            && !ratio.is_zero()
+        {
+            out.push(ModifierEntry {
+                scope: ModifierScope::Country,
+                source: ModifierSource::TotalBlockaded,
+                value: scaled(value, ratio),
+            });
+        }
+    }
+
+    pub(in crate::world) fn collect_blockaded(
+        &self,
+        id: u32,
+        key: ModifierKey,
+        out: &mut ModifierAccumulator,
+    ) {
+        if let Some(&value) = self.military_rules.war_costs.blockaded.get(&key)
+            && let ratio = self.blockade_coverage(id)
+            && !ratio.is_zero()
+        {
+            out.push(ModifierEntry {
+                scope: ModifierScope::Province,
+                source: ModifierSource::Blockaded,
+                // 工期保留覆盖率小数，最后向上取整到天。
+                value: match (key, value) {
+                    (
+                        ModifierKey::RegimentRecruitSpeed | ModifierKey::ShipRecruitSpeed,
+                        ModifierValue::Permille(rate),
+                    ) => ModifierValue::Flat(Money::new(rate, 3) * ratio),
+                    _ => scaled(value, ratio),
+                },
+            });
+        }
+    }
+
+    pub(in crate::world) fn local_recruit_time(&self, port: u32, key: ModifierKey) -> Money {
+        self.province_modifier_breakdown(port, key)
+            .map_or(Money::ZERO, |m| {
+                m.flat_total + Money::new(m.permille_total, 3)
+            })
     }
 
     pub(in crate::world) fn monthly_blockades(&self) -> Blockades {
-        self.allocate_blockades(None, |id| self.fleet_siege(id))
+        self.allocate_blockades(|id| self.fleet_siege(id))
     }
 
-    fn allocate_blockades(&self, sea: Option<u32>, siege_pips: impl Fn(u32) -> u8) -> Blockades {
+    fn allocate_blockades(&self, siege_pips: impl Fn(u32) -> u8) -> Blockades {
         let mut result = Blockades::default();
         if self.war_state.active.is_empty() {
             return result;
         }
         let mut forces = BTreeMap::<u32, BTreeMap<&str, (Money, usize)>>::new();
         for (&id, fleet) in self.fleets() {
-            if sea.is_some_and(|s| s != fleet.province)
-                || fleet.retreating
+            // 兼容既有护航。其他专属任务不把同一舰船的航速再分配给封锁。
+            if !matches!(
+                fleet.mission,
+                None | Some(crate::FleetMission::ProtectTrade { .. })
+            ) || fleet.retreating
                 || !self.naval_rules.sea_edges.contains_key(&fleet.province)
                 || !self.war_state.by_country.contains_key(&fleet.country)
                 || self.fleet_engaged(id)
@@ -114,9 +219,6 @@ impl World {
         let mut coast = BTreeMap::<&str, Money>::new();
         let mut ports = BTreeMap::<u32, Vec<_>>::new();
         for (&port, &zone) in &self.naval_rules.ports {
-            if sea.is_some_and(|s| zone != s) {
-                continue;
-            }
             let Some(p) = self.province(port) else {
                 continue;
             };
@@ -127,9 +229,7 @@ impl World {
             if dev.is_zero() {
                 continue;
             }
-            if sea.is_none() {
-                *coast.entry(owner).or_default() += dev;
-            }
+            *coast.entry(owner).or_default() += dev;
             if forces.contains_key(&zone) && p.controller.as_deref() == Some(owner) {
                 ports.entry(zone).or_default().push((port, owner, dev));
             }
@@ -170,9 +270,6 @@ impl World {
                         continue;
                     }
                     *coverage += added;
-                    if sea.is_some() {
-                        continue;
-                    }
                     *blocked.entry(owner).or_default() += dev * added;
                     if owner == war.defender() {
                         result.goals.insert(war.id());
@@ -188,10 +285,9 @@ impl World {
             }
         }
         for (owner, amount) in blocked {
-            result.exhaustion.insert(
-                owner.into(),
-                u16::try_from((amount * Money::from(100) / coast[owner]).round()).unwrap(),
-            );
+            result
+                .fractions
+                .insert(owner.into(), (amount / coast[owner]).min(Money::ONE));
         }
         result
     }

@@ -115,6 +115,8 @@ const EFFECTS: &[(ModifierKey, &str)] = &[
     (EnvoyTravelTime, "envoy_travel_time"),
     (TradeRangeFromTechnology, "trade_range_modifier"),
     (PrivateerEfficiency, "privateer_efficiency"),
+    (NumOfPronoiars, "num_of_pronoiars"),
+    (NumOfSoyurghals, "num_of_soyurghals"),
     (EmbargoEfficiency, "embargo_efficiency"),
     (ProvinceTradePowerValue, "province_trade_power_value"),
     (

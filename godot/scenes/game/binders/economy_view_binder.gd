@@ -56,6 +56,9 @@ func setup(directory: String, shell_origin: Variant = null) -> void:
 	view.bind_button("close_button", _close)
 	if _original:
 		view.set_tooltip_ref("repay_loan", "finance.repay_loan")
+		if view.has_control("raise_wartaxes"):
+			view.bind_button("raise_wartaxes", _toggle_war_taxes)
+			view.note_read_source("get_country_economy_info", ["raise_wartaxes"])
 		view.bind_button("repay_loan", view.set_visible.bind(LOAN_PANEL, true))
 		view.bind_button("back_button", view.set_visible.bind(LOAN_PANEL, false))
 		visibility_changed.connect(_close_loans_when_hidden)
@@ -78,6 +81,13 @@ func _refresh(_change: Dictionary) -> void:
 	var economy: Dictionary = GameSession.session.get_country_economy_info(GameSession.get_player_country())
 	economy.balance_negative = economy.get("in_deficit", false)
 	if _original:
+		if view.has_control("raise_wartaxes"):
+			var enabled := bool(economy.get("war_taxes_enabled", false))
+			view.set_disabled("raise_wartaxes", not economy.has("war_taxes_enabled"))
+			view.set_sprite_frame("raise_wartaxes", 2 if enabled else 1)
+			var action := _loc("CV_STOP_WARTAX_DIALOG_TITLE" if enabled else "CV_RAISE_WARTAX_DIALOG_TITLE")
+			view.set_tooltip("raise_wartaxes", "%s
+%s  %d" % [action, _loc("MILITARY_POWER"), economy.get("war_taxes_monthly_mil", 0)])
 		ART.present_totals(view, economy)
 		view.bind_keyed_list("incomes_listbox", "budget_entry", ART.budget_rows(ART.INCOME, economy), "id", _bind_budget_row)
 		view.bind_keyed_list("expenses_listbox", "budget_entry", _expense_rows(economy), "id", _bind_budget_row)
@@ -112,6 +122,12 @@ func _present_slider(slider: Slider, value: int) -> void:
 				_maintenance_changed(amount))
 	if not drag.active:
 		slider.set_value_no_signal(value)
+
+
+func _toggle_war_taxes() -> void:
+	var economy: Dictionary = GameSession.session.get_country_economy_info(GameSession.get_player_country())
+	if economy.has("war_taxes_enabled"):
+		await _submit("set_war_taxes", {"active": not economy.war_taxes_enabled, "monthly_mil": economy.war_taxes_monthly_mil})
 
 
 func _maintenance_changed(value: float) -> void:

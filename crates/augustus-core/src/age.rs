@@ -57,6 +57,7 @@ pub struct AgeRules {
     pub base_monthly_splendor: i32,
     pub objective_monthly_splendor: i32,
     pub base_max_absolutism: i32,
+    pub golden_era_zeal_milli: Option<i32>,
     pub golden_era_modifiers: Vec<(crate::ModifierKey, crate::ModifierValue)>,
     pub absolutism_modifiers: Vec<(crate::ModifierKey, crate::ModifierValue)>,
 }

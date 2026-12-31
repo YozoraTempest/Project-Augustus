@@ -8,6 +8,11 @@ use std::collections::{BTreeMap, BTreeSet};
 pub struct ConstructionRules {
     pub slot_limit: u32,
     pub trade_center_slots: u32,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub city_manufactories: Option<Money>,
+    /// Eligible goods per factory. An empty set accepts every good.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub manufactories: BTreeMap<String, BTreeSet<String>>,
     pub city_slots: Money,
     pub slots_per_development: Money,
     pub arctic_slots: Money,
@@ -27,6 +32,8 @@ impl Default for ConstructionRules {
         Self {
             slot_limit: 12,
             trade_center_slots: 0,
+            city_manufactories: None,
+            manufactories: BTreeMap::new(),
             city_slots: Money::from(2),
             slots_per_development: Money::new(1, 1),
             arctic_slots: Money::NEGATIVE_ONE,

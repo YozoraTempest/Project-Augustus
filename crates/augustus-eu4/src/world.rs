@@ -44,6 +44,7 @@ mod trade;
 mod trade_centers;
 pub mod trade_companies;
 pub mod ui_budget;
+mod unit_effects;
 mod war_goals;
 mod wars;
 pub use preview::CountryCard;
@@ -1091,6 +1092,39 @@ impl OpeningWorld {
         diplomacy_rules.war_goals = war_goals::load(stack, &mut script_diagnostics)?;
         diplomacy_rules.rivals = rivals::load(defines)?;
         let subjects = subject_types::load(stack, &macros, &catalog, &mut script_diagnostics)?;
+        if [
+            "Wealth of Nations",
+            "El Dorado",
+            "Mare Nostrum",
+            "Golden Century",
+            "Lions of the North",
+        ]
+        .iter()
+        .any(|name| dlcs.contains(*name))
+            && let (Some(power), Some(collection)) = (
+                defines.money("NEconomy", "PIRATES_TRADE_POWER_FACTOR")?,
+                defines.money("NEconomy", "PRIVATEER_INCOME_COLLECTION_EFF")?,
+            )
+        {
+            economy_rules.privateering = Some(augustus_core::PrivateeringRules {
+                power,
+                collection: collection.clamp(augustus_core::Money::ZERO, augustus_core::Money::ONE),
+                monopoly: defines
+                    .money("NEconomy", "PIRATES_MONOPOLY_BONUS")?
+                    .unwrap_or_default(),
+                truce_threshold: defines
+                    .money("NDiplomacy", "MINIMUM_TRADE_POWER_TO_PREVENT_PRIVATEER")?
+                    .unwrap_or(augustus_core::Money::new(2, 1)),
+            });
+        }
+        if !dlcs.contains("Leviathan")
+            || economy_rules
+                .infrastructure
+                .as_ref()
+                .is_some_and(|r| r.effects.is_empty())
+        {
+            economy_rules.infrastructure = None;
+        }
         economy_rules.subject_nation_by_type = subjects.subject_nation;
         economy_rules.subject_benefits = subjects.benefits;
         diplomacy_rules.subject_types = subjects.rules;
@@ -1356,13 +1390,11 @@ impl OpeningWorld {
             !formal_government_content,
         )?;
         institutions.primitive_technology_groups = primitive_technology_groups;
+        let mut rebel_rules = rebels::load(stack, defines, &macros, &mut script_diagnostics)?;
+        let climate_growth =
+            static_modifiers::local_rates(stack, &mut rebel_rules, &mut script_diagnostics);
         state = state
-            .with_rebel_rules(rebels::load(
-                stack,
-                defines,
-                &macros,
-                &mut script_diagnostics,
-            )?)
+            .with_rebel_rules(rebel_rules)
             .with_hre(hre_rules, hre)
             .with_mission_catalog(missions)
             .with_capital_rules(trade_centers::load(stack, defines)?)
@@ -1400,6 +1432,7 @@ impl OpeningWorld {
             technology_groups,
         };
         let mut rules = natives::load(&content, &opening)?;
+        rules.climate_growth = climate_growth;
         colonies::configure(
             &mut rules,
             &opening.geography,

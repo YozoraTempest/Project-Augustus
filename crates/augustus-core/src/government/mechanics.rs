@@ -439,8 +439,7 @@ struct SupportAnalyzer<'a> {
     events: Option<&'a BTreeMap<String, EventDef>>,
     modifiers: Option<&'a BTreeMap<String, ModifierDef>>,
     ambiguous_modifiers: Option<&'a BTreeSet<String>>,
-    partial_monthly_keys: Option<&'a BTreeSet<String>>,
-    uncovered_power_keys: Option<&'a BTreeSet<String>>,
+    catalog: Option<&'a ScriptCatalog>,
     faith_rules: Option<&'a FaithResourceRules>,
     policy_rules: Option<&'a PolicyRules>,
     gaps: Vec<SupportGap>,
@@ -457,8 +456,7 @@ impl<'a> SupportAnalyzer<'a> {
             events,
             modifiers: None,
             ambiguous_modifiers: None,
-            partial_monthly_keys: None,
-            uncovered_power_keys: None,
+            catalog: None,
             faith_rules: None,
             policy_rules: None,
             gaps: Vec::new(),
@@ -468,24 +466,6 @@ impl<'a> SupportAnalyzer<'a> {
             cycle_count: 0,
             runtime: false,
         }
-    }
-
-    fn with_catalog(
-        rules: &'a GovernmentRules,
-        events: Option<&'a BTreeMap<String, EventDef>>,
-        modifiers: &'a BTreeMap<String, ModifierDef>,
-        ambiguous_modifiers: &'a BTreeSet<String>,
-        uncovered_power_keys: &'a BTreeSet<String>,
-        faith_rules: &'a FaithResourceRules,
-        policy_rules: &'a PolicyRules,
-    ) -> Self {
-        let mut analyzer = Self::new(rules, events);
-        analyzer.modifiers = Some(modifiers);
-        analyzer.ambiguous_modifiers = Some(ambiguous_modifiers);
-        analyzer.uncovered_power_keys = Some(uncovered_power_keys);
-        analyzer.faith_rules = Some(faith_rules);
-        analyzer.policy_rules = Some(policy_rules);
-        analyzer
     }
 
     fn gap(
@@ -1081,7 +1061,7 @@ fn analyze_power(a: &mut SupportAnalyzer<'_>, index: usize, power: &MechanicPowe
         );
         a.push_key(key.clone());
     }
-    if let Some(uncovered) = a.uncovered_power_keys {
+    if let Some(catalog) = a.catalog {
         for (key, suppressed) in [
             (
                 format!("monthly_{}", power.id),
@@ -1112,7 +1092,7 @@ fn analyze_power(a: &mut SupportAnalyzer<'_>, index: usize, power: &MechanicPowe
                 "navy_tradition",
             ]
             .into_iter()
-            .chain(COUNTRY_POWER_SOURCES.iter().copied())
+            .chain(catalog.country_power_modifiers.iter().map(String::as_str))
             {
                 if !a
                     .modifiers
@@ -1129,14 +1109,25 @@ fn analyze_power(a: &mut SupportAnalyzer<'_>, index: usize, power: &MechanicPowe
                 );
                 a.push_key(key.clone());
             }
-            if uncovered.contains(&key) {
+            if let Some(sources) = catalog.unverified_static_power_sources.get(&key) {
+                // 已知自身衰减不能替代未知静态段的生效条件。
+                for id in sources {
+                    a.gap(
+                        SupportGapCode::UnverifiedSource,
+                        if suppressed {
+                            SupportCategory::Coverage
+                        } else {
+                            SupportCategory::Declaration
+                        },
+                        format!("{base}.static_modifiers.{id}"),
+                        Some(key.clone()),
+                    );
+                }
+                a.push_key(key);
+            } else if catalog.uncovered_power_modifier_keys.contains(&key) {
                 a.gap(
                     SupportGapCode::UnverifiedSource,
-                    if suppressed
-                        || linked_decay
-                        || a.partial_monthly_keys
-                            .is_some_and(|keys| keys.contains(&key))
-                    {
+                    if suppressed || linked_decay || catalog.partial_monthly_keys.contains(&key) {
                         SupportCategory::Coverage
                     } else {
                         SupportCategory::Declaration
@@ -1455,12 +1446,7 @@ fn analyze_interaction(
 
 struct SupportCatalog<'a> {
     runtime: bool,
-    modifiers: &'a BTreeMap<String, ModifierDef>,
-    ambiguous_modifiers: &'a BTreeSet<String>,
-    partial_monthly_keys: &'a BTreeSet<String>,
-    uncovered_power_keys: &'a BTreeSet<String>,
-    faith_rules: &'a FaithResourceRules,
-    policy_rules: &'a PolicyRules,
+    content: &'a ScriptCatalog,
 }
 
 fn analyzer_for<'a>(
@@ -1468,23 +1454,16 @@ fn analyzer_for<'a>(
     events: Option<&'a BTreeMap<String, EventDef>>,
     catalog: Option<SupportCatalog<'a>>,
 ) -> SupportAnalyzer<'a> {
-    match catalog {
-        Some(catalog) => {
-            let mut analyzer = SupportAnalyzer::with_catalog(
-                rules,
-                events,
-                catalog.modifiers,
-                catalog.ambiguous_modifiers,
-                catalog.uncovered_power_keys,
-                catalog.faith_rules,
-                catalog.policy_rules,
-            );
-            analyzer.partial_monthly_keys = Some(catalog.partial_monthly_keys);
-            analyzer.runtime = catalog.runtime;
-            analyzer
-        }
-        None => SupportAnalyzer::new(rules, events),
+    let mut analyzer = SupportAnalyzer::new(rules, events);
+    if let Some(SupportCatalog { runtime, content }) = catalog {
+        analyzer.catalog = Some(content);
+        analyzer.modifiers = Some(&content.modifiers);
+        analyzer.ambiguous_modifiers = Some(&content.ambiguous_modifiers);
+        analyzer.faith_rules = Some(&content.faith_rules);
+        analyzer.policy_rules = Some(&content.policy_rules);
+        analyzer.runtime = runtime;
     }
+    analyzer
 }
 
 fn mechanic_support_report(
@@ -1659,12 +1638,7 @@ impl ScriptCatalog {
     fn support_catalog(&self, runtime: bool) -> SupportCatalog<'_> {
         SupportCatalog {
             runtime,
-            modifiers: &self.modifiers,
-            ambiguous_modifiers: &self.ambiguous_modifiers,
-            partial_monthly_keys: &self.partial_monthly_keys,
-            uncovered_power_keys: &self.uncovered_power_modifier_keys,
-            faith_rules: &self.faith_rules,
-            policy_rules: &self.policy_rules,
+            content: self,
         }
     }
 

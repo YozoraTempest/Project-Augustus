@@ -31,6 +31,7 @@ impl Reservation {
         RecruitmentRefund {
             cost,
             manpower: self.paid.manpower,
+            sailors: 0,
         }
     }
 }

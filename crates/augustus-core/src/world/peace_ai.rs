@@ -347,10 +347,18 @@ impl PeaceAiDecision {
                 unit: unit.clone(),
             },
             PeaceAiAction::StartRecruitment {
-                class:
-                    class @ (super::revolution::guard::RegimentClass::RevolutionaryGuard
-                    | super::revolution::guard::RegimentClass::Samurai
-                    | super::revolution::guard::RegimentClass::Tercio),
+                class: super::revolution::guard::RegimentClass::Regular,
+                province,
+                unit_kind,
+            } => Command::StartRecruitment {
+                class: Default::default(),
+                expected: None,
+                country,
+                province: *province,
+                kind: *unit_kind,
+            },
+            PeaceAiAction::StartRecruitment {
+                class,
                 province,
                 unit_kind,
             } => {
@@ -362,17 +370,6 @@ impl PeaceAiDecision {
                     .map_err(CommandError::Recruitment)?;
                 return Ok(action);
             }
-            PeaceAiAction::StartRecruitment {
-                class: super::revolution::guard::RegimentClass::Regular,
-                province,
-                unit_kind,
-            } => Command::StartRecruitment {
-                class: Default::default(),
-                expected: None,
-                country,
-                province: *province,
-                kind: *unit_kind,
-            },
             PeaceAiAction::DeclareMandateWar {
                 defender,
                 allies,
@@ -606,6 +603,12 @@ impl World {
             );
             if !at_war && self.countries[&tag].finances.bankrupt_until().is_none() {
                 if date.day() == 1 {
+                    if date.month() == assessment_month
+                        && let Some(cmd) = self.ai_infrastructure(&tag, humans)
+                    {
+                        let _ =
+                            self.execute_with_seats(cmd, date, sink.as_deref_mut(), Some(humans));
+                    }
                     if let Some(province) = self.ai_colony_target(&tag, date) {
                         decision.order(
                             self,
@@ -2439,7 +2442,18 @@ impl World {
             })
             .collect();
         for fleet_id in idle {
-            if let Some(node_id) = self.best_protection(fleet_id) {
+            if let Some(node_id) = self.best_privateering(fleet_id) {
+                let _ = self.execute_with_seats(
+                    Command::AssignFleetPrivateer {
+                        country: tag.into(),
+                        fleet_id,
+                        node_id,
+                    },
+                    date,
+                    sink.as_deref_mut(),
+                    Some(humans),
+                );
+            } else if let Some(node_id) = self.best_protection(fleet_id) {
                 let _ = self.execute_with_seats(
                     Command::AssignFleetProtectTrade {
                         country: tag.into(),

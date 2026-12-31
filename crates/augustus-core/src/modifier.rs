@@ -290,6 +290,58 @@ pub enum ModifierKey {
     LocalHasGeobukseon,
     LocalHasGalleass,
     LocalHasVocIndiamen,
+    FortLevel,
+    GarrisonGrowth,
+    RegimentRecruitSpeed,
+    ShipRecruitSpeed,
+    AllowedNumOfManufactories,
+    LocalShipRepair,
+    ExpandInfrastructureCost,
+    CanRecruitHussars,
+    AmountOfHussars,
+    HasMamluks,
+    AllowedMamluksFraction,
+    AmountOfMamluks,
+    LocalHasMamluks,
+    HasQizilbash,
+    AllowedQizilbashFraction,
+    AmountOfQizilbash,
+    LocalHasQizilbash,
+    HasMusketeer,
+    AllowedMusketeerFraction,
+    AmountOfMusketeer,
+    LocalHasMusketeer,
+    HasCaravel,
+    AllowedCaravelFraction,
+    AmountOfCaravel,
+    LocalHasCaravel,
+    HasGalleon,
+    AllowedGalleonFraction,
+    AmountOfGalleon,
+    LocalHasGalleon,
+    HasManOfWar,
+    AllowedManOfWarFraction,
+    AmountOfManOfWar,
+    LocalHasManOfWar,
+    AllowedMarineFraction,
+    CanRecruitJanissaries,
+    JanissariesOwnFaith,
+    HasBanners,
+    LocalHasBanners,
+    PrimaryCultureBanners,
+    AmountOfBanners,
+    AmountOfCawa,
+    HasStreltsy,
+    LocalHasStreltsy,
+    HasCarolean,
+    LocalHasCarolean,
+    CanRecruitCossacks,
+    CanRecruitRajputs,
+    AllowedStreltsyFraction,
+    AmountOfStreltsy,
+    AmountOfCarolean,
+    AllowedCossackFraction,
+    AllowedRajputFraction,
 }
 impl ModifierKey {
     /// 判断修正是否是脚本许可项。每个来源以 0 或 1 计入，合计大于零即生效。
@@ -313,6 +365,30 @@ impl ModifierKey {
                 | LocalHasGeobukseon
                 | LocalHasGalleass
                 | LocalHasVocIndiamen
+                | CanRecruitHussars
+                | HasMamluks
+                | LocalHasMamluks
+                | HasQizilbash
+                | LocalHasQizilbash
+                | HasMusketeer
+                | LocalHasMusketeer
+                | HasCaravel
+                | LocalHasCaravel
+                | HasGalleon
+                | LocalHasGalleon
+                | HasManOfWar
+                | LocalHasManOfWar
+                | CanRecruitJanissaries
+                | JanissariesOwnFaith
+                | HasBanners
+                | LocalHasBanners
+                | PrimaryCultureBanners
+                | HasStreltsy
+                | LocalHasStreltsy
+                | HasCarolean
+                | LocalHasCarolean
+                | CanRecruitCossacks
+                | CanRecruitRajputs
         )
     }
 
@@ -422,6 +498,18 @@ pub enum ModifierScope {
     Global,
     Country,
     Province,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum LocalYieldSource {
+    City,
+    Land,
+    FullCore,
+    NonCore,
+    PartialCore,
+    TerritoryCore,
+    TerritoryNonCore,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
@@ -624,6 +712,19 @@ pub enum ModifierSource {
         region: String,
         area: String,
         investment: String,
+    },
+    LocalYield {
+        source: LocalYieldSource,
+    },
+    ImplicitYieldBase,
+    CapitalCity,
+    City,
+    BaseManpower,
+    Blockaded,
+    TotalBlockaded,
+    WarTaxes,
+    Infrastructure {
+        levels: u32,
     },
 }
 

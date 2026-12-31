@@ -269,6 +269,8 @@ fn rows(read: Option<&QueryResponse>, tag: &str, times: &TravelTimes) -> VarArra
             "leader" => summary.leader.as_deref().unwrap_or_default(), "province" => i64::from(summary.fallback_province),
             "value" => display(summary.value).as_str(),
             "collection" => node.collection.to_string().as_str(),
+            "privateer_income" => node.privateer_income.to_string().as_str(),
+            "privateer_power" => node.privateer_power.to_string().as_str(),
             "transferred" => transferred.as_str(),
             "propagating" => display(node.propagating).as_str(),
             "total_power" => display(summary.power).as_str(),
