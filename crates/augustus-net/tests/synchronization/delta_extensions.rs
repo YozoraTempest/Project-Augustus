@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
+use super::opening;
 use augustus_core::{
     DynamicCountryKind, DynamicCountryMeta, EventKind, GameDate, Money, TradeGraph, TradeNode,
     sync::{
@@ -7,7 +8,6 @@ use augustus_core::{
         ProvinceSyncPatch, SeatSyncTarget, SyncEvent, VisibleCoreLevel,
     },
 };
-use augustus_eu4::{content::ContentStack, world::OpeningWorld};
 use augustus_net::v4::{
     V4Link,
     coalesce::{ClientSyncQueue, CoalescedDelta},
@@ -20,13 +20,7 @@ use std::{
 };
 
 fn dictionary() -> WireDictionary {
-    let stack = ContentStack::single_base(concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/../../tests/fixtures/mini_eu4"
-    ));
-    let game = OpeningWorld::load_requested(&stack, Some("1444.11.11"), None, None)
-        .unwrap()
-        .0;
+    let game = opening();
     let graph = TradeGraph::new(
         [(
             "port".into(),
@@ -385,11 +379,7 @@ fn slow_seat_sends_only_known_removals_and_discards_revoked_details() {
 fn current_protocol_preserves_nonzero_state_bills_and_company_only_changes() {
     assert_eq!(augustus_core::lockstep::PROTOCOL_VERSION, 79);
     assert_eq!(augustus_core::lockstep::RULES_VERSION, 78);
-    let stack = ContentStack::single_base(concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/../../tests/fixtures/mini_eu4"
-    ));
-    let (game, _) = OpeningWorld::load_requested(&stack, Some("1444.11.11"), None, None).unwrap();
+    let game = opening();
     let mut d = delta();
     let mut budget = game.state().country_monthly_budget("FRA").unwrap();
     budget.state_maintenance = Money::new(12345, 3);
@@ -528,14 +518,9 @@ fn f12_groups_send_five_alone_merge_remove_and_forget_previous_seat() {
         (Some(4), Some(17))
     );
 
-    let stack = ContentStack::single_base(concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/../../tests/fixtures/mini_eu4"
-    ));
-    let world = OpeningWorld::load_requested(&stack, Some("1444.11.11"), None, None)
-        .unwrap()
-        .0
-        .into_world()
+    let world = opening()
+        .state()
+        .clone()
         .with_great_powers(Default::default(), vec![], date);
     let visible = vec![2; world.provinces().keys().next_back().copied().unwrap() as usize + 1];
     let frame = |humans| SeatFrame {
@@ -1044,11 +1029,7 @@ fn m7c_g8_g9_masks_privacy_and_coalescing() {
 #[test]
 fn m7c_both_marriage_endpoints_must_be_known() {
     use augustus_core::{CourtPerson, court::Role, sync::SeatFrame};
-    let stack = ContentStack::single_base(concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/../../tests/fixtures/mini_eu4"
-    ));
-    let (game, _) = OpeningWorld::load_requested(&stack, Some("1444.11.11"), None, None).unwrap();
+    let game = opening();
     let date = game.start_date();
     let mut ties = game.state().diplomacy().clone();
     ties.add_historical_marriage("FRA", "ENG", date);
@@ -1216,11 +1197,7 @@ fn slow_peer_coalesces_until_it_catches_up_then_recovers_both_send_slots() {
 #[test]
 fn war_taxes_round_trip_inside_the_existing_private_finances_row() {
     use augustus_core::{Command, sync::SeatFrame};
-    let stack = ContentStack::single_base(concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/../../tests/fixtures/mini_eu4"
-    ));
-    let (game, _) = OpeningWorld::load_requested(&stack, Some("1444.11.11"), None, None).unwrap();
+    let game = opening();
     let mut w = game.state().clone();
     let date = game.start_date();
     let frame = || SeatFrame {
@@ -1263,11 +1240,7 @@ fn sharing_wire_preserves_seat_bills_and_explicit_last_relation_removal() {
     use augustus_core::{KnowledgeSharing, sync::AuthoritativeBaseline};
     let dict = dictionary();
     let mut d = delta();
-    let stack = ContentStack::single_base(concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/../../tests/fixtures/mini_eu4"
-    ));
-    let (game, _) = OpeningWorld::load_requested(&stack, Some("1444.11.11"), None, None).unwrap();
+    let game = opening();
     d.budget = game.state().country_monthly_budget("FRA");
     let initial = raw(&dict, &d);
     assert_eq!(initial[FLAGS] & 128, 0);

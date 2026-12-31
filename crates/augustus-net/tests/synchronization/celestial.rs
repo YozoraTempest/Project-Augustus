@@ -14,6 +14,9 @@ use augustus_net::v4::{
     wire::ClockState,
 };
 use std::fs;
+use std::sync::LazyLock;
+
+static OPENING: LazyLock<OpeningWorld> = LazyLock::new(opening);
 
 fn opening() -> OpeningWorld {
     opening_with(&[])
@@ -83,6 +86,8 @@ fn opening_with(extra: &[(&str, &str)]) -> OpeningWorld {
     .0
 }
 
+static COURT_OPENING: LazyLock<OpeningWorld> = LazyLock::new(court_opening);
+
 fn court_opening() -> OpeningWorld {
     opening_with(&[
         (
@@ -132,7 +137,7 @@ fn frame(game: &OpeningWorld) -> SeatFrame<'_> {
 
 #[test]
 fn tributaries_follow_contact_and_partial_discovery_through_coalesced_updates() {
-    let game = opening();
+    let game = &OPENING;
     let host = game.state();
     assert_eq!(host.diplomacy().tributary_overlord("ENG"), Some("FRA"));
     let dict = WireDictionary::new(host).unwrap();
@@ -140,7 +145,7 @@ fn tributaries_follow_contact_and_partial_discovery_through_coalesced_updates() 
     let (base, mut cursor) = host.extract_seat_baseline(
         SeatSyncTarget::Country("FRA".into()),
         &[0, 2, 2, 2, 1, 0, 0],
-        frame(&game),
+        frame(game),
     );
     let received = decode_baseline(&dict, &encode_baseline(&dict, &base).unwrap()).unwrap();
     client
@@ -153,7 +158,7 @@ fn tributaries_follow_contact_and_partial_discovery_through_coalesced_updates() 
     let mut update = |changes| {
         host.extract_seat_delta(
             &mut cursor,
-            frame(&game),
+            frame(game),
             &WorldChangeLog::default(),
             Some(&SightDelta {
                 revision: 1,
@@ -191,14 +196,14 @@ fn tributaries_follow_contact_and_partial_discovery_through_coalesced_updates() 
 
 #[test]
 fn emperor_is_forgotten_and_restored_with_contact_and_reconnection() {
-    let game = opening();
+    let game = &OPENING;
     let host = game.state();
     assert_eq!(host.celestial_emperor(), Some("FRA"));
     let dict = WireDictionary::new(host).unwrap();
     let mut client = host.clone();
     let target = SeatSyncTarget::Country("ENG".into());
     let (base, mut cursor) =
-        host.extract_seat_baseline(target.clone(), &[0, 0, 0, 0, 2, 2, 2], frame(&game));
+        host.extract_seat_baseline(target.clone(), &[0, 0, 0, 0, 2, 2, 2], frame(game));
     let received = decode_baseline(&dict, &encode_baseline(&dict, &base).unwrap()).unwrap();
     client
         .apply_authoritative_baseline(host, &received)
@@ -213,7 +218,7 @@ fn emperor_is_forgotten_and_restored_with_contact_and_reconnection() {
         };
         let delta = host.extract_seat_delta(
             &mut cursor,
-            frame(&game),
+            frame(game),
             &WorldChangeLog::default(),
             Some(&sight),
         );
@@ -323,7 +328,7 @@ fn decree_payment_and_expiry_replace_private_balances_and_public_terms() {
         CelestialSeat, Command, EventSink, Money, Simulation,
         lockstep::{FrameError, Host, Proposal, Seat},
     };
-    let game = opening();
+    let game = &OPENING;
     let opening = game.state();
     let mut world = opening.clone();
     let mut sim = Simulation::new(game.start_date());
@@ -494,7 +499,7 @@ fn decree_payment_and_expiry_replace_private_balances_and_public_terms() {
             &[0, 2, 2, 2, 2, 2, 2],
             SeatFrame {
                 date,
-                ..frame(&game)
+                ..frame(game)
             },
         );
         let wire = decode_baseline(&dict, &encode_baseline(&dict, &base).unwrap()).unwrap();
@@ -525,7 +530,7 @@ fn decree_payment_and_expiry_replace_private_balances_and_public_terms() {
             &mut cursor,
             SeatFrame {
                 date: restored.simulation.clock().date(),
-                ..frame(&game)
+                ..frame(game)
             },
             next.change_log(),
             None,
@@ -560,7 +565,7 @@ fn celestial_save_requires_current_accounts_and_consistent_reign() {
     use augustus_core::{
         Money, SAVE_SCHEMA_VERSION, SaveCodec, SaveEnvelope, SavedGame, Simulation,
     };
-    let game = opening();
+    let game = &OPENING;
     let host = game.state();
     let sim = Simulation::new(game.start_date());
     let envelope = SaveEnvelope {
@@ -622,7 +627,7 @@ fn celestial_save_requires_current_accounts_and_consistent_reign() {
 #[test]
 fn celestial_save_rejects_duplicate_overlords_and_meritocracy_accounts() {
     use augustus_core::{SAVE_SCHEMA_VERSION, SaveCodec, SaveEnvelope, SavedGame, Simulation};
-    let game = opening();
+    let game = &OPENING;
     let world = game.state();
     let original = serde_json::to_string(&SaveEnvelope {
         rules_selection: Default::default(),
@@ -661,7 +666,7 @@ fn losing_the_last_province_revokes_meritocracy_and_tribute_on_connected_clients
         Simulation,
         debug::{DebugCommand, DebugContext, execute_debug},
     };
-    let game = opening();
+    let game = &OPENING;
     let opening = game.state();
     let mut world = opening.clone();
     let mut sim = Simulation::new(game.start_date());
@@ -674,7 +679,7 @@ fn losing_the_last_province_revokes_meritocracy_and_tribute_on_connected_clients
             focus: player.clone(),
         },
         &[0, 2, 2, 2, 2, 2, 2],
-        frame(&game),
+        frame(game),
     );
     client
         .apply_authoritative_baseline(
@@ -709,7 +714,7 @@ fn losing_the_last_province_revokes_meritocracy_and_tribute_on_connected_clients
         )
         .unwrap();
     }
-    let delta = world.extract_seat_delta(&mut cursor, frame(&game), world.change_log(), None);
+    let delta = world.extract_seat_delta(&mut cursor, frame(game), world.change_log(), None);
     client
         .apply_authoritative_patch(
             opening,
@@ -728,7 +733,7 @@ fn advisor_payroll_and_tributary_changes_survive_delta_and_reconnection() {
         Command, LedgerPolicy, Money, QueryRequest, QueryResponse, SAVE_SCHEMA_VERSION, SaveCodec,
         SaveEnvelope, SavedGame, Simulation,
     };
-    let game = court_opening();
+    let game = &COURT_OPENING;
     let date = game.start_date();
     let host = game.state();
     let mut world = host.clone().with_visibility_map(
@@ -757,7 +762,7 @@ fn advisor_payroll_and_tributary_changes_survive_delta_and_reconnection() {
     let dict = WireDictionary::new(host).unwrap();
     let controlled = || SeatFrame {
         humans: &["FRA"],
-        ..frame(&game)
+        ..frame(game)
     };
     let initial = |w: &World, client: &mut World, salary| {
         let (base, cursor) =
@@ -940,7 +945,7 @@ fn settlement_retains_paid_amounts_and_requires_advisor_salaries() {
         Money, SAVE_SCHEMA_VERSION, SaveCodec, SaveEnvelope, SavedGame, Simulation,
     };
     use serde_json::Value;
-    let game = court_opening();
+    let game = &COURT_OPENING;
     let mut world = game.state().clone();
     let mut sim = Simulation::new(game.start_date());
     sim.advance_days(&mut world, 20, None);
@@ -980,13 +985,13 @@ fn settlement_retains_paid_amounts_and_requires_advisor_salaries() {
 #[test]
 fn monthly_power_follows_control_and_clears_across_coalescing_and_focus_changes() {
     use augustus_core::sync::MonthlyPowerChange;
-    let game = court_opening();
+    let game = &COURT_OPENING;
     let world = game.state();
     let dict = WireDictionary::new(world).unwrap();
     let states = &[0, 2, 2, 2, 2, 2, 2];
     let controlled = || SeatFrame {
         humans: &["FRA"],
-        ..frame(&game)
+        ..frame(game)
     };
     let country = SeatSyncTarget::Country("FRA".into());
     let (base, mut cursor) = world.extract_seat_baseline(country.clone(), states, controlled());
@@ -1014,7 +1019,7 @@ fn monthly_power_follows_control_and_clears_across_coalescing_and_focus_changes(
     );
 
     client.take_change_log();
-    let revoked = wire(update(&mut cursor, frame(&game)));
+    let revoked = wire(update(&mut cursor, frame(game)));
     assert_eq!(revoked.updated_monthly_power(Some(net), false), None);
     client.apply_authoritative_patch(world, &revoked).unwrap();
     assert!(
@@ -1033,7 +1038,7 @@ fn monthly_power_follows_control_and_clears_across_coalescing_and_focus_changes(
         },
         delta: returned,
     };
-    queue.merge(update(&mut cursor, frame(&game)));
+    queue.merge(update(&mut cursor, frame(game)));
     assert_eq!(
         wire(queue.delta.clone()).updated_monthly_power(Some(net), false),
         None
@@ -1058,6 +1063,6 @@ fn monthly_power_follows_control_and_clears_across_coalescing_and_focus_changes(
             None
         );
     }
-    let (away, _) = world.extract_seat_baseline(country, states, frame(&game));
+    let (away, _) = world.extract_seat_baseline(country, states, frame(game));
     assert_eq!(away.initial.updated_monthly_power(Some(net), true), None);
 }

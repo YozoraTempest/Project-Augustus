@@ -6,6 +6,9 @@ use augustus_core::{
     World,
 };
 use serde_json::json;
+use std::sync::LazyLock;
+
+static SCENARIO: LazyLock<OpeningWorld> = LazyLock::new(scenario);
 
 fn scenario() -> OpeningWorld {
     let (mut land,_files)=layer("Leviathan",&[
@@ -115,7 +118,7 @@ fn cash(w: &World) -> Money {
 
 #[test]
 fn construction_and_payment() {
-    let g = scenario();
+    let g = &SCENARIO;
     let d = g.start_date();
     let mut w = g.state().clone();
     assert!(w.quote_state_action("FRA", "delta", Centralize, d).is_err());
@@ -169,7 +172,7 @@ fn construction_and_payment() {
             .restore(g.state())
             .is_err()
     );
-    w = load(&g, &w, &sim);
+    w = load(g, &w, &sim);
     let days = d.days_until(finish) as u32;
     sim.advance_days(&mut w, days - 1, Some("FRA"));
     assert!(matches!(
@@ -182,13 +185,13 @@ fn construction_and_payment() {
         .unwrap();
     assert_eq!(used(&w) - used(&both), Money::new(39, 1));
     assert_eq!(bill(&w) - bill(&both), Money::new(975, 3));
-    both = load(&g, &both, &sim);
+    both = load(g, &both, &sim);
     both.execute(order(&both, finish, RemovePasha), finish)
         .unwrap();
     assert_eq!((used(&both), bill(&both)), (used(&w), bill(&w)));
     let mut other = Simulation::new(d);
     other.advance_days(&mut plain, days, Some("FRA"));
-    w = load(&g, &w, &sim);
+    w = load(g, &w, &sim);
     assert_eq!(used(&plain) - used(&w), Money::new(117, 1));
     assert_eq!(bill(&plain) - bill(&w), Money::new(585, 3));
     let payment = |w: &World| w.state_maintenance_breakdown("FRA").unwrap().next_payment;
@@ -234,14 +237,14 @@ fn construction_and_payment() {
     ));
     act(&mut w, d, "cede");
     assert_eq!(
-        load(&g, &w, &sim).state_actions("FRA", "delta"),
+        load(g, &w, &sim).state_actions("FRA", "delta"),
         Some((Centralization::None, false))
     );
 }
 
 #[test]
 fn pasha_and_territory() {
-    let g = scenario();
+    let g = &SCENARIO;
     let mut w = g.state().clone();
     let d = g.start_date();
     let sim = Simulation::new(d);
@@ -253,7 +256,7 @@ fn pasha_and_territory() {
     );
     let assign = order(&w, d, AssignPasha);
     w.execute(assign.clone(), d).unwrap();
-    w = load(&g, &w, &sim);
+    w = load(g, &w, &sim);
     assert_eq!(used(&plain) - used(&w), Money::new(39, 1));
     assert_eq!(bill(&plain) - bill(&w), Money::new(975, 3));
     assert_eq!(w.province_effective_autonomy_milli(1), Some(17000));
@@ -326,7 +329,7 @@ fn pasha_and_territory() {
     }
     w.execute(order(&w, d, RemovePasha), d).unwrap();
     assert!(w.execute(assign, d).is_err());
-    w = load(&g, &w, &sim);
+    w = load(g, &w, &sim);
     assert_eq!(
         (used(&w), bill(&w), w.province_tolerance(1)),
         (used(&plain), bill(&plain), plain.province_tolerance(1))
@@ -334,7 +337,7 @@ fn pasha_and_territory() {
     w.execute(order(&w, d, AssignPasha), d).unwrap();
     w.execute(order(&w, d, Centralize), d).unwrap();
     switch(&mut w, d, false);
-    assert!(load(&g, &w, &sim).state_actions("FRA", "delta").is_none());
+    assert!(load(g, &w, &sim).state_actions("FRA", "delta").is_none());
     switch(&mut w, d, true);
     assert_eq!(
         w.state_actions("FRA", "delta"),
@@ -366,7 +369,7 @@ fn pasha_and_territory() {
     sim.advance_days(&mut w, days, Some("FRA"));
     assert_eq!(w.province_effective_autonomy_milli(1), Some(17000));
     assert_eq!(w.province_effective_autonomy_milli(3), Some(67000));
-    assert_eq!(used(&w), used(&load(&g, &w, &sim)));
+    assert_eq!(used(&w), used(&load(g, &w, &sim)));
 }
 #[test]
 fn state_action_seat_and_replay() {
@@ -375,7 +378,7 @@ fn state_action_seat_and_replay() {
         lockstep::{Host, Proposal, Seat},
         sync::{SeatFrame, SeatSyncTarget},
     };
-    let g = scenario();
+    let g = &SCENARIO;
     let date = g.start_date();
     let mut w = g.state().clone();
     act(&mut w, date, "fund");
@@ -662,7 +665,7 @@ fn real_state_actions() {
 
 #[test]
 fn governing_threshold_and_stale_payment() {
-    let g = scenario();
+    let g = &SCENARIO;
     let d = g.start_date();
     let mut w = g.state().clone();
     act(&mut w, d, "fund");
@@ -716,7 +719,7 @@ fn governing_threshold_and_stale_payment() {
 
 #[test]
 fn repeated_centralization_preserves_completed_levels_and_charges_per_start() {
-    let g = scenario();
+    let g = &SCENARIO;
     let mut w = g.state().clone();
     let mut sim = Simulation::new(g.start_date());
     let d = g.start_date();
@@ -739,7 +742,7 @@ fn repeated_centralization_preserves_completed_levels_and_charges_per_start() {
             ),
             (37, 12500)
         );
-        w = load(&g, &w, &sim);
+        w = load(g, &w, &sim);
         assert_eq!(
             w.state_actions("FRA", "delta").unwrap().0.completed(),
             level
@@ -749,14 +752,14 @@ fn repeated_centralization_preserves_completed_levels_and_charges_per_start() {
             let mut lost = w.clone();
             act(&mut lost, day, "cede");
             assert_eq!(
-                load(&g, &lost, &sim).state_actions("FRA", "delta"),
+                load(g, &lost, &sim).state_actions("FRA", "delta"),
                 Some((Centralization::None, false))
             );
             let mut demoted = w.clone();
             switch(&mut demoted, day, false);
             switch(&mut demoted, day, true);
             assert_eq!(
-                load(&g, &demoted, &sim).state_actions("FRA", "delta"),
+                load(g, &demoted, &sim).state_actions("FRA", "delta"),
                 Some((Centralization::None, false))
             );
             let mut moved = w.clone();
@@ -779,7 +782,7 @@ fn repeated_centralization_preserves_completed_levels_and_charges_per_start() {
         sim.advance_days(&mut w, day.days_until(next) as u32, Some("FRA"));
         other.advance_days(&mut control, day.days_until(next) as u32, Some("FRA"));
         day = next;
-        w = load(&g, &w, &sim);
+        w = load(g, &w, &sim);
         assert_eq!(
             w.state_actions("FRA", "delta").unwrap().0.completed(),
             level + 1
@@ -821,7 +824,7 @@ fn repeated_centralization_preserves_completed_levels_and_charges_per_start() {
 
 #[test]
 fn centralization_floor_keeps_expansion_flat_charge() {
-    let g = scenario();
+    let g = &SCENARIO;
     let mut rules = g.state().economy_rules().clone();
     let r = rules.centralization.as_mut().unwrap();
     r.minimum_usage = Money::ONE;
@@ -883,7 +886,7 @@ fn transition(w: &World, id: u32) -> Option<GameDate> {
 
 #[test]
 fn pasha_removal_extends_owner_provinces_and_expires_after_cession() {
-    let g = scenario();
+    let g = &SCENARIO;
     let mut w = g.state().clone();
     let d = g.start_date();
     let mut sim = Simulation::new(d);
@@ -901,7 +904,7 @@ fn pasha_removal_extends_owner_provinces_and_expires_after_cession() {
     let cmd = order(&w, d, RemovePasha);
     w.execute(cmd.clone(), d).unwrap();
     assert!(w.execute(cmd, d).is_err());
-    w = load(&g, &w, &sim);
+    w = load(g, &w, &sim);
     for id in [1, 3] {
         assert_eq!(transition(&w, id), d.checked_add_days(24));
         assert_eq!(
@@ -926,7 +929,7 @@ fn pasha_removal_extends_owner_provinces_and_expires_after_cession() {
         Money::new(275, 2)
     );
     act(&mut w, day, "cede");
-    w = load(&g, &w, &sim);
+    w = load(g, &w, &sim);
     assert_eq!(transition(&w, 1), None);
     assert_eq!(transition(&w, 3), d.checked_add_days(48));
     sim.advance_days(&mut w, 42, Some("FRA"));
@@ -943,14 +946,14 @@ fn pasha_removal_extends_owner_provinces_and_expires_after_cession() {
 
 #[test]
 fn loss_of_government_ability_clears_assignments_without_manual_removal() {
-    let g = scenario();
+    let g = &SCENARIO;
     let mut w = g.state().clone();
     let d = g.start_date();
     let sim = Simulation::new(d);
     w.execute(order(&w, d, AssignPasha), d).unwrap();
     let stale = order(&w, d, RemovePasha);
     let assigned = serde_json::to_value(SavedGame::capture(&w, &sim, "FRA")).unwrap();
-    let mut replay = load(&g, &w, &sim);
+    let mut replay = load(g, &w, &sim);
     for candidate in [&mut w, &mut replay] {
         act(candidate, d, "elect");
         assert_eq!(candidate.government_flag("FRA", "has_pashas"), Some(false));
@@ -976,7 +979,7 @@ fn loss_of_government_ability_clears_assignments_without_manual_removal() {
         );
         assert_eq!(used(candidate), used(g.state()));
         assert_eq!(candidate.province_effective_autonomy_milli(3), Some(0));
-        *candidate = load(&g, candidate, &sim);
+        *candidate = load(g, candidate, &sim);
         act(candidate, d, "crown");
         assert_eq!(
             candidate.state_actions("FRA", "delta"),
@@ -990,7 +993,7 @@ fn loss_of_government_ability_clears_assignments_without_manual_removal() {
 
 #[test]
 fn isolationism_promote_and_state_growth() {
-    let g = scenario();
+    let g = &SCENARIO;
     let d = g.start_date();
     let mut w = g
         .state()

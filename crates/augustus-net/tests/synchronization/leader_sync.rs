@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
+use super::opening;
 use augustus_core::{
     CasusBelli, GameDate, HistoricalWarGoal, Leader, LeaderHistory, LeaderKind, LedgerPageKind,
     LedgerPolicy, Money, NavalRules, OpeningWarSpec, QueryRequest, QueryResponse, ShipDefinition,
@@ -7,20 +8,9 @@ use augustus_core::{
     query::LedgerPage,
     sync::{SeatFrame, SeatSyncTarget},
 };
-use augustus_eu4::{content::ContentStack, world::OpeningWorld};
 use augustus_net::v4::codec::{
     WireDictionary, decode_baseline, decode_delta, encode_baseline, encode_delta,
 };
-
-fn opening() -> OpeningWorld {
-    let stack = ContentStack::single_base(concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/../../tests/fixtures/mini_eu4"
-    ));
-    OpeningWorld::load_requested(&stack, Some("1444.11.11"), None, None)
-        .unwrap()
-        .0
-}
 
 #[test]
 fn explorer_follows_visible_fleet_and_expires_over_the_wire() {
