@@ -95,6 +95,8 @@ pub fn resolve_binding(block: &str, field: &str, scope: ModifierScope) -> Option
             | BurghersLoyaltyModifier
             | VaisyasLoyaltyModifier,
         ) => Modifier(key),
+        ("low_army_professionalism", MercenaryCost | MercenaryManpower)
+        | ("high_army_professionalism", SiegeAbility) => Settlement(key),
         ("navy_tradition", PrivateerEfficiency) => Unsupported,
         ("bankruptcy" | "corruption", MonthlyMandate)
         | ("bankruptcy", GreatProjectUpgradeCost | MonthlyFervorIncrease) => Settlement(key),

@@ -253,8 +253,22 @@ fn load_layered_modifiers(
                         })?;
                     continue;
                 }
-                let Ok(raw) = value.read_str() else { continue };
-                let Some((key, amount)) = static_modifiers::parse_value(&field, &raw) else {
+                let parsed = value
+                    .read_str()
+                    .ok()
+                    .and_then(|raw| static_modifiers::parse_value(&field, &raw));
+                let Some((key, amount)) = parsed else {
+                    if block == "base_values"
+                        && binding
+                            == Some(StaticBinding::Modifier(
+                                ModifierKey::MercMaintenanceModifier,
+                            ))
+                    {
+                        return Err(Error::invalid(
+                            &file.path,
+                            format!("invalid {block}.{field}"),
+                        ));
+                    }
                     continue;
                 };
                 script::equal(&file, op, &field)?;

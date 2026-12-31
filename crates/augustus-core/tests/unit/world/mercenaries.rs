@@ -435,6 +435,29 @@ fn emergency_company_reserves_upkeep_and_refunds_original_inflated_price() {
         .unwrap()
         .finances
         .refund(Money::new(1, 3));
+    let mut costly = w.economy_rules().clone();
+    costly.base_modifiers.insert(
+        crate::ModifierKey::MercMaintenanceModifier,
+        crate::ModifierValue::Permille(100),
+    );
+    let mut premium = w.clone().with_economy_rules(costly);
+    assert_eq!(price(&premium), Money::new(484, 2));
+    assert_eq!(choose(&mut premium), None);
+    premium.guard_rules_mut().low_range = Some([Money::ZERO, Money::new(5, 1)]);
+    premium.guard_rules_mut().mercenary_cost = -150;
+    assert_eq!(price(&premium), Money::new(418, 2));
+    assert_eq!(choose(&mut premium), Some(1));
+    assert_eq!(
+        premium.countries["AAA"].finances.treasury(),
+        Money::new(122, 2)
+    );
+    premium.change_army_professionalism("AAA", Money::ONE);
+    premium.provinces.get_mut(&1).unwrap().controller = Some("BBB".into());
+    premium.settle_mercenaries(date());
+    assert_eq!(
+        premium.countries["AAA"].finances.treasury(),
+        Money::new(54, 1)
+    );
     w.set_province_core(2, "AAA", false);
     assert_eq!(price(&w), Money::new(512, 2));
     assert_eq!(choose(&mut w), None);

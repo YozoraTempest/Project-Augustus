@@ -1060,3 +1060,25 @@ fn exhaustion_changes_the_leading_attackers_first_phase_only() {
     assert_eq!(siege.days, 0);
     assert!(siege.last_roll.is_some());
 }
+
+#[test]
+fn professionalism_shortens_only_the_attackers_siege_phase() {
+    let mut w = war();
+    w.guard_rules_mut().high_range = Some([Money::new(2, 1), Money::new(8, 1)]);
+    w.guard_rules_mut().professional_siege = 200;
+    w.military.armies.get_mut(&1).unwrap().province = 2;
+    w.military.armies.get_mut(&2).unwrap().province = 4;
+    w.tick_sieges(date(), None);
+    assert!(w.change_army_professionalism("BBB", Money::ONE));
+    assert_eq!(w.siege_phase_days(2), 30);
+    assert!(w.change_army_professionalism("AAA", Money::new(5, 1)));
+    assert_eq!(w.siege_phase_days(2), 27);
+    assert!(w.change_army_professionalism("AAA", Money::new(5, 1)));
+    assert_eq!(w.siege_phase_days(2), 24);
+    for day in 1..23 {
+        w.tick_sieges(date().checked_add_days(day).unwrap(), None);
+    }
+    assert_eq!(w.province_siege(2).unwrap().days, 23);
+    w.tick_sieges(date().checked_add_days(23).unwrap(), None);
+    assert!(w.province_siege(2).is_none_or(|s| s.days == 0));
+}
