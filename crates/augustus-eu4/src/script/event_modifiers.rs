@@ -506,13 +506,16 @@ pub(crate) fn modifier_value(
         | ToleranceHeathen
         | ToleranceOfHeathensCapacity
         | ToleranceOfHereticsCapacity
+        | MonthlyPietyAccelerator
         | MonthlyPiety
         | MonthlyKarma
         | YearlyHarmony
         | MonthlyFervorIncrease => {
             let amount = if is_fixed_faith_income_key(kind)
-                || matches!(kind, YearlyCorruption | ArmyTradition | NavyTradition)
-            {
+                || matches!(
+                    kind,
+                    MonthlyPietyAccelerator | YearlyCorruption | ArmyTradition | NavyTradition
+                ) {
                 income_micro(amount)?
             } else {
                 amount

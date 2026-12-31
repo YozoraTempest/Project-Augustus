@@ -1820,25 +1820,47 @@ impl World {
             return;
         }
         self.collect_defender_modifiers(tag, key, out);
-        // 神权政体也可信奉没有独立宗教账户的宗教。
-        if let Some(segment) = rules.passive.get("devotion")
-            && matches!(
+        // 统一度只输出不参与其自身计算的修正，避免宽容度等输入递归。
+        use ModifierKey::*;
+        let unity_segment = match key {
+            MaxAbsolutism | ChurchLoyaltyModifier | BrahminsHinduLoyaltyModifier => {
+                Some("religious_unity")
+            }
+            GlobalUnrest | ChurchPowerModifier | YearlyDevotion => Some("inverse_religious_unity"),
+            _ => None,
+        };
+        for id in unity_segment.into_iter().chain(["devotion"]) {
+            let Some(segment) = rules.passive.get(id) else {
+                continue;
+            };
+            if !matches!(
                 segment.support.status,
                 FaithSupportStatus::Supported | FaithSupportStatus::Partial
-            )
-            && let Some(offset) = self.devotion_offset_milli(tag)
-            && offset != 0
-        {
+            ) || !segment.modifiers.iter().any(|(k, _)| *k == key)
+            {
+                continue;
+            }
+            let scale = match id {
+                "devotion" => self.devotion_offset_milli(tag).map(|v| (v, 100_000)),
+                "religious_unity" => self
+                    .religious_unity_permille(tag)
+                    .map(|v| (i64::from(v), 1000)),
+                _ => self
+                    .religious_unity_permille(tag)
+                    .map(|v| (1000 - i64::from(v), 1000)),
+            };
+            let Some((numerator, denominator)) = scale else {
+                continue;
+            };
             for (declared, value) in &segment.modifiers {
                 if *declared == key
-                    && let Some(value) = scale_faith_modifier(*value, i128::from(offset), 100_000)
+                    && let Some(value) =
+                        scale_faith_modifier(*value, i128::from(numerator), denominator)
                     && !modifier_value_is_zero(value)
                 {
                     out.push(ModifierEntry {
                         scope: ModifierScope::Country,
-                        source: ModifierSource::GovernmentBasis {
-                            id: "devotion".into(),
-                        },
+                        source: ModifierSource::GovernmentBasis { id: id.into() },
                         value,
                     });
                 }
@@ -1897,8 +1919,14 @@ impl World {
             }
         }
         match kind {
-            FaithResourceKind::Piety | FaithResourceKind::Harmony => {
-                let (segment, numerator, denominator) = if kind == FaithResourceKind::Harmony {
+            FaithResourceKind::Piety | FaithResourceKind::Harmony | FaithResourceKind::Fervor => {
+                let (segment, numerator, denominator) = if kind == FaithResourceKind::Fervor {
+                    (
+                        "fervor",
+                        i128::from(truth),
+                        i128::from(crate::FAITH_MICRO_PER_UNIT),
+                    )
+                } else if kind == FaithResourceKind::Harmony {
                     // 起始值可由内容修改，不改变 0/50/100 的低、中、高分界。
                     let midpoint = 50 * crate::FAITH_MICRO_PER_UNIT;
                     let delta = truth - midpoint;
@@ -1936,7 +1964,14 @@ impl World {
                 }
                 let mut source = None;
                 for (declared, value) in &passive.modifiers {
-                    if *declared != key {
+                    if loyalty_target(*declared) != key
+                        || (*declared != key
+                            && self
+                                .script_state
+                                .country_flags
+                                .get(tag)
+                                .is_some_and(|flags| flags.contains("TIM_piety_support")))
+                    {
                         continue;
                     }
                     let Some(scaled) = scale_faith_modifier(*value, numerator, denominator) else {
@@ -2002,7 +2037,7 @@ impl World {
                     });
                 }
             }
-            FaithResourceKind::ChurchPower | FaithResourceKind::Fervor => {}
+            FaithResourceKind::ChurchPower => {}
         }
     }
 
@@ -2060,6 +2095,7 @@ impl World {
                 FaithResourceKind::Piety => {
                     domains.insert(
                         DirtyDomains::TREASURY
+                            | DirtyDomains::ESTATES
                             | DirtyDomains::MANPOWER
                             | DirtyDomains::MILITARY
                             | DirtyDomains::PROVINCE_ECO,
@@ -2068,9 +2104,21 @@ impl World {
                 FaithResourceKind::Karma => {
                     domains.insert(DirtyDomains::DIPLOMACY | DirtyDomains::MILITARY);
                 }
-                FaithResourceKind::ChurchPower
-                | FaithResourceKind::Harmony
-                | FaithResourceKind::Fervor => {}
+                FaithResourceKind::Harmony | FaithResourceKind::Fervor => {
+                    let segments: &[&str] = if kind == FaithResourceKind::Harmony {
+                        &["high_harmony", "low_harmony"]
+                    } else {
+                        &["fervor"]
+                    };
+                    for id in segments {
+                        if let Some(segment) = rules.passive.get(*id) {
+                            for (key, _) in &segment.modifiers {
+                                domains = domains | modifier_key_domains(*key);
+                            }
+                        }
+                    }
+                }
+                FaithResourceKind::ChurchPower => {}
             }
         }
         if old.active_foci != new.active_foci {
@@ -2161,6 +2209,23 @@ impl World {
                 });
             income.push(category, amount, source)?;
         }
+        // 加速以期初方向计入，普通月增减在同一期不能改变本期方向。
+        if kind == FaithResourceKind::Piety && current != 0 {
+            let accelerator = self
+                .country_modifier_breakdown(tag, ModifierKey::MonthlyPietyAccelerator)
+                .ok_or(FaithBlock::UnknownCountry)?;
+            for entry in accelerator.entries {
+                let ModifierValue::Flat(amount) = entry.value else {
+                    return Err(FaithBlock::InvalidValue);
+                };
+                let micro = money_to_micro_exact(amount).ok_or(FaithBlock::InvalidValue)?;
+                income.push(
+                    IncomeCategory::External,
+                    i128::from(micro) * i128::from(current.signum()),
+                    Some(entry.source),
+                )?;
+            }
+        }
         let income_key = faith_income_modifier_key(kind);
         let breakdown = self
             .country_modifier_breakdown(tag, income_key)
@@ -2171,7 +2236,12 @@ impl World {
             let points = self
                 .monthly_monarch_power(tag)
                 .ok_or(FaithBlock::Inactive)?;
-            let unity = i128::from(self.religious_unity_permille(tag).unwrap_or(0));
+            // 显式反向段与其他百分比加算，清空段也要覆盖缺省统一度因子。
+            let unity = if rules.passive.contains_key("inverse_religious_unity") {
+                1000
+            } else {
+                i128::from(self.religious_unity_permille(tag).unwrap_or(0))
+            };
             let rate = i128::from(rules.church.rate_micro);
             let mut total = 0;
             for (name, points) in ["ADM", "DIP", "MIL"].into_iter().zip(points) {
@@ -2986,6 +3056,15 @@ fn scale_faith_modifier(
     }
 }
 
+fn loyalty_target(key: ModifierKey) -> ModifierKey {
+    use ModifierKey::*;
+    match key {
+        PietyChurchLoyaltyModifier => ChurchLoyaltyModifier,
+        PietyDhimmiLoyaltyModifier => DhimmiLoyaltyModifier,
+        other => other,
+    }
+}
+
 fn faith_modifier_keys_for(rules: &FaithResourceRules) -> BTreeSet<ModifierKey> {
     let mut keys = BTreeSet::new();
     if let Some(defender) = &rules.defender_of_faith {
@@ -3000,6 +3079,9 @@ fn faith_modifier_keys_for(rules: &FaithResourceRules) -> BTreeSet<ModifierKey> 
     }
     for segment in [
         "devotion",
+        "religious_unity",
+        "inverse_religious_unity",
+        "fervor",
         "high_harmony",
         "low_harmony",
         "positive_piety",
@@ -3014,7 +3096,12 @@ fn faith_modifier_keys_for(rules: &FaithResourceRules) -> BTreeSet<ModifierKey> 
                 FaithSupportStatus::Supported | FaithSupportStatus::Partial
             )
         {
-            keys.extend(passive.modifiers.iter().map(|(key, _)| *key));
+            keys.extend(
+                passive
+                    .modifiers
+                    .iter()
+                    .map(|(key, _)| loyalty_target(*key)),
+            );
         }
     }
     for a in rules.church.aspects.values() {
