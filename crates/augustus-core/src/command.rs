@@ -856,6 +856,10 @@ pub enum Command {
         province: u32,
         kind: crate::ShipKind,
     },
+    SetSlackenRecruitment {
+        country: String,
+        enabled: bool,
+    },
 }
 
 /// 交互报价锁定的支付快照；无付费动作必须显式声明 `None`。
@@ -1034,6 +1038,7 @@ impl Command {
             | Self::EmbraceRevolution { country, .. }
             | Self::ClaimRevolutionTarget { country, .. }
             | Self::StrengthenRevolutionaryZeal { country, .. }
+            | Self::SetSlackenRecruitment { country, .. }
             | Self::SetArmyDrill { country, .. }
             | Self::StartRecruitment { country, .. }
             | Self::CancelRecruitment { country, .. }
@@ -1496,6 +1501,10 @@ impl World {
                 Ok(CommandOutcome::Applied)
             }
 
+            Command::SetSlackenRecruitment { country, enabled } => {
+                self.set_slacken_recruitment(&country, enabled)?;
+                Ok(CommandOutcome::Applied)
+            }
             Command::SetArmyDrill {
                 country,
                 army_id,

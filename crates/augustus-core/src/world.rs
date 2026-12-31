@@ -1324,6 +1324,7 @@ impl World {
         }
         self.collect_center_global(tag, key, modifiers);
         self.collect_total_blockaded(tag, key, modifiers);
+        self.collect_recruitment(tag, key, modifiers);
         self.collect_war_taxes(tag, key, modifiers);
         self.collect_faction_modifiers(tag, key, modifiers);
         self.collect_tradition_modifiers(tag, key, modifiers);

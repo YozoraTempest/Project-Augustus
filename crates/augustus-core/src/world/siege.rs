@@ -770,7 +770,7 @@ impl World {
         let province = self.provinces.get_mut(&id).expect("core_text");
         if province.fort_mothballed != mothballed || (mothballed && province.garrison != Some(0)) {
             self.change_log.province(
-                D::TREASURY | D::PROVINCE_ECO | D::MILITARY,
+                D::TREASURY | D::PROVINCE_ECO | D::MILITARY | D::MODIFIERS | D::ESTATES,
                 id,
                 province.owner.as_deref(),
             );

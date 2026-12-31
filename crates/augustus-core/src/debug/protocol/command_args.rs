@@ -516,6 +516,10 @@ pub fn decode(kind: &str, values: &Map<String, Value>, country: &str) -> Result<
             country,
             expected: args.required("expected")?,
         },
+        "set_slacken_recruitment" => Command::SetSlackenRecruitment {
+            country,
+            enabled: args.boolean("enabled")?,
+        },
         "set_army_drill" => Command::SetArmyDrill {
             country,
             expected: args.required("expected")?,
