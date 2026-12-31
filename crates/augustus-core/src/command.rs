@@ -904,7 +904,7 @@ pub struct InteractionExpectation {
     pub ready_on: Option<GameDate>,
     pub cooldown_years: u32,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub subject_reward: Option<SubjectRewardExpectation>,
+    pub subject_reward: Option<Box<SubjectRewardExpectation>>,
 }
 
 /// 提交 `SetFervorFocus` 时必传的报价快照；前两项必须与外层命令字段一致。

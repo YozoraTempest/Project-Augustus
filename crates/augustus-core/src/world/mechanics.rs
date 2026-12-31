@@ -1907,13 +1907,13 @@ impl World {
                     } else {
                         None
                     };
-                    Some(crate::SubjectRewardExpectation {
+                    Some(Box::new(crate::SubjectRewardExpectation {
                         country: tag.into(),
                         mechanic_id: mechanic_id.into(),
                         interaction_id: interaction_id.into(),
                         development,
                         reward,
-                    })
+                    }))
                 } else {
                     None
                 },
