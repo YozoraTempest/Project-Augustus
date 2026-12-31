@@ -340,6 +340,10 @@ use crate::{
     },
 };
 fn frontier() -> World {
+    frontier_with_roads(&[])
+}
+
+fn frontier_with_roads(extra: &[(u32, u32)]) -> World {
     let tags = ["AAA", "BBB", "CCC", "DDD"];
     let mut countries = tags.map(Country::new);
     for country in &mut countries {
@@ -359,11 +363,14 @@ fn frontier() -> World {
             (id, p)
         })
         .collect();
-    let edges = [(1, 2), (1, 4), (3, 2), (3, 4)].map(|(from, to)| crate::LandConnection {
-        from,
-        to,
-        distance: 10,
-    });
+    let edges = [(1, 2), (1, 4), (3, 2), (3, 4)]
+        .into_iter()
+        .chain(extra.iter().copied())
+        .map(|(from, to)| crate::LandConnection {
+            from,
+            to,
+            distance: 10,
+        });
     let mut rules = military_rules();
     rules.starting_army_size = Money::ONE;
     let mut w = World::new(countries, provinces, 1..=8, [], rules, edges)
@@ -1036,4 +1043,78 @@ fn release_20_covert_commands_save_and_revoke_only_the_authorized_overlay() {
         .unwrap();
     assert!(shadow.projected_military_intel().is_empty());
     assert!(shadow.projected_covert_effects().is_empty());
+}
+
+#[test]
+fn economic_policy_prices_claims_for_the_actor_and_checks_the_beneficiary() {
+    use crate::{ModifierKey::*, policy::economic_tests::*};
+    use augustus_engine::modifier::ModifierValue::*;
+    let mut w = with_policy(
+        frontier_with_roads(&[(2, 5)])
+            .with_visibility_map([], [("AAA".into(), vec![1, 2, 3, 4, 5])].into()),
+        &[
+            (FabricateClaimsCost, Permille(-250)),
+            (CanChainClaim, Flat(Money::ONE)),
+            (RebelSupportEfficiency, Permille(500)),
+        ],
+    );
+    let key = NetworkKey::new("AAA", "BBB");
+    let mut dip = w.diplomacy().clone();
+    dip.add_subject("AAA", "CCC", crate::SubjectKind::Vassal);
+    w = w.with_diplomacy(dip);
+    let claim = S::Province {
+        province: 2,
+        beneficiary: "CCC".into(),
+    };
+    let old = w
+        .quote_covert("AAA", "BBB", K::FabricateClaim, claim.clone(), day(1))
+        .unwrap();
+    assert_eq!(old.quote().network_milli, 20000);
+    set(&mut w, day(1), true);
+    assert_eq!(
+        w.execute_covert("AAA", &old, day(1), None),
+        Err(SpyError::Stale)
+    );
+    act(&mut w, K::FabricateClaim, claim);
+    assert_eq!(w.spy_network(&key).balance_milli, 85000);
+    assert!(w.diplomacy().has_claim("CCC", 2));
+    assert!(!w.diplomacy().has_claim("AAA", 2));
+    let chain = |tag: &str| S::Province {
+        province: 5,
+        beneficiary: tag.into(),
+    };
+    assert!(
+        w.quote_covert("AAA", "BBB", K::FabricateClaim, chain("CCC"), day(1))
+            .is_err()
+    );
+    act(
+        &mut w,
+        K::FabricateClaim,
+        S::Province {
+            province: 2,
+            beneficiary: "AAA".into(),
+        },
+    );
+    let mut without = w.clone();
+    set(&mut without, day(1), false);
+    assert!(
+        without
+            .quote_covert("AAA", "BBB", K::FabricateClaim, chain("AAA"), day(1))
+            .is_err()
+    );
+    act(&mut w, K::FabricateClaim, chain("AAA"));
+    assert!(w.diplomacy().has_claim("AAA", 5));
+    w.rebels.factions.insert(
+        1,
+        crate::RebelFaction {
+            owner_country: "BBB".into(),
+            kind: "locals".into(),
+            provinces: [2].into(),
+            ..Default::default()
+        },
+    );
+    act(&mut w, K::SupportRebels, S::Faction(1));
+    assert_eq!(w.rebel_support_bonus_bp(1, day(1)), 1500);
+    set(&mut w, day(1), false);
+    assert!(w.diplomacy().has_claim("CCC", 2));
 }

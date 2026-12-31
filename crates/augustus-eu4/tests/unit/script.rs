@@ -17025,3 +17025,179 @@ fn subject_interactions_use_selected_mod_rules_for_real_payments() {
         );
     }
 }
+
+#[test]
+fn economic_policy_overlay_replaces_values_and_blocks_partial_effects() {
+    use augustus_core::{Command, GameDate};
+    let date = GameDate::new(1444, 11, 11).unwrap();
+    for (effect, added) in [
+        ("diplomats = 1", Some(1)),
+        ("diplomats = 2", Some(2)),
+        ("", Some(0)),
+        ("diplomats = 2 unknown_charter = 1", None),
+        ("diplomats = 0.5", None),
+    ] {
+        let body = format!(
+            "charter = {{ monarch_power = MIL potential = {{ always = yes }} allow = {{ always = yes }} {effect} effect = {{}} removed_effect = {{}} ai_will_do = {{ factor = 1 }} }}"
+        );
+        let mut w = opening(
+            &[
+                (POLICY_DEFINES_PATCH_PATH, POLICY_DEFINES_PATCH),
+                ("common/policies/charter.txt", &body),
+            ],
+            "1444.11.11",
+        )
+        .into_world();
+        let before = w.diplomat_capacity("FRA");
+        let quote = w.quote_policy("FRA", "charter", true, date, None);
+        assert_eq!(
+            quote.available,
+            added.is_some(),
+            "{effect}: {:?}",
+            quote.block
+        );
+        if let Some(n) = added {
+            w.execute(
+                Command::SetPolicy {
+                    country: "FRA".into(),
+                    policy_id: "charter".into(),
+                    active: true,
+                    expected: quote.expected.unwrap(),
+                },
+                date,
+            )
+            .unwrap();
+            assert_eq!(w.diplomat_capacity("FRA"), before + n);
+        }
+    }
+}
+
+#[test]
+#[ignore = "requires local EU4 1.37.5 runtime"]
+fn real_economic_policy_effects() {
+    use augustus_core::{ModifierKey, ModifierValue};
+    let root = std::path::PathBuf::from(std::env::var_os("EU4_GAME_DIR").unwrap());
+    let stack = ContentStack::single_base(&root);
+    let (mut catalog, _) = crate::compile_script_catalog(&stack);
+    let ideas = policy_idea_rules_from_stack(&stack);
+    let mut rules = std::mem::take(&mut catalog.policy_rules);
+    let mut report = std::mem::take(&mut catalog.policy_report);
+    super::policies::link(&mut rules, &mut report, Some(&catalog), Some(&ideas));
+    for (id, key, value) in [
+        ("commercial_tribes_policy", ModifierKey::TradeRange, 150),
+        ("the_banking_system", ModifierKey::InterestRate, -2),
+        (
+            "plutocratic_rule_act",
+            ModifierKey::ProvinceTradePowerModifier,
+            250,
+        ),
+    ] {
+        assert!(
+            rules.definitions[id]
+                .modifiers
+                .iter()
+                .any(|m| m.target == Some(key)
+                    && m.value == Some(ModifierValue::Permille(value))
+                    && m.is_consumed())
+        );
+    }
+    for (id, key, value) in [
+        (
+            "the_smooth_integration_act",
+            ModifierKey::YearsToIntegratePersonalUnion,
+            -10,
+        ),
+        (
+            "vassal_taxation_policy",
+            ModifierKey::ReducedLibertyDesireOnSameContinent,
+            10,
+        ),
+    ] {
+        assert!(
+            rules.definitions[id]
+                .modifiers
+                .iter()
+                .any(|m| m.target == Some(key)
+                    && m.value == Some(ModifierValue::Flat(value.into()))
+                    && m.is_consumed())
+        );
+    }
+    assert!(!rules.definitions["diplomatic_consolidation_act"].is_executable());
+
+    // 用真实政策和上述精简理念目录执行两次贷款，比较采用前后的合同。
+    use augustus_core::{
+        Command, Country, GameDate, Province, ProvinceKind, TechnologyLevel, TechnologyRules, World,
+    };
+    let date = GameDate::new(1444, 11, 11).unwrap();
+    let mut country = Country::new("AAA");
+    country.capital = Some(1);
+    country.adm_tech = Some(0);
+    country.monarch_power.adm = 10;
+    country.monarch_power.dip = 10;
+    let mut port = Province::new(ProvinceKind::Land);
+    port.owner = Some("AAA".into());
+    port.controller = port.owner.clone();
+    port.cores.insert("AAA".into());
+    port.development = augustus_core::Development {
+        tax: Some(5),
+        production: Some(5),
+        manpower: Some(5),
+    };
+    let mut tech = TechnologyRules::default();
+    tech.levels[0].push(TechnologyLevel {
+        year: 1444,
+        idea_slots: 2,
+        colonial_range: 0,
+        modifiers: Default::default(),
+        expects_institution: Default::default(),
+    });
+    let military = opening(&[], "1444.11.11").state().military_rules().clone();
+    catalog.policy_rules = rules;
+    catalog.policy_report = report;
+    let mut w = World::new([country], [(1, port)].into(), [1], [], military, [])
+        .unwrap()
+        .with_technology_rules(tech)
+        .with_idea_rules(ideas)
+        .with_script_catalog(catalog);
+    let quote = |w: &World| w.quote_policy("AAA", "the_banking_system", true, date, None);
+    for group in ["innovativeness_ideas", "trade_ideas"] {
+        w.execute(
+            Command::SelectIdeaGroup {
+                country: "AAA".into(),
+                group: group.into(),
+            },
+            date,
+        )
+        .unwrap();
+        assert!(!quote(&w).available);
+        let idea = w.idea_rules().groups[group].ideas[0].id.clone();
+        let quoted_cost = w.quote_idea("AAA", group, &idea).unwrap().cost;
+        w.execute(
+            Command::BuyIdea {
+                country: "AAA".into(),
+                group: group.into(),
+                idea,
+                quoted_cost,
+            },
+            date,
+        )
+        .unwrap();
+    }
+    w.take_loan("AAA", date).unwrap();
+    let q = quote(&w);
+    assert!(q.available, "{:?}", q.block);
+    w.execute(
+        Command::SetPolicy {
+            country: "AAA".into(),
+            policy_id: "the_banking_system".into(),
+            active: true,
+            expected: q.expected.unwrap(),
+        },
+        date,
+    )
+    .unwrap();
+    w.take_loan("AAA", date).unwrap();
+    let loans = w.country("AAA").unwrap().finances.loans();
+    assert_eq!(loans[0].annual_interest_permille, 40);
+    assert_eq!(loans[1].annual_interest_permille, 38);
+}

@@ -2952,7 +2952,15 @@ fn timed_modifier_expiry_stops_over_capacity_policies_and_reuses_free_source_onc
                 vec![
                     allowed_def("adm_a", MonarchPowerKind::Adm),
                     allowed_def("adm_b", MonarchPowerKind::Adm),
-                    allowed_def("adm_c", MonarchPowerKind::Adm),
+                    prototype_policy_def(
+                        "adm_c",
+                        MonarchPowerKind::Adm,
+                        &[(
+                            "diplomats",
+                            ModifierKey::Diplomats,
+                            ModifierValue::Flat(Money::ONE),
+                        )],
+                    ),
                 ],
             ),
             ..ScriptCatalog::default()
@@ -2998,12 +3006,20 @@ fn timed_modifier_expiry_stops_over_capacity_policies_and_reuses_free_source_onc
             ],
         ),
     );
+    assert_eq!(
+        world.diplomat_capacity("AAA"),
+        content.diplomat_capacity("AAA") + 1
+    );
     let balance_before = world.country("AAA").unwrap().monarch_power.adm;
     let mut simulation = Simulation::new(opening());
     let mut sink = EventSink::for_commit();
     // Nov 12：定时修正每日过期节点删除容量来源并立即触发政策复核。
     simulation.advance_days_with_events(&mut world, 1, None, Some(&mut sink));
     assert_eq!(simulation.clock().date(), expires);
+    assert_eq!(
+        world.diplomat_capacity("AAA"),
+        content.diplomat_capacity("AAA")
+    );
     let after_state = world.country("AAA").unwrap().policies().clone();
     assert_eq!(after_state.revision(), 5);
     assert_eq!(
@@ -3268,7 +3284,21 @@ fn monthly_policy_fee_combines_with_relation_slot_penalty_without_double_charge(
             ModifierValue::Flat(Money::from(-4)),
         )],
     );
-    let rules = rules_with(params, vec![allowed_def("dip_a", MonarchPowerKind::Dip)]);
+    let rules = rules_with(
+        params,
+        vec![
+            allowed_def("dip_a", MonarchPowerKind::Dip),
+            prototype_policy_def(
+                "relations",
+                MonarchPowerKind::Dip,
+                &[(
+                    "diplomatic_upkeep",
+                    ModifierKey::DiplomaticUpkeep,
+                    ModifierValue::Flat(Money::ONE),
+                )],
+            ),
+        ],
+    );
     let content = World::new(
         [aaa, bbb],
         [(1, province_one), (2, province_two)].into(),
@@ -3287,6 +3317,11 @@ fn monthly_policy_fee_combines_with_relation_slot_penalty_without_double_charge(
     .with_diplomacy(diplomacy)
     .with_economy_rules(economy);
     assert_eq!(content.relation_slot_penalty("AAA"), 1);
+    let mut extra = restored_with_power(&content, state(1, &[("relations", opening())]), 10, 4, 10);
+    assert_eq!(extra.relation_slot_penalty("AAA"), 0);
+    assert_eq!(extra.monthly_monarch_power("AAA").unwrap()[1], 5);
+    let _ = advance_to_first_month_tick(&mut extra, opening());
+    assert_eq!(extra.country("AAA").unwrap().monarch_power.dip, 9);
     let mut world = restored_with_power(&content, state(1, &[("dip_a", opening())]), 10, 4, 10);
     assert_eq!(world.relation_slot_penalty("AAA"), 1);
     let before = world.monthly_power_before_policies("AAA").unwrap();

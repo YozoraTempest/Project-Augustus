@@ -133,6 +133,19 @@ fn policy_gate_evaluation_keeps_unknown_three_valued() {
 #[test]
 fn policy_consumers_match_supported_modifier_keys() {
     let consumers = [
+        (
+            ModifierKey::YearsToIntegratePersonalUnion,
+            PolicyConsumer::YearsToIntegratePersonalUnion,
+        ),
+        (
+            ModifierKey::ReducedLibertyDesireOnSameContinent,
+            PolicyConsumer::ReducedLibertyDesireOnSameContinent,
+        ),
+        (
+            ModifierKey::WarscoreCostVsOtherReligion,
+            PolicyConsumer::WarscoreCostVsOtherReligion,
+        ),
+        (ModifierKey::CanChainClaim, PolicyConsumer::CanChainClaim),
         (ModifierKey::MovementSpeed, PolicyConsumer::MovementSpeed),
         (ModifierKey::LandAttrition, PolicyConsumer::LandAttrition),
         (ModifierKey::ReinforceSpeed, PolicyConsumer::ReinforceSpeed),
@@ -242,6 +255,97 @@ fn policy_consumers_match_supported_modifier_keys() {
             ModifierKey::YearlyCorruption,
             PolicyConsumer::YearlyCorruption,
         ),
+        (ModifierKey::BuildCost, PolicyConsumer::BuildCost),
+        (ModifierKey::InterestRate, PolicyConsumer::InterestRate),
+        (
+            ModifierKey::StateMaintenanceModifier,
+            PolicyConsumer::StateMaintenanceModifier,
+        ),
+        (
+            ModifierKey::EmbracementCost,
+            PolicyConsumer::EmbracementCost,
+        ),
+        (
+            ModifierKey::DevelopmentCost,
+            PolicyConsumer::DevelopmentCost,
+        ),
+        (ModifierKey::Merchants, PolicyConsumer::Merchants),
+        (
+            ModifierKey::GlobalTradePower,
+            PolicyConsumer::GlobalTradePower,
+        ),
+        (
+            ModifierKey::GlobalOwnTradePower,
+            PolicyConsumer::GlobalOwnTradePower,
+        ),
+        (
+            ModifierKey::ProvinceTradePowerModifier,
+            PolicyConsumer::ProvinceTradePowerModifier,
+        ),
+        (ModifierKey::TradeSteering, PolicyConsumer::TradeSteering),
+        (ModifierKey::CaravanPower, PolicyConsumer::CaravanPower),
+        (
+            ModifierKey::PrivateerEfficiency,
+            PolicyConsumer::PrivateerEfficiency,
+        ),
+        (
+            ModifierKey::GlobalShipTradePower,
+            PolicyConsumer::GlobalShipTradePower,
+        ),
+        (ModifierKey::TradeRange, PolicyConsumer::TradeRange),
+        (
+            ModifierKey::GlobalColonialGrowth,
+            PolicyConsumer::GlobalColonialGrowth,
+        ),
+        (ModifierKey::ColonialRange, PolicyConsumer::ColonialRange),
+        (
+            ModifierKey::ColonistPlacementChance,
+            PolicyConsumer::ColonistPlacementChance,
+        ),
+        (
+            ModifierKey::NativeUprisingChance,
+            PolicyConsumer::NativeUprisingChance,
+        ),
+        (ModifierKey::Diplomats, PolicyConsumer::Diplomats),
+        (
+            ModifierKey::DiplomaticUpkeep,
+            PolicyConsumer::DiplomaticUpkeep,
+        ),
+        (ModifierKey::AeImpact, PolicyConsumer::AeImpact),
+        (
+            ModifierKey::ImproveRelationModifier,
+            PolicyConsumer::ImproveRelationModifier,
+        ),
+        (
+            ModifierKey::DiplomaticAnnexationCost,
+            PolicyConsumer::DiplomaticAnnexationCost,
+        ),
+        (
+            ModifierKey::DiplomaticReputation,
+            PolicyConsumer::DiplomaticReputation,
+        ),
+        (
+            ModifierKey::FabricateClaimsCost,
+            PolicyConsumer::FabricateClaimsCost,
+        ),
+        (
+            ModifierKey::RebelSupportEfficiency,
+            PolicyConsumer::RebelSupportEfficiency,
+        ),
+        (
+            ModifierKey::EnvoyTravelTime,
+            PolicyConsumer::EnvoyTravelTime,
+        ),
+        (ModifierKey::GlobalTariffs, PolicyConsumer::GlobalTariffs),
+        (
+            ModifierKey::ReducedLibertyDesire,
+            PolicyConsumer::ReducedLibertyDesire,
+        ),
+        (
+            ModifierKey::LibertyDesireFromSubjectDevelopment,
+            PolicyConsumer::LibertyDesireFromSubjectDevelopment,
+        ),
+        (ModifierKey::VassalIncome, PolicyConsumer::VassalIncome),
     ];
     let mut unique = BTreeSet::new();
     for (key, consumer) in consumers {
@@ -249,6 +353,41 @@ fn policy_consumers_match_supported_modifier_keys() {
         use crate::DirtyDomains as D;
         use PolicyConsumer::*;
         let expected = match consumer {
+            CanChainClaim => D::DIPLOMACY,
+            BuildCost => D::TREASURY | D::CONSTRUCTION | D::PROVINCE_ECO,
+            InterestRate | StateMaintenanceModifier => D::TREASURY,
+            EmbracementCost => D::TREASURY | D::INSTITUTIONS,
+            DevelopmentCost => D::INSTITUTIONS | D::PROVINCE_ECO | D::TRADE | D::TREASURY,
+            Merchants
+            | GlobalTradePower
+            | GlobalOwnTradePower
+            | ProvinceTradePowerModifier
+            | TradeSteering
+            | CaravanPower
+            | PrivateerEfficiency
+            | GlobalShipTradePower
+            | TradeRange => D::TRADE | D::TREASURY,
+            GlobalColonialGrowth
+            | ColonialRange
+            | ColonistPlacementChance
+            | NativeUprisingChance => D::COLONIES | D::PROVINCE_ECO | D::TREASURY,
+            Diplomats
+            | YearsToIntegratePersonalUnion
+            | DiplomaticUpkeep
+            | WarscoreCostVsOtherReligion
+            | AeImpact
+            | ImproveRelationModifier
+            | DiplomaticAnnexationCost
+            | DiplomaticReputation
+            | FabricateClaimsCost => D::DIPLOMACY,
+            RebelSupportEfficiency => D::DIPLOMACY | D::REBELS,
+            EnvoyTravelTime => D::DIPLOMACY | D::TRADE,
+            GlobalTariffs
+            | ReducedLibertyDesireOnSameContinent
+            | ReducedLibertyDesire
+            | LibertyDesireFromSubjectDevelopment
+            | VassalIncome => D::DIPLOMACY | D::TREASURY,
+
             GlobalTax | MonthlyAutonomy => D::TREASURY | D::PROVINCE_ECO,
             ProductionEfficiency | TradeEfficiency | GoodsProduced => {
                 D::TREASURY | D::PROVINCE_ECO | D::TRADE

@@ -213,8 +213,15 @@ fn institution_progress_and_embrace_price_follow_lucky_owner() {
             .into(),
             ..Default::default()
         });
-    let settle = |luck| {
-        let mut w = w.clone();
+    let settle = |luck, active| {
+        use crate::policy::economic_tests::*;
+        let mut w = with_policy(
+            w.clone(),
+            &[(EmbracementCost, ModifierValue::Permille(-200))],
+        );
+        if active {
+            set(&mut w, date(), true);
+        }
         w.institutions.origins.insert(
             "print".into(),
             InstitutionOrigin {
@@ -228,14 +235,25 @@ fn institution_progress_and_embrace_price_follow_lucky_owner() {
         w.set_local_control(Some("BBB"));
         let price = w.quote_embrace_institution("AAA", "print", date()).unwrap();
         w.settle_institutions(date().checked_add_days(1).unwrap());
+        let account = &mut w.country_mut("AAA").unwrap().finances;
+        account.refund(price);
+        let gold = account.treasury();
+        let paid = w.quote_embrace_institution("AAA", "print", date()).unwrap();
+        w.embrace_institution("AAA", "print".into(), date())
+            .unwrap();
+        assert_eq!(w.country("AAA").unwrap().finances.treasury(), gold - paid);
         (
             price,
             w.institutions.progress(3, "print"),
             w.institutions.progress(2, "print"),
         )
     };
-    let regular = settle("off");
-    let lucky = settle("historical");
+    let regular = settle("off", false);
+    let lucky = settle("historical", false);
+    assert_eq!(settle("off", true), (lucky.0, regular.1, regular.2));
+    let both = settle("historical", true);
+    assert_eq!(both.0, regular.0 * Money::new(6, 1));
+    assert_eq!(both.1, lucky.1);
     eprintln!("institution {regular:?} -> {lucky:?}");
     assert_eq!(lucky.0, regular.0 * Money::new(8, 1));
     assert!(lucky.1 > regular.1);
@@ -351,4 +369,130 @@ fn professionalism_stacks_with_luck_and_hard_siege_only_for_attacker() {
         }
         assert_eq!(w.siege_phase_days(2), expected);
     }
+}
+
+#[test]
+fn economic_policy_follows_country_after_seat_change() {
+    use crate::{ModifierKey::*, policy::economic_tests::*};
+    use augustus_engine::modifier::ModifierValue::*;
+    let mut w = with_policy(
+        world(),
+        &[
+            (ImproveRelationModifier, Permille(100)),
+            (Diplomats, Flat(Money::ONE)),
+            (DiplomaticUpkeep, Flat(Money::ONE)),
+            (DiplomaticReputation, Flat(Money::TWO)),
+        ],
+    );
+    let score = |w: &World| {
+        w.quote_diplomatic_action("AAA", "BBB", crate::DiplomaticAction::OfferAlliance, date())
+            .score
+    };
+    let base = score(&w);
+    let slots = w.relation_slots("AAA");
+    let capacity = w.diplomat_capacity("AAA");
+    let mut control = w.clone();
+    set(&mut w, date(), true);
+    assert_eq!(score(&w), base + 10);
+    let mut alliance = w.clone();
+    alliance.diplomacy.add_opinion_modifier(
+        "BBB",
+        "AAA",
+        crate::OpinionModifier {
+            kind: crate::OpinionModifierKind::ImprovedRelations,
+            value_milli: 120000,
+            yearly_decay_milli: 0,
+            max_abs_milli: 200000,
+        },
+    );
+    alliance
+        .execute(
+            crate::Command::OfferAlliance {
+                actor: "AAA".into(),
+                target: "BBB".into(),
+            },
+            date(),
+        )
+        .unwrap();
+    assert!(alliance.diplomacy().allied("AAA", "BBB"));
+    alliance
+        .execute(
+            crate::Command::BreakAlliance {
+                actor: "AAA".into(),
+                target: "BBB".into(),
+            },
+            date(),
+        )
+        .unwrap();
+    assert!(!alliance.diplomacy().allied("AAA", "BBB"));
+    assert_eq!(alliance.diplomat_capacity("AAA"), capacity + 1);
+    assert_eq!(w.relation_slots("AAA"), slots + 1);
+    assert_eq!(w.diplomat_capacity("AAA"), capacity + 1);
+    let next = date().checked_add_days(1).unwrap();
+    for game in [&mut w, &mut control] {
+        game.set_local_control(Some("BBB"));
+        game.execute(
+            crate::Command::SendImproveRelations {
+                actor: "AAA".into(),
+                target: "BBB".into(),
+            },
+            date(),
+        )
+        .unwrap();
+        game.settle_monthly_diplomacy(next, None);
+    }
+    assert_eq!(
+        w.opinion_milli("BBB", "AAA").unwrap() - control.opinion_milli("BBB", "AAA").unwrap(),
+        300
+    );
+    set(&mut w, next, false);
+    assert_eq!(w.relation_slots("AAA"), slots);
+    assert_eq!(w.diplomat_capacity("AAA"), capacity);
+}
+
+#[test]
+fn economic_policy_changes_signed_peace_for_different_religions() {
+    use crate::{ModifierKey::*, policy::economic_tests::*};
+    use augustus_engine::modifier::ModifierValue::Permille;
+    let mut w = with_policy(
+        war(),
+        &[
+            (AeImpact, Permille(-330)),
+            (WarscoreCostVsOtherReligion, Permille(-250)),
+        ],
+    );
+    w.set_province_controller(4, "AAA");
+    w.set_province_controller(2, "AAA");
+    w.country_mut("AAA").unwrap().religion = Some("a".into());
+    w.country_mut("BBB").unwrap().religion = Some("a".into());
+    let cost = |w: &World| {
+        w.quote_peace("AAA", "BBB", &[4], date())
+            .unwrap()
+            .cost_milli
+    };
+    let normal = cost(&w);
+    set(&mut w, date(), true);
+    assert_eq!(cost(&w), normal);
+    set(&mut w, date(), false);
+    w.country_mut("BBB").unwrap().religion = Some("b".into());
+    let full_cost = cost(&w);
+    let impact = |w: &World| {
+        w.quote_peace("AAA", "BBB", &[4], date())
+            .unwrap()
+            .ae_impacts["BBB"]
+    };
+    w.country_mut("AAA").unwrap().monarch_power.dip = 999;
+    let full = impact(&w);
+    set(&mut w, date(), true);
+    let reduced = impact(&w);
+    let discounted = cost(&w);
+    assert!(discounted < full_cost);
+    assert!(reduced < full);
+    w.make_peace("AAA", "BBB", &[4], date()).unwrap();
+    assert_eq!(
+        w.diplomacy().aggressive_expansion_milli("BBB", "AAA"),
+        reduced
+    );
+    assert_eq!(w.province(4).unwrap().owner.as_deref(), Some("AAA"));
+    eprintln!("AE {full}->{reduced}, cost {full_cost}->{discounted}");
 }
