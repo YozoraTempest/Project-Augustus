@@ -11,13 +11,14 @@ use super::{
 use crate::{GameDate, ModifierKey::*, Money, NavalError, ShipKind, SpecialShip};
 
 impl RegimentClass {
-    pub(crate) const SPECIAL_CONSTRUCTION: [Self; 13] = [
+    pub(crate) const SPECIAL_CONSTRUCTION: [Self; 14] = [
         Self::Samurai,
         Self::Tercio,
         Self::Musketeer,
         Self::Qizilbash,
         Self::Mamluks,
         Self::Hussars,
+        Self::Marine,
         Self::Janissary,
         Self::Cawa,
         Self::Banner,
@@ -144,7 +145,9 @@ impl World {
             c if c.is_levy() => self
                 .province_owner(id)
                 .is_some_and(|p| self.levy_site(p.tag(), id, c)),
-            RegimentClass::Cossacks | RegimentClass::Rajput => self.is_active_land(id),
+            RegimentClass::Marine | RegimentClass::Cossacks | RegimentClass::Rajput => {
+                self.is_active_land(id)
+            }
             RegimentClass::Carolean => self.local_permit(id, LocalHasCarolean),
             RegimentClass::Streltsy => {
                 (self.guard_rules().unit_effects.land_streltsy && self.is_active_land(id))
@@ -191,6 +194,17 @@ impl World {
         let rules = &self.guard_rules().unit_effects;
         if class.is_levy() {
             return self.levy_capacity(tag, class);
+        }
+        if class == RegimentClass::Marine {
+            let fraction = self.country_flat(tag, AllowedMarineFraction);
+            if fraction <= Money::ZERO && !self.country_permits(tag, HasMarines) {
+                return None;
+            }
+            return Some(capacity(
+                self.country_land_force_limit(tag)?,
+                fraction,
+                Money::ZERO,
+            ));
         }
         if class == RegimentClass::Carolean {
             if !self.country_permits(tag, HasCarolean) && !self.reform_permits_unit(tag, class) {

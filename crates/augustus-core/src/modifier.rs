@@ -316,6 +316,7 @@ pub enum ModifierKey {
     AllowedManOfWarFraction,
     AmountOfManOfWar,
     LocalHasManOfWar,
+    AllowedMarineFraction,
     CanRecruitJanissaries,
     JanissariesOwnFaith,
     HasBanners,

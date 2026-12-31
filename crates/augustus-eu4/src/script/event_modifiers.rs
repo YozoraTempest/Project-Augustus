@@ -51,6 +51,7 @@ pub(crate) fn parse_modifier_key(key: &str) -> Option<ModifierKey> {
         "can_recruit_banners_from_primary_culture_provinces" => PrimaryCultureBanners,
         "amount_of_banners" => AmountOfBanners,
         "amount_of_cawa" => AmountOfCawa,
+        "allowed_marine_fraction" => AllowedMarineFraction,
         "can_recruit_hussars" => CanRecruitHussars,
         "amount_of_hussars" => AmountOfHussars,
         "local_has_samurai" => LocalHasSamurai,
@@ -412,6 +413,7 @@ pub(crate) fn modifier_value(
         | AllowedVocIndiamenFraction
         | AmountOfVocIndiamen
         | AmountOfHussars
+        | AllowedMarineFraction
         | AmountOfBanners
         | AmountOfCawa
         | AllowedStreltsyFraction

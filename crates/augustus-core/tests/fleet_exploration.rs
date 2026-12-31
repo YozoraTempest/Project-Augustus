@@ -955,3 +955,102 @@ fn special_light_ship_carries_musketeers_across_restore_only_with_its_slot() {
     content.guard_rules_mut().unit_effects.ships.clear();
     assert!(SavedGame::capture(&w, &sim, tag).restore(&content).is_err());
 }
+
+#[test]
+fn marine_orders_bind_the_sailor_payment_and_refund_only_the_original_pool() {
+    use augustus_core::revolution::guard::RegimentClass::Marine;
+    let date = GameDate::new(1444, 11, 11).unwrap();
+    let tag = "AAA";
+    let mut w = harbor_world(date, 2, 1);
+    assert_eq!(w.sailors(tag).0, 1000);
+    let terms = w.guard_rules().special_construction["geobukseon"];
+    w.guard_rules_mut()
+        .special_construction
+        .insert(Marine.id().into(), terms);
+    let quote = |w: &World| w.quote_regiment(tag, 1, UnitKind::Infantry, Marine, date);
+    assert!(quote(&w).is_err());
+    w = w.with_economy_rules(EconomyRules {
+        base_modifiers: [(
+            ModifierKey::AllowedMarineFraction,
+            ModifierValue::Flat(Money::ONE),
+        )]
+        .into(),
+        ..Default::default()
+    });
+    let content = w.clone();
+    let pool = |w: &World| {
+        (
+            w.sailors(tag).0,
+            w.country_manpower(tag).unwrap().available,
+            w.country(tag).unwrap().finances.treasury(),
+        )
+    };
+    let before = pool(&w);
+    let q = quote(&w).unwrap();
+    assert_eq!((q.sailors, q.manpower), (Some(1000), 0));
+    assert_eq!(
+        q.cost,
+        w.quote_recruitment(tag, 1, UnitKind::Infantry, date)
+            .unwrap()
+            .cost
+    );
+    let cost = q.cost;
+    w.execute(
+        Command::StartRecruitment {
+            country: tag.into(),
+            province: 1,
+            kind: q.kind,
+            class: Marine,
+            expected: Some(Box::new(q)),
+        },
+        date,
+    )
+    .unwrap();
+    let id = w.recruitment_queue(1)[0].id();
+    assert_eq!(pool(&w), (before.0 - 1000, before.1, before.2 - cost));
+    assert!(w.quote_ship(tag, 1, ShipKind::Galley, date).is_err());
+    let sim = Simulation::new(date);
+    let saved = serde_json::to_value(SavedGame::capture(&w, &sim, tag)).unwrap();
+    for path in [
+        "/military/recruitments/1/0/paid_sailors",
+        "/special_bindings/0/recruitment/paid_sailors",
+        "/military/recruitments/1/0/paid_manpower",
+    ] {
+        let mut bad = saved.clone();
+        *bad.pointer_mut(path).unwrap() = serde_json::json!(333);
+        assert!(
+            serde_json::from_value::<SavedGame>(bad)
+                .unwrap()
+                .restore(&content)
+                .is_err()
+        );
+    }
+    let mut null = saved.clone();
+    null["military"]["recruitments"]["1"][0]["paid_sailors"] = serde_json::Value::Null;
+    assert!(serde_json::from_value::<SavedGame>(null).is_err());
+    let mut loaded = serde_json::from_value::<SavedGame>(saved)
+        .unwrap()
+        .restore(&content)
+        .unwrap();
+    let mut cancel = loaded.world.clone();
+    let refund = cancel.cancel_recruitment(tag, 1, id, date).unwrap();
+    assert_eq!((refund.sailors, refund.manpower), (1000, 0));
+    assert!(cancel.cancel_recruitment(tag, 1, id, date).is_err());
+    assert_eq!(pool(&cancel), before);
+    loaded
+        .simulation
+        .advance_days(&mut loaded.world, 2, Some(tag));
+    assert_eq!(loaded.world.armies()[&id].regiments[0].class, Marine);
+    assert_eq!(
+        loaded
+            .world
+            .special_regiment_quota(tag, Marine)
+            .unwrap()
+            .serving,
+        1
+    );
+    let read = SavedGame::capture(&loaded.world, &loaded.simulation, tag)
+        .restore(&content)
+        .unwrap();
+    assert_eq!(read.world.armies()[&id].regiments[0].class, Marine);
+}

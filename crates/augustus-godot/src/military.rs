@@ -391,6 +391,7 @@ pub(crate) fn army_info(
         let mut lines = vec![cost, men.trim_end().to_owned()];
         for (blocked, key) in [
             (forecast.short_manpower, "MACRO_NO_MANPOWER"),
+            (forecast.short_sailors, "MACRO_NO_SAILORS"),
             (forecast.short_treasury, "MACRO_NOT_ENOUGH_DUCATS"),
         ] {
             if blocked && let Some(reason) = world.loaded_text(key) {
@@ -521,6 +522,7 @@ pub(crate) fn recruitment_error_reason(
             loc("AFFORD_REGIMENT").replace("$COST$", &cost.normalize().to_string()),
             loc("LEDGER_TREASURY_TIP").replace("$VAL$", &available.normalize().to_string()),
         ),
+        RecruitmentError::InsufficientSailors { .. } => loc("MACRO_NO_SAILORS").to_owned(),
         RecruitmentError::InsufficientManpower { cost, available } => format!(
             "{}\n{}: {available}",
             loc("NOMANPOWER").replace("$NUMBER|Y$", &Role::Highlight.paint(cost)),

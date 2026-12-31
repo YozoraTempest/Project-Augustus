@@ -9,8 +9,8 @@ use crate::{
     compute::{BatchSize, propose_then_resolve},
 };
 
-use super::World;
 use super::supply::{next_supply_date, province_at, scoped_regiment_loss};
+use super::{World, revolution::guard::RegimentClass};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 /// 月初结算时一支军队得到的补员人数、费用以及资源短缺情况。
@@ -19,6 +19,7 @@ pub struct ArmyReinforcement {
     pub cost: Money,
     full: bool,
     pub short_manpower: bool,
+    pub short_sailors: bool,
     pub short_treasury: bool,
 }
 
@@ -32,7 +33,7 @@ impl ArmyReinforcement {
             self.men, self.cost
         );
         let mut reasons = Vec::new();
-        if self.short_manpower {
+        if self.short_manpower || self.short_sailors {
             reasons.push("core_text");
         }
         if self.short_treasury {
@@ -49,7 +50,8 @@ impl ArmyReinforcement {
 
 #[derive(Debug)]
 struct CountryReinforcement {
-    men: u64,
+    manpower: u64,
+    sailors: u32,
     cost: Money,
     grants: Vec<(u32, usize, u32)>,
     armies: BTreeMap<u32, ArmyReinforcement>,
@@ -155,8 +157,12 @@ impl World {
             }
             let country = self.countries.get_mut(&tag).expect("core_text");
             country.finances.settle_reinforcement(plan.cost);
-            country.manpower.as_mut().expect("core_text").available -= plan.men;
-            if plan.men > 0 {
+            country.manpower.as_mut().expect("core_text").available -= plan.manpower;
+            if plan.sailors > 0 {
+                let (stock, cap) = self.sailors(&tag);
+                self.store_sailors(&tag, stock - plan.sailors, cap);
+            }
+            if plan.manpower > 0 || plan.sailors > 0 || plan.cost > Money::ZERO {
                 self.change_log.country(D::TREASURY | D::MANPOWER, &tag);
             }
         }
@@ -201,7 +207,20 @@ impl World {
                 } else {
                     (Money::ZERO, 0)
                 };
-                self.resolve_reinforcement(treasury, manpower, demands, on.is_some())
+                let sailors = if demands
+                    .iter()
+                    .flat_map(|a| &a.regiments)
+                    .any(|r| r.class == RegimentClass::Marine)
+                {
+                    if on.is_some() {
+                        self.sailors_before_reinforcement(tag)
+                    } else {
+                        self.sailors(tag).0
+                    }
+                } else {
+                    0
+                };
+                self.resolve_reinforcement(treasury, manpower, sailors, demands, on.is_some())
             },
         )
     }
@@ -264,14 +283,16 @@ impl World {
         &self,
         mut treasury: Money,
         mut manpower: u64,
+        sailors: u32,
         demands: Vec<ArmyDemand>,
         forecast: bool,
     ) -> CountryReinforcement {
         let mut grants = Vec::new();
         let mut armies = BTreeMap::new();
-        let mut total_men = 0_u64;
+        let initial_manpower = manpower;
+        let mut crew = u64::from(sailors);
         let mut total_cost = Money::ZERO;
-        let mut blocked: Option<ReinforcementBlock> = None;
+        let mut blocked: [Option<ReinforcementBlock>; 2] = [None, None];
         for army in demands {
             let rules = &self.script_catalog.mercenaries.rules;
             let mut company = self.mercenary_pool(army.id).map(|pool| {
@@ -289,6 +310,7 @@ impl World {
                 cost: Money::ZERO,
                 full: army.full,
                 short_manpower: false,
+                short_sailors: false,
                 short_treasury: false,
             };
             for RegimentDemand {
@@ -334,7 +356,15 @@ impl World {
                 );
                 // 按实际到账人数计价，人力不足时反求可补人数。人力按团向上取整。
                 let usage = (1000 + self.regiment_effects(class).manpower_usage).max(0) as u64;
-                let available = manpower
+                let marine = class == RegimentClass::Marine;
+                let stock = if marine { &mut crew } else { &mut manpower };
+                let shortage = if marine {
+                    &mut report.short_sailors
+                } else {
+                    &mut report.short_manpower
+                };
+                let blocked = &mut blocked[usize::from(marine)];
+                let available = stock
                     .saturating_mul(1000)
                     .checked_div(usage)
                     .unwrap_or(wanted);
@@ -349,16 +379,16 @@ impl World {
                 let affordable = grant.manpower;
                 let by_manpower = wanted.min(available);
                 if let Some(reason) = blocked {
-                    report.short_manpower |=
+                    *shortage |=
                         matches!(reason, ReinforcementBlock::Manpower) || available < wanted;
                     report.short_treasury |= matches!(reason, ReinforcementBlock::Treasury)
                         || price.price(wanted) > treasury;
                     continue;
                 }
                 if affordable == 0 {
-                    report.short_manpower |= available < wanted;
+                    *shortage |= available < wanted;
                     report.short_treasury |= price.price(wanted) > treasury;
-                    blocked = Some(if available == 0 {
+                    *blocked = Some(if available == 0 {
                         ReinforcementBlock::Manpower
                     } else {
                         ReinforcementBlock::Treasury
@@ -368,8 +398,7 @@ impl World {
                 let cost = grant.gold;
                 treasury -= cost;
                 let spent = (affordable * usage).div_ceil(1000);
-                manpower -= spent;
-                total_men += spent;
+                *stock -= spent;
                 total_cost += cost;
                 report.men += affordable;
                 report.cost += cost;
@@ -382,13 +411,14 @@ impl World {
                     report.short_treasury = true;
                 }
                 if by_manpower < wanted {
-                    report.short_manpower = true;
+                    *shortage = true;
                 }
             }
             armies.insert(army.id, report);
         }
         CountryReinforcement {
-            men: total_men,
+            manpower: initial_manpower - manpower,
+            sailors: sailors - crew as u32,
             cost: total_cost,
             grants,
             armies,

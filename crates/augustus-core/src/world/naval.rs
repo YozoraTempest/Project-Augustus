@@ -771,6 +771,28 @@ impl World {
             u32::try_from(i128::from(base) * i128::from(speed) / 1000).unwrap_or(u32::MAX)
         }
     }
+    fn sailor_upkeep(&self, fleet: &Fleet) -> Money {
+        fleet
+            .ships
+            .values()
+            .map(|m| {
+                Money::from(self.naval_rules.ships[m].sailors) * self.naval_rules.sailor_upkeep
+            })
+            .sum()
+    }
+
+    pub(super) fn sailors_before_reinforcement(&self, tag: &str) -> u32 {
+        let (old, cap) = self.sailors(tag);
+        let upkeep: Money = self
+            .fleets()
+            .values()
+            .filter(|f| f.country == tag && self.port_sea(f.province).is_none())
+            .map(|f| self.sailor_upkeep(f))
+            .sum();
+        old.saturating_add(self.monthly_sailors(tag, cap))
+            .saturating_sub(u32::try_from(upkeep.ceil()).unwrap_or(u32::MAX))
+            .min(cap)
+    }
     pub(crate) fn recover_sailors(&mut self) {
         let mut at_sea = BTreeMap::<String, Money>::new();
         for fleet in self
@@ -778,13 +800,7 @@ impl World {
             .values()
             .filter(|f| self.port_sea(f.province).is_none())
         {
-            *at_sea.entry(fleet.country.clone()).or_default() += fleet
-                .ships
-                .values()
-                .map(|id| {
-                    Money::from(self.naval_rules.ships[id].sailors) * self.naval_rules.sailor_upkeep
-                })
-                .sum::<Money>();
+            *at_sea.entry(fleet.country.clone()).or_default() += self.sailor_upkeep(fleet);
         }
         // 常驻、政策等来源可能没有触发库存写入。让这些国家从港口余额开始正常恢复。
         let unrecorded = self.landed_country_tags().filter(|tag| {

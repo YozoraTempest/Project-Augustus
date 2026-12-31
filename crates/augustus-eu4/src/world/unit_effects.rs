@@ -33,6 +33,7 @@ impl Block {
             "janissary_regiment" => Self::Land(Land::Janissary),
             "cawa_regiment" => Self::Land(Land::Cawa),
             "banner_regiment" => Self::Land(Land::Banner),
+            "marine_regiment" => Self::Land(Land::Marine),
             "hussars_regiment" => Self::Land(Land::Hussars),
             "development" => Self::Development,
             "land_province" => Self::Province,
@@ -125,9 +126,10 @@ impl Block {
                     (Land::Janissary | Land::Rajput | Land::Samurai, "reinforce_cost_modifier") => {
                         Rate(&mut r.reinforce_cost)
                     }
-                    (Land::Janissary | Land::Cawa | Land::Tercio, "shock_damage_received") => {
-                        Rate(&mut r.shock_received)
-                    }
+                    (
+                        Land::Janissary | Land::Cawa | Land::Marine | Land::Tercio,
+                        "shock_damage_received",
+                    ) => Rate(&mut r.shock_received),
                     (Land::Streltsy | Land::Musketeer, "fire_damage") => Rate(&mut r.fire),
                     _ => return None,
                 }
@@ -210,6 +212,11 @@ pub(super) fn install_enlistment(
             "STRELTSY",
             &["Third Rome", "Domination"][..],
         ),
+        (
+            Land::Marine,
+            "MARINES",
+            &["Golden Century", "Rule Britannia"][..],
+        ),
         (Land::Carolean, "CAROLEAN", &["Lions of the North"][..]),
         (Land::Cossacks, "COSSACKS", &["The Cossacks"][..]),
         (Land::Rajput, "RAJPUT", &["Dharma"][..]),
@@ -224,7 +231,9 @@ pub(super) fn install_enlistment(
         if read("USES_CONSTRUCTION")? != Some(Money::ONE) {
             continue;
         }
-        let price = if class == Land::Cossacks {
+        let price = if class == Land::Marine {
+            Some(Money::ONE)
+        } else if class == Land::Cossacks {
             military("COSSACK_BASE_COST_MODIFIER")?
         } else {
             read("BASE_COST_MODIFIER")?
@@ -240,7 +249,7 @@ pub(super) fn install_enlistment(
             Some(Money::ONE)
         };
         let estate = matches!(class, Land::Cossacks | Land::Rajput);
-        let morale = if estate {
+        let morale = if estate || class == Land::Marine {
             Some(Money::ONE)
         } else {
             read("STARTING_MORALE")?

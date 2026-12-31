@@ -341,6 +341,19 @@ impl World {
             return Err(RecruitmentError::InsufficientFunds { cost, available });
         }
 
+        let sailors = if class == RegimentClass::Marine {
+            let available = self.sailors(country.tag()).0;
+            if available < REGIMENT_STRENGTH {
+                return Err(RecruitmentError::InsufficientSailors {
+                    cost: REGIMENT_STRENGTH,
+                    available,
+                });
+            }
+            manpower = 0;
+            Some(REGIMENT_STRENGTH)
+        } else {
+            None
+        };
         let available = country.manpower.as_ref().map_or(0, |pool| pool.available);
         if available < manpower {
             return Err(RecruitmentError::InsufficientManpower {
@@ -364,6 +377,7 @@ impl World {
         };
         Ok(RecruitmentQuote {
             levy,
+            sailors,
             country: country.tag().into(),
             province,
             kind,
@@ -441,6 +455,10 @@ impl World {
             province,
             Some(country),
         );
+        if let Some(crew) = quote.sailors {
+            let (available, cap) = self.sailors(country);
+            self.store_sailors(country, available - crew, cap);
+        }
         let country_state = self.countries.get_mut(country).expect("core_text");
         // 金币、人力和军队编号都检查通过后，一次性扣款并创建招募项目。
         country_state.finances.spend(quote.cost);
@@ -465,6 +483,7 @@ impl World {
                 completes_on: quote.completes_on,
                 paid_cost: quote.cost,
                 paid_manpower: quote.manpower,
+                paid_sailors: quote.sailors,
                 unit: Some((quote.unit, quote.pips)),
             });
         Ok(())

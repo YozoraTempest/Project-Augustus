@@ -22,6 +22,12 @@ pub(crate) enum SpecialBinding {
         completes_on: GameDate,
         paid_cost: Money,
         paid_manpower: u64,
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "crate::military::paid_sailors"
+        )]
+        paid_sailors: Option<u32>,
     },
     Construction {
         port: u32,
@@ -83,6 +89,7 @@ impl World {
                     completes_on: q.completes_on,
                     paid_cost: q.paid_cost,
                     paid_manpower: q.paid_manpower,
+                    paid_sailors: q.paid_sailors,
                 });
             }
         }

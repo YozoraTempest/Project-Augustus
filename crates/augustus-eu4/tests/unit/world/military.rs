@@ -188,15 +188,24 @@ fn real_special_unit_orders_distinguish_opening_permits_from_installed_rules() {
     let date = opening.start_date();
     let w = opening.state();
     let rules = w.guard_rules();
-    assert_eq!(rules.special_construction.len(), 19);
+    assert_eq!(rules.special_construction.len(), 20);
+    assert_eq!(rules.guard_received, [-100, -100]);
+    assert_eq!((rules.guard_gain, rules.guard_decay), (1000, -500));
+    assert!(
+        !rules
+            .unit_effects
+            .regiments
+            .contains_key(&RevolutionaryGuard)
+    );
+    assert_eq!(w.regiment_effects(Marine).shock_received, 100);
     assert_eq!(w.regiment_effects(Hussars).cavalry_shock, 1000);
     assert_eq!(w.regiment_effects(Qizilbash).maintenance, -250);
     assert_eq!(w.regiment_effects(Mamluks).reinforce_speed, 330);
     assert!(rules.unit_effects.land_mamluks && rules.unit_effects.capital_qizilbash);
     let mut actual = Vec::new();
     for c in [
-        Samurai, Tercio, Musketeer, Qizilbash, Mamluks, Hussars, Janissary, Cawa, Banner, Streltsy,
-        Carolean, Cossacks, Rajput,
+        Samurai, Tercio, Musketeer, Qizilbash, Mamluks, Hussars, Marine, Janissary, Cawa, Banner,
+        Streltsy, Carolean, Cossacks, Rajput,
     ] {
         let kind = if c == Hussars {
             UnitKind::Cavalry
@@ -260,7 +269,9 @@ fn real_special_unit_orders_distinguish_opening_permits_from_installed_rules() {
             actual.push(c);
         }
     }
-    assert!(actual.contains(&Samurai) && actual.contains(&Mamluks));
+    for class in [Samurai, Mamluks, Streltsy, Banner, Cawa, Janissary] {
+        assert!(actual.contains(&class), "{class:?}");
+    }
     for c in [
         VocIndiamen,
         Geobukseon,

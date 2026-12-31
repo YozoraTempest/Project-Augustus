@@ -33,6 +33,7 @@ pub enum RegimentClass {
     Carolean,
     Cossacks,
     Rajput,
+    Marine,
 }
 
 impl RegimentClass {
@@ -80,6 +81,8 @@ impl RegimentClass {
             Self::Samurai => "samurai",
             Self::Musketeer => "musketeer",
             Self::Hussars => "hussars",
+            Self::Marine => "marine",
+
             Self::Janissary => "janissary",
             Self::Cawa => "cawa",
             Self::Banner => "banner",
@@ -797,7 +800,12 @@ impl World {
                 .orders
                 .remove(&order.id())
                 .ok_or(SaveError::InvalidMilitary)?;
-            if order.class.is_levy() {
+            let expected =
+                (order.class == RegimentClass::Marine).then_some(crate::REGIMENT_STRENGTH);
+            if order.class.is_levy()
+                || order.paid_sailors != expected
+                || (expected.is_some() && order.paid_manpower != 0)
+            {
                 return Err(SaveError::InvalidMilitary);
             }
             if order.class.is_special_construction()

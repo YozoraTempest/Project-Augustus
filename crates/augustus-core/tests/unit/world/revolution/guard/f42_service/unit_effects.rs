@@ -155,6 +155,12 @@ fn mixed_lines_only_change_the_targeted_column_and_phase() {
         fight(RegimentClass::Cossacks, raiders, 4)[1][0].0
             < fight(Regular, Default::default(), 4)[1][0].0
     );
+    let exposed = effect(0, 0, 0, 250);
+    assert_eq!(fight(RegimentClass::Marine, exposed, 1), normal);
+    assert!(
+        fight(RegimentClass::Marine, exposed, 4)[0][0].0
+            < fight(Regular, Default::default(), 4)[0][0].0
+    );
     let shock = effect(0, 0, 0, -300);
     assert_eq!(fight(Tercio, shock, 1), normal);
     assert!(fight(Tercio, shock, 4)[0][0].0 > fight(Regular, Default::default(), 4)[0][0].0);
@@ -512,6 +518,16 @@ fn immediate_levies_pay_once_bypass_the_queue_and_use_distinct_replacement_costs
     assert_eq!(w.country(TAG).unwrap().finances.treasury(), cash);
     assert_eq!(w.country_manpower(TAG).unwrap().available, pool);
     assert_eq!(w.army_rows()[&2].strength(), 200);
+    let saved = w.capture_guard();
+    let mut forged = saved.clone();
+    forged.orders.insert(old[0].id(), Janissary);
+    assert!(w.restore_guard(forged, day(1)).is_err());
+    for r in &mut w.military.armies.get_mut(&2).unwrap().regiments {
+        r.class = Regular;
+    }
+    w.restore_guard(saved, day(1)).unwrap();
+    assert_eq!(w.army_rows()[&2].regiments[0].class, Janissary);
+    assert_eq!(w.army_rows()[&2].regiments[1].class, Banner);
     assert!(w.cancel_recruitment(TAG, 1, 2, day(1)).is_err());
     w.reinforce_armies();
     let rows = &w.army_rows()[&2].regiments;
@@ -551,4 +567,62 @@ fn cawa_overload_and_reinforcement_affect_only_its_own_slot() {
     w.reinforce_armies();
     let rows = &w.army_rows()[&1].regiments;
     assert_eq!((rows[0].strength, rows[1].strength), (930, 860));
+}
+
+#[test]
+fn marine_and_regular_replacements_share_gold_but_never_borrow_each_others_personnel() {
+    let mut w = pair().with_naval_rules(crate::NavalRules {
+        ports: [(1, 4)].into(),
+        sailors_per_development: 100,
+        recovery_months: 14,
+        ..Default::default()
+    });
+    for (index, r) in w
+        .military
+        .armies
+        .get_mut(&1)
+        .unwrap()
+        .regiments
+        .iter_mut()
+        .enumerate()
+    {
+        r.class = if index == 0 {
+            RegimentClass::Marine
+        } else {
+            Regular
+        };
+        r.strength = 800;
+    }
+    // 非核心港口按自治折减，14 点发展度只提供 350 人上限，恢复 25。
+    assert_eq!(w.sailors(TAG), (350, 350));
+    w.store_sailors(TAG, 0, 350);
+    let predicted = w.army_reinforcement(1, day(4)).unwrap();
+    let before = w.country_manpower(TAG).unwrap().available;
+    let cash = w.country(TAG).unwrap().finances.treasury();
+    let mut dry = w.clone();
+    dry.reinforce_armies();
+    assert_eq!(dry.army_rows()[&1].regiments[0].strength, 800);
+    assert_eq!(dry.army_rows()[&1].regiments[1].strength, 900);
+    w.recover_sailors();
+    w.reinforce_armies();
+    assert_eq!((predicted.men, predicted.cost), (125, Money::new(75, 2)));
+    assert!(predicted.short_sailors && !predicted.short_manpower);
+    assert_eq!(
+        cash - w.country(TAG).unwrap().finances.treasury(),
+        predicted.cost
+    );
+    assert_eq!(w.sailors(TAG).0, 0);
+    assert_eq!(before - w.country_manpower(TAG).unwrap().available, 100);
+    assert_eq!(w.army_rows()[&1].strength(), 1725);
+    // 同一个港口变为完整核心，月恢复回到 100，两种部队同月均补足 100 人。
+    dry.provinces
+        .get_mut(&1)
+        .unwrap()
+        .set_core_grade(TAG, Some(crate::politics::CoreGrade::Full));
+    assert_eq!(dry.sailors(TAG), (0, 1400));
+    let full = dry.army_reinforcement(1, day(4)).unwrap();
+    assert_eq!((full.men, full.cost), (200, Money::new(12, 1)));
+    dry.recover_sailors();
+    dry.reinforce_armies();
+    assert_eq!(dry.army_rows()[&1].strength(), 1900);
 }
