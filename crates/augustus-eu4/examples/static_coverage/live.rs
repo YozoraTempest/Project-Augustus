@@ -44,6 +44,38 @@ pub(super) fn observe(
         }
         return;
     }
+    if id == "port"
+        && matches!(
+            key,
+            "local_has_geobukseon" | "local_has_galleass" | "local_has_voc_indiamen"
+        )
+    {
+        let installed = f
+            .raw
+            .as_deref()
+            .and_then(|raw| parse_value(key, raw))
+            .map(|(k, _)| catalog.port_permits.contains(&k));
+        let r = Reader {
+            order: Order::LayerBlockLast,
+            provider: "script_catalog.port_permits",
+            scope: "Province",
+            unit: "bool",
+            actual: json!(installed),
+            matches: installed.map(|v| v == (f.raw.as_deref() == Some("yes"))),
+            endpoint: Some("quote_special_ship"),
+            blocked: None,
+        };
+        *t = json!({"eligibility":"未检查","observation":"未检查"});
+        if apply(t, r, winner(Order::LayerBlockLast), f.assignment) {
+            t["eligibility"] = json!(if installed == Some(true) {
+                "仅限港口，还需国家许可与剩余名额"
+            } else {
+                "本段未授予许可"
+            });
+            t["reason"] = json!("local_permit 也可读文化与地方许可，未下单");
+        }
+        return;
+    }
     let campaign = matches!(id, "luck" | "ai_nation") || id.starts_with("difficulty_");
     if !campaign
         && !matches!(
@@ -64,14 +96,26 @@ pub(super) fn observe(
         if super::super::binding(b, f).is_none() {
             return;
         }
-        *t = json!({"provider":"ModifierSource::Campaign","scope":"Country","order":"LayerBlockLastMapped","selection":"被覆盖","assembly":"未选用","eligibility":"未检查","observation":"未检查","reason":"此声明未胜出"});
-        if !winner(Order::LayerBlockLastMapped) {
+        let actual = w.campaign_rules().modifiers.get(id).and_then(|m| m.get(&k));
+        let r = Reader {
+            order: Order::LayerBlockLastMapped,
+            provider: "campaign_rules.modifiers",
+            scope: "Country",
+            unit: "ModifierValue",
+            actual: json!(actual),
+            matches: Some(actual == Some(&v)),
+            endpoint: Some("collect_campaign"),
+            blocked: None,
+        };
+        *t = json!({"eligibility":"未检查","observation":"未检查","options":w.campaign_options(),"control_assigned":w.campaign_control_assigned()});
+        if !apply(t, r, winner(Order::LayerBlockLastMapped), f.assignment) {
             return;
         }
-        t["selection"] = json!("保留");
-        t["assembly"] = json!("未知");
-        t["eligibility"] = json!("未观察到生效来源");
-        t["reason"] = json!("仅有公开来源明细，未模拟改难度或换席");
+        if !w.campaign_control_assigned() {
+            t["eligibility"] = json!("尚未分配控制");
+            return;
+        }
+        t["eligibility"] = json!("当前难度、身份或幸运名单未见对应明细");
         for tag in w.country_tags() {
             if let Some(q) = w.country_modifier_breakdown(tag, k)
                 && let Some(e) = q
@@ -79,9 +123,10 @@ pub(super) fn observe(
                     .iter()
                     .find(|e| matches!(&e.source,ModifierSource::Campaign{block} if block==id))
             {
-                t["actual"] = json!(e.value);
-                t["assembly"] = json!(if e.value == v { "一致" } else { "不一致" });
-                t["consumer"] = json!("country_modifier_breakdown");
+                if e.value != v {
+                    t["observation"] = json!("当前明细与安装值不同");
+                    break;
+                }
                 samples::record(
                     t,
                     json!({"country":tag,"source":e.source,"value":e.value,"options":w.campaign_options()}),
@@ -210,10 +255,39 @@ fn offer(w: &World, tag: &str, date: GameDate) -> Option<Value> {
 fn political(w: &World, id: &str, key: &str, t: &mut Value) {
     if let Some(faction) = key.strip_suffix("_influence") {
         t["target"] = json!("government_factions");
-        if matches!(id, "army_tradition" | "navy_tradition" | "over_extension") {
+        if matches!(
+            id,
+            "army_tradition"
+                | "navy_tradition"
+                | "over_extension"
+                | "war_exhaustion"
+                | "stability"
+                | "absolutism"
+                | "in_golden_era"
+                | "positive_stability"
+                | "negative_stability"
+                | "prestige"
+                | "legitimacy"
+                | "ruler_adm"
+                | "ruler_dip"
+                | "ruler_mil"
+                | "power_projection"
+                | "republican_tradition"
+                | "inverse_republican_tradition"
+                | "devotion"
+                | "inflation"
+                | "corruption"
+                | "bankruptcy"
+                | "war"
+                | "peace"
+        ) {
             t["consumer"] = json!("next_factions");
         }
-        t["reason"] = json!("系数已装配，当前份额不代表本项贡献");
+        t["reason"] = json!(if t["consumer"].is_null() {
+            "未确认派系基数，账户不证明任务、收入或份额变化"
+        } else {
+            "按基数计算后归一，当前份额不代表本项贡献"
+        });
         t["eligibility"] = json!("无对应派系账户");
         for tag in w.country_tags() {
             if let Some(shares) = w.government_factions(tag)

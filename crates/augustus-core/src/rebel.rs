@@ -53,6 +53,8 @@ pub struct RebelRules {
     pub harsh_reduction: u32,
     pub provoke_threshold: u32,
     pub provoke_bonus: u32,
+    pub unrest_per_year: Option<crate::Money>,
+    pub unrest_per_suppression: Option<crate::Money>,
     pub suppression: [u32; 3],
     pub max_suppression: u32,
 }
@@ -71,6 +73,8 @@ impl Default for RebelRules {
             harsh_reduction: 30000,
             provoke_threshold: 50000,
             provoke_bonus: 500,
+            unrest_per_year: None,
+            unrest_per_suppression: None,
             suppression: [250; 3],
             max_suppression: 5000,
         }

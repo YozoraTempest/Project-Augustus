@@ -1381,13 +1381,11 @@ impl OpeningWorld {
             !formal_government_content,
         )?;
         institutions.primitive_technology_groups = primitive_technology_groups;
+        let mut rebel_rules = rebels::load(stack, defines, &macros, &mut script_diagnostics)?;
+        let climate_growth =
+            static_modifiers::local_rates(stack, &mut rebel_rules, &mut script_diagnostics);
         state = state
-            .with_rebel_rules(rebels::load(
-                stack,
-                defines,
-                &macros,
-                &mut script_diagnostics,
-            )?)
+            .with_rebel_rules(rebel_rules)
             .with_hre(hre_rules, hre)
             .with_mission_catalog(missions)
             .with_capital_rules(trade_centers::load(stack, defines)?)
@@ -1425,6 +1423,7 @@ impl OpeningWorld {
             technology_groups,
         };
         let mut rules = natives::load(&content, &opening)?;
+        rules.climate_growth = climate_growth;
         colonies::configure(
             &mut rules,
             &opening.geography,

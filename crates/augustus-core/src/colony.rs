@@ -84,17 +84,9 @@ pub struct ColonySite {
     pub aggressiveness: u32,
     pub ferocity: u32,
     pub climate: Option<String>,
+    pub placement_penalty_bp: i64,
     pub goods: Vec<(String, u32)>,
     pub original_good: Option<String>,
-}
-impl ColonySite {
-    pub fn growth_penalty(&self) -> i64 {
-        match self.climate.as_deref() {
-            Some("tropical" | "arid") => 10,
-            Some("arctic") => 20,
-            _ => 0,
-        }
-    }
 }
 #[derive(Debug, Clone, Serialize)]
 pub struct ColonialNameRule {
@@ -128,6 +120,7 @@ pub struct ColonyRules {
 
     pub initial_population: u32,
     pub annual_growth: u32,
+    pub climate_growth: BTreeMap<String, crate::Money>,
     pub travel_milli: u32,
     pub autonomy_milli: u32,
     pub cooldown_months: u32,
@@ -148,6 +141,7 @@ impl Default for ColonyRules {
             subject_nation_modifiers: Vec::new(),
             initial_population: 10,
             annual_growth: 25,
+            climate_growth: BTreeMap::new(),
             travel_milli: 300,
             autonomy_milli: 50000,
             cooldown_months: 12,

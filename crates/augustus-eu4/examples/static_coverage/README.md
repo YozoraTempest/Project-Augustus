@@ -37,6 +37,14 @@ cargo run --locked -p augustus-eu4 --example static_coverage -- "$EU4_GAME_DIR" 
 
 占领月荒废按省主、控制者是否存在且不同取样，围城沿用省份的围城状态。贸易中心、投资、巨型工程只取满足当前来源条件并可成功报价的对象。属国用结算的条件求值器统计合格关系。天朝修正核对实际来源索引，信仰与政体资源按具体段、资源和分量检查月度来源，保留抑制与支持诊断。战斗的开关和系数来自当前操练或卫队规则，未执行战斗。
 
+## 读取分类和同配置复查
+
+`reader` 仍按有 `consumer` 且无 `blocker` 统计。它只表示代码中有可走的路径。`requires` 说明路径条件，`eligibility` 和 `observation` 记录当前查询。无资格、显式零、被覆盖、无可归因明细分别保留。输出不执行命令、换席、抽选或月结，`settlement` 保持“未执行”。例如港口许可还需国家资格及空余名额，派系当前份额也不能证明本月某一系数改变了归一后的份额。
+
+`reader_origin` 标记本次读取的来源类别。`gameplay_reader` 统计接入公式的入口，`recognized_reader` 统计工具补识别的入口，`state_reader` 统计通过当前资源明细发现的额外路径。它们是当前报告的计数。要计算相对旧版的增加量，用上面的离线脚本对照含“七包读”的表，按原始段、键去重，只在相同配置下归因。若输入是其他 DLC 组合或 Mod，额外入口还可能来自内容变化。旧 JSON 缺少分类时保留“未分类”。单组多个来源的变化留待逐项复核。
+
+三种气候取在建殖民地的年度人口明细，分离主义和驻军读取省动乱明细，黄金时代热情取有资格国家的当前上限。没有目标时保留安装值。热情上限按点对照，样本单位为毫点。商人受谤取未到期国家实例，强势贸易公司取每个合格区域。主动正增益、超额治理惩罚、月增冻结和触顶各自保留限制。多个同源分量不归给单一声明。
+
 ## 宗主、属国与殖民奖励
 
 扫描类型声明时按层、路径处理继承。`copy_from` 同时替换两侧，`modifier_subject = clear` 和 `modifier_overlord = clear` 只清对应侧。普通扣减 `subject_nation` 单独核对。每个命名段按层取末段，段内按映射后的键取末个有效值。工具独立保留引用名，逐类型核对 `economy_rules.subject_benefits` 的 `subject`、`overlord`。即使运行时误删某一侧，也能从声明定位缺项。
@@ -48,7 +56,7 @@ cargo run --locked -p augustus-eu4 --example static_coverage -- "$EU4_GAME_DIR" 
 ## 结算边界
 
 - `aggregate` 标记是否取得来源明细。`consumption` 区分终点已查询、预览、未消费、明确未支持、受限和待查。读取点只到汇总时，消费仍可待查。开局只读，`settlement` 恒为未执行。实际余额与订单使用下面的测试单独核对。
-- 海军传统私掠效率经 `aggregate_reader` 进入国家汇总，私掠分账未支持。旧护教段不能代替分级规则。信仰收入按宗教、资源、段名匹配月度明细，预览与跨月余额分别取数。
+- 海军传统私掠效率经 `aggregate_reader` 进入国家汇总。私掠分账须另核对规则启用、任务、节点权重、分配与当月账单。旧护教段不能代替分级规则。信仰收入按宗教、资源、段名匹配月度明细，预览与跨月余额分别取数。
 - `accounts` 按当日、机制和资源统计机制合格国家数、实际存行数和可查询余额数。默认余额可以省略存行，支持被阻断时也可能已有机制资格。单国样本另列日期、余额、冻结状态和是否存行。主动正增系数不计作月增，抑制和触顶分别看来源及整月账。月初先更新的政治状态可能改变随后实收。
 
 离线脚本支持历史的“主状态／工具有效”和“五轮／五轮旧口径”列。缺少块行号时仍核对文件与字段行。原始 CSV 列序保留，新增信息追加在末尾。
@@ -65,14 +73,14 @@ cargo run --locked -p augustus-eu4 --example static_coverage -- "$EU4_GAME_DIR" 
 
 - 异端和异教容量按省份现任所有者、国教、省份宗教及两者宗教组匹配。`before_penalty` 为省级原始合计，`capacity` 为国家容量，`result` 直接读取 `province_tolerance`，保留处罚影响。结果低于容量时无法说明上限已触发。
 - 和平段按整段覆盖。升降自治分别对照经济表，动乱使用有效冷却期内的 `province_unrest_breakdown`。若两种动作的数值相同，只记录无法归因。陆海军传统列出当前合计和可用的上期账户，上期衰减率可能受当时其他修正影响。
-- 雇佣维护区分首都可得的新报价、首个在役合同的签约月价和全军预算。职业度修正按照实际启用区间读取，低段签约和后备、高段围城分别核对。难度、幸运和 AI 身份只接受同名 `Campaign` 来源，没有公开明细时保持未知。工具不会替观察对象分配席位、重抽幸运或推进日期。
+- 雇佣维护区分首都可得的新报价、首个在役合同的签约月价和全军预算。职业度修正按照实际启用区间读取，低段签约和后备、高段围城分别核对。难度、幸运和 AI 身份先核对 `campaign_rules.modifiers` 的同段同键安装值，再以当前席位的同名 `Campaign` 明细取样。未分配控制时只有配置与装配信息。工具不会替观察对象分配席位、重抽幸运或推进日期。
 - 派系影响力和特殊配额系数从 `political_rates` 读取。当前份额来自 `government_factions`。特殊陆海配额列容量、队列、在役和空闲，未证明具体港口或兵源可用。当前总量不能反推出单条系数的净贡献。
 
 ## 政体资源
 
 `counts.power_defined` 是可由本次政府目录消解的键，`power_assembled` 还须在本段最终声明中找到资源、分量和值。子集 `country_power` 取自已装配的国家段。其 `_blocked`、`_suppressed`、`_available` 分别表示资源支持受阻、支持但全局月增关闭、支持且未受该开关抑制。普通 `blocked` 保留原口径，包含抑制。未阻断仍要检查具体国家的机制资格与基数。俄国现代化在已核实通胀来源时可预览。通胀为零时可以有规则而没有该项样本，来源未核实时仍需查看具体阻断。
 
-国家段使用当前资源索引与国家实时比例，乘后舍入至微点。传统的月度预览读取当前传统，月结使用同日衰减前余额并向零截至毫点。海军传统的私掠分账未支持。`kind` 为 `monthly` 时，`sample.source` 是本来源分量，`projected_delta` 是整个账户预计变动，冻结或触顶都可能使它为零。`kind` 为 `gain` 时，`gain_total` 是主动正增的合计系数，不计入月增。冻结和触顶只描述样本账户。
+国家段使用当前资源索引与国家实时比例，乘后舍入至微点。传统的月度预览读取当前传统，月结使用同日衰减前余额并向零截至毫点。海军传统的私掠效率明细不能证明私掠收入。`kind` 为 `monthly` 时，`sample.source` 是本来源分量，`projected_delta` 是整个账户预计变动，冻结或触顶都可能使它为零。`kind` 为 `gain` 时，`gain_total` 是主动正增的合计系数，不计入月增。冻结和触顶只描述样本账户。
 
 若要核对跨月实收，可用有 Domination 的本地安装运行下列测试。测试使用独立国家和当前安装目录的实际机制，每次只撤下一个自动来源，再比较下月余额及微点余量。开局导出本身不会推进日期。
 
@@ -119,7 +127,7 @@ cargo test --locked -p augustus-eu4 --test static_coverage -- --ignored --nocapt
 |real_exhaustion_project_times|本机七包开局检查四项厌战来源、步骑和四类舰船的工期。|
 |coverage_distinguishes_zero_removal_and_invalid_capacity_from_double_counting|覆盖检查自身的反例。模拟 DLC 和 Mod 反向文件名，验证有键继承和整段清除、零、非法、明确未支持，用公开规则分别丢掉专用值和恢复普通表重复，检查两种诊断。|
 |named_benefits_follow_both_sides_and_current_conditions|反向层序与路径、继承、清除、条件引用、关系撤销、城市数门槛及宗主表缺项，核对双方陆军上限。|
-|privateering_aggregate_does_not_imply_a_payout|海军传统增减前后只查国家私掠效率，保留分账阻断。|
+|privateering_aggregate_does_not_imply_a_payout|海军传统增减前后只查国家私掠效率，未启用任务时保留分账阻断。|
 |heathen_capacity_tracks_the_current_owner_and_province_religion|异教容量为零和非零时，同时核对国家汇总与省份实际容忍。|
 |cooldown_unrest_is_scoped_to_the_active_action_and_expires|自治升降和冷却截止日的动乱。|
 |campaign_entries_follow_the_actual_roster_without_assigning_an_inactive_source|未分配控制、玩家与 AI 互换后的困难和幸运来源。|

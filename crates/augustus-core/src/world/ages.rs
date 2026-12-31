@@ -97,11 +97,23 @@ impl World {
                 self.change_log.mark(D::AGES);
             }
         }
+        let mut expired = Vec::new();
         for (tag, state) in &mut self.ages.countries {
             if state.golden_age_until.is_some_and(|until| date >= until) {
                 state.golden_age_until = None;
-                self.change_log.country(D::AGES | D::MODIFIERS, tag);
+                expired.push(tag.clone());
             }
+        }
+        for tag in expired {
+            self.golden_age_changed(&tag);
+        }
+    }
+
+    fn golden_age_changed(&mut self, tag: &str) {
+        self.change_log.country(D::AGES | D::MODIFIERS, tag);
+        if self.uses_revolutionary_zeal(tag) {
+            self.refresh_revolution_authority(tag);
+            self.change_log.country(D::REVOLUTION, tag);
         }
     }
 
@@ -308,7 +320,7 @@ impl World {
             .checked_add_months(u32::from(self.age_rules.golden_era_years) * 12)
             .or_else(|| GameDate::new(i16::MAX, 12, 31))
             .filter(|end| *end > date);
-        self.change_log.country(D::AGES | D::MODIFIERS, tag);
+        self.golden_age_changed(tag);
         emit(sink, date, || EventKind::GoldenAgeStarted {
             country: tag.into(),
         });

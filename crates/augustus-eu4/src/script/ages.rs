@@ -64,7 +64,26 @@ pub(crate) fn compile(
                         &mut rules.objective_monthly_splendor,
                     );
                 }
-                "in_golden_era" => rules.golden_era_modifiers = c.modifiers(f),
+                "in_golden_era" => {
+                    rules.golden_era_zeal_milli = f
+                        .fields
+                        .iter()
+                        .rev()
+                        .find(|v| v.key == "max_revolutionary_zeal")
+                        .and_then(|v| {
+                            let amount =
+                                (v.op == Operator::Equal).then(|| v.number(1000)).flatten();
+                            if amount.is_none() {
+                                c.invalid(v);
+                            }
+                            amount
+                        });
+                    let mut ordinary = f.clone();
+                    ordinary
+                        .fields
+                        .retain(|v| v.key != "max_revolutionary_zeal");
+                    rules.golden_era_modifiers = c.modifiers(&ordinary);
+                }
                 "absolutism" => rules.absolutism_modifiers = c.modifiers(f),
                 _ => (),
             }

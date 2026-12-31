@@ -1230,13 +1230,14 @@ impl World {
         if key == ModifierKey::GlobalColonialGrowth
             && let Some(site) = self.colony_rules.sites.get(&id)
             && let Some(climate) = &site.climate
+            && let Some(&growth) = self.colony_rules.climate_growth.get(climate)
         {
             modifiers.push(crate::ModifierEntry {
                 scope: crate::ModifierScope::Province,
                 source: crate::ModifierSource::Climate {
                     id: climate.clone(),
                 },
-                value: crate::ModifierValue::Flat(Money::from(-site.growth_penalty())),
+                value: crate::ModifierValue::Flat(growth),
             });
         }
         if matches!(

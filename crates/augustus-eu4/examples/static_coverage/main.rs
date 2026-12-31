@@ -123,6 +123,19 @@ fn counts(rows: &[serde_json::Value]) -> serde_json::Value {
                     "reader",
                     t["consumer"].is_string() && t["blocker"].is_null(),
                 ),
+                (
+                    "gameplay_reader",
+                    t["reader_origin"] == "玩法接入" && t["blocker"].is_null(),
+                ),
+                (
+                    "recognized_reader",
+                    t["reader_origin"] == "工具识别" && t["blocker"].is_null(),
+                ),
+                (
+                    "state_reader",
+                    t["reader_origin"] == "当前状态" && t["blocker"].is_null(),
+                ),
+                ("preview", t["consumption"] == "预览"),
                 ("sample", !t["sample"].is_null() || !f["sample"].is_null()),
                 ("aggregate_detail", t["aggregate"] == "已见明细"),
                 ("endpoint_query", t["consumption"] == "终点已查询"),

@@ -51,7 +51,7 @@ impl World {
         let base = (50_000 * coverage.completed)
             .checked_div(coverage.eligible)
             .unwrap_or(0) as i32;
-        let mut bonus =
+        let mut bonus: i32 =
             if self.has_reform(tag, "junior_revolutionary_republic_reform") == Some(true) {
                 25_000
             } else {
@@ -63,10 +63,10 @@ impl World {
             .get(tag)
             .is_some_and(|a| a.golden_age_until.is_some())
         {
-            bonus += 10_000;
+            bonus = bonus.saturating_add(self.age_rules.golden_era_zeal_milli.unwrap_or_default());
         }
         if self.has_revolutionary_ideas(tag) {
-            bonus += 5000;
+            bonus = bonus.saturating_add(5000);
         }
         AuthorityRules {
             absolutism_enabled: self.is_absolutism_active(),

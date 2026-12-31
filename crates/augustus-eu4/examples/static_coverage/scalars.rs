@@ -33,6 +33,41 @@ pub(super) fn read(w: &World, b: &str, f: &Field) -> Option<Reader> {
     let drill = |reader: Reader| reader.gate(!g.cradle, "操练规则未启用");
     let guard = |reader: Reader| reader.gate(!g.emperor, "革命卫队未启用");
     Some(match (b, k) {
+        ("arctic" | "tropical" | "arid", "local_colonial_growth") => scalar(
+            LayerBlockLast,
+            "colony_rules.climate_growth",
+            province,
+            "people/year",
+            w.colony_rules().climate_growth.get(b).copied(),
+        )
+        .endpoint("colony_annual_growth"),
+        ("nationalism", "local_unrest") => scalar(
+            LayerBlockLast,
+            "rebel_rules.unrest_per_year",
+            province,
+            "points/year",
+            w.rebel_rules().unrest_per_year,
+        )
+        .endpoint("province_unrest_breakdown"),
+        ("friendly_regiments", "local_unrest") => scalar(
+            LayerBlockLast,
+            "rebel_rules.unrest_per_suppression",
+            province,
+            "points/suppression",
+            w.rebel_rules().unrest_per_suppression,
+        )
+        .endpoint("province_unrest_breakdown"),
+        ("in_golden_era", "max_revolutionary_zeal") => scalar(
+            LayerBlockLast,
+            "age_rules.golden_era_zeal_milli",
+            country,
+            "points",
+            w.age_rules()
+                .golden_era_zeal_milli
+                .map(|v| Money::new(v.into(), 3)),
+        )
+        .gate(!w.revolution_enabled(), "革命未启用")
+        .endpoint("max_revolutionary_zeal"),
         ("autonomy_increased" | "autonomy_decreased", "local_unrest") => {
             let (provider, actual) = if b == "autonomy_increased" {
                 (

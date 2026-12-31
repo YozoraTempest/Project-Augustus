@@ -722,7 +722,8 @@ fn exhaustion_tracks_current_owner_points_and_winning_block() {
         ("a", "", true, false, None),
     ] {
         let mut text = String::from(
-            "all_nations = { land_forcelimit = 6 }
+            "friendly_regiments = { local_unrest = -1 }
+             all_nations = { land_forcelimit = 6 }
              development = { land_forcelimit = 0.1 }
              base_values = { global_manpower = 12 global_unrest = 2 }",
         );
@@ -814,7 +815,7 @@ fn exhaustion_tracks_current_owner_points_and_winning_block() {
 fn exhaustion_is_live_for_commands_but_only_monthly_for_rebel_progress() {
     use augustus_core::{Command, SavedGame, Simulation, World};
     let (rules, _dir) = layer("strain", &[
-        ("common/static_modifiers/strain.txt", "base_values = { global_unrest = -10 war_exhaustion = -0.5 } war_exhaustion = { global_unrest = 4 }"),
+        ("common/static_modifiers/strain.txt", "nationalism = { local_unrest = 0.5 } friendly_regiments = { local_unrest = -1 } base_values = { global_unrest = -10 war_exhaustion = -0.5 } war_exhaustion = { global_unrest = 4 }"),
         ("common/ideas/strain.txt","civic = { free = yes trigger = { tag = FRA } start = { global_unrest = -1 } }"),
         ("common/event_modifiers/strain.txt","vigil = { global_unrest = 0.75 }"),
         ("common/rebel_types/strain.txt", "particularist_rebels = { infantry = 1 }"),
@@ -911,7 +912,9 @@ fn exhaustion_is_live_for_commands_but_only_monthly_for_rebel_progress() {
             .into_iter()
             .map(|p| world.province_unrest(p, sim.clock().date()).unwrap())
             .sum();
-        assert_eq!(Money::from(f.total_unrest_milli), total * Money::from(1000));
+        // 3.917 年 × 0.5 保留到省级合计，派系账按省舍入至毫点（中点取偶）。
+        assert_eq!(total, Money::new(182085, 4));
+        assert_eq!(f.total_unrest_milli, 18208);
         assert_eq!(world.rebels().rng.state(), w.rebels().rng.state());
     }
 }
@@ -4294,3 +4297,5 @@ mod power_accounts;
 mod local_yields;
 #[path = "static_coverage/war_costs.rs"]
 mod war_costs;
+#[path = "static_coverage/local_rates.rs"]
+mod local_rates;

@@ -116,6 +116,10 @@ impl World {
         self.campaign.options = options;
         Ok(())
     }
+    pub fn campaign_control_assigned(&self) -> bool {
+        self.campaign.control.is_some()
+    }
+
     pub fn campaign_options(&self) -> CampaignOptions {
         self.campaign.options
     }
