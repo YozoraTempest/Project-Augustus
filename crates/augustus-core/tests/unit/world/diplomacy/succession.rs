@@ -30,8 +30,10 @@ fn realm() -> World {
     );
     government.reforms.insert(
         "crown".into(),
-        serde_json::from_value(serde_json::json!({"id":"crown","flags":{"royal_marriage":true}}))
-            .unwrap(),
+        serde_json::from_value(
+            serde_json::json!({"id":"crown","flags":{"royal_marriage":true,"heir":true}}),
+        )
+        .unwrap(),
     );
     let tags = ["AAA", "BBB", "CCC"];
     let mut provinces = std::collections::BTreeMap::new();
@@ -459,4 +461,50 @@ fn occupation_exhaustion_follows_the_owner_until_liberation() {
     w.set_province_controller(2, "BBB");
     w.settle_monthly_politics();
     assert_eq!(w.country("BBB").unwrap().war_exhaustion_milli, 500);
+}
+
+#[test]
+fn marriage_feeds_posted_diplomats_and_heir_rolls_until_death() {
+    use crate::court::Role;
+    let mut w = realm();
+    for tag in ["AAA", "BBB", "CCC"] {
+        let mut young = w.country(tag).unwrap().monarch.clone().unwrap();
+        young.birth_date = Some(day(1485));
+        w.appoint(tag, Role::Ruler, young, Default::default());
+    }
+    assert_eq!(w.government_flag_at("AAA", "heir", day(1510)), Some(true));
+    w.diplomacy_rules.marriage_modifiers.insert(
+        ModifierKey::ImproveRelationModifier,
+        ModifierValue::Permille(10),
+    );
+    act(&mut w, "AAA", "BBB", A::RoyalMarriage);
+    let prior = w.opinion_milli("CCC", "AAA").unwrap();
+    w.execute(
+        Command::SendImproveRelations {
+            actor: "AAA".into(),
+            target: "CCC".into(),
+        },
+        day(1510),
+    )
+    .unwrap();
+    w.settle_monthly_diplomacy(day(1510).checked_add_months(1).unwrap(), None);
+    assert_eq!(w.opinion_milli("CCC", "AAA"), Some(prior + 3030));
+
+    // 同一月、同一随机流，仅改变联姻段内继承人几率。
+    for (rate, born) in [(-1000, false), (60000, true)] {
+        let mut branch = w.clone();
+        branch
+            .diplomacy_rules
+            .marriage_modifiers
+            .insert(ModifierKey::HeirChance, ModifierValue::Permille(rate));
+        branch.monthly_court(&[], day(1510), None);
+        assert_eq!(branch.person_id("AAA", Role::Heir).is_some(), born);
+    }
+    let input = w.succession_actor("BBB", &[]);
+    resolve_monarch_death_succession(&mut w, &input, day(1511)).unwrap();
+    assert!(!w.diplomacy.married("AAA", "BBB"));
+    assert_eq!(
+        w.country_rate("AAA", ModifierKey::ImproveRelationModifier),
+        0
+    );
 }

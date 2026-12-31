@@ -57,7 +57,12 @@ fn complex_world_moves_live_references_once() {
             selected_on: date(),
         });
     w.diplomacy.add_alliance("AAA", "BBB");
+    let key = crate::ModifierKey::HeirChance;
+    w.diplomacy_rules
+        .marriage_modifiers
+        .insert(key, crate::ModifierValue::Permille(50));
     w.diplomacy.add_historical_marriage("AAA", "BBB", date());
+    assert_eq!(w.country_rate("AAA", key), 50);
     w.diplomacy.grant_military_access("BBB", "AAA");
     w.diplomacy.add_subject("AAA", "DDD", SubjectKind::Vassal);
     w.diplomacy.add_claim("AAA", 3);
@@ -100,6 +105,9 @@ fn complex_world_moves_live_references_once() {
     assert!(w.diplomacy.has_military_access("BBB", "ZZZ"));
     assert!(!w.diplomacy.has_military_access("ZZZ", "BBB"));
     assert!(w.diplomacy.married("BBB", "ZZZ"));
+    assert_eq!(w.country_rate("ZZZ", key), 50);
+    assert_eq!(w.country_rate("BBB", key), 50);
+    assert_eq!(w.country_rate("AAA", key), 0);
     assert_eq!(w.diplomacy.subjects["DDD"].overlord, "ZZZ");
     assert!(w.diplomacy.has_claim("ZZZ", 3));
     assert!(w.is_rival("CCC", "ZZZ"));
