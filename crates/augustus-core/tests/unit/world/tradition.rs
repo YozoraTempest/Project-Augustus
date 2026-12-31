@@ -1018,6 +1018,33 @@ fn march_times_use_destination_control_for_quotes_ai_and_actual_arrivals() {
     assert_eq!(batch_days(&neutral), Some(30));
 
     let opening = war().with_economy_rules(rates);
+    let mut wet = opening.economy_rules().clone();
+    let window = crate::climate::SeasonWindow {
+        start: [12, 31],
+        end: [12, 31],
+    };
+    wet.weather.monsoon.insert(4, ("rain".into(), vec![window]));
+    wet.weather.effects.insert(
+        "rain".into(),
+        [(LocalHostileMovementSpeed, ModifierValue::Permille(-500))].into(),
+    );
+    let mut seasonal = opening.clone().with_economy_rules(wet);
+    assert_eq!(batch_days(&seasonal), Some(30));
+    assert_eq!(quote(&seasonal).arrives_on(), arrival(30));
+    damage(&mut seasonal, 4, 40);
+    assert_eq!(batch_days(&seasonal), Some(60));
+    assert_eq!(quote(&seasonal).arrives_on(), arrival(60));
+    seasonal.move_army("AAA", 1, 4, date()).unwrap();
+    Simulation::new(date()).advance_days(&mut seasonal, 1, None);
+    assert_eq!(batch_days(&seasonal), Some(25));
+    assert_eq!(
+        seasonal.armies()[&1]
+            .movement
+            .as_ref()
+            .unwrap()
+            .arrives_on(),
+        arrival(60)
+    );
     let mut w = opening.clone();
     damage(&mut w, 1, 100);
     assert_eq!(quote(&w).arrives_on(), arrival(20));

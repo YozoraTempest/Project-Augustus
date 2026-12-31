@@ -51,6 +51,7 @@ pub struct PrivateeringRules {
 
 #[derive(Debug, Clone, Serialize)]
 pub struct EconomyRules {
+    pub weather: crate::climate::ClimateRules,
     pub local_yields:
         BTreeMap<crate::LocalYieldSource, BTreeMap<ModifierKey, crate::ModifierValue>>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -143,6 +144,7 @@ pub struct EconomyRules {
 impl Default for EconomyRules {
     fn default() -> Self {
         Self {
+            weather: Default::default(),
             local_yields: BTreeMap::new(),
             infrastructure: None,
             war_taxes_monthly_mil: 2,

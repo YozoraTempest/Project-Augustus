@@ -17,6 +17,7 @@ pub struct DeclaredArea {
 pub(crate) struct LabelRegions {
     pub(super) areas: BTreeMap<u32, u32>,
     per_province: Vec<u32>,
+    pub(crate) monsoons: BTreeMap<u32, Vec<augustus_core::climate::SeasonWindow>>,
     keys: Vec<String>,
     area_keys: Vec<String>,
     members: Vec<Vec<u32>>,
@@ -105,6 +106,22 @@ impl LabelRegions {
             self.keys.push(name.read_string());
             let bad = |e: jomini::DeserializeError| Error::invalid(&file.path, e.to_string());
             for (field, _, list) in v.read_object().map_err(bad)?.fields() {
+                if field.read_str() == "monsoon" {
+                    let dates = list
+                        .read_array()
+                        .map_err(bad)?
+                        .values()
+                        .map(|item| item.read_string().map_err(bad))
+                        .collect::<Result<Vec<_>, _>>()?;
+                    let [start, end] = dates.as_slice() else {
+                        return Err(Error::invalid(&file.path, "expected two monsoon dates"));
+                    };
+                    self.monsoons.entry(region).or_default().push(
+                        super::seasons::window(start, end)
+                            .map_err(|err| Error::invalid(&file.path, err))?,
+                    );
+                    continue;
+                }
                 if field.read_str() != "areas" {
                     continue;
                 }

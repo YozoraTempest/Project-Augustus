@@ -183,21 +183,31 @@ impl World {
     // 通行资格由调用方判断。中立借道不构成同盟，占领后以目的省控制方为准。
     fn destination_movement_rate(&self, country: &str, to: u32) -> i64 {
         use crate::ModifierKey::{LocalFriendlyMovementSpeed, LocalHostileMovementSpeed};
-        self.scaled_devastation_by(to, None, || {
-            let controller = self.provinces[&to].controller.as_deref()?;
-            let key = if self.hostile_control(country, controller) {
-                LocalHostileMovementSpeed
-            } else if self.same_war_side(country, controller)
-                || self.diplomacy.allied(country, controller)
-                || self.diplomacy.subject_pair(country, controller)
-            {
-                LocalFriendlyMovementSpeed
-            } else {
-                return None;
-            };
-            self.economy_rules.devastation_permille.get(&key).copied()
-        })
-        .unwrap_or_default()
+        let Some(controller) = self.provinces[&to].controller.as_deref() else {
+            return 0;
+        };
+        let key = if self.hostile_control(country, controller) {
+            LocalHostileMovementSpeed
+        } else if self.same_war_side(country, controller)
+            || self.diplomacy.allied(country, controller)
+            || self.diplomacy.subject_pair(country, controller)
+        {
+            LocalFriendlyMovementSpeed
+        } else {
+            return 0;
+        };
+        let damage = self
+            .scaled_devastation_by(to, None, || {
+                self.economy_rules.devastation_permille.get(&key).copied()
+            })
+            .unwrap_or_default();
+        self.economy_rules
+            .weather
+            .values(to, key, self.modifier_date)
+            .fold(damage, |total, (_, value)| match value {
+                crate::ModifierValue::Permille(rate) => total.saturating_add(rate),
+                _ => total,
+            })
     }
 
     /// 已知相邻距离及部队速度时的单段天数。完整路线、通行与改道使用 quote_movement。
@@ -1076,15 +1086,16 @@ impl World {
         } else {
             !self.land_conditions.devastation.is_empty()
         };
-        damaged
-            && [LocalFriendlyMovementSpeed, LocalHostileMovementSpeed]
-                .into_iter()
-                .any(|key| {
-                    self.economy_rules
-                        .devastation_permille
-                        .get(&key)
-                        .is_some_and(|&rate| rate != 0)
-                })
+        !self.economy_rules.weather.monsoon.is_empty()
+            || damaged
+                && [LocalFriendlyMovementSpeed, LocalHostileMovementSpeed]
+                    .into_iter()
+                    .any(|key| {
+                        self.economy_rules
+                            .devastation_permille
+                            .get(&key)
+                            .is_some_and(|&rate| rate != 0)
+                    })
     }
 
     fn travel_entry(&self, country: &str, province: u32, local_speed: bool) -> TravelEntry {

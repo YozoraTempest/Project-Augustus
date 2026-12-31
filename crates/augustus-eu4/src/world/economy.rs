@@ -100,7 +100,8 @@ fn load_layered_modifiers(
                     | "expanded_infrastructure"
                     | "prosperity"
             );
-            if !ordinary_block && yield_source.is_none() {
+            let weather = static_modifiers::weather_block(&block);
+            if !ordinary_block && !weather && yield_source.is_none() {
                 continue;
             }
             script::equal(&file, operator, &block)?;
@@ -194,10 +195,12 @@ fn load_layered_modifiers(
                 }
                 continue;
             }
-            if matches!(
-                block.as_ref(),
-                "occupied" | "under_siege" | "devastation" | "prosperity"
-            ) {
+            if weather
+                || matches!(
+                    block.as_ref(),
+                    "occupied" | "under_siege" | "devastation" | "prosperity"
+                )
+            {
                 let rates = read_modifier_values(
                     &file,
                     &object,
@@ -210,6 +213,10 @@ fn load_layered_modifiers(
                         ) == Some(StaticBinding::Modifier(key))
                     },
                 )?;
+                if weather {
+                    rules.weather.effects.insert(block.into_owned(), rates);
+                    continue;
+                }
                 let permille = |key| match rates.get(&key) {
                     Some(ModifierValue::Permille(rate)) => Some(*rate),
                     _ => None,
@@ -361,6 +368,7 @@ pub(super) fn load(
     content: &ContentRoot,
     defines: &crate::Defines,
     maintenance: &mut augustus_core::StateMaintenanceRules,
+    weather: augustus_core::climate::ClimateRules,
 ) -> Result<(EconomyRules, ModifierValues), Error> {
     let economy = |key| {
         defines
@@ -369,6 +377,7 @@ pub(super) fn load(
     };
     let threshold = defines.money("NEconomy", "TRADE_PROPAGATE_THRESHOLD")?;
     let mut rules = EconomyRules {
+        weather,
         overextension_modifiers: BTreeMap::new(),
         war_taxes_monthly_mil: defines.u32("NCountry", "PS_RAISE_WAR_TAXES")?.unwrap_or(2),
         war_taxes_min_mil: defines

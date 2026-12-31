@@ -36,6 +36,21 @@ pub(crate) fn campaign_block(block: &str) -> bool {
     )
 }
 
+pub fn weather_block(block: &str) -> bool {
+    matches!(
+        block,
+        "arctic"
+            | "arid"
+            | "tropical"
+            | "mild_winter"
+            | "normal_winter"
+            | "severe_winter"
+            | "mild_monsoon"
+            | "normal_monsoon"
+            | "severe_monsoon"
+    )
+}
+
 pub fn yield_source(block: &str) -> Option<augustus_core::LocalYieldSource> {
     use augustus_core::LocalYieldSource::*;
     Some(match block {
@@ -91,6 +106,19 @@ pub fn resolve_binding(block: &str, field: &str, scope: ModifierScope) -> Option
     use ModifierKey::*;
     use StaticBinding::*;
     if scope == ModifierScope::Province {
+        if weather_block(block) {
+            return match field {
+                "supply_limit_modifier" if !block.ends_with("_monsoon") => {
+                    Some(Modifier(SupplyLimitModifier))
+                }
+                "local_hostile_attrition" => Some(Modifier(HostileAttrition)),
+                "local_development_cost" if matches!(block, "tropical" | "arctic" | "arid") => {
+                    Some(Modifier(LocalDevelopmentCost))
+                }
+                field if block.ends_with("_monsoon") => movement_key(field).map(Modifier),
+                _ => None,
+            };
+        }
         if block == "expanded_infrastructure" {
             return infrastructure_key(field).map(Modifier);
         }
@@ -346,6 +374,9 @@ fn movement_key(field: &str) -> Option<ModifierKey> {
 /// 普通修正的单位转换。专用基础仍由领域读取器校验。
 pub fn parse_value(field: &str, raw: &str) -> Option<(ModifierKey, ModifierValue)> {
     match field {
+        "local_hostile_attrition" => {
+            return script::modifier_value(ModifierKey::HostileAttrition, field, raw);
+        }
         "fort_level" => {
             return Some((
                 ModifierKey::FortLevel,
