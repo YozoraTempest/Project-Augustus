@@ -4293,6 +4293,8 @@ mod readers;
 #[path = "static_coverage/power_accounts.rs"]
 mod power_accounts;
 
+#[path = "static_coverage/infrastructure.rs"]
+mod infrastructure;
 #[path = "static_coverage/local_rates.rs"]
 mod local_rates;
 #[path = "static_coverage/local_yields.rs"]

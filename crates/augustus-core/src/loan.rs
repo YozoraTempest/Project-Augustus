@@ -55,6 +55,8 @@ pub struct EconomyRules {
         BTreeMap<crate::LocalYieldSource, BTreeMap<ModifierKey, crate::ModifierValue>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub privateering: Option<PrivateeringRules>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub infrastructure: Option<crate::InfrastructureRules>,
     pub war_taxes_monthly_mil: u32,
     pub war_taxes_min_mil: u32,
     pub goods_produced_per_dev: Money,
@@ -142,6 +144,7 @@ impl Default for EconomyRules {
     fn default() -> Self {
         Self {
             local_yields: BTreeMap::new(),
+            infrastructure: None,
             war_taxes_monthly_mil: 2,
             war_taxes_min_mil: 0,
             goods_produced_per_dev: Money::new(20, 2),

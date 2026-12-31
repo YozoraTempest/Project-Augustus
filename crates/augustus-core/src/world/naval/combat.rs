@@ -552,6 +552,14 @@ impl World {
         }
     }
 
+    /// Existing hull recovery per combat tick, in thousandths of full strength.
+    fn port_repair_points(&self, id: u32) -> u32 {
+        self.province_modifier_breakdown(id, crate::ModifierKey::LocalShipRepair)
+            .map_or(0, |m| {
+                ((1000 + m.permille_total) * 30 / 1000).clamp(0, 1000) as u32
+            })
+    }
+
     fn recover_or_retreat_fleet(&mut self, id: u32, date: GameDate) {
         let fleet = &self.fleets()[&id];
         let port = self.controls_port(&fleet.country, fleet.province);
@@ -594,12 +602,17 @@ impl World {
         ) * if port { 80 } else { 20 }
             / 1000)
             .min(1000) as u32;
+        let repair = if port && !fleet.condition.is_empty() {
+            self.port_repair_points(fleet.province)
+        } else {
+            0
+        };
         let fleet = self.naval.fleets.get_mut(&id).unwrap();
         fleet.retreating = false;
         for condition in fleet.condition.values_mut() {
             condition.morale = (condition.morale + recovery).min(1000);
             if port {
-                condition.hull = (condition.hull + 30).min(1000);
+                condition.hull = (condition.hull + repair).min(1000);
             }
         }
         fleet

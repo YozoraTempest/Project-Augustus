@@ -1116,6 +1116,14 @@ impl OpeningWorld {
                     .unwrap_or(augustus_core::Money::new(2, 1)),
             });
         }
+        if !dlcs.contains("Leviathan")
+            || economy_rules
+                .infrastructure
+                .as_ref()
+                .is_some_and(|r| r.effects.is_empty())
+        {
+            economy_rules.infrastructure = None;
+        }
         economy_rules.subject_nation_by_type = subjects.subject_nation;
         economy_rules.subject_benefits = subjects.benefits;
         diplomacy_rules.subject_types = subjects.rules;

@@ -252,6 +252,8 @@ pub(crate) fn parse_modifier_key(key: &str) -> Option<ModifierKey> {
         "move_capital_cost_modifier" => MoveCapitalCostModifier,
         "army_tradition_decay" => ArmyTraditionDecay,
         "navy_tradition_decay" => NavyTraditionDecay,
+        "expand_infrastructure_cost_modifier" => ExpandInfrastructureCost,
+        "allowed_num_of_manufactories" => AllowedNumOfManufactories,
         "allowed_num_of_buildings" => AllowedNumOfBuildings,
         "local_sailors_modifier" => LocalSailorsModifier,
         "num_of_parliament_issues" => NumOfParliamentIssues,
@@ -345,6 +347,7 @@ pub(crate) fn modifier_value(
         || matches!(
             kind,
             Missionaries
+                | AllowedNumOfManufactories
                 | AllowedNumOfBuildings
                 | NumOfParliamentIssues
                 | ArtilleryLevelsAvailableVsFort

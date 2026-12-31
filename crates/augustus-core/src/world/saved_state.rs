@@ -851,6 +851,14 @@ impl World {
             }
         }
         for (id, province) in &mut provinces {
+            if province.infrastructure.is_some_and(|state| {
+                !state.valid()
+                    || !self.is_active_land(*id)
+                    || province.owner.is_none()
+                    || self.economy_rules.infrastructure.is_none()
+            }) {
+                return Err(SaveError::InvalidConstruction(*id));
+            }
             if let Some(definitions) = self.buildings.rules.great_projects.get(id) {
                 if province.great_projects.is_empty() {
                     province.great_projects = definitions

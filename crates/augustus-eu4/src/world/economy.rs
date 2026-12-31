@@ -96,6 +96,7 @@ fn load_layered_modifiers(
                     | "occupied"
                     | "under_siege"
                     | "devastation"
+                    | "expanded_infrastructure"
                     | "prosperity"
             );
             if !ordinary_block && yield_source.is_none() {
@@ -165,6 +166,17 @@ fn load_layered_modifiers(
                 subject = filtered_modifier_values(&file, &object, |name, key| {
                     static_modifiers::country(&block, name) == Some(StaticBinding::Settlement(key))
                 })?;
+                continue;
+            }
+            if block == "expanded_infrastructure" {
+                if let Some(r) = rules.infrastructure.as_mut() {
+                    r.effects = read_modifier_values(
+                        &file,
+                        &object,
+                        static_modifiers::infrastructure_value,
+                        |_, _| true,
+                    )?;
+                }
                 continue;
             }
             if matches!(
@@ -376,6 +388,18 @@ pub(super) fn load(
         ModifierKey::ToleranceOfHeathensCapacity,
     ] {
         rules.base_modifiers.remove(&key);
+    }
+    if let (Some(development_per_level), Some(adm_cost)) = (
+        defines
+            .u32("NCountry", "EXPAND_INFRASTRUCTURE_DEV_LIMIT")?
+            .and_then(std::num::NonZeroU32::new),
+        defines.u32("NGovernment", "EXPAND_INFRASTRUCTURE_ADM_COST")?,
+    ) {
+        rules.infrastructure = Some(augustus_core::InfrastructureRules {
+            development_per_level,
+            adm_cost,
+            effects: BTreeMap::new(),
+        });
     }
     let subject = load_layered_modifiers(content, &mut rules)?;
     if let Some(rate) = defines.money("NEconomy", "BASE_INTERESTS")? {

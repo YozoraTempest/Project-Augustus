@@ -276,6 +276,9 @@ impl<'a> Text<'a> {
                     ("seat_in_parliament".into(), String::new())
                 }
                 ModifierSource::Policy { policy_id } => (policy_id, String::new()),
+                ModifierSource::Infrastructure { levels } => {
+                    ("expanded_infrastructure".into(), format!(" ×{levels}"))
+                }
                 ModifierSource::TradeCompanyInvestment { investment, .. } => (
                     "trade_company_investment".into(),
                     format!(" {}", (self.loc)(&investment).unwrap_or(&investment)),

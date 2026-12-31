@@ -288,6 +288,10 @@ pub fn decode(kind: &str, values: &Map<String, Value>, country: &str) -> Result<
             country,
             institution: text("institution")?,
         },
+        "change_infrastructure" => Command::ChangeInfrastructure {
+            country,
+            expected: args.quoted_expected(&["expected"])?,
+        },
         "develop_province" => Command::DevelopProvince {
             country,
             province: if args.has("province") {

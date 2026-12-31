@@ -91,6 +91,13 @@ pub(crate) struct WorldRestore {
 pub struct SavedGame {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     required_state: Option<RequiredState>,
+    // A top-level field makes v28 readers unaware of paid levels reject the save.
+    #[serde(
+        default,
+        skip_serializing_if = "BTreeMap::is_empty",
+        deserialize_with = "crate::unique_map::deserialize"
+    )]
+    infrastructure_payments: BTreeMap<u32, crate::infrastructure::InfrastructurePayments>,
     campaign: crate::campaign::Campaign,
     court: crate::CourtSyncSnapshot,
     church: crate::ChurchState,
@@ -217,6 +224,7 @@ impl SavedGame {
         let wars = world.clone_wars();
         Self {
             required_state: RequiredState::collect(&countries, &wars),
+            infrastructure_payments: world.infrastructure_payments.clone(),
             court: world.capture_court(),
             campaign: world.campaign.clone(),
             church: world.capture_church_power_and_reformation(),
@@ -333,6 +341,23 @@ impl SavedGame {
                     && self.clock.opening_date <= self.clock.date
             })
             .ok_or(SaveError::InvalidClock)?;
+        let payments = self.infrastructure_payments;
+        let mut count = 0;
+        for (&id, p) in &self.provinces {
+            if let Some(state) = p.infrastructure {
+                count += 1;
+                if !payments
+                    .get(&id)
+                    .zip(content.economy_rules().infrastructure.as_ref())
+                    .is_some_and(|(row, rules)| row.matches(state, rules))
+                {
+                    return Err(SaveError::InvalidConstruction(id));
+                }
+            }
+        }
+        if count != payments.len() {
+            return Err(SaveError::InvalidDomain("infrastructure_payments".into()));
+        }
         let tracked = self.exploration.contains_key(&self.player_country);
         let mut world = content.restore_state(
             self.countries,
@@ -385,6 +410,7 @@ impl SavedGame {
             },
         )?;
         world.monarch_rng = self.monarch_rng;
+        world.infrastructure_payments = payments;
         world.restore_colonies(self.colonies, self.clock.date)?;
         // 军队路线校验依赖已恢复的战争关系和通行权。
         world.restore_navy(self.naval, self.clock.date)?;

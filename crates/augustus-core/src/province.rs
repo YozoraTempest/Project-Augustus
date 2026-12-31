@@ -29,6 +29,12 @@ pub struct Province {
     pub religion: Option<String>,
     pub trade_good: Option<String>,
     pub development: Development,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::infrastructure::present"
+    )]
+    pub(crate) infrastructure: Option<crate::Infrastructure>,
     pub buildings: BTreeSet<String>,
     pub construction: Option<Construction>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
@@ -186,6 +192,7 @@ impl Province {
             religion: None,
             trade_good: None,
             development: Development::default(),
+            infrastructure: None,
             buildings: BTreeSet::new(),
             construction: None,
             great_projects: BTreeMap::new(),

@@ -1624,7 +1624,8 @@ fields!(ProvinceSyncPatch, u32,
     21 => hre,
     22 => trade_company_member,
     23 => revolution,
-    24 => great_projects
+    24 => great_projects,
+    25 => infrastructure
 );
 
 fields!(CountryPublicPatch, u32,

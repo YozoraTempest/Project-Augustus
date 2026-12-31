@@ -191,6 +191,17 @@ impl World {
         }
         for rules in [self.economy_rules(), next] {
             let key = crate::ModifierKey::LocalSailorsModifier;
+            if rules
+                .infrastructure
+                .as_ref()
+                .is_some_and(|r| r.effects.contains_key(&key))
+            {
+                affected.extend(self.naval_rules.ports.keys().filter_map(|id| {
+                    let p = self.provinces.get(id)?;
+                    p.infrastructure.filter(|s| s.levels > 0)?;
+                    p.owner.as_ref()
+                }));
+            }
             if rules.occupied_modifiers.contains_key(&key)
                 || rules.devastation_permille.contains_key(&key)
             {
