@@ -50,6 +50,104 @@ fn opening(stack: &ContentStack) -> Result<OpeningWorld, augustus_eu4::Error> {
 }
 
 #[test]
+fn unmodeled_power_sources_follow_the_last_visible_section() {
+    use augustus_core::{PowerChange, SupportGapCode};
+    let (base, _files) = layer(
+        "mint",
+        &[
+            (
+                "common/governments/mint.txt",
+                "monarchy = { basic_reform = seal }",
+            ),
+            (
+                "common/government_reforms/mint.txt",
+                "seal = { basic_reform = yes monarchy = yes government_abilities = { assay } }",
+            ),
+            (
+                "common/government_mechanics/mint.txt",
+                "assay = { available = { always = yes } powers = { ore = { max = 10 } } }",
+            ),
+            (
+                "history/countries/FRA - Fen.txt",
+                "capital = 2 technology_group = belt government = monarchy",
+            ),
+            (
+                "common/static_modifiers/z.txt",
+                "kiln = { monthly_ore = 0.34 }",
+            ),
+        ],
+    );
+    for (path, patch, reverse, replace, blocked) in [
+        ("a", "kiln = {}", false, false, false),
+        ("a", "kiln = {}", true, false, true),
+        ("z", "kiln = {}", false, false, false),
+        ("a", "kiln = { global_unrest = 1 }", false, false, false),
+        ("a", "kiln = { monthly_ore = 0 }", false, false, false),
+        ("a", "kiln = { monthly_ore = broken }", false, false, true),
+        (
+            "a",
+            "kiln = { ore_gain_modifier = 0.1 } kiln = {}",
+            false,
+            false,
+            false,
+        ),
+        (
+            "a",
+            "kiln = {} kiln = { ore_gain_modifier = 0.1 }",
+            false,
+            false,
+            true,
+        ),
+        ("a", "forge = {}", false, false, true),
+        ("a", "forge = {}", false, true, false),
+        (
+            "a",
+            "kiln = {} forge = { monthly_ore = 0.34 }",
+            false,
+            false,
+            true,
+        ),
+    ] {
+        let (mut top, _top) = layer(
+            "coal",
+            &[
+                (&format!("{DIR}/{path}.txt"), patch),
+                (
+                    "common/static_modifiers/fees.txt",
+                    "base_values = { global_manpower = 8 } all_nations = { land_forcelimit = 4 } development = { land_forcelimit = 0.2 }",
+                ),
+            ],
+        );
+        if replace {
+            top.replace_paths.push(DIR.into());
+        }
+        let mut layers = [base.clone(), top];
+        if reverse {
+            layers.reverse();
+        }
+        let game = opening(&stack(&layers)).unwrap();
+        let date = game.start_date();
+        let mut world = game.into_world();
+        let support = world.script_catalog().power_support("assay", "ore");
+        assert_eq!(
+            support.first_block,
+            blocked.then_some(SupportGapCode::UnverifiedSource),
+            "{patch} reverse={reverse}"
+        );
+        let result = world.change_government_power(
+            "FRA",
+            "assay",
+            "ore",
+            PowerChange::SetMilli(714),
+            date,
+            None,
+            None,
+        );
+        assert_eq!(result.is_err(), blocked, "{result:?} {patch}");
+    }
+}
+
+#[test]
 fn tradition_powers_follow_the_active_reform_and_current_country() {
     use augustus_core::{
         PowerChange, Simulation,

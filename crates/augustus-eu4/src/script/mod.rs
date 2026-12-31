@@ -31,7 +31,7 @@ pub(crate) mod papacy;
 pub(crate) mod parliament;
 mod peace_treaties;
 mod political_rates;
-use political_rates::{compile_political_rates, scan_uncovered_power_modifier_keys};
+use political_rates::scan_uncovered_power_modifier_keys;
 pub(crate) mod personalities;
 pub(crate) mod policies;
 pub mod revolution;
@@ -253,9 +253,10 @@ pub(crate) fn compile_with_macros(
         },
     );
     catalog.enabled_dlcs.clone_from(&dlcs);
-    compile_political_rates(stack, macros, diagnostics, &mut catalog);
     catalog.uncovered_power_modifier_keys = scan_uncovered_power_modifier_keys(
         stack,
+        macros,
+        diagnostics,
         &government_rules,
         &static_compiled,
         &mut catalog,
@@ -443,9 +444,8 @@ pub(crate) fn compile_static_power_sources(
             compiled.insert(f.key.clone());
         },
     );
-    compile_political_rates(stack, macros, diagnostics, catalog);
     catalog.uncovered_power_modifier_keys =
-        scan_uncovered_power_modifier_keys(stack, rules, &compiled, catalog);
+        scan_uncovered_power_modifier_keys(stack, macros, diagnostics, rules, &compiled, catalog);
     link_static_power_sources(catalog, &compiled);
 }
 

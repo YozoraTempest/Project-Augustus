@@ -9,7 +9,7 @@ use crate::encoding::Eu4Tape;
 use jomini::text::Operator;
 
 use augustus_core::ModifierKey;
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 fn apply_permits(block: &Field, local: bool, permits: &mut BTreeSet<ModifierKey>) {
     for field in &block.fields {
@@ -38,11 +38,12 @@ fn culture_permits(block: &Field, permits: &mut BTreeSet<ModifierKey>) {
     }
 }
 
-pub(super) fn compile_political_rates(
+fn compile_political_rates(
     stack: &ContentStack,
     macros: &Macros,
     diagnostics: &mut Vec<ScriptDiagnostic>,
     catalog: &mut ScriptCatalog,
+    mut inspect: impl FnMut(&Field),
 ) {
     // 国家与省份许可分别由主流文化和驻地文化提供，不能把同组所有省份当作本国领土。
     declarations(stack, "common/cultures", macros, diagnostics, |_, group| {
@@ -88,6 +89,7 @@ pub(super) fn compile_political_rates(
         macros,
         diagnostics,
         |c, f| {
+            inspect(f);
             if f.key == "port" {
                 catalog.port_permits.clear();
                 apply_permits(f, true, &mut catalog.port_permits);
@@ -128,12 +130,13 @@ fn collect_generated_key_values(
 ) {
     for field in fields {
         if generated.contains_key(&field.key) {
-            let nonzero = match field.value.as_deref() {
-                Some(raw) => raw
-                    .parse::<augustus_core::Money>()
-                    .map_or(true, |value| !value.is_zero()),
-                None => true,
-            };
+            let nonzero = field.op != Operator::Equal
+                || match field.value.as_deref() {
+                    Some(raw) => raw
+                        .parse::<augustus_core::Money>()
+                        .map_or(true, |value| !value.is_zero()),
+                    None => true,
+                };
             if nonzero {
                 found.insert(field.key.clone());
             }
@@ -250,6 +253,8 @@ fn modernization_privilege(field: &Field) -> Option<Vec<augustus_core::PowerModi
 
 pub(super) fn scan_uncovered_power_modifier_keys(
     stack: &ContentStack,
+    macros: &Macros,
+    diagnostics: &mut Vec<ScriptDiagnostic>,
     rules: &augustus_core::GovernmentRules,
     static_compiled: &std::collections::BTreeSet<String>,
     catalog: &mut ScriptCatalog,
@@ -271,6 +276,48 @@ pub(super) fn scan_uncovered_power_modifier_keys(
         generated.insert(format!("{power_id}_gain_modifier"), ());
     }
     let mut uncovered = std::collections::BTreeSet::new();
+    // 与目录、经济表共用 VFS 层序。先按段覆盖，再合并键，空段也会撤销旧来源。
+    let mut pending = BTreeMap::new();
+    compile_political_rates(stack, macros, diagnostics, catalog, |field| {
+        pending.remove(&field.key);
+        let mut found = BTreeSet::new();
+        if static_compiled.contains(&field.key) {
+            // 已装配段仅消费直接数值；未知嵌套条件仍须拒绝。
+            for child in &field.fields {
+                collect_generated_key_values(&child.fields, &generated, &mut found);
+            }
+        } else {
+            collect_generated_key_values(&field.fields, &generated, &mut found);
+        }
+        if !found.is_empty() {
+            pending.insert(
+                field.key.clone(),
+                found
+                    .into_iter()
+                    .map(|key| {
+                        let known = matches!(
+                            (field.key.as_str(), key.as_str()),
+                            ("knowledge_sharing", MODERN)
+                                | ("scaled_trade_league_leader", AUTHORITY)
+                        ) && field.named(&key).count() == 1
+                            && field.get(&key).is_some_and(|f| f.op == Operator::Equal)
+                            && field
+                                .text(&key)
+                                .and_then(parse_power_modifier_amount)
+                                .is_some();
+                        (key, known)
+                    })
+                    .collect::<Vec<_>>(),
+            );
+        }
+    });
+    for (key, known) in pending.into_values().flatten() {
+        if known {
+            partial.insert(key);
+        } else {
+            uncovered.insert(key);
+        }
+    }
     if generated.is_empty() {
         return uncovered;
     }
@@ -283,11 +330,15 @@ pub(super) fn scan_uncovered_power_modifier_keys(
         "common/government_reforms/",
         "common/government_ranks/",
     ];
+    let mut conditional = BTreeMap::new();
     for path in paths {
         let virtual_path = path.to_string_lossy().replace('\\', "/");
-        if MODELED
-            .iter()
-            .any(|prefix| virtual_path.starts_with(prefix))
+        if virtual_path
+            .strip_prefix("common/static_modifiers/")
+            .is_some_and(|file| !file.contains('/'))
+            || MODELED
+                .iter()
+                .any(|prefix| virtual_path.starts_with(prefix))
         {
             continue;
         }
@@ -313,121 +364,95 @@ pub(super) fn scan_uncovered_power_modifier_keys(
         let Ok(fields) = Field::read(tape.eu4_reader(), 0) else {
             continue;
         };
-        if virtual_path.starts_with("common/static_modifiers/") {
-            for field in &fields {
-                let mut found = std::collections::BTreeSet::new();
-                collect_generated_key_values(&field.fields, &generated, &mut found);
-                if !static_compiled.contains(&field.key) {
-                    for key in found {
-                        if matches!(
-                            (field.key.as_str(), key.as_str()),
-                            ("knowledge_sharing", MODERN)
-                                | ("scaled_trade_league_leader", AUTHORITY)
-                        ) && field
-                            .text(&key)
-                            .and_then(parse_power_modifier_amount)
-                            .is_some()
-                        {
-                            partial.insert(key);
-                        } else {
-                            uncovered.insert(key);
-                        }
-                    }
-                }
-            }
-        } else {
-            let mut found = std::collections::BTreeSet::new();
-            for field in &fields {
-                let trade_bonus = if privileges || advisors {
-                    trade_flag_bonus(field, advisors)
-                } else {
-                    None
-                };
-                if privileges {
-                    catalog.trade_privileges.remove(&field.key);
-                    catalog.modernization_privileges.remove(&field.key);
-                    let mut missing = std::collections::BTreeSet::new();
-                    collect_generated_key_values(
-                        std::slice::from_ref(field),
-                        &generated,
-                        &mut missing,
-                    );
-                    if let Some(values) = modernization_privilege(field)
-                        && !values.is_empty()
-                    {
-                        catalog
-                            .modernization_privileges
-                            .insert(field.key.clone(), values);
-                        missing.remove(MODERN);
-                        missing.remove("russian_modernization_gain_modifier");
-                    }
-                    if let Some(bonus) = trade_bonus {
-                        catalog.trade_privileges.insert(field.key.clone(), bonus);
-                        missing.remove(TRADE);
-                    }
-                    found.extend(missing);
-                } else if advisors {
-                    catalog.trade_advisors.remove(&field.key);
-                    if let Some(bonus) = trade_bonus.as_ref() {
-                        catalog
-                            .trade_advisors
-                            .insert(field.key.clone(), bonus.clone());
-                    }
-                    catalog.modernization_advisors.remove(&field.key);
-                    let mut amount = 0i64;
-                    for child in &field.fields {
-                        if trade_bonus.is_some()
-                            && child.key == "skill_scaled_modifier"
-                            && child
-                                .get("modifier")
-                                .is_some_and(|m| m.get(TRADE).is_some())
-                        {
-                            continue;
-                        }
-                        if child.key == "skill_scaled_modifier"
-                            && let Some(value) = foreign_advisor_growth(child)
-                            && let Some(sum) = amount.checked_add(value)
-                        {
-                            amount = sum;
-                        } else {
-                            collect_generated_key_values(
-                                std::slice::from_ref(child),
-                                &generated,
-                                &mut found,
-                            );
-                        }
-                    }
-                    if amount != 0 {
-                        catalog
-                            .modernization_advisors
-                            .insert(field.key.clone(), amount);
-                    }
-                } else {
-                    collect_generated_key_values(
-                        std::slice::from_ref(field),
-                        &generated,
-                        &mut found,
-                    );
-                }
-            }
-            // 外围来源不产生余额。未核对的目录、Gain 和新增的静态段仍阻断。
-            for key in found {
-                if base.is_some_and(|layer| layer.id == file.layer_id)
-                    && matches!(
-                        (key.as_str(), virtual_path.as_str()),
-                        (
-                            MODERN,
-                            "common/disasters/time_of_troubles.txt"
-                                | "common/technologies/adm.txt"
-                                | "common/technologies/dip.txt"
-                                | "common/technologies/mil.txt"
-                        ) | (AUTHORITY, "common/great_projects/01_monuments.txt")
-                    )
+        if advisors || privileges {
+            let layer = stack.layers().iter().position(|l| l.id == file.layer_id);
+            for field in fields {
+                let id = (advisors, field.key.clone());
+                if conditional
+                    .get(&id)
+                    .is_none_or(|(previous, _)| *previous <= layer)
                 {
-                    partial.insert(key);
-                } else {
-                    uncovered.insert(key);
+                    conditional.insert(id, (layer, field));
                 }
+            }
+            continue;
+        }
+        let mut found = BTreeSet::new();
+        collect_generated_key_values(&fields, &generated, &mut found);
+        // 外围来源不产生余额。未核对的目录、Gain 和新增的静态段仍阻断。
+        for key in found {
+            if base.is_some_and(|layer| layer.id == file.layer_id)
+                && matches!(
+                    (key.as_str(), virtual_path.as_str()),
+                    (
+                        MODERN,
+                        "common/disasters/time_of_troubles.txt"
+                            | "common/technologies/adm.txt"
+                            | "common/technologies/dip.txt"
+                            | "common/technologies/mil.txt"
+                    ) | (AUTHORITY, "common/great_projects/01_monuments.txt")
+                )
+            {
+                partial.insert(key);
+            } else {
+                uncovered.insert(key);
+            }
+        }
+    }
+    for ((advisors, _), (_, field)) in &conditional {
+        let advisors = *advisors;
+        let trade_bonus = trade_flag_bonus(field, advisors);
+        if !advisors {
+            let mut missing = std::collections::BTreeSet::new();
+            collect_generated_key_values(std::slice::from_ref(field), &generated, &mut missing);
+            if let Some(values) = modernization_privilege(field)
+                && !values.is_empty()
+            {
+                catalog
+                    .modernization_privileges
+                    .insert(field.key.clone(), values);
+                missing.remove(MODERN);
+                missing.remove("russian_modernization_gain_modifier");
+            }
+            if let Some(bonus) = trade_bonus {
+                catalog.trade_privileges.insert(field.key.clone(), bonus);
+                missing.remove(TRADE);
+            }
+            uncovered.extend(missing);
+        } else {
+            if let Some(bonus) = trade_bonus.as_ref() {
+                catalog
+                    .trade_advisors
+                    .insert(field.key.clone(), bonus.clone());
+            }
+
+            let mut amount = 0i64;
+            for child in &field.fields {
+                if trade_bonus.is_some()
+                    && child.key == "skill_scaled_modifier"
+                    && child
+                        .get("modifier")
+                        .is_some_and(|m| m.get(TRADE).is_some())
+                {
+                    continue;
+                }
+                if child.key == "skill_scaled_modifier"
+                    && let Some(value) = foreign_advisor_growth(child)
+                    && let Some(sum) = amount.checked_add(value)
+                {
+                    amount = sum;
+                } else {
+                    collect_generated_key_values(
+                        std::slice::from_ref(child),
+                        &generated,
+                        &mut uncovered,
+                    );
+                }
+            }
+            if amount != 0 {
+                catalog
+                    .modernization_advisors
+                    .insert(field.key.clone(), amount);
             }
         }
     }
