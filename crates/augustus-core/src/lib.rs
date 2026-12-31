@@ -145,10 +145,10 @@ pub use diplomacy::{
     AcceptanceFactor, AcceptanceReason, AnnexationCancelReason, AnnexationProgress, BASE_DIPLOMATS,
     BASE_RELATION_SLOTS, DIPLOMAT_RETURN_DAYS, DiplomacyError, DiplomacyRules, DiplomacyState,
     DiplomatPool, DiplomatTask, DiplomaticAction, DiplomaticOffer, DiplomaticOfferKind,
-    DiplomaticQuote, LibertyRules, OpinionModifier, OpinionModifierKind, OpinionRule, OpinionRules,
-    RivalRules, SubjectKind, SubjectRelation, SubjectTargetPermissions, SubjectTypeRules,
-    SubjectUpgradeError, SubjectUpgradeRules, TributaryOffer, WarGoalFactors, WarGoalRules,
-    WarGoalSide,
+    DiplomaticQuote, KnowledgeSharing, LibertyRules, OpinionModifier, OpinionModifierKind,
+    OpinionRule, OpinionRules, RivalRules, SubjectKind, SubjectRelation, SubjectTargetPermissions,
+    SubjectTypeRules, SubjectUpgradeError, SubjectUpgradeRules, TributaryOffer, WarGoalFactors,
+    WarGoalRules, WarGoalSide,
 };
 pub use dirty::{DirtyDomains, WorldChangeLog};
 pub use economy::{CountryFinances, MonthlyBudget, MonthlySettlement};

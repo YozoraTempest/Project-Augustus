@@ -979,6 +979,7 @@ impl OpeningWorld {
         );
         script_diagnostics.append(&mut monument_garrisons.diagnostics);
         construction_rules.great_projects = monument_garrisons.definitions;
+        let mut sharing_growth = None;
         crate::script::declarations(
             stack,
             "common/static_modifiers",
@@ -986,6 +987,12 @@ impl OpeningWorld {
             &mut script_diagnostics,
             |_, field| {
                 let (target, key) = match field.key.as_str() {
+                    "knowledge_sharing" => {
+                        sharing_growth = field
+                            .text("institution_growth")
+                            .and_then(|s| s.parse::<augustus_core::Money>().ok());
+                        return;
+                    }
                     "provincial_tax_income" => (
                         &mut construction_rules.great_project_time_per_tax,
                         "local_great_project_upgrade_time",
@@ -1389,6 +1396,7 @@ impl OpeningWorld {
             country_history.groups,
             !formal_government_content,
         )?;
+        institutions.knowledge_sharing = institutions::knowledge_sharing(defines, sharing_growth)?;
         institutions.primitive_technology_groups = primitive_technology_groups;
         let mut rebel_rules = rebels::load(stack, defines, &macros, &mut script_diagnostics)?;
         let climate_growth =

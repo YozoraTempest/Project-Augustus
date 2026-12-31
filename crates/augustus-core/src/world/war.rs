@@ -1119,6 +1119,7 @@ impl World {
                 .map(String::as_str),
         );
         self.war_state.insert(war);
+        self.prune_sharing(date);
         self.settle_port_stocks(stocks);
         if independence {
             self.sync_shared_sight(attacker, defender);
@@ -1492,6 +1493,7 @@ impl World {
             });
         }
         self.settle_port_stocks(stocks);
+        self.prune_sharing(date);
         for country in self.war_state.active[&war_id]
             .participants(side.opposite())
             .keys()

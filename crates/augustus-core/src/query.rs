@@ -337,7 +337,7 @@ pub struct DiplomacyTarget {
 }
 
 impl DiplomaticAction {
-    pub const ALL: [Self; 22] = [
+    pub const ALL: [Self; 24] = [
         Self::BreakMarriage,
         Self::ClaimThrone,
         Self::AcceptSuccession,
@@ -360,6 +360,8 @@ impl DiplomaticAction {
         Self::RevokeGuarantee,
         Self::OfferMilitaryAccess,
         Self::RevokeMilitaryAccess,
+        Self::OfferKnowledgeSharing,
+        Self::CancelKnowledgeSharing,
     ];
 }
 

@@ -23,6 +23,7 @@ fn realm(diplomacy: DiplomacyState) -> World {
                 let mut province = Province::new(ProvinceKind::Land);
                 province.owner = Some(tag.into());
                 province.controller = Some(tag.into());
+                province.cores.insert(tag.into());
                 province.development.tax = Some(1);
                 province.development.production = Some(1);
                 province.development.manpower = Some(1);
@@ -32,7 +33,11 @@ fn realm(diplomacy: DiplomacyState) -> World {
         [1, 2, 3],
         [],
         common::military_rules(),
-        [],
+        [augustus_core::LandConnection {
+            from: 1,
+            to: 2,
+            distance: 1,
+        }],
     )
     .unwrap()
     .with_diplomacy(diplomacy)
@@ -266,4 +271,127 @@ fn only_the_recipient_can_answer_and_war_invalidates_an_unanswered_marriage() {
     submit(&mut world, 2, 4, reply("BBB", id, false)).unwrap();
     assert!(world.diplomatic_inbox("BBB", date).next().is_none());
     assert!(!world.diplomacy().married("AAA", "BBB"));
+}
+
+fn sharing_realm(date: GameDate, months: u32, rate: i64) -> World {
+    use augustus_core::{
+        InstitutionDef, InstitutionRules, KnowledgeSharingRules, Money,
+        script::{ProvinceGeography, ScriptCatalog, TriggerExpr},
+    };
+    let mut catalog = ScriptCatalog::default();
+    catalog.enabled_dlcs.insert("Rule Britannia".into());
+    realm(Default::default())
+        .with_script_catalog(catalog)
+        .with_visibility_map(
+            [],
+            [("AAA".into(), vec![1, 2]), ("BBB".into(), vec![1, 2])].into(),
+        )
+        .with_age_rules(common::age_rules(), date)
+        .with_script_geography(
+            [(
+                2,
+                ProvinceGeography {
+                    area: Some("coast".into()),
+                    ..Default::default()
+                },
+            )]
+            .into(),
+        )
+        .with_institution_rules(
+            InstitutionRules {
+                knowledge_sharing: Some(KnowledgeSharingRules {
+                    duration_months: months,
+                    income_fraction: Money::new(1, 1),
+                    growth_milli_per_year: rate,
+                }),
+                definitions: vec![InstitutionDef {
+                    id: "printing".into(),
+                    historical_start_year: 1444,
+                    historical_start_province: Some(1),
+                    trade_company_efficiency: None,
+                    bonus: vec![],
+                    history_trigger: TriggerExpr::ProvinceId(1),
+                    can_start: TriggerExpr::Always(false),
+                    can_embrace: TriggerExpr::Always(true),
+                    spread_rules: vec![],
+                }],
+                ..Default::default()
+            },
+            date,
+        )
+}
+
+#[test]
+fn sharing_moves_one_fee_and_only_advances_the_recipient_until_expiry() {
+    use augustus_core::{Money, SavedGame};
+    let date = GameDate::new(1450, 1, 31).unwrap();
+    for rate in [0, 6000, 12000] {
+        let content = sharing_realm(date, 1, rate);
+        let mut w = content.clone();
+        let mut sim = Simulation::new(date);
+        let action = mission("AAA", "BBB", A::OfferKnowledgeSharing);
+        let fee = w.quote_knowledge_sharing("AAA", "BBB", date).unwrap();
+        assert!(fee > Money::ZERO);
+        assert!(w.quote_knowledge_sharing("BBB", "AAA", date).is_err());
+        w.execute(action.clone(), date).unwrap();
+        assert!(w.execute(action, date).is_err());
+        assert_eq!(
+            w.forecast_country_monthly_budget("BBB", date)
+                .unwrap()
+                .knowledge_sharing_fee,
+            fee
+        );
+        assert_eq!(
+            w.institution_monthly_growth(2, "printing", date),
+            rate as u32 / 12
+        );
+        let save = serde_json::to_vec(&SavedGame::capture(&w, &sim, "AAA")).unwrap();
+        let mut restored = serde_json::from_slice::<SavedGame>(&save)
+            .unwrap()
+            .restore(&content)
+            .unwrap()
+            .world;
+        w.execute(mission("BBB", "AAA", A::CancelKnowledgeSharing), date)
+            .unwrap();
+        assert_eq!(w.institution_monthly_growth(2, "printing", date), 0);
+        sim.advance_days(&mut restored, 1, Some("AAA"));
+        let balance = |world: &World, tag: &str| world.country(tag).unwrap().finances.treasury();
+        let bills = |tag: &str| {
+            restored
+                .country(tag)
+                .unwrap()
+                .finances
+                .last_settlement()
+                .unwrap()
+        };
+        assert_eq!(bills("AAA").knowledge_sharing_income, fee);
+        assert_eq!(bills("BBB").knowledge_sharing_fee, fee);
+        for tag in ["AAA", "BBB"] {
+            assert_eq!(
+                balance(&restored, tag) - balance(&content, tag),
+                bills(tag).balance()
+            );
+        }
+        assert_eq!(
+            restored.institutions().progress(2, "printing"),
+            rate as u32 / 12
+        );
+        assert_eq!(restored.institutions().progress(3, "printing"), 0);
+        sim.advance_days(&mut restored, 28, Some("AAA"));
+        assert!(restored.diplomacy().knowledge_sharing("BBB").is_none());
+        assert_eq!(
+            restored
+                .country("BBB")
+                .unwrap()
+                .finances
+                .last_settlement()
+                .unwrap()
+                .knowledge_sharing_fee,
+            Money::ZERO
+        );
+        assert_eq!(
+            restored.institutions().progress(2, "printing"),
+            rate as u32 / 12
+        );
+    }
 }

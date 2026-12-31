@@ -178,6 +178,16 @@ impl World {
                 return Err(SaveError::InvalidWar);
             }
         }
+        for (recipient, row) in &diplomacy.knowledge_sharing {
+            if !countries(recipient)
+                || !countries(&row.sender)
+                || !self.valid_sharing_dates(recipient, row, date)
+            {
+                return Err(SaveError::InvalidDomain(
+                    "game.diplomacy.knowledge_sharing".into(),
+                ));
+            }
+        }
         for (member, leader) in &diplomacy.trade_league_leaders {
             if !countries(member)
                 || !countries(leader)

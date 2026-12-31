@@ -13,6 +13,7 @@ pub fn institution_spread_factor_millionths(global: i64, local: i64) -> i128 {
 
 #[derive(Debug, Clone, Serialize)]
 pub struct InstitutionRules {
+    pub knowledge_sharing: Option<KnowledgeSharingRules>,
     pub definitions: Vec<InstitutionDef>,
     pub embrace_cost: Money,
     pub development_cost: u32,
@@ -28,9 +29,17 @@ pub struct InstitutionRules {
     pub trade_center_downgrade_prestige_milli: Option<i32>,
     pub trade_center_inflation_cost: Money,
 }
+#[derive(Debug, Clone, Copy, Serialize)]
+pub struct KnowledgeSharingRules {
+    pub duration_months: u32,
+    pub income_fraction: Money,
+    /// 与省份自然传播一致，以千分进度/年计。
+    pub growth_milli_per_year: i64,
+}
 impl Default for InstitutionRules {
     fn default() -> Self {
         Self {
+            knowledge_sharing: None,
             definitions: vec![],
             embrace_cost: Money::new(25, 1),
             development_cost: 50,

@@ -41,12 +41,17 @@ pub struct MonthlySettlement {
     pub vassal_income: Money,
     #[serde(default)]
     pub vassal_fee: Money,
+    #[serde(default, skip_serializing_if = "Money::is_zero")]
+    pub knowledge_sharing_income: Money,
+    #[serde(default, skip_serializing_if = "Money::is_zero")]
+    pub knowledge_sharing_fee: Money,
 }
 
 impl MonthlySettlement {
     pub fn balance(&self) -> Money {
-        self.tax + self.production + self.trade + self.vassal_income
+        self.tax + self.production + self.trade + self.vassal_income + self.knowledge_sharing_income
             - self.vassal_fee
+            - self.knowledge_sharing_fee
             - self.army_maintenance
             - self.army_reinforcement
             - self.naval_maintenance
@@ -85,15 +90,20 @@ pub struct MonthlyBudget {
     pub army_reinforcement: Money,
     pub vassal_income: Money,
     pub vassal_fee: Money,
+    #[serde(default, skip_serializing_if = "Money::is_zero")]
+    pub knowledge_sharing_income: Money,
+    #[serde(default, skip_serializing_if = "Money::is_zero")]
+    pub knowledge_sharing_fee: Money,
 }
 
 impl MonthlyBudget {
     pub fn total_income(&self) -> Money {
-        self.tax + self.production + self.trade + self.vassal_income
+        self.tax + self.production + self.trade + self.vassal_income + self.knowledge_sharing_income
     }
 
     pub fn total_expense(&self) -> Money {
         self.vassal_fee
+            + self.knowledge_sharing_fee
             + self.army_maintenance
             + self.army_reinforcement
             + self.naval_maintenance
@@ -150,6 +160,8 @@ impl AnnualBudget {
             army_reinforcement: Money::ZERO,
             vassal_income: Money::ZERO,
             vassal_fee: Money::ZERO,
+            knowledge_sharing_fee: Money::ZERO,
+            knowledge_sharing_income: Money::ZERO,
         }
     }
 }
@@ -309,6 +321,16 @@ impl CountryFinances {
         self.treasury += amount;
     }
 
+    pub(crate) fn settle_sharing(&mut self, income: Money, fee: Money) {
+        let account = self
+            .last_settlement
+            .as_mut()
+            .expect("monthly finances settled");
+        account.knowledge_sharing_income += income;
+        account.knowledge_sharing_fee += fee;
+        self.treasury += income - fee;
+    }
+
     pub(crate) fn settle_tribute(&mut self, income: Money, fee: Money) {
         let settlement = self
             .last_settlement
@@ -348,6 +370,8 @@ impl CountryFinances {
             army_reinforcement: Money::ZERO,
             vassal_income: Money::ZERO,
             vassal_fee: Money::ZERO,
+            knowledge_sharing_fee: Money::ZERO,
+            knowledge_sharing_income: Money::ZERO,
         }
     }
 
@@ -386,6 +410,8 @@ impl CountryFinances {
             naval_maintenance: budget.naval_maintenance,
             vassal_income: Money::ZERO,
             vassal_fee: Money::ZERO,
+            knowledge_sharing_fee: Money::ZERO,
+            knowledge_sharing_income: Money::ZERO,
         };
         self.treasury += settlement.balance();
         self.last_settlement = Some(settlement);

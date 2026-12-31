@@ -398,6 +398,8 @@ tables! {
     global_event_targets: String, ScopeTarget => script_state.global_event_targets, SCRIPT;
     #[serde(default)]
     estate_privileges: String, Map<String, Vec<String>> => estates.estate_privileges, ESTATES;
+    #[serde(default)]
+    knowledge_sharing:String,crate::KnowledgeSharing=>diplomacy.knowledge_sharing,DIPLOMACY;
 }
 
 /// 只发送本席或只读焦点的有效贤能，整行替换使失格时也能清空。
@@ -868,6 +870,9 @@ impl View<'_> {
         });
         t.trade_league_leaders = select(&d.trade_league_leaders, |member, leader| {
             self.known(member) && self.known(leader)
+        });
+        t.knowledge_sharing = select(&d.knowledge_sharing, |recipient, row| {
+            self.involved(recipient, &row.sender)
         });
         t.subjects = select(&d.subjects, |tag, s| self.pair(tag, &s.overlord));
         for (tag, members) in &d.coalitions {
@@ -2187,6 +2192,17 @@ impl AuthoritativeDelta {
         {
             return Err(InvalidPatch);
         }
+        for (to, row) in &self.tables.knowledge_sharing {
+            if let Some(row) = row
+                && (!registered(to)
+                    || !registered(&row.sender)
+                    || observer
+                    || !(own == Some(to.as_str()) || own == Some(row.sender.as_str()))
+                    || !w.valid_sharing_dates(to, row, self.date))
+            {
+                return Err(InvalidPatch);
+            }
+        }
         for (&id, row) in &self.tables.diplomatic_offers {
             if let Some(offer) = row
                 && (observer
@@ -3344,6 +3360,18 @@ impl World {
                 log.countries.insert(name.clone());
                 log.countries.extend(previous.get(name).cloned());
                 log.countries.extend(owner.clone());
+            }
+        }
+        for (to, change) in &t.knowledge_sharing {
+            log.countries.insert(to.clone());
+            for row in self
+                .diplomacy
+                .knowledge_sharing
+                .get(to)
+                .into_iter()
+                .chain(change)
+            {
+                log.countries.insert(row.sender.clone());
             }
         }
         for (name, tie) in &t.subjects {
