@@ -1178,6 +1178,7 @@ impl World {
         self.collect_blockaded(id, key, &mut modifiers);
         self.collect_fort_modifiers(id, province, key, &mut modifiers);
         let sources = self.modifier_sources(key);
+        self.collect_settlement(id, key, &mut modifiers);
         self.collect_local_yields(id, key, &mut modifiers);
         self.collect_infrastructure(id, province, key, &mut modifiers);
         if sources.land_goods {

@@ -544,6 +544,9 @@ pub enum LocalYieldSource {
     Unrest,
     DevelopmentScaled,
     ProvincialProductionSize,
+    ColonyLevel,
+    NoAdjacentControlled,
+    NativeAssimilation,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]

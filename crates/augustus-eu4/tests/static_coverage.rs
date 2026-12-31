@@ -4308,3 +4308,5 @@ mod war_costs;
 mod officers;
 #[path = "static_coverage/local_costs.rs"]
 mod local_costs;
+#[path = "static_coverage/settlement.rs"]
+mod settlement;

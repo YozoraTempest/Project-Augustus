@@ -175,6 +175,9 @@ pub enum PeaceAiAction {
         expected_current: Option<String>,
         expected_cost_milli: Option<i64>,
     },
+    SetNativePolicy {
+        policy: crate::NativePolicy,
+    },
 }
 
 fn modifier_utility(key: crate::ModifierKey, value: crate::ModifierValue) -> i64 {
@@ -294,6 +297,10 @@ impl PeaceAiDecision {
                 group: group.clone(),
                 idea: idea.clone(),
                 quoted_cost: *quoted_cost,
+            },
+            PeaceAiAction::SetNativePolicy { policy } => Command::SetNativePolicy {
+                country,
+                policy: *policy,
             },
             PeaceAiAction::SendColonist { province } => Command::SendColonist {
                 country,
@@ -610,6 +617,17 @@ impl World {
                             self.execute_with_seats(cmd, date, sink.as_deref_mut(), Some(humans));
                     }
                     if let Some(province) = self.ai_colony_target(&tag, date) {
+                        if self.native_policy(&tag).is_none()
+                            && let Some(policy) = crate::NativePolicy::ALL
+                                .into_iter()
+                                .find(|&p| self.native_policy_cost(&tag, p) == Ok(0))
+                        {
+                            decision.order(
+                                self,
+                                PeaceAiAction::SetNativePolicy { policy },
+                                sink.as_deref_mut(),
+                            );
+                        }
                         decision.order(
                             self,
                             PeaceAiAction::SendColonist { province },
@@ -717,6 +735,7 @@ impl World {
                             | PeaceAiAction::StartConversion { .. }
                             | PeaceAiAction::StartCultureConversion { .. }
                             | PeaceAiAction::SetMerchant { .. }
+                            | PeaceAiAction::SetNativePolicy { .. }
                             | PeaceAiAction::SendColonist { .. }
                             | PeaceAiAction::CompleteMission { .. }
                             | PeaceAiAction::EmbraceInstitution { .. }

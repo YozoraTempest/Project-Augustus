@@ -175,6 +175,16 @@ pub(crate) fn stability_expansion(
         "rebel_occupied" => occupied,
         "core_cultures" => &core_cultures,
     };
+    let mut costs = VarDictionary::new();
+    for policy in augustus_core::NativePolicy::ALL {
+        if let Ok(cost) = world.native_policy_cost(player, policy) {
+            costs.set(policy.key(), i64::from(cost));
+        }
+    }
+    info.set("native_policy_costs", &costs);
+    if let Some(current) = world.native_policy(player) {
+        info.set("native_policy", current.key());
+    }
     if let Ok(Some(limit)) = opening.defines().i64("NCountry", "MAX_WAR_EXHAUSTION") {
         info.set("war_exhaustion_max", limit);
     }

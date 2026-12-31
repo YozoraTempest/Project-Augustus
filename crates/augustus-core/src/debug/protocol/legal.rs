@@ -517,6 +517,16 @@ impl SessionRead<'_> {
                     ));
                 }
             }
+            for policy in crate::NativePolicy::ALL {
+                actions.push(action(
+                    "set_native_policy",
+                    json!({"policy":policy}),
+                    world
+                        .native_policy_cost(country, policy)
+                        .map(|cost| json!({"stability":cost}))
+                        .map_err(|e| Failure::new(e.error_code(), e)),
+                ));
+            }
             actions.push(action(
                 "boost_stability",
                 json!({}),

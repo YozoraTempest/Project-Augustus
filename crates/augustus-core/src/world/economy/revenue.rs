@@ -136,7 +136,8 @@ impl<'a> Revenue<'a> {
         province: &Province,
         autonomy: &OnceCell<(Money, Money)>,
     ) -> Option<Money> {
-        if self.world.colonies.active_colonies.contains_key(&id) {
+        let colony = self.world.colonies.active_colonies.contains_key(&id);
+        if colony && self.world.colony_rules.settlement.level_tax.is_none() {
             return Some(Money::ZERO);
         }
         let base = province.annual_tax()?;
@@ -146,8 +147,10 @@ impl<'a> Revenue<'a> {
         let local = self
             .local(id, province, ModifierKey::LocalTaxModifier)
             .finish();
-        let rate =
-            (*national + local.flat_total + Money::new(local.permille_total, 3)).max(Money::ZERO);
+        // Colonies receive their declared level share instead of the city's unit tax rate.
+        let city_base = if colony { Money::ONE } else { Money::ZERO };
+        let rate = (*national - city_base + local.flat_total + Money::new(local.permille_total, 3))
+            .max(Money::ZERO);
         Some(base * rate * self.autonomy(id, province, autonomy).0)
     }
 
@@ -157,6 +160,9 @@ impl<'a> Revenue<'a> {
         province: &Province,
         autonomy: &OnceCell<(Money, Money)>,
     ) -> Option<Money> {
+        if self.world.colonies.active_colonies.contains_key(&id) {
+            return Some(Money::ZERO);
+        }
         let output = self
             .world
             .goods_with_modifiers(province, |key| self.local(id, province, key))?;

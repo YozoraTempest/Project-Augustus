@@ -234,6 +234,10 @@ pub fn decode(kind: &str, values: &Map<String, Value>, country: &str) -> Result<
             country,
             expected: args.quoted_expected(&["expected"])?,
         },
+        "set_native_policy" => Command::SetNativePolicy {
+            country,
+            policy: args.required("policy")?,
+        },
         "send_colonist" => Command::SendColonist {
             country,
             province: province()?,

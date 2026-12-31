@@ -1212,7 +1212,9 @@ impl World {
     /// 有控制者时，扣除自治度后的税额全部归控制者。
     /// 控制者为空时仍归所有者。人力上限和陆军上限仍按所有者计算。
     pub fn province_tax_country(&self, id: u32) -> Option<&str> {
-        if self.colonies.active_colonies.contains_key(&id) {
+        if self.colony_rules.settlement.level_tax.is_none()
+            && self.colonies.active_colonies.contains_key(&id)
+        {
             return None;
         }
         let province = self.provinces.get(&id)?;

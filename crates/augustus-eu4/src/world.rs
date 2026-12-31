@@ -1312,6 +1312,15 @@ impl OpeningWorld {
             histories.discoveries,
             &geography.province_view.geography.mainland_seeds,
         );
+        let mut rebel_rules = rebels::load(stack, defines, &macros, &mut script_diagnostics)?;
+        let mut settlement = augustus_core::SettlementRules::default();
+        let climate_growth = static_modifiers::local_rates(
+            stack,
+            &mut rebel_rules,
+            &mut settlement,
+            &mut script_diagnostics,
+        );
+        settlement.register_modifiers(&mut catalog);
         state = state.with_script_catalog(catalog);
         let idea_selector = Arc::new(idea_selector);
         idea_selector.assign(&state, opening_date, &country_history, &mut idea_rules);
@@ -1414,9 +1423,7 @@ impl OpeningWorld {
         )?;
         institutions.knowledge_sharing = institutions::knowledge_sharing(defines, sharing_growth)?;
         institutions.primitive_technology_groups = primitive_technology_groups;
-        let mut rebel_rules = rebels::load(stack, defines, &macros, &mut script_diagnostics)?;
-        let climate_growth =
-            static_modifiers::local_rates(stack, &mut rebel_rules, &mut script_diagnostics);
+
         state = state
             .with_rebel_rules(rebel_rules)
             .with_hre(hre_rules, hre)
@@ -1456,6 +1463,7 @@ impl OpeningWorld {
             technology_groups,
         };
         let mut rules = natives::load(&content, &opening)?;
+        rules.settlement = settlement;
         rules.climate_growth = climate_growth;
         colonies::configure(
             &mut rules,

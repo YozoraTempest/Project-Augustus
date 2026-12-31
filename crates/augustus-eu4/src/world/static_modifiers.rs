@@ -489,6 +489,7 @@ pub fn loyalty_key(field: &str) -> Option<ModifierKey> {
 pub(super) fn local_rates(
     stack: &crate::content::ContentStack,
     rebels: &mut augustus_core::RebelRules,
+    settlement: &mut augustus_core::SettlementRules,
     diagnostics: &mut Vec<script::ScriptDiagnostic>,
 ) -> std::collections::BTreeMap<String, augustus_core::Money> {
     let mut climate = std::collections::BTreeMap::new();
@@ -514,6 +515,33 @@ pub(super) fn local_rates(
                 };
                 match block.key.as_str() {
                     "recent_uprising" => uprising_declared = value("local_unrest").is_some(),
+                    "no_adjacent_controlled" => {
+                        settlement.isolated_growth = value("local_colonial_growth")
+                    }
+                    "colony_level" => {
+                        settlement.level_declared = true;
+                        settlement.level_tax = value("local_tax_modifier");
+                        settlement.level_placement = value("local_colonist_placement_chance");
+                    }
+                    "native_aggressiveness" => {
+                        settlement.aggressive_placement = value("local_colonist_placement_chance")
+                    }
+                    "production_efficiency" => {
+                        settlement.efficiency_placement = value("colonist_placement_chance")
+                    }
+                    "native_assimilation" => {
+                        settlement.assimilated_goods = value("trade_goods_size")
+                    }
+                    "native_policy_trade" => {
+                        settlement.trade_assimilation = value("native_assimilation");
+                        settlement.trade_uprising = value("native_uprising_chance");
+                    }
+                    "native_policy_coexist" => {
+                        settlement.coexist_uprising = value("native_uprising_chance")
+                    }
+                    "native_policy_hostile" => {
+                        settlement.hostile_growth = value("global_colonial_growth")
+                    }
                     "nationalism" => rebels.unrest_per_year = value("local_unrest"),
                     "friendly_regiments" => rebels.unrest_per_suppression = value("local_unrest"),
                     "arctic" | "tropical" | "arid" => {
