@@ -13,6 +13,8 @@ mod live;
 mod powers;
 #[path = "quotes.rs"]
 mod quotes;
+#[path = "routes.rs"]
+mod routes;
 #[path = "samples.rs"]
 mod samples;
 #[path = "scalars.rs"]
@@ -99,6 +101,7 @@ pub(super) fn annotate(
                     let winner = selected(blocks, ids, i, f, r.order);
                     if apply(&mut t, r, winner, f.assignment) {
                         samples::observe(w, b, f, date, &mut t);
+                        routes::local(w, b, date, &mut t);
                     }
                 } else {
                     legacy(b, f, out, &mut t);
@@ -122,7 +125,8 @@ pub(super) fn annotate(
                             "未能把此键归到当前段的提供者"
                         });
                     }
-                    if b.name == "base_values" && t["assembly"] == "一致" {
+                    if matches!(b.name.as_str(), "base_values" | "peace") && t["assembly"] == "一致"
+                    {
                         conditions::observe(w, b, f, date, &mut t);
                     }
                     if b.name == "subject_nation" && t["assembly"] == "一致" {
@@ -172,6 +176,7 @@ pub(super) fn annotate(
             } else {
                 t["reason"] = json!("开局失败，未核对规则");
             }
+            routes::annotate(b, f, &mut t);
             summarize(&mut t);
             out["trace"] = t;
         }

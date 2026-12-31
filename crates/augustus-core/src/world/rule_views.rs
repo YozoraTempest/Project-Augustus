@@ -5,6 +5,11 @@ use super::{LandSupplyRules, World, revolution::guard::GuardRules, rivalry};
 use crate::{ConstructionRules, ModifierKey, ModifierValue};
 
 impl World {
+    /// 已安装的难度和幸运规则，独立于当前控制名单与抽选结果。
+    pub fn campaign_rules(&self) -> &super::campaign::CampaignRules {
+        &self.campaign_rules
+    }
+
     /// 仅列当前规则已建索引的天朝来源，保留声明所属段和值。
     pub fn indexed_celestial_modifiers(
         &self,

@@ -26,6 +26,35 @@ pub(super) fn observe(
             "collect_country_rule_modifiers",
             "每月平值，个人保留微点余量",
         ),
+        "base_values"
+            if matches!(
+                key,
+                K::Diplomats
+                    | K::PrestigeDecay
+                    | K::DiplomaticUpkeep
+                    | K::AdvisorPool
+                    | K::ColonistPlacementChance
+                    | K::FreeLeaderPool
+                    | K::YearlyRepublicanTradition
+                    | K::YearlyHordeUnity
+                    | K::YearlyDevotion
+                    | K::GoverningCapacity
+                    | K::ArtilleryLevelsAvailableVsFort
+                    | K::CavToInfRatio
+            ) && w.economy_rules().base_modifiers.contains_key(&key) =>
+        {
+            t["reader_origin"] = json!("工具识别");
+            ("collect_country_rule_modifiers", "全局基础值，账户资格另判")
+        }
+        "peace"
+            if matches!(
+                key,
+                K::WarExhaustion | K::GlobalAutonomy | K::GlobalInstitutionSpread
+            ) && w.economy_rules().peace_modifiers.contains_key(&key) =>
+        {
+            t["reader_origin"] = json!("工具识别");
+            ("collect_politics_country_modifiers", "和平时适用")
+        }
         "bankruptcy" => ("collect_country_rule_modifiers", "有效期内固定贡献"),
         "over_extension" => (
             "collect_politics_country_modifiers",
@@ -74,6 +103,7 @@ pub(super) fn observe(
             e.scope == scope
                 && match &e.source {
                     S::BaseRule => id == "base_values",
+                    S::PeaceStatus => id == "peace",
                     S::Prestige => id == "prestige",
                     S::Celestial { id: name } => name == id && id == "corruption",
                     S::Tradition { id: name, .. } => name == id,

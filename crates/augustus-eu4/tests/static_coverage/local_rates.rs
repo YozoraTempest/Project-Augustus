@@ -109,11 +109,12 @@ fn unrest_uses_remaining_fractional_years_and_disappears_on_removal() {
                 ),
                 (
                     "decisions/test.txt",
-                    "country_decisions = { first = { effect = { 1 = { add_nationalism = 1 } } } undo = { effect = { 1 = { add_nationalism = -1 } } } }",
+                    "country_decisions = { first = { effect = { 1 = { add_nationalism = 1 } } } undo = { effect = { 1 = { add_nationalism = -1 } } } ceiling = { effect = { 1 = { add_nationalism = 31 } } } }",
                 ),
             ],
         );
-        let game = opening(&stack(&[rules])).unwrap();
+        let content = stack(&[rules]);
+        let game = opening(&content).unwrap();
         let mut w = game.state().clone();
         let date = game.start_date();
         let command = |id: &str| Command::EnactDecision {
@@ -128,6 +129,36 @@ fn unrest_uses_remaining_fractional_years_and_disappears_on_removal() {
         let now = sim.clock().date();
         assert_eq!(w.separatism_milli(1), 917);
         let total = w.province_unrest(1, now).unwrap();
+        if rate == 500 {
+            let blocks = scan::scan(&content).unwrap();
+            let detail = |state: &augustus_core::World, day| {
+                audit::report_at(&blocks, Some(state), Some(day))
+                    .into_iter()
+                    .find(|b| b["name"] == "nationalism" && b["last_layer_block"] == true)
+                    .unwrap()["fields"][0]["trace"]["sample"]
+                    .clone()
+            };
+            assert_eq!(detail(&w, now)["unrest"], serde_json::json!(total));
+            let mut natural = SavedGame::capture(&w, &sim, "FRA")
+                .restore(game.state())
+                .unwrap();
+            natural
+                .simulation
+                .advance_days(&mut natural.world, 31, None);
+            assert_eq!(natural.world.separatism_milli(1), 830);
+            natural
+                .simulation
+                .advance_days(&mut natural.world, 304, None);
+            assert_eq!(natural.world.separatism_milli(1), 0);
+            assert!(detail(&natural.world, natural.simulation.clock().date()).is_null());
+            let mut capped = w.clone();
+            capped.execute(command("ceiling"), now).unwrap();
+            assert_eq!(capped.separatism_milli(1), 30000);
+            assert_eq!(
+                capped.province_unrest(1, now).unwrap() - total,
+                Money::new(145415, 4)
+            );
+        }
         w.execute(command("undo"), now).unwrap();
         assert_eq!(
             total - w.province_unrest(1, now).unwrap(),
