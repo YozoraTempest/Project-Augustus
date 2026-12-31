@@ -1107,9 +1107,10 @@ impl World {
     ) -> CountryArmyCost {
         let serving = armies.into_iter().flat_map(|a| {
             let drilling = self.army_drill(a.id()).drilling();
+            let company = self.company_upkeep_factor(a.id());
             a.regiments.iter().map(move |r| {
                 let mut cost = self.regiment_cost(r.kind, r.class);
-                cost.base *= self.company_upkeep_factor(a.id());
+                cost.base *= company;
                 (cost, drilling, self.counted_army(a.id()))
             })
         });
@@ -1147,9 +1148,10 @@ impl World {
             .filter(|a| a.country == tag)
             .flat_map(|a| {
                 let training = Some(a.id()) == drill || self.army_drill(a.id()).drilling();
+                let company = self.company_upkeep_factor(a.id());
                 a.regiments.iter().map(move |r| {
                     let mut cost = self.regiment_cost(r.kind, r.class);
-                    cost.base *= self.company_upkeep_factor(a.id());
+                    cost.base *= company;
                     (cost, training, self.counted_army(a.id()))
                 })
             });

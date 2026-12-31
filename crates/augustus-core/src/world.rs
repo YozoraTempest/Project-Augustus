@@ -1270,6 +1270,7 @@ impl World {
         }
         self.collect_center_global(tag, key, modifiers);
         self.collect_tradition_modifiers(tag, key, modifiers);
+        self.collect_professionalism_modifiers(tag, key, modifiers);
         self.collect_capacity_penalty(tag, key, modifiers);
         self.collect_imperial_modifiers(tag, key, modifiers);
         self.collect_papal_modifiers(tag, key, modifiers);
