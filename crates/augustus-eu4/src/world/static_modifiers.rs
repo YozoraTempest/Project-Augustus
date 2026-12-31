@@ -35,11 +35,49 @@ pub(crate) fn campaign_block(block: &str) -> bool {
     )
 }
 
+// 城市驻军基数和扩建的驻军加成共用字段名，但后者只按地方千分率累加。
+fn infrastructure_key(field: &str) -> Option<ModifierKey> {
+    use ModifierKey::*;
+    Some(match field {
+        "regiment_recruit_speed" => RegimentRecruitSpeed,
+        "ship_recruit_speed" => ShipRecruitSpeed,
+        "garrison_growth" => GarrisonGrowth,
+        "local_ship_repair" => LocalShipRepair,
+        "allowed_num_of_buildings"
+        | "allowed_num_of_manufactories"
+        | "local_defensiveness"
+        | "local_development_cost"
+        | "local_production_efficiency"
+        | "local_tax_modifier"
+        | "local_manpower_modifier"
+        | "local_sailors_modifier"
+        | "local_autonomy"
+        | "local_build_cost"
+        | "local_build_time"
+        | "province_trade_power_modifier"
+        | "trade_goods_size_modifier"
+        | "local_governing_cost_increase"
+        | "local_governing_cost"
+        | "local_great_project_upgrade_cost" => script::parse_modifier_key(field)?,
+        _ => return None,
+    })
+}
+
+pub(super) fn infrastructure_value(field: &str, raw: &str) -> Option<(ModifierKey, ModifierValue)> {
+    script::modifier_value(infrastructure_key(field)?, field, raw)
+}
+
 /// 未纳入此处装配的块、键或作用域返回 None，不能据此推断其他领域不支持。
 pub fn resolve_binding(block: &str, field: &str, scope: ModifierScope) -> Option<StaticBinding> {
     use ModifierKey::*;
     use StaticBinding::*;
     if scope == ModifierScope::Province {
+        if block == "expanded_infrastructure" {
+            return infrastructure_key(field).map(Modifier);
+        }
+        if block == "city" && field == "allowed_num_of_manufactories" {
+            return Some(Settlement(AllowedNumOfManufactories));
+        }
         return match (block, field) {
             (
                 "same_culture_group" | "non_accepted_culture" | "non_accepted_culture_republic",

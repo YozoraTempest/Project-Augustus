@@ -827,6 +827,10 @@ pub enum Command {
         province: u32,
         order_id: u32,
     },
+    ChangeInfrastructure {
+        country: String,
+        expected: crate::InfrastructureQuote,
+    },
 }
 
 /// 交互报价锁定的支付快照；无付费动作必须显式声明 `None`。
@@ -875,6 +879,7 @@ impl Command {
     /// The authority still re-quotes the entire order after this seat check.
     pub fn administration_targets_visible(&self, mut visible: impl FnMut(u32) -> bool) -> bool {
         match self {
+            Self::ChangeInfrastructure { expected, .. } => visible(expected.province),
             Self::CoreAll { expected, .. } | Self::UpgradeCore { expected, .. } => {
                 expected.targets.iter().all(|p| visible(p.province))
             }
@@ -953,6 +958,7 @@ impl Command {
             | Self::UpgradeGreatProject { country, .. }
             | Self::StartConstruction { country, .. }
             | Self::BuildSpecialShip { country, .. }
+            | Self::ChangeInfrastructure { country, .. }
             | Self::CancelSpecialShip { country, .. }
             | Self::BuildShip { country, .. }
             | Self::CastImperialVote { country, .. }
@@ -1201,6 +1207,8 @@ pub enum CommandError {
     Policy(#[from] crate::PolicyBlock),
     #[error(transparent)]
     Celestial(#[from] crate::CelestialBlock),
+    #[error("infrastructure: {0}")]
+    Infrastructure(&'static str),
 }
 
 impl From<crate::peace::TreatyError> for CommandError {
@@ -1250,6 +1258,7 @@ impl CommandError {
             Self::Espionage(_) => "espionage.unavailable",
             Self::Defender(_) => "faith.defender",
             Self::TradeCompany(_) => "trade.company",
+            Self::Infrastructure(code) => code,
             Self::Construction(error) => error.error_code(),
             Self::IdentityChanged => "country.identity_changed",
             Self::Rivalry => "rivalry.unavailable",
@@ -1320,6 +1329,7 @@ impl World {
         let previous = self.change_log().revision;
         let mut ledger = ledger;
         let local = match &command {
+            Command::ChangeInfrastructure { expected, .. } => Some(vec![expected.province]),
             Command::DevelopProvince { province, .. }
             | Command::ChangeAutonomy { province, .. } => Some(vec![*province]),
             Command::SetAreaStatus { country, expected } => {
@@ -1598,6 +1608,10 @@ impl World {
                 quoted_cost,
             } => {
                 self.apply_capital_action(&country, province, action, quoted_cost)?;
+                Ok(CommandOutcome::Applied)
+            }
+            Command::ChangeInfrastructure { country, expected } => {
+                self.change_infrastructure(&country, expected)?;
                 Ok(CommandOutcome::Applied)
             }
             Command::DevelopProvince {

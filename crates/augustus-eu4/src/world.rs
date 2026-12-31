@@ -1091,6 +1091,14 @@ impl OpeningWorld {
         diplomacy_rules.war_goals = war_goals::load(stack, &mut script_diagnostics)?;
         diplomacy_rules.rivals = rivals::load(defines)?;
         let subjects = subject_types::load(stack, &macros, &catalog, &mut script_diagnostics)?;
+        if !dlcs.contains("Leviathan")
+            || economy_rules
+                .infrastructure
+                .as_ref()
+                .is_some_and(|r| r.effects.is_empty())
+        {
+            economy_rules.infrastructure = None;
+        }
         economy_rules.subject_nation_by_type = subjects.subject_nation;
         economy_rules.subject_benefits = subjects.benefits;
         diplomacy_rules.subject_types = subjects.rules;

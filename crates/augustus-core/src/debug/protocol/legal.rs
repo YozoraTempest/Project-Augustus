@@ -523,6 +523,23 @@ impl SessionRead<'_> {
                     .then(|| json!({}))
                     .ok_or_else(|| unavailable(crate::ColonyError::Target)),
             ));
+            if let Some(state) = world.infrastructure(country, id) {
+                for expand in [true, false] {
+                    let quote = world.quote_infrastructure(country, id, expand);
+                    let args = json!({"expected":quote.as_ref().ok()});
+                    let mut row = action(
+                        "change_infrastructure",
+                        args,
+                        quote
+                            .map(|q| json!(q))
+                            .map_err(|e| Failure::new(e.error_code(), e)),
+                    );
+                    row["state"] = json!(state);
+                    row["effective_levels"] = json!(world.effective_infrastructure(country, id));
+                    row["expand"] = json!(expand);
+                    actions.push(row);
+                }
+            }
             use crate::{DevelopmentKind::*, MonarchPowerKind::*};
             for (kind, power) in [(Tax, Adm), (Production, Dip), (Manpower, Mil)] {
                 let quote = world

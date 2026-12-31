@@ -28,7 +28,7 @@
 //! 月度恢复以驻军上限为基数：上限 ×（城市 50‰ + 基础人力每点 10‰）/ 1000，向零截断后夹到上限。
 //! 满员增量为 0，不扣人力池。围城进行中本月不恢复。
 //! 启用且控制者是所有者才恢复，这是产品规则。
-//! `expanded_infrastructure`、叛乱者倍率和国家 `global_garrison_growth` 没有数据来源，不接入。
+//! 叛乱者倍率和国家 `global_garrison_growth` 没有数据来源，不接入。
 //! 围城只改变控制者。状态上限是 `SIEGE_MEMORY + trunc(等级 * SIEGE_MEMORY_SCALED)`，向零截断。
 
 use crate::DirtyDomains as D;
@@ -799,7 +799,7 @@ impl World {
     /// 千分位是城市 `garrison_growth` 50，加上基础人力发展度每点 10。人力字段缺失时不加该项。
     /// 基数是上限，满员增量为 0，不从人力池扣人。`siege` 存在时本月不恢复。
     /// 控制者是所有者且未停用才恢复。这是产品规则，不是已证实的原版对应关系。
-    /// 未接入：`expanded_infrastructure` 没有扩建次数，叛乱者控制没有状态，
+    /// 未接入：叛乱者控制没有状态，
     /// 国家 `global_garrison_growth` 没有修正来源。
     pub(crate) fn reinforce_garrisons(&mut self) {
         let ids: Vec<u32> = self.active_provinces.iter().copied().collect();
@@ -820,6 +820,11 @@ impl World {
             if let Some(manpower) = province.development.manpower {
                 modifier += u64::from(manpower) * MANPOWER_GARRISON_GROWTH_PERMILLE;
             }
+            let bonus = self
+                .province_modifier_breakdown(id, ModifierKey::GarrisonGrowth)
+                .unwrap()
+                .permille_total;
+            modifier = modifier.saturating_add_signed(bonus);
             let cap = garrison_cap(sources.regiments, size_permille);
             let current = province.garrison.unwrap_or(0);
             let room = u64::from(cap.saturating_sub(current));

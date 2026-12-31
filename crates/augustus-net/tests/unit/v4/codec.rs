@@ -1207,3 +1207,37 @@ fn repeated_mechanic_rows_roundtrip_in_less_space_than_fast_deflate() {
         fast.len()
     );
 }
+
+#[test]
+fn infrastructure_merge_distinguishes_unchanged_zero_and_redaction() {
+    let dict = test_dict();
+    let mut patch = ProvinceSyncPatch::default();
+    for (revision, levels) in [(1, 1), (2, 0), (3, 1), (4, 0)] {
+        let state = Some(augustus_core::Infrastructure { revision, levels });
+        patch.merge(ProvinceSyncPatch {
+            infrastructure: Some(state),
+            ..Default::default()
+        });
+        patch.merge(ProvinceSyncPatch::default());
+        assert_eq!(patch.infrastructure, Some(state));
+        let mut w = Writer::new(&dict);
+        patch.encode(&mut w).unwrap();
+        assert_eq!(&w.bytes[..4], &(1_u32 << 25).to_le_bytes());
+        assert_eq!(
+            ProvinceSyncPatch::decode(&mut Reader::new(&dict, &w.bytes)).unwrap(),
+            patch
+        );
+    }
+    patch.merge(ProvinceSyncPatch {
+        infrastructure: Some(None),
+        ..Default::default()
+    });
+    let mut w = Writer::new(&dict);
+    patch.encode(&mut w).unwrap();
+    assert_eq!(
+        ProvinceSyncPatch::decode(&mut Reader::new(&dict, &w.bytes))
+            .unwrap()
+            .infrastructure,
+        Some(None)
+    );
+}

@@ -468,6 +468,10 @@ impl World {
             let target = new.as_deref().map(|tag| self.owner_core_target(tag, id));
             let p = self.provinces.get_mut(&id).unwrap();
             p.administration_revision += 1;
+            if new.is_none() {
+                self.infrastructure_payments.remove(&id);
+                p.infrastructure = None;
+            }
             if old != new {
                 p.coring = None;
             }

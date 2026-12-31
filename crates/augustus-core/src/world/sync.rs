@@ -95,6 +95,7 @@ fields!(
     trade_good: Option<String>,
     development: Development,
     buildings: Set<String>,
+    infrastructure: Option<crate::Infrastructure>,
     great_projects: Map<String, crate::building::GreatProjectState>,
     cores: Set<String>,
     garrison: Option<u32>,
@@ -1423,6 +1424,7 @@ impl View<'_> {
 }
 
 fn prune_province(p: &mut Province, visible: bool) {
+    p.infrastructure = None;
     p.construction = None;
     p.construction_order_id = 0;
     p.coring = None;
@@ -1574,15 +1576,21 @@ impl World {
                 }
             }
             if target.observer() {
+                p.infrastructure = None;
                 p.coring = None;
             }
             if let Some(project) = &mut p.coring {
                 project.transition = None;
             }
             let old = s.provinces.get(&id);
-            let Some(patch) = ProvinceSyncPatch::between(old, &p) else {
+            let Some(mut patch) = ProvinceSyncPatch::between(old, &p) else {
                 return;
             };
+            // A rediscovery can coalesce with the loss of sight. Send explicit
+            // clears on that path even though this cursor no longer has a row.
+            if log.is_none() && p.infrastructure.is_none() {
+                patch.infrastructure = None;
+            }
             if patch.owner.is_some() {
                 if let Some(previous) = old.and_then(|p| p.owner.as_ref())
                     && let Some(count) = s.ownership.get_mut(previous)
@@ -2095,6 +2103,20 @@ impl AuthoritativeDelta {
             let old = w.provinces.get(id).ok_or(InvalidPatch)?;
             let owner = row.owner.as_ref().unwrap_or(&old.owner);
             let controller = row.controller.as_ref().unwrap_or(&old.controller);
+            if row
+                .infrastructure
+                .unwrap_or(if baseline { None } else { old.infrastructure })
+                .is_some_and(|s| {
+                    !s.valid()
+                        || observer
+                        || own.is_none()
+                        || owner.as_deref() != own
+                        || states.get(*id as usize).copied().unwrap_or(0) == 0
+                        || w.economy_rules.infrastructure.is_none()
+                })
+            {
+                return Err(InvalidPatch);
+            }
             if owner.iter().chain(controller).any(|tag| !registered(tag))
                 || (owner.is_some()
                     && row
@@ -2956,6 +2978,7 @@ impl World {
         fresh.replace_shadow_sight(base.states.clone(), self.player_visibility_revision());
         // The first ownership index rebuild must already obey shadow-world rules.
         // Otherwise a difference from the bookmark is replayed as a fresh annexation.
+        fresh.infrastructure_payments.clear();
         fresh.shadow_target = Some(base.initial.target.clone());
         fresh.commit_patch(opening, &base.initial, true);
         fresh.land_conditions = Default::default();
@@ -2993,6 +3016,13 @@ impl World {
                     self.domestic_roster = Default::default();
                     self.change_log.country(D::DYNAMIC_COUNTRIES, name);
                 }
+            }
+        }
+        for &(id, state) in &p.visibility {
+            if state == 0
+                && let Some(province) = self.provinces.get_mut(&id)
+            {
+                province.infrastructure = None;
             }
         }
         self.patch_shadow_sight(&p.visibility);
@@ -3215,6 +3245,17 @@ impl World {
             let mut domains = D::PROVINCE_ECO;
             if row.hre.is_some() {
                 domains.insert(D::HRE | D::MAP_CONTROL | D::MODIFIERS);
+            }
+            if row.infrastructure.is_some() {
+                domains.insert(
+                    D::MODIFIERS
+                        | D::TRADE
+                        | D::MILITARY
+                        | D::MANPOWER
+                        | D::CONSTRUCTION
+                        | D::TREASURY
+                        | D::SCRIPT,
+                );
             }
             if row.great_projects.is_some() {
                 domains.insert(D::CONSTRUCTION | D::MODIFIERS);

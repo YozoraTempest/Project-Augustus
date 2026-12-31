@@ -50,6 +50,18 @@ impl World {
         Some(self.building_slot_capacity(id, province))
     }
 
+    pub fn province_manufactory_capacity(&self, id: u32) -> Option<usize> {
+        let base = self.buildings.rules.city_manufactories?;
+        let extra = self
+            .province_modifier_breakdown(id, crate::ModifierKey::AllowedNumOfManufactories)?
+            .flat_total;
+        Some(if self.is_city(id) {
+            usize::try_from((base + extra).trunc()).unwrap_or_default()
+        } else {
+            0
+        })
+    }
+
     fn base_building_slots(&self, id: u32, province: &Province) -> Money {
         let rules = &self.buildings.rules;
         let terrain = Money::from(province.terrain_building_slots);
@@ -236,6 +248,26 @@ impl World {
         }
         if province.construction_order_id == u32::MAX {
             return Err(ConstructionError::OrderIdsExhausted);
+        }
+        let factories = &self.buildings.rules.manufactories;
+        if let Some(goods) = factories.get(building) {
+            if !goods.is_empty()
+                && !province
+                    .trade_good
+                    .as_ref()
+                    .is_some_and(|g| goods.contains(g))
+            {
+                return Err(ConstructionError::UnavailableBuilding);
+            }
+            if completed
+                .buildings
+                .iter()
+                .filter(|id| factories.contains_key(*id))
+                .count()
+                > self.province_manufactory_capacity(id).unwrap_or_default()
+            {
+                return Err(ConstructionError::NoBuildingSlots);
+            }
         }
         if completed.buildings.len() > province.buildings.len()
             && completed.buildings.len() > self.building_slot_capacity(id, &completed)

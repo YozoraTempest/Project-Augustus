@@ -26,6 +26,7 @@ impl World {
     ) -> Result<(), crate::SaveError> {
         let invalid = state.active_colonies.iter().any(|(&id, c)| {
             !self.is_active_land(id)
+                || self.provinces[&id].infrastructure.is_some()
                 || self.provinces[&id].owner.as_ref() != Some(&c.owner)
                 || !(10..1000).contains(&c.population)
                 || c.started_on > date

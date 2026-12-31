@@ -45,6 +45,7 @@ pub use ideas::{
     NationalIdeaRules, NationalIdeaSelector,
 };
 mod colonies;
+mod infrastructure;
 mod institutions;
 pub mod leaders;
 mod loans;
@@ -353,6 +354,8 @@ pub struct World {
     shadow_competition: Box<sync::PublicCompetition>,
     pub(crate) shadow_great_powers: sync::SeatGreatPowers,
     pub(crate) shadow_administration: sync::SeatAdministration,
+    pub(crate) infrastructure_payments:
+        BTreeMap<u32, crate::infrastructure::InfrastructurePayments>,
     pub(crate) shadow_target: Option<crate::sync::SeatSyncTarget>,
 }
 
@@ -693,6 +696,7 @@ impl World {
             shadow_competition: Default::default(),
             shadow_great_powers: Default::default(),
             shadow_administration: Default::default(),
+            infrastructure_payments: Default::default(),
             shadow_target: None,
         };
         for tag in world.country_tags().cloned().collect::<Vec<_>>() {
@@ -1136,6 +1140,7 @@ impl World {
         context: LocalContext<'_>,
     ) -> ModifierAccumulator {
         let sources = self.modifier_sources(key);
+        self.collect_infrastructure(id, province, key, &mut modifiers);
         if sources.land_goods {
             self.collect_land_goods(id, province, &mut modifiers, context.production_month);
         }

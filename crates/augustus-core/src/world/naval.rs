@@ -172,6 +172,17 @@ impl World {
         let mut affected = BTreeSet::new();
         for rules in [self.economy_rules(), next] {
             let key = crate::ModifierKey::LocalSailorsModifier;
+            if rules
+                .infrastructure
+                .as_ref()
+                .is_some_and(|r| r.effects.contains_key(&key))
+            {
+                affected.extend(self.naval_rules.ports.keys().filter_map(|id| {
+                    let p = self.provinces.get(id)?;
+                    p.infrastructure.filter(|s| s.levels > 0)?;
+                    p.owner.as_ref()
+                }));
+            }
             if rules.occupied_modifiers.contains_key(&key)
                 || rules.devastation_permille.contains_key(&key)
             {
@@ -277,7 +288,10 @@ impl World {
                 * (Money::new(
                     self.country_factor(tag, crate::ModifierKey::GlobalShipRecruitSpeed),
                     3,
-                ) + port.map_or(Money::ZERO, |id| self.blockade_recruit_time(id)))
+                ) + port.map_or(Money::ZERO, |id| {
+                    self.blockade_recruit_time(id)
+                        + self.local_recruit_time(id, crate::ModifierKey::ShipRecruitSpeed)
+                }))
                 .max(Money::new(1, 3)))
             .ceil(),
         )

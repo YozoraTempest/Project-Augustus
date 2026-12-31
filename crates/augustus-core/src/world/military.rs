@@ -188,9 +188,15 @@ impl World {
             .modified_days(kind, self.national_recruitment_time(tag))
     }
 
+    pub(super) fn local_recruit_time(&self, id: u32, key: crate::ModifierKey) -> Money {
+        self.province_modifier_breakdown(id, key)
+            .map_or(Money::ZERO, |m| Money::new(m.permille_total, 3))
+    }
+
     fn recruitment_modifiers(&self, tag: &str, kind: UnitKind, province: u32) -> (Money, Money) {
         let mut cost = self.national_regiment_modifier(tag, kind);
-        let delay = self.blockade_recruit_time(province);
+        let delay = self.blockade_recruit_time(province)
+            + self.local_recruit_time(province, crate::ModifierKey::RegimentRecruitSpeed);
         let Some(province) = self.province(province) else {
             return (cost, Money::ZERO);
         };

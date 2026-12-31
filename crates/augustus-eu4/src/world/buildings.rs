@@ -20,6 +20,7 @@ struct PendingBuilding {
     regiment_recruit_speed: Money,
     fort_level: u32,
     replaces: Option<String>,
+    gated: bool,
     manufactory: bool,
     slots: Money,
     path: PathBuf,
@@ -54,6 +55,8 @@ pub(super) fn load(
             let mut fort_level = 0;
             let mut effects = BTreeMap::new();
             let mut replaces = None;
+            let mut goods = std::collections::BTreeSet::new();
+            let mut gated = false;
             let mut manufactory = false;
             let mut slots = Money::ZERO;
             for (key, operator, value) in object.fields() {
@@ -88,8 +91,21 @@ pub(super) fn load(
                                 .map_err(|error| Error::invalid(&file.path, error.to_string()))?,
                         );
                     }
+                    "potential" | "build_trigger" => gated = true,
                     "manufactory" => {
                         script::equal(&file, operator, &name)?;
+                        for good in value
+                            .read_array()
+                            .map_err(|err| Error::invalid(&file.path, err.to_string()))?
+                            .values()
+                        {
+                            let name = good
+                                .read_str()
+                                .map_err(|err| Error::invalid(&file.path, err.to_string()))?;
+                            if name != "all" {
+                                goods.insert(name.into_owned());
+                            }
+                        }
                         manufactory = true;
                     }
                     "modifier" => {
@@ -144,6 +160,9 @@ pub(super) fn load(
                 }
             }
             rules.building_effects.insert(id.clone(), effects);
+            if manufactory {
+                rules.manufactories.insert(id.clone(), goods);
+            }
             let definition = PendingBuilding {
                 cost,
                 months,
@@ -152,6 +171,7 @@ pub(super) fn load(
                 regiment_recruit_speed,
                 fort_level,
                 replaces,
+                gated,
                 manufactory,
                 slots,
                 path: file.path.clone(),
@@ -195,7 +215,10 @@ pub(super) fn load(
             Ok((
                 id.clone(),
                 BuildingDefinition {
-                    constructible: matches!(id.as_str(), "temple" | "workshop" | "fort_15th"),
+                    constructible: (pending.manufactory
+                        && !pending.gated
+                        && rules.city_manufactories.is_some())
+                        || matches!(id.as_str(), "temple" | "workshop" | "fort_15th"),
                     id,
                     cost,
                     months,
@@ -219,31 +242,31 @@ pub(super) fn slot_rules(
         rules.slot_limit = limit;
     }
     rules.trade_center_slots = defines.u32("NEconomy", "COT_BUILDING_SLOTS")?.unwrap_or(0);
-    match content.text_files("common/static_modifiers") {
-        Ok(paths) => {
-            for path in paths {
-                let file = content.read(path)?;
-                let tape = script::parse(&file)?;
-                for (key, _, value) in tape.eu4_reader().fields() {
-                    let target = match key.read_str().as_ref() {
-                        "city" => &mut rules.city_slots,
-                        "development" => &mut rules.slots_per_development,
-                        "arctic" => &mut rules.arctic_slots,
-                        _ => continue,
-                    };
-                    let fields = value
-                        .read_object()
-                        .map_err(|error| Error::invalid(&file.path, error.to_string()))?;
-                    for (key, _, value) in fields.fields() {
-                        if key.read_str() == "allowed_num_of_buildings" {
-                            *target = decimal(&value, &file)?;
-                        }
-                    }
+    for file in content.ordered_text_files("common/static_modifiers") {
+        let file = file?;
+        let tape = script::parse(&file)?;
+        for (key, _, value) in tape.eu4_reader().fields() {
+            let block = key.read_str();
+            if block == "city" {
+                rules.city_manufactories = None;
+            }
+            let target = match block.as_ref() {
+                "city" => &mut rules.city_slots,
+                "development" => &mut rules.slots_per_development,
+                "arctic" => &mut rules.arctic_slots,
+                _ => continue,
+            };
+            let fields = value
+                .read_object()
+                .map_err(|error| Error::invalid(&file.path, error.to_string()))?;
+            for (key, _, value) in fields.fields() {
+                if key.read_str() == "allowed_num_of_manufactories" && block == "city" {
+                    rules.city_manufactories = Some(decimal(&value, &file)?);
+                } else if key.read_str() == "allowed_num_of_buildings" {
+                    *target = decimal(&value, &file)?;
                 }
             }
         }
-        Err(Error::Read { source, .. }) if source.kind() == std::io::ErrorKind::NotFound => (),
-        Err(error) => return Err(error),
     }
     if rules.arctic_slots != Money::ZERO {
         match content.read("map/climate.txt") {
