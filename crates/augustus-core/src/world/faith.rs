@@ -1894,8 +1894,24 @@ impl World {
             }
         }
         match kind {
-            FaithResourceKind::Piety => {
-                let (segment, numerator, denominator) = if truth > 0 && bounds.max > 0 {
+            FaithResourceKind::Piety | FaithResourceKind::Harmony => {
+                let (segment, numerator, denominator) = if kind == FaithResourceKind::Harmony {
+                    // 起始值可由内容修改，不改变 0/50/100 的低、中、高分界。
+                    let midpoint = 50 * crate::FAITH_MICRO_PER_UNIT;
+                    let delta = truth - midpoint;
+                    if delta == 0 {
+                        return;
+                    }
+                    (
+                        if delta > 0 {
+                            "high_harmony"
+                        } else {
+                            "low_harmony"
+                        },
+                        i128::from(delta.abs()),
+                        i128::from(midpoint),
+                    )
+                } else if truth > 0 && bounds.max > 0 {
                     ("positive_piety", i128::from(truth), i128::from(bounds.max))
                 } else if truth < 0 && bounds.min < 0 {
                     (
@@ -1983,9 +1999,7 @@ impl World {
                     });
                 }
             }
-            FaithResourceKind::ChurchPower
-            | FaithResourceKind::Harmony
-            | FaithResourceKind::Fervor => {}
+            FaithResourceKind::ChurchPower | FaithResourceKind::Fervor => {}
         }
     }
 
@@ -2935,6 +2949,8 @@ fn faith_modifier_keys_for(rules: &FaithResourceRules) -> BTreeSet<ModifierKey> 
     }
     for segment in [
         "devotion",
+        "high_harmony",
+        "low_harmony",
         "positive_piety",
         "negative_piety",
         "karma_just_right",

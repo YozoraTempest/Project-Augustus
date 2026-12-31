@@ -1926,15 +1926,6 @@ fn compile_static_segments(
                             Some(key),
                         );
                     }
-                    if matches!(segment, "high_harmony" | "low_harmony") {
-                        passive.support.gaps.push(gap(
-                            FaithSupportGapCode::DeferredThreshold,
-                            segment,
-                            &rel,
-                            Some(segment),
-                        ));
-                        passive.support.status = FaithSupportStatus::Deferred;
-                    }
                 }
                 passive.support.finalize();
                 rules.passive.insert(segment.to_owned(), passive);

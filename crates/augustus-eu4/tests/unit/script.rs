@@ -7623,7 +7623,7 @@ fn real_eu4_faith_resource_declarations_and_deferred_catalogs() {
     );
     assert_eq!(
         rules.passive["high_harmony"].support.status,
-        FaithSupportStatus::Deferred
+        FaithSupportStatus::Partial
     );
     assert_eq!(
         rules.passive["fervor"].support.status,
@@ -7997,12 +7997,7 @@ alpha = {
         beta_faith.active_resource(),
         Some(FaithResourceKind::Harmony)
     );
-    assert_eq!(beta_faith.support.status, FaithSupportStatus::Partial);
-    assert!(
-        beta_faith
-            .support
-            .has_code(FaithSupportGapCode::DeferredThreshold)
-    );
+    assert_eq!(beta_faith.support.status, FaithSupportStatus::Supported);
     assert_eq!(
         rules.feature("faith_gamma").unwrap().support.status,
         FaithSupportStatus::Supported
@@ -8500,12 +8495,7 @@ fn faith_static_parameters_income_sources_and_passive_segments_parse_fixed_point
     assert_eq!(karma_tiers.support.status, FaithSupportStatus::Supported);
     assert!(rules.passive["karma"].declared && rules.passive["karma"].modifiers.is_empty());
     let high_harmony = &rules.passive["high_harmony"];
-    assert_eq!(high_harmony.support.status, FaithSupportStatus::Deferred);
-    assert!(
-        high_harmony
-            .support
-            .has_code(FaithSupportGapCode::DeferredThreshold)
-    );
+    assert_eq!(high_harmony.support.status, FaithSupportStatus::Supported);
     assert!(high_harmony.modifiers.contains(&(
         ModifierKey::YearlyMeritocracy,
         ModifierValue::Flat(1.into())
@@ -8513,7 +8503,7 @@ fn faith_static_parameters_income_sources_and_passive_segments_parse_fixed_point
     assert!(high_harmony.unsupported_keys.is_empty());
     assert_eq!(
         rules.passive["low_harmony"].support.status,
-        FaithSupportStatus::Deferred
+        FaithSupportStatus::Supported
     );
     assert_eq!(
         rules.passive["fervor"].support.status,
@@ -8545,14 +8535,7 @@ fn faith_static_parameters_income_sources_and_passive_segments_parse_fixed_point
     );
     assert_eq!(
         rules.feature("h").unwrap().support.status,
-        FaithSupportStatus::Partial
-    );
-    assert!(
-        rules
-            .feature("h")
-            .unwrap()
-            .support
-            .has_code(FaithSupportGapCode::DeferredThreshold)
+        FaithSupportStatus::Supported
     );
     let fervor_feature = rules.feature("f").unwrap();
     assert_eq!(fervor_feature.support.status, FaithSupportStatus::Partial);
@@ -8899,7 +8882,7 @@ fn faith_layer_order_and_same_path_override_pick_highest_explicit_declaration() 
     assert_eq!(sun.support.status, FaithSupportStatus::Supported);
     let moon = rules.feature("moon").unwrap();
     assert_eq!(moon.active_resource(), Some(FaithResourceKind::Harmony));
-    assert_eq!(moon.support.status, FaithSupportStatus::Partial);
+    assert_eq!(moon.support.status, FaithSupportStatus::Supported);
     let sun_override = report
         .overrides
         .iter()

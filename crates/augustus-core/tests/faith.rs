@@ -195,7 +195,7 @@ fn base_rules() -> FaithResourceRules {
         "high_harmony".into(),
         passive_segment(
             "high_harmony",
-            FaithSupportStatus::Deferred,
+            FaithSupportStatus::Supported,
             vec![(ModifierKey::DevelopmentCost, ModifierValue::Permille(-100))],
         ),
     );
@@ -203,7 +203,7 @@ fn base_rules() -> FaithResourceRules {
         "low_harmony".into(),
         passive_segment(
             "low_harmony",
-            FaithSupportStatus::Deferred,
+            FaithSupportStatus::Supported,
             vec![(
                 ModifierKey::StabilityCostModifier,
                 ModifierValue::Permille(200),
@@ -2825,6 +2825,37 @@ fn devotion_scales_fervor_and_country_effects_only_for_theocracy() {
                 );
             }
         }
+    }
+}
+
+#[test]
+fn harmony_passives_scale_from_neutral_and_revoke_after_conversion() {
+    for (points, development, stability) in [
+        (0, 0, 200),
+        (25, 0, 100),
+        (50, 0, 0),
+        (75, -50, 0),
+        (100, -100, 0),
+    ] {
+        let mut rules = base_rules();
+        rules.params.harmony.default_micro = Some(points * 1_000_000);
+        let mut world = configured_faith_world("confucian", rules, |_| {}, |_| {});
+        let rates = |w: &World| {
+            [
+                ModifierKey::DevelopmentCost,
+                ModifierKey::StabilityCostModifier,
+            ]
+            .map(|key| {
+                w.country_modifier_breakdown("AAA", key)
+                    .unwrap()
+                    .permille_total
+            })
+        };
+        assert_eq!(rates(&world), [development, stability]);
+        world
+            .install_opening_faith_history("AAA", &[FaithHistoryOp::SetReligion("none_rel".into())])
+            .unwrap();
+        assert_eq!(rates(&world), [0, 0]);
     }
 }
 
