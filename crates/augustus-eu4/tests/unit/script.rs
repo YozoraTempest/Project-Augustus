@@ -16344,6 +16344,29 @@ fn country_power_links_respect_layer_order_invalid_amounts_and_event_names() {
     );
     assert!(!event.country_power_modifiers.contains("war_exhaustion"));
     assert!(!event.tradition_modifiers.contains("navy_tradition"));
+    let (both, _) = layered_declaration_catalog(&[
+        &[
+            mechanics,
+            (
+                "common/event_modifiers/market.txt",
+                "religious_unity = { monthly_credit = 0.03 }",
+            ),
+        ],
+        &[(
+            "common/static_modifiers/market.txt",
+            "religious_unity = { monthly_credit = 0.07 }",
+        )],
+    ]);
+    assert!(both.ambiguous_modifiers.contains("religious_unity"));
+    assert!(!both.country_power_modifiers.contains("religious_unity"));
+    assert_eq!(
+        both.modifiers["religious_unity"].power_values[0].amount,
+        30_000
+    );
+    assert_eq!(
+        both.power_support("guild", "credit").first_block,
+        Some(SupportGapCode::UnverifiedSource)
+    );
 }
 
 #[test]
@@ -16426,6 +16449,48 @@ fn political_rates_follow_layer_replacement_and_reject_unknown_power_conditions(
             .power_support("russian_modernization_mechanic", "russian_modernization")
             .supported
     );
+}
+
+#[test]
+fn final_unknown_power_sections_block_independently_of_decay_and_temporary_sources() {
+    use augustus_core::SupportGapCode;
+    let ledger = [
+        (
+            "common/government_mechanics/iron.txt",
+            "forge = { available = { always = yes } powers = { militarized_society = { max = 40 scaled_modifier = { modifier = { monthly_militarized_society = -0.4 } } } tokens = { max = 10 } } }",
+        ),
+        (
+            "common/static_modifiers/z.txt",
+            "slag = { monthly_militarized_society = 0.2 } doom = { tokens_gain_modifier = 0.25 }",
+        ),
+        (
+            "common/event_modifiers/coins.txt",
+            "festival = { monthly_tokens = 0.04 }",
+        ),
+        (
+            "common/advisortypes/z.txt",
+            "porter = { skill_scaled_modifier = { trigger = { always = yes } modifier = { monthly_tokens = 0.2 } } }",
+        ),
+    ];
+    let (bad, _) = layered_declaration_catalog(&[&ledger]);
+    let report = bad.power_support("forge", "militarized_society");
+    assert_eq!(report.first_block, Some(SupportGapCode::UnverifiedSource));
+    assert!(report.gaps.iter().any(|gap| gap.path.ends_with(".slag")));
+    let clear = [("common/static_modifiers/a.txt", "slag = {} doom = {}")];
+    let (partial, _) = layered_declaration_catalog(&[&ledger, &clear]);
+    assert!(
+        partial
+            .power_support("forge", "militarized_society")
+            .supported
+    );
+    assert!(!partial.power_support("forge", "tokens").supported);
+    let (live, _) = layered_declaration_catalog(&[
+        &ledger,
+        &clear,
+        &[("common/advisortypes/a.txt", "porter = {}")],
+    ]);
+    assert!(live.power_support("forge", "tokens").supported);
+    assert_eq!(live.modifiers["festival"].power_values[0].amount, 40_000);
 }
 
 fn check_static_power_sources(

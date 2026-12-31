@@ -952,6 +952,12 @@ impl World {
         if !catalog.on_actions.is_empty() {
             target.field("on_actions", &catalog.on_actions)?;
         }
+        if !catalog.unverified_static_power_sources.is_empty() {
+            target.field(
+                "unverified_static_power_sources",
+                &catalog.unverified_static_power_sources,
+            )?;
+        }
         if !catalog.country_power_bases.is_empty() {
             target.field("country_power_bases", &catalog.country_power_bases)?;
         }

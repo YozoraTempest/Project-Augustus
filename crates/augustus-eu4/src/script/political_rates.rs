@@ -310,11 +310,18 @@ pub(super) fn scan_uncovered_power_modifier_keys(
             );
         }
     });
-    for (key, known) in pending.into_values().flatten() {
-        if known {
-            partial.insert(key);
-        } else {
-            uncovered.insert(key);
+    for (name, keys) in pending {
+        for (key, known) in keys {
+            if known {
+                partial.insert(key);
+            } else {
+                catalog
+                    .unverified_static_power_sources
+                    .entry(key.clone())
+                    .or_default()
+                    .insert(name.clone());
+                uncovered.insert(key);
+            }
         }
     }
     if generated.is_empty() {

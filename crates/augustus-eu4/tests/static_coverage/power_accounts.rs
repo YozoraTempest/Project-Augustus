@@ -16,11 +16,11 @@ fn conditional_ledger_uses_live_unity_and_expires_only_the_timed_entry() {
         &[
             (
                 "common/governments/press.txt",
-                "monarchy = { basic_reform = press }",
+                "monarchy = { reform_levels = { office = { reforms = { press vault } } } }",
             ),
             (
                 "common/government_reforms/press.txt",
-                "press = { basic_reform = yes monarchy = yes conditional = { allow = { NOT = { has_country_flag = recessed } } government_abilities = { mint } } }",
+                "vault = { monarchy = yes } press = { monarchy = yes conditional = { allow = { NOT = { has_country_flag = recessed } } government_abilities = { mint } } }",
             ),
             (
                 "common/government_mechanics/press.txt",
@@ -32,7 +32,7 @@ fn conditional_ledger_uses_live_unity_and_expires_only_the_timed_entry() {
             ),
             (
                 "history/countries/FRA - Fen.txt",
-                "capital = 2 technology_group = belt government = monarchy religion = reed monarch = { name = Vale adm = 3 dip = 1 mil = 2 }",
+                "capital = 2 technology_group = belt government = monarchy add_government_reform = press religion = reed monarch = { name = Vale adm = 3 dip = 1 mil = 2 }",
             ),
             (
                 "common/static_modifiers/press.txt",
@@ -102,6 +102,27 @@ fn conditional_ledger_uses_live_unity_and_expires_only_the_timed_entry() {
         ),
         (261, 123)
     );
+    let mut rules = *restored.world.government_progress_rules();
+    rules.change_progress_cost_milli = 0;
+    let mut switched = restored.world.with_government_progress_rules(rules);
+    for reform in ["vault", "press"] {
+        let quote = switched.quote_government_reform("FRA", reform, next, Some(&["FRA"]));
+        assert!(quote.available, "{:?}", quote.reason);
+        switched
+            .execute(
+                augustus_core::Command::EnactGovernmentReform {
+                    country: "FRA".into(),
+                    reform_id: reform.into(),
+                    expected_government: quote.expected_government,
+                    expected_current: quote.expected_current,
+                    expected_cost_milli: quote.expected_cost_milli,
+                },
+                next,
+            )
+            .unwrap();
+        assert_eq!(read(&switched, next).is_ok(), reform == "press");
+    }
+    assert_eq!(balance(&switched, next), (297, 246));
 }
 
 #[test]

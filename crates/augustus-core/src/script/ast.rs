@@ -2272,6 +2272,9 @@ pub struct ScriptCatalog {
     /// 在未接入来源目录中发现非零值的生成资源修正键；对应被动族不得结算。
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     pub uncovered_power_modifier_keys: BTreeSet<String>,
+    /// 有效但未绑定的静态来源，按生成键列出段名，区分全局抑制和独立衰减。
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub unverified_static_power_sources: BTreeMap<String, BTreeSet<String>>,
     /// 只有已核对但尚未模拟的外围来源，独立的账户仍可结算。
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     pub partial_monthly_keys: BTreeSet<String>,
