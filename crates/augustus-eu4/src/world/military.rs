@@ -14,8 +14,12 @@ use super::forcelimit;
 #[path = "supply_rules.rs"]
 mod supply_rules;
 
-pub(super) fn install_supply_rules(world: &mut World, stack: &ContentStack) -> Result<(), Error> {
-    world.install_land_supply_rules(supply_rules::load(stack)?);
+pub(super) fn install_supply_rules(
+    world: &mut World,
+    stack: &ContentStack,
+    defines: &crate::Defines,
+) -> Result<(), Error> {
+    world.install_land_supply_rules(supply_rules::load(stack, defines)?);
     Ok(())
 }
 

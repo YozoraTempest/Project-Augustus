@@ -145,6 +145,9 @@ fn toggle(w: &mut World, target: ScopeTarget, enabled: bool) {
         .unwrap();
 }
 
+#[path = "land_orders.rs"]
+mod land_orders;
+
 #[test]
 fn supply_threshold_changes_next_month_attrition_only_in_the_target_province() {
     let mut w = source(
