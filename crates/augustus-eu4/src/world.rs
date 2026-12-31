@@ -1142,6 +1142,14 @@ impl OpeningWorld {
         }
         if !dlcs.contains("Leviathan")
             || economy_rules
+                .centralization
+                .as_ref()
+                .is_some_and(|r| r.effects.is_empty())
+        {
+            economy_rules.centralization = None;
+        }
+        if !dlcs.contains("Leviathan")
+            || economy_rules
                 .infrastructure
                 .as_ref()
                 .is_some_and(|r| r.effects.is_empty())

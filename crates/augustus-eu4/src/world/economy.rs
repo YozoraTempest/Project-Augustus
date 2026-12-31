@@ -98,6 +98,8 @@ fn load_layered_modifiers(
                     | "under_siege"
                     | "devastation"
                     | "expanded_infrastructure"
+                    | "centralize_state"
+                    | "pasha_state"
                     | "prosperity"
             );
             let weather = static_modifiers::weather_block(&block);
@@ -182,6 +184,48 @@ fn load_layered_modifiers(
                 subject = filtered_modifier_values(&file, &object, |name, key| {
                     static_modifiers::country(&block, name) == Some(StaticBinding::Settlement(key))
                 })?;
+                continue;
+            }
+            if block == "centralize_state" {
+                if let Some(r) = rules.centralization.as_mut() {
+                    r.effects = read_modifier_values(
+                        &file,
+                        &object,
+                        |name, raw| {
+                            static_modifiers::parse_value(
+                                match name {
+                                    "statewide_governing_cost" => "state_governing_cost",
+                                    "local_prosperity_growth"
+                                    | "local_state_maintenance_modifier" => name,
+                                    _ => return None,
+                                },
+                                raw,
+                            )
+                        },
+                        |_, _| true,
+                    )?;
+                }
+                continue;
+            }
+            if block == "pasha_state" {
+                rules.pasha = read_modifier_values(
+                    &file,
+                    &object,
+                    |name, raw| {
+                        static_modifiers::parse_value(
+                            match name {
+                                "local_tolerance_of_heathens" => "tolerance_heathen",
+                                "local_governing_cost"
+                                | "min_local_autonomy"
+                                | "local_state_maintenance_modifier"
+                                | "local_autonomy" => name,
+                                _ => return None,
+                            },
+                            raw,
+                        )
+                    },
+                    |_, _| true,
+                )?;
                 continue;
             }
             if block == "expanded_infrastructure" {
@@ -426,6 +470,26 @@ pub(super) fn load(
         rules.infrastructure = Some(augustus_core::InfrastructureRules {
             development_per_level,
             adm_cost,
+            effects: BTreeMap::new(),
+        });
+    }
+    if let (Some(adm), Some(reform), Some(minimum_usage), Some(years)) = (
+        defines.u32("NGovernment", "CENTRALIZE_STATE_ADM_COST")?,
+        defines.money("NGovernment", "GOVERNMENT_REFORM_COST_CENTRALIZE_STATE")?,
+        defines.money("NGovernment", "CENTRALIZE_STATE_STATE_COST_LIMIT")?,
+        defines.u32("NGovernment", "CENTRALIZE_STATE_YEARS")?,
+    ) && let Some(months) = years.checked_mul(12).filter(|m| *m > 0)
+        && let Some(milli) = reform.checked_mul(Money::from(1000))
+        && milli.fract().is_zero()
+        && let Ok(reform_milli) = i64::try_from(milli)
+        && reform_milli >= 0
+        && minimum_usage >= Money::ZERO
+    {
+        rules.centralization = Some(augustus_core::CentralizationRules {
+            adm,
+            reform_milli,
+            minimum_usage,
+            months,
             effects: BTreeMap::new(),
         });
     }
