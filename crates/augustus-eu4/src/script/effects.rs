@@ -812,6 +812,24 @@ impl Compiler<'_> {
             "change_culture" => E::ChangeCulture(v?.into()),
             "add_building" => E::AddBuilding(v?.into()),
             "remove_building" => E::RemoveBuilding(v?.into()),
+            "add_subjects_development_ducats" | "add_subjects_development_manpower" => {
+                let [factor] = f.fields.as_slice() else {
+                    return None;
+                };
+                if f.non_object
+                    || !f.items.is_empty()
+                    || factor.key != "multiplier"
+                    || factor.op != jomini::text::Operator::Equal
+                {
+                    return None;
+                }
+                let multiplier = factor.number::<i64>(1000).filter(|rate| *rate >= 0)?;
+                if k == "add_subjects_development_ducats" {
+                    E::AddSubjectsDevelopmentDucats(multiplier)
+                } else {
+                    E::AddSubjectsDevelopmentManpower(multiplier)
+                }
+            }
             "add_treasury" => E::AddTreasury(f.number(1000)?),
             "add_years_of_income" => E::AddYearsOfIncome(f.number(1000)?),
             "add_war_exhaustion" => E::AddWarExhaustion(f.number(1000)?),

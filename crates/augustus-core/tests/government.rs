@@ -5733,6 +5733,7 @@ fn interaction_eligibility_trigger_and_unknown_definitions_precede_quote_lock() 
     assert!(!inactive.available);
     assert_eq!(inactive.expected, None);
     let bogus = InteractionExpectation {
+        subject_reward: None,
         government_kind: "monarchy".into(),
         serial: 999,
         payment: InteractionPaymentExpectation::None,
@@ -6481,6 +6482,7 @@ fn interaction_default_cooldown_tokens_conflict_across_mechanics_unless_explicit
     let mut world = interaction_world(vec![alpha, beta], |_, _| {});
     let mut sink = EventSink::for_commit();
     let bogus = InteractionExpectation {
+        subject_reward: None,
         government_kind: "monarchy".into(),
         serial: 0,
         payment: InteractionPaymentExpectation::None,
@@ -6734,6 +6736,7 @@ fn interaction_cooldown_overflow_and_missing_semantics_roll_back() {
     assert_eq!(missing.expected, None);
     assert_eq!(missing.block, Some(MechanicBlock::MissingCooldownSemantics));
     let bogus = InteractionExpectation {
+        subject_reward: None,
         government_kind: "monarchy".into(),
         serial: 0,
         payment: InteractionPaymentExpectation::None,
@@ -7312,6 +7315,7 @@ fn interaction_applied_requires_observable_effect_and_declared_external_costs() 
             "{report:?}"
         );
         let bogus = InteractionExpectation {
+            subject_reward: None,
             government_kind: "monarchy".into(),
             serial: 1,
             payment: InteractionPaymentExpectation::None,
@@ -8182,6 +8186,7 @@ fn interaction_cost_power_calibration_blocks_quote_and_submit() {
     assert_eq!(quote.block, Some(MechanicBlock::UnsupportedCost));
     assert_eq!(quote.expected, None);
     let bogus = InteractionExpectation {
+        subject_reward: None,
         government_kind: "monarchy".into(),
         serial: 0,
         payment: InteractionPaymentExpectation::None,
@@ -9135,4 +9140,372 @@ fn interaction_quote_rejects_unsupported_writes_on_every_path_only() {
     let blocked = quote("blocked");
     assert!(!blocked.supported && !blocked.available && blocked.expected.is_none());
     assert!(quote("optional").available);
+}
+
+mod subject_interactions {
+    use super::*;
+    use augustus_core::{DiplomacyState, SubjectKind, script::EffectStmt as E};
+
+    fn build() -> World {
+        let mut alpha = mechanic("levies", vec![]);
+        let pay = |rate| E::AddSubjectsDevelopmentDucats(rate);
+        let men = E::AddSubjectsDevelopmentManpower(50);
+        let bonus = E::AddModifier {
+            id: "levy".into(),
+            duration: Some(3),
+            hidden: false,
+        };
+        let conditional = E::If {
+            branches: vec![(T::HasCountryFlag("upgrade".into()), vec![pay(4000)])],
+            otherwise: vec![pay(2500)],
+        };
+        let roll = E::Random {
+            chance_milli: 1000,
+            body: vec![men.clone()],
+        };
+        alpha.interactions = [
+            ("cash", vec![bonus.clone(), conditional]),
+            ("men", vec![men]),
+            ("lot", vec![roll.clone()]),
+            (
+                "bad",
+                vec![
+                    bonus,
+                    pay(1000),
+                    roll,
+                    E::If {
+                        branches: vec![(
+                            T::Always(true),
+                            vec![E::UnsupportedNamed("unknown_write".into())],
+                        )],
+                        otherwise: vec![],
+                    },
+                ],
+            ),
+            ("cost", vec![pay(-500)]),
+        ]
+        .into_iter()
+        .map(|(id, effect)| {
+            interaction_def(
+                id,
+                None,
+                None,
+                Some(1),
+                Some("shared"),
+                T::Always(true),
+                effect,
+            )
+        })
+        .collect();
+        interaction_world(vec![alpha], |catalog, _| {
+            catalog.modifiers.insert(
+                "levy".into(),
+                augustus_core::script::ModifierDef {
+                    id: "levy".into(),
+                    values: BTreeMap::from([
+                        (K::GlobalTaxModifier, ModifierValue::Permille(150)),
+                        (K::CoreCreationCost, ModifierValue::Permille(-50)),
+                    ]),
+                    power_values: vec![],
+                    unsupported_keys: vec![],
+                    invalid_keys: vec![],
+                },
+            );
+        })
+    }
+
+    fn tie(world: World, kind: SubjectKind) -> World {
+        let mut d = DiplomacyState::default();
+        d.add_subject("AAA", "BBB", kind);
+        world.with_diplomacy(d)
+    }
+
+    fn order(world: &World, id: &str) -> Command {
+        let quote = world
+            .quote_government_interaction("AAA", "levies", id, day(1450, 1, 30), None)
+            .unwrap();
+        assert!(quote.available, "{quote:?}");
+        use_government_interaction("AAA", "levies", id, &quote.expected.unwrap())
+    }
+
+    fn pools(world: &World, tag: &str) -> (Money, u64) {
+        (
+            world.country(tag).unwrap().finances.treasury(),
+            world.country_manpower(tag).unwrap().available,
+        )
+    }
+
+    #[test]
+    fn direct_subjects_pay_once_and_reprice_on_release_or_upgrade() {
+        let date = day(1450, 1, 30);
+        let base = build();
+        let (cash, men) = pools(&base, "AAA");
+        let mut empty = base.clone();
+        assert!(empty.execute(order(&empty, "men"), date).is_err());
+        assert_eq!(
+            empty
+                .government_mechanics("AAA")
+                .unwrap()
+                .interaction_serial,
+            0
+        );
+        empty.execute(order(&empty, "cash"), date).unwrap();
+        assert_eq!(pools(&empty, "AAA"), (cash, men));
+        assert!(empty.province_monthly_tax(1) > base.province_monthly_tax(1));
+        let mut d = DiplomacyState::default();
+        assert!(d.add_opening_tributary("AAA", "BBB"));
+        let tributary = base.clone().with_diplomacy(d);
+        for mut w in [
+            SubjectKind::Vassal,
+            SubjectKind::March,
+            SubjectKind::PersonalUnion,
+            SubjectKind::Colony,
+        ]
+        .map(|kind| tie(base.clone(), kind))
+        .into_iter()
+        .chain([tributary])
+        {
+            let before = pools(&w, "BBB");
+            let cmd = order(&w, "cash");
+            let mut released = w.clone().with_diplomacy(DiplomacyState::default());
+            let mut upgraded = w.clone().with_initial_country_flags(BTreeMap::from([(
+                "AAA".into(),
+                BTreeSet::from(["upgrade".into()]),
+            )]));
+            for other in [&mut released, &mut upgraded] {
+                assert_eq!(
+                    other.execute(cmd.clone(), date).unwrap_err().error_code(),
+                    "mechanic.stale_quote"
+                );
+                assert_eq!(pools(other, "AAA"), (cash, men));
+            }
+            upgraded.execute(order(&upgraded, "cash"), date).unwrap();
+            assert_eq!(pools(&upgraded, "AAA"), (cash + Money::from(12), men));
+            let mut army = w.clone();
+            army.execute(order(&army, "men"), date).unwrap();
+            assert_eq!(pools(&army, "AAA"), (cash, men + 150));
+            assert_eq!(pools(&army, "BBB"), before);
+            w.execute(cmd.clone(), date).unwrap();
+            assert!(w.execute(cmd, date).is_err());
+            assert_eq!(pools(&w, "AAA"), (cash + Money::new(75, 1), men));
+            assert_eq!(pools(&w, "BBB"), before);
+            assert_eq!(
+                w.quote_government_interaction("AAA", "levies", "men", date, None)
+                    .unwrap()
+                    .block,
+                Some(MechanicBlock::Cooldown)
+            );
+        }
+    }
+
+    #[test]
+    fn random_grants_and_late_failure_share_the_transaction() {
+        let date = day(1450, 1, 30);
+        let mut w = tie(build(), SubjectKind::Vassal);
+        let (cash, men) = pools(&w, "AAA");
+        let rng = w.script_state().rng.count();
+        let revision = w.change_log().revision;
+        let mut sink = EventSink::for_commit();
+        assert!(
+            !w.quote_government_interaction("AAA", "levies", "cost", date, None)
+                .unwrap()
+                .available
+        );
+        let bad = order(&w, "bad");
+        assert!(submit_interaction(&mut w, bad, date, &mut sink).is_err());
+        assert_eq!(sink.drain().count(), 0);
+        assert_eq!(pools(&w, "AAA"), (cash, men));
+        assert_eq!(w.change_log().revision, revision);
+        assert_eq!(w.government_mechanics("AAA").unwrap().interaction_serial, 0);
+        assert!(w.script_state().country_modifiers.get("AAA").is_none());
+        let cmd = order(&w, "lot");
+        assert_eq!(w.script_state().rng.count(), rng);
+        w.execute(cmd, date).unwrap();
+        assert_eq!(w.script_state().rng.count(), rng + 1);
+        assert_eq!(pools(&w, "AAA"), (cash, men + 150));
+    }
+
+    #[test]
+    fn seat_transfer_and_checkpoint_keep_the_payment_and_expire_only_the_modifier() {
+        use augustus_core::lockstep::{Control, Host, Proposal, Seat};
+        let base = tie(build(), SubjectKind::Vassal);
+        let mut w = base.clone();
+        let mut sim = Simulation::new(day(1450, 1, 30));
+        let mut host = Host::new(
+            &mut w,
+            1,
+            BTreeMap::from([(
+                1,
+                Seat {
+                    country: "AAA".into(),
+                    peer: Some(1),
+                },
+            )]),
+            false,
+            10,
+        )
+        .unwrap();
+        let mut sink = EventSink::for_commit();
+        let input = Proposal {
+            generation: 1,
+            seat: 1,
+            sequence: 1,
+            command: order(&w, "cash"),
+        };
+        assert!(host.submit(2, input.clone()).is_err());
+        host.submit(1, input.clone()).unwrap();
+        let (_, out) = host
+            .seal(
+                &mut w,
+                &mut sim,
+                vec![Control::Assign {
+                    seat: 1,
+                    peer: Some(2),
+                }],
+                false,
+                &mut sink,
+            )
+            .unwrap();
+        assert!(out.receipts[0].result.is_ok(), "{out:?}");
+        let second = Proposal {
+            sequence: 2,
+            ..input
+        };
+        assert!(host.submit(1, second.clone()).is_err());
+        host.submit(2, second).unwrap();
+        let (_, out) = host
+            .seal(&mut w, &mut sim, vec![], false, &mut sink)
+            .unwrap();
+        assert!(out.receipts[0].result.is_err());
+        let cp = host.checkpoint(&w, &sim).unwrap();
+        let (mut restored, mut clock, replica) = cp.restore(&base, 10).unwrap();
+        assert_eq!(replica.seat_for_peer(2), Some(1));
+        assert_eq!(pools(&w, "AAA"), pools(&restored, "AAA"));
+        let original = base.province_monthly_tax(1).unwrap();
+        for (world, time) in [(&mut w, &mut sim), (&mut restored, &mut clock)] {
+            time.advance_days(world, 2, None);
+            assert!(world.province_monthly_tax(1).unwrap() > original);
+            time.advance_days(world, 1, None);
+            assert_eq!(world.province_monthly_tax(1), Some(original));
+            assert_eq!(
+                world
+                    .government_mechanics("AAA")
+                    .unwrap()
+                    .interaction_serial,
+                1
+            );
+            assert_eq!(
+                world.government_cooldown("AAA", "shared", day(1450, 2, 2)),
+                Some(day(1451, 1, 30))
+            );
+        }
+        assert_eq!(pools(&w, "AAA"), pools(&restored, "AAA"));
+    }
+
+    #[test]
+    fn price_tracks_direct_owned_land_and_actual_core_spending() {
+        use augustus_core::script::ScopeRef;
+        let date = day(1450, 1, 30);
+        let template = build();
+        let mut catalog = template.script_catalog().clone();
+        catalog.decisions.insert(
+            "grow".into(),
+            flag_decision(
+                "grow",
+                E::Scope(ScopeRef::ProvinceId(2), vec![E::AddBaseTax(1)]),
+            ),
+        );
+        let mut capital = owned_province("AAA", (10, 5, 5), 0);
+        capital.cores.clear();
+        let mut occupied = owned_province("BBB", (3, 3, 3), 75_000);
+        occupied.controller = Some("CCC".into());
+        let mut aaa = template.country("AAA").unwrap().clone();
+        aaa.monarch_power.adm = 300;
+        let provinces = BTreeMap::from([
+            (1, capital),
+            (2, occupied),
+            (3, owned_province("CCC", (1, 1, 1), 0)),
+            (4, owned_province("DDD", (2, 2, 2), 0)),
+        ]);
+        let mut d = DiplomacyState::default();
+        d.add_subject("AAA", "BBB", SubjectKind::March);
+        d.add_subject("AAA", "CCC", SubjectKind::Vassal);
+        d.add_subject("BBB", "DDD", SubjectKind::Vassal);
+        d.add_subject("AAA", "EEE", SubjectKind::Vassal);
+        let mut w = World::new(
+            [
+                aaa,
+                Country::new("BBB"),
+                Country::new("CCC"),
+                Country::new("DDD"),
+                Country::new("EEE"),
+            ],
+            provinces,
+            [1, 2, 3, 4],
+            [],
+            common::military_rules(),
+            [],
+        )
+        .unwrap()
+        .with_age_rules(common::age_rules(), date)
+        .with_script_catalog(catalog)
+        .with_government_history(template.government_histories().clone())
+        .with_diplomacy(d);
+        let before = order(&w, "cash");
+        let mut original = w.clone();
+        let cash = pools(&original, "AAA").0;
+        original.execute(before.clone(), date).unwrap();
+        assert_eq!(pools(&original, "AAA").0 - cash, Money::from(30));
+        w.execute(
+            Command::EnactDecision {
+                country: "AAA".into(),
+                decision_id: "grow".into(),
+            },
+            date,
+        )
+        .unwrap();
+        assert_eq!(
+            w.execute(before, date).unwrap_err().error_code(),
+            "mechanic.stale_quote"
+        );
+        let mut control = w.clone();
+        control.start_coring("AAA", 1, date).unwrap();
+        assert_eq!(control.country("AAA").unwrap().monarch_power.adm, 100);
+        w.execute(order(&w, "cash"), date).unwrap();
+        assert_eq!(pools(&w, "AAA").0 - cash, Money::new(325, 1));
+        let mut expired = w.clone();
+        w.start_coring("AAA", 1, date).unwrap();
+        assert_eq!(w.country("AAA").unwrap().monarch_power.adm, 110);
+        Simulation::new(date).advance_days(&mut expired, 3, None);
+        let adm = expired.country("AAA").unwrap().monarch_power.adm;
+        expired.start_coring("AAA", 1, day(1450, 2, 2)).unwrap();
+        assert_eq!(expired.country("AAA").unwrap().monarch_power.adm, adm - 200);
+    }
+
+    #[test]
+    fn ai_interaction_obeys_human_control_and_uses_current_subjects() {
+        let mut mech = mechanic("militarization_mechanic", vec![]);
+        let mut act = interaction_def(
+            "boost_militarization",
+            None,
+            None,
+            Some(1),
+            None,
+            T::Always(true),
+            vec![E::AddSubjectsDevelopmentManpower(75)],
+        );
+        act.ai_chance = Some(WeightSpec::default());
+        mech.interactions.push(act);
+        let mut w = tie(
+            interaction_world(vec![mech], |_, _| {}),
+            SubjectKind::Vassal,
+        );
+        let date = day(1450, 1, 30);
+        assert!(w.ai_militarization("AAA", date, &["AAA"]).is_none());
+        let cmd = w.ai_militarization("AAA", date, &[]).unwrap();
+        let (cash, men) = pools(&w, "AAA");
+        w.execute(cmd, date).unwrap();
+        assert_eq!(pools(&w, "AAA"), (cash, men + 225));
+        assert!(w.ai_militarization("AAA", date, &[]).is_none());
+    }
 }

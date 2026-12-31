@@ -20,6 +20,7 @@ pub use exec::hooks::{HookAction, OnAction};
 mod index;
 pub(crate) use index::ScriptIndex;
 mod peace_treaties;
+mod subject_rewards;
 pub use peace_treaties::{ScriptedPeaceTreaty, ScriptedWarscoreCost};
 pub mod state;
 pub use ast::*;

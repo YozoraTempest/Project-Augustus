@@ -1586,6 +1586,20 @@ impl World {
             self.script_years_of_income(t, *n, None);
             return Ok(());
         }
+        if matches!(
+            e,
+            AddSubjectsDevelopmentDucats(_) | AddSubjectsDevelopmentManpower(_)
+        ) {
+            let grant = e.subject_grant(self.direct_subject_development(t, date))?;
+            // 零收益不产生变更，也不妨碍同一效果链继续发放限时修正。
+            if grant.ducats_milli != 0 {
+                return self.apply_country_effect(t, &AddTreasury(grant.ducats_milli), date);
+            }
+            if grant.manpower != 0 {
+                return self.apply_country_effect(t, &AddManpower(grant.manpower), date);
+            }
+            return Ok(());
+        }
         let men = if let AddYearlyManpower(n) = e {
             (i128::from(self.country_manpower(t).unwrap().monthly_recovery) * 12 * i128::from(*n)
                 / 1000)
@@ -1667,7 +1681,7 @@ impl World {
             }
             AddManpower(_) | AddYearlyManpower(_) => {
                 let n = if let AddManpower(n) = e { *n } else { men };
-                let m = a.manpower.as_mut().unwrap();
+                let m = a.manpower.as_mut().ok_or(ScriptError::InvalidScope)?;
                 m.available = m.available.saturating_add_signed(n);
                 D::MANPOWER
             }

@@ -948,7 +948,7 @@ fn decode_government_interaction(
     ];
     if expected_map
         .keys()
-        .any(|key| !EXPECTED_KEYS.contains(&key.as_str()))
+        .any(|key| key != "subject_reward" && !EXPECTED_KEYS.contains(&key.as_str()))
         || EXPECTED_KEYS
             .iter()
             .any(|key| !expected_map.contains_key(*key))
@@ -1046,6 +1046,13 @@ fn decode_government_interaction(
             token,
             ready_on,
             cooldown_years,
+            subject_reward: expected_map
+                .get("subject_reward")
+                .map(|value| {
+                    serde_json::from_value(value.clone())
+                        .map_err(|_| invalid_mechanic_argument("expected"))
+                })
+                .transpose()?,
         },
     })
 }

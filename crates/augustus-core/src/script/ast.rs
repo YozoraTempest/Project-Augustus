@@ -1006,6 +1006,9 @@ pub enum EffectStmt {
     PreviewEffects(Vec<Self>),
     /// 当前国家的腐败增量，单位百万分之一。
     AddCorruption(i64),
+    /// 每点直属属国发展度的千分之一金币、人数（脚本以千人为单位）。
+    AddSubjectsDevelopmentDucats(i64),
+    AddSubjectsDevelopmentManpower(i64),
 }
 
 /// 与当前国家有关系的国家范围，作用域会改变当前国家及 PREV。
@@ -1465,6 +1468,8 @@ impl EffectStmt {
             AddLegitimacy(_) => push(out, "add_legitimacy"),
             AddWarExhaustion(_) => push(out, "add_war_exhaustion"),
             AddCorruption(_) => push(out, "add_corruption"),
+            AddSubjectsDevelopmentDucats(_) => push(out, "add_subjects_development_ducats"),
+            AddSubjectsDevelopmentManpower(_) => push(out, "add_subjects_development_manpower"),
             AddManpower(_) => push(out, "add_manpower"),
             AddYearlyManpower(_) => push(out, "add_yearly_manpower"),
             Alliance(_, _) => push(out, "alliance"),
@@ -1580,6 +1585,12 @@ impl EffectStmt {
                 Some("add_army_professionalism")
             }
             AddLegitimacy(value) if *value < 0 => Some("add_legitimacy"),
+            AddSubjectsDevelopmentDucats(value) if *value < 0 => {
+                Some("add_subjects_development_ducats")
+            }
+            AddSubjectsDevelopmentManpower(value) if *value < 0 => {
+                Some("add_subjects_development_manpower")
+            }
             AddManpower(value) if *value < 0 => Some("add_manpower"),
             AddYearlyManpower(value) if *value < 0 => Some("add_yearly_manpower"),
             AddSailors(value) if *value < 0 => Some("add_sailors"),

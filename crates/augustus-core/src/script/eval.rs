@@ -323,6 +323,32 @@ pub(super) fn subject_countries<'a>(
     subject_tags(w, tag).map(|t| ScopeTarget::Country(t.into()))
 }
 
+impl World {
+    /// 与 every_subject_country 共用直属关系列表。按现有领土计算，不追溯附庸的附庸。
+    pub(crate) fn direct_subject_development(&self, tag: &str, date: GameDate) -> i64 {
+        subject_tags(self, tag)
+            .filter(|subject| {
+                *subject != tag
+                    && self
+                        .diplomacy()
+                        .subject(subject)
+                        .and_then(|tie| tie.established_on)
+                        .is_none_or(|start| start <= date)
+            })
+            .flat_map(|subject| self.owned_land_provinces(subject))
+            .filter(|&id| {
+                self.shadow_target.is_none()
+                    || self
+                        .player_visibility()
+                        .get(id as usize)
+                        .is_some_and(|&v| v > 0)
+            })
+            .filter_map(|id| self.province(id)?.development.total())
+            .map(|dev| dev as i64)
+            .sum()
+    }
+}
+
 fn war_enemy_tags<'a>(w: &'a World, tag: &str) -> BTreeSet<&'a String> {
     w.wars_of(tag)
         .filter_map(|war| Some(war.participants(war.side_of(tag)?.opposite()).keys()))
