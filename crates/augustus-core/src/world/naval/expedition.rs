@@ -255,7 +255,7 @@ impl World {
             }
             if fleet.province == task.sea
                 && self
-                    .quote_landing(tag, task.carrier, task.army, task.target)
+                    .landing_days(tag, task.carrier, task.army, task.target)
                     .is_ok()
             {
                 self.expedition_land(tag, task, task.target, date);
@@ -272,7 +272,8 @@ impl World {
         else {
             return false;
         };
-        if !self.expedition_target(tag, &task.enemy, task.target, army.strength())
+        if army.province == task.target
+            || !self.expedition_target(tag, &task.enemy, task.target, army.strength())
             || !self.controls_port(tag, task.port)
             || self.hostile_present(tag, task.port)
             || self

@@ -919,6 +919,7 @@ impl View<'_> {
             .chain(t.cargo.values_mut().flat_map(Map::values_mut))
         {
             if !controls || !self.own(&army.country) {
+                army.landing = None;
                 for regiment in &mut army.regiments {
                     regiment.class = Default::default();
                     regiment.restore_drill((0, 0)).expect("zero drill");
@@ -2777,7 +2778,11 @@ impl AuthoritativeDelta {
                     || army.id() != key
                     || army.country != fleet.country
                     || army.landing.is_some_and(|l| {
-                        fleet.movement.is_some()
+                        self.target.observer()
+                            || own != Some(army.country.as_str())
+                            || l.task.started_on > self.date
+                            || l.task.is_complete(self.date)
+                            || fleet.movement.is_some()
                             || l.task.started_on >= l.task.completes_on
                             || !w.landing_coast(fleet.province, l.destination)
                     })
