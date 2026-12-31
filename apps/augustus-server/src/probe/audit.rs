@@ -8936,11 +8936,20 @@ fn policy_consumer_probe(late_world: &World, date: GameDate) -> Result<Value> {
             ModifierKey::GoodsProducedModifier,
             "production_quota_act",
         );
-        let factor = Money::new(1150, 3);
+        // 产出政策与省份原有百分比相加。交叉相乘避免非整除倍率的舍入。
+        let rate = |w: &World| {
+            w.province_modifier_breakdown(province, ModifierKey::GoodsProducedModifier)
+                .map(|b| Money::from(1000 + b.permille_total))
+                .ok_or("missing provincial goods rate")
+        };
+        let before_rate = rate(&base)?;
+        let after_rate = rate(&world)?;
         if value != Some(ModifierValue::Permille(150))
-            || after_goods.0 != before_goods.0 * factor
-            || after_goods.1 != before_goods.1 * factor
-            || after_annual != before_annual * factor
+            || before_rate <= Money::ZERO
+            || after_rate != before_rate + Money::from(150)
+            || after_goods.0 * before_rate != before_goods.0 * after_rate
+            || after_goods.1 * before_rate != before_goods.1 * after_rate
+            || after_annual * before_rate != before_annual * after_rate
             || after_budget.production <= before_budget.production
             || after_local <= before_local
             || after_income <= before_income
@@ -8959,6 +8968,8 @@ fn policy_consumer_probe(late_world: &World, date: GameDate) -> Result<Value> {
                 "modifier": {"global_trade_goods_size_modifier": value},
                 "consumer": {
                     "province": province,
+                    "rate_permille_before": before_rate,
+                    "rate_permille_after": after_rate,
                     "goods_quantity_before": before_goods.0,
                     "goods_quantity_after": after_goods.0,
                     "goods_trade_value_before": before_goods.1,
@@ -10530,6 +10541,9 @@ pub(super) mod parliament {
             return Err("parliament requires two assignable seats".into());
         }
         let mut catalog = world.script_catalog().clone();
+        // 让单席必定反对，真实议题和让步仍走权威报价、支付与重同步。
+        // 其他事件也会消耗随机数，固定开局种子无法保证第一个议席的投票。
+        catalog.parliament_rules.params.backing_pct = Some(Money::ZERO);
         let mut effect = vec![];
         for &id in &seats {
             effect.push(EffectStmt::RemoveCore(ScopeRef::ProvinceId(id)));
@@ -10550,9 +10564,6 @@ pub(super) mod parliament {
         let world = world.with_script_catalog(catalog);
         let mut game =
             serde_json::to_value(SavedGame::capture_observing(&world, &Simulation::new(date)))?;
-        // 固定开局脚本种子，让单席开题抽到可让步的反对票。若直接支持，
-        // 就只能等常规表决，重同步时仍在辩论，无法验证通过后的再次授席。
-        game["script"]["rng"] = json!(RandomStream::seeded(2));
         let country = game["countries"]
             .as_array_mut()
             .and_then(|cs| cs.iter_mut().find(|c| c["tag"] == OWNER))
