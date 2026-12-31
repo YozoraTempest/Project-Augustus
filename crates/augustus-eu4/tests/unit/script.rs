@@ -8295,7 +8295,7 @@ bankruptcy = { monthly_fervor_increase = -1 }
 prestige = { monthly_fervor_increase = 1 }
 religious_unity = { monthly_fervor_increase = 1 yearly_harmony = 1 }
 defender_of_faith = { monthly_fervor_increase = 1 land_morale = 0.05 church_power_modifier = 0.1 }
-devotion = { monthly_fervor_increase = 2 }
+devotion = { monthly_fervor_increase = 2 brahmins_hindu_loyalty_modifier = 0.1 }
 positive_piety = { technology_cost = -0.1 church_loyalty_modifier = 0.1 }
 negative_piety = { global_missionary_strength = 0.03 }
 karma = {}
@@ -8471,6 +8471,13 @@ fn faith_static_parameters_income_sources_and_passive_segments_parse_fixed_point
         Some(&2_000_000)
     );
 
+    assert_eq!(
+        rules.passive["devotion"].modifiers,
+        [(
+            ModifierKey::BrahminsHinduLoyaltyModifier,
+            ModifierValue::Permille(100)
+        )]
+    );
     let positive_piety = &rules.passive["positive_piety"];
     assert!(positive_piety.declared);
     assert_eq!(positive_piety.support.status, FaithSupportStatus::Supported);

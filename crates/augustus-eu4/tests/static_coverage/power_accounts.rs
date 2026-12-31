@@ -510,10 +510,11 @@ fn real_fervor_separates_peace_income_from_deferred_sources() {
     assert_eq!(preview.kind, Fervor);
     assert_eq!(preview.external_micro, 0);
     assert_eq!(trace("peace")["observation"], "信仰月度预览");
-    for id in ["devotion", "defender_of_faith"] {
-        assert!(trace(id)["blocker"].is_string());
-        assert!(trace(id)["sample"].is_null());
-    }
+    assert!(trace("defender_of_faith")["blocker"].is_string());
+    assert!(trace("defender_of_faith")["sample"].is_null());
+    // 威尼斯仍为共和国。奉献度来源已可用，但不能由共和传统替代。
+    assert!(!preview.sources.iter().any(|row| matches!(&row.source, ModifierSource::FaithResource { section, .. } if section == "devotion")));
+    assert!(trace("devotion")["blocker"].is_null());
     let settle = |mut world: World| {
         let mut sim = Simulation::new(date);
         sim.advance_days(&mut world, 20, Some("VEN"));

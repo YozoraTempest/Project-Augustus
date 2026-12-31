@@ -1884,10 +1884,15 @@ fn compile_static_segments(
                         if child.key == "num_of_age_rewards" {
                             continue;
                         }
-                        let parsed = child
-                            .value
-                            .as_deref()
-                            .and_then(|raw| parse_modifier_value(&child.key, raw));
+                        let key = parse_modifier_key(&child.key)
+                            .or_else(|| crate::world::static_modifiers::loyalty_key(&child.key));
+                        let parsed = key.and_then(|k| {
+                            super::event_modifiers::modifier_value(
+                                k,
+                                &child.key,
+                                child.value.as_deref()?,
+                            )
+                        });
                         match parsed {
                             Some((key, _))
                                 if super::event_modifiers::is_fixed_faith_income_key(key) =>
@@ -1896,7 +1901,7 @@ fn compile_static_segments(
                                 passive.unsupported_keys.push(child.key.clone());
                             }
                             Some((key, value)) => passive.modifiers.push((key, value)),
-                            None if parse_modifier_key(&child.key).is_some() => {
+                            None if key.is_some() => {
                                 c.invalid(child);
                                 if !passive.invalid_keys.contains(&child.key) {
                                     passive.invalid_keys.push(child.key.clone());
