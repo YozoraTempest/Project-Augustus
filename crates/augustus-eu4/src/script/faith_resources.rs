@@ -1107,6 +1107,7 @@ fn read_params(
     let defender_specs = [
         ("NDiplomacy", "DEFENDER_OF_FAITH_COST"),
         ("NDiplomacy", "DEFENDER_OF_FAITH_MONTHS"),
+        ("NDiplomacy", "DEFENDER_OF_FAITH_PENALTY_DAYS"),
     ];
     let defender = rules.defender_of_faith.is_some();
     for (section, key) in specs
@@ -1180,6 +1181,8 @@ fn read_params(
             (Some(cost), Some(months)) => {
                 ruleset.cost = Money::new(cost, 6);
                 ruleset.protection_months = (months / FAITH_MICRO_PER_UNIT) as u32;
+                ruleset.refusal_penalty_days = get("DEFENDER_OF_FAITH_PENALTY_DAYS")
+                    .map(|days| (days / FAITH_MICRO_PER_UNIT) as u32);
             }
             _ => rules.defender_of_faith = None,
         }
@@ -1218,7 +1221,7 @@ fn parameter_in_range(key: &str, micro: i64) -> bool {
     match key {
         "PIETY_PERCENTAGE_AT_NEW_RULER" => (0..=FAITH_MICRO_PER_UNIT).contains(&micro),
         "PIETY_COST" | "DEFENDER_OF_FAITH_COST" => micro >= 0,
-        "DEFENDER_OF_FAITH_MONTHS" => {
+        "DEFENDER_OF_FAITH_MONTHS" | "DEFENDER_OF_FAITH_PENALTY_DAYS" => {
             micro % FAITH_MICRO_PER_UNIT == 0 && u32::try_from(micro / FAITH_MICRO_PER_UNIT).is_ok()
         }
         "PIETY_ABS_THRESHOLD" => micro > 0 && micro <= FAITH_MICRO_PER_UNIT,

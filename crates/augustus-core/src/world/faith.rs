@@ -2510,6 +2510,50 @@ impl World {
         Ok(())
     }
 
+    /// 由战争答复在核实护教召唤与对应战争后调用。普通拒盟不走这里。
+    /// 失去称号不需要扣费。重领不清除旧惩罚，下一次有效拒绝刷新同名期限。
+    pub fn refuse_defender_call(&mut self, tag: &str, date: GameDate) -> Result<(), DefenderError> {
+        if !self.is_defender_of_faith(tag)? {
+            return Err(DefenderError::NotHolder);
+        }
+        let term = self
+            .faith_resources(tag)
+            .and_then(FaithResourceState::current_defender_term)
+            .ok_or(DefenderError::NotHolder)?;
+        if date < term.acquired_on {
+            return Err(DefenderError::InvalidDate);
+        }
+        let religion = term.religion.clone();
+        let id = FaithResourceRules::DEFENDER_REFUSAL;
+        if let Some(days) = self.defender_rules(&religion)?.refusal_penalty_days
+            && days > 0
+            && !self.script_catalog.ambiguous_modifiers.contains(id)
+            && self.script_catalog.modifiers.get(id).is_some_and(|def| {
+                def.invalid_keys.is_empty()
+                    && (!def.values.is_empty() || !def.power_values.is_empty())
+            })
+        {
+            // AddModifier 在写入前检查截止日期；出错时原任期仍有效。
+            self.script_change(
+                &ScopeContext::country(tag),
+                &crate::script::EffectStmt::AddModifier {
+                    id: id.into(),
+                    duration: Some(days),
+                    hidden: false,
+                },
+                date,
+                None,
+            )
+            .map_err(|err| match err {
+                crate::script::ScriptError::InvalidDate => DefenderError::InvalidDate,
+                _ => DefenderError::MissingRules,
+            })?;
+        }
+        self.end_defender_term(tag, date);
+        self.refresh_defender_modifiers(&religion);
+        Ok(())
+    }
+
     fn end_defender_term(&mut self, tag: &str, date: GameDate) {
         if let Some(term) = self.country_mut(tag).and_then(|country| {
             country
@@ -2525,7 +2569,10 @@ impl World {
     }
 
     fn invalidate_defender_country(&mut self, tag: &str) {
-        let mut domains = DirtyDomains::FAITH | DirtyDomains::SCRIPT | DirtyDomains::MODIFIERS;
+        let mut domains = DirtyDomains::FAITH
+            | DirtyDomains::SCRIPT
+            | DirtyDomains::MODIFIERS
+            | DirtyDomains::GOVERNMENT_MECHANICS;
         if let Some(rules) = &self.script_catalog.faith_rules.defender_of_faith {
             for tier in &rules.tiers {
                 for (key, _) in tier.modifiers.iter().chain(&tier.same_faith_modifiers) {

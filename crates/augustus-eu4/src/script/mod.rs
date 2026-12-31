@@ -166,6 +166,8 @@ pub(crate) fn compile_with_macros(
         faith_resources::compile(stack, macros, defines, diagnostics);
     let mut referenced_static = referenced_static_modifiers(&government_rules);
     referenced_static.extend(TRADITIONS.map(str::to_owned));
+    let refusal = augustus_core::FaithResourceRules::DEFENDER_REFUSAL;
+    referenced_static.insert(refusal.into());
     referenced_static.insert("trade_company_strong".into());
     referenced_static.insert("over_extension".into());
     referenced_static.insert("over_governing_capacity_modifier".into());
@@ -262,6 +264,12 @@ pub(crate) fn compile_with_macros(
         &mut catalog,
     );
     link_static_power_sources(&mut catalog, &static_compiled);
+    // 同名事件不能代替静态拒绝段。跨目录冲突保留原有生成键阻断。
+    if !static_compiled.contains(refusal)
+        && let Some(rules) = &mut faith_rules.defender_of_faith
+    {
+        rules.refusal_penalty_days = None;
+    }
     let ambiguous_fixed_keys: std::collections::BTreeSet<String> = diagnostics
         .iter()
         .filter_map(|diagnostic| match diagnostic {
@@ -462,7 +470,8 @@ pub(crate) fn compile_static_power_sources(
         macros,
         diagnostics,
         |c, f| {
-            if TRADITIONS.contains(&f.key.as_str())
+            if f.key == augustus_core::FaithResourceRules::DEFENDER_REFUSAL
+                || TRADITIONS.contains(&f.key.as_str())
                 || matches!(
                     f.key.as_str(),
                     "over_extension"

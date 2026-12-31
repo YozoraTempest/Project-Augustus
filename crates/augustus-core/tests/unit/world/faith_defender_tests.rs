@@ -271,6 +271,10 @@ fn defender_term_ends_on_vassalization_even_if_released_same_month() {
         w.issue_diplomatic_action(("A02", "A01"), action, date, None, &[], None)
             .unwrap();
         assert_eq!(w.is_defender_of_faith("A01"), Ok(false));
+        assert_eq!(
+            w.refuse_defender_call("A01", date),
+            Err(DefenderError::NotHolder)
+        );
     }
     assert!(w.diplomacy().subject("A01").is_none());
     assert_eq!(w.capture_defender_of_faith().terms[0].lost_on, Some(date));

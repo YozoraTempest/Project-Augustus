@@ -4919,8 +4919,8 @@ fn real_eu4_government_mechanics_assembly_counts() {
         .filter(|n| *n > 0)
         .collect::<Vec<_>>();
     assert_eq!((added.len(), added.iter().sum::<usize>()), (10, 11));
-    assert_eq!(modifiers_with_power_values, 62);
-    assert_eq!(modifier_power_values, 117);
+    assert_eq!(modifiers_with_power_values, 63);
+    assert_eq!(modifier_power_values, 118);
     for (id, power, amount) in [
         ("army_tradition", "militarized_society", 100_000),
         ("navy_tradition", "arabic_trade_influence_power", 200_000),
@@ -16532,6 +16532,28 @@ fn check_static_power_sources(
     catalog: &augustus_core::script::ScriptCatalog,
 ) {
     let rules = &catalog.government_rules;
+    let refusal = &catalog.modifiers[augustus_core::FaithResourceRules::DEFENDER_REFUSAL];
+    assert_eq!(
+        catalog
+            .faith_rules
+            .defender_of_faith
+            .as_ref()
+            .unwrap()
+            .refusal_penalty_days,
+        Some(1800)
+    );
+    assert_eq!(
+        refusal.values[&ModifierKey::DiplomaticReputation],
+        augustus_core::ModifierValue::Flat((-1).into())
+    );
+    assert!(
+        refusal
+            .power_values
+            .iter()
+            .any(|v| v.power_id == "asha_vahishta"
+                && v.kind == augustus_core::PowerModifierValueKind::Monthly
+                && v.amount == -2_000_000)
+    );
     let mut groups = [0usize; 4];
     let mut gain = 0;
     super::for_file(
@@ -16572,8 +16594,8 @@ fn check_static_power_sources(
         },
     );
     println!("resources {groups:?} gain {gain}");
-    // 新装配十项：五项仍受阻、两项受全局抑制、三项支持；议事会三项君主能力解除阻断。
-    assert_eq!(groups, [3, 28, 8, 45]);
+    // 拒绝护教已登记限时来源，圣火账户仍有祝福等未核实来源。
+    assert_eq!(groups, [2, 29, 8, 45]);
     assert_eq!(groups.iter().sum::<usize>(), 84);
     assert_eq!(gain, 2);
 }
