@@ -422,6 +422,32 @@ economy::with_economic_consumers! { policy_consumers {
     Discipline => Discipline, Permille, "world.combat.discipline", D::MILITARY;
     SameCultureAdvisorCost => SameCultureAdvisorCost, Permille, "world.advisors.same_culture_cost", D::TREASURY | D::MODIFIERS;
     SameReligionAdvisorCost => SameReligionAdvisorCost, Permille, "world.advisors.same_religion_cost", D::TREASURY | D::MODIFIERS;
+    StabilityCostModifier => StabilityCostModifier, Permille, "world.stability_cost_modifier", D::MONARCH_PWR;
+    IdeaCost => IdeaCost, Permille, "world.idea_cost", D::MONARCH_PWR;
+    MilTechCostModifier => MilTechCostModifier, Permille, "world.mil_tech_cost_modifier", D::MONARCH_PWR;
+    CoreCreationCost => CoreCreationCost, Permille, "world.core_creation_cost", D::MONARCH_PWR;
+    CultureConversionCost => CultureConversionCost, Permille, "world.culture_conversion_cost", D::MONARCH_PWR | D::PROVINCE_ECO;
+    NumAcceptedCultures => NumAcceptedCultures, Flat, "world.num_accepted_cultures", D::MONARCH_PWR | D::PROVINCE_ECO;
+    ReformProgressGrowth => ReformProgressGrowth, Permille, "world.reform_progress_growth", D::GOVERNMENT;
+    YearlyPrestige => YearlyPrestige, Flat, "world.yearly_prestige", D::MODIFIERS | D::SCRIPT;
+    GlobalMissionaryStrength => GlobalMissionaryStrength, Permille, "world.global_missionary_strength", D::FAITH | D::PROVINCE_ECO;
+    GlobalHereticMissionaryStrength => GlobalHereticMissionaryStrength, Permille, "world.global_heretic_missionary_strength", D::FAITH | D::PROVINCE_ECO;
+    GlobalUnrest => GlobalUnrest, Flat, "world.global_unrest", D::REBELS | D::PROVINCE_ECO;
+    HarshTreatmentCost => HarshTreatmentCost, Permille, "world.harsh_treatment_cost", D::REBELS | D::MONARCH_PWR;
+    ToleranceOwn => ToleranceOwn, Flat, "world.tolerance_own", D::FAITH | D::REBELS | D::PROVINCE_ECO | D::TREASURY | D::TRADE;
+    ToleranceHeretic => ToleranceHeretic, Flat, "world.tolerance_heretic", D::FAITH | D::REBELS | D::PROVINCE_ECO | D::TREASURY | D::TRADE;
+    ToleranceHeathen => ToleranceHeathen, Flat, "world.tolerance_heathen", D::FAITH | D::REBELS | D::PROVINCE_ECO | D::TREASURY | D::TRADE;
+    GlobalInstitutionSpread => GlobalInstitutionSpread, Permille, "world.global_institution_spread", D::INSTITUTIONS;
+    YearlyLegitimacy => YearlyLegitimacy, Flat, "world.politics.legitimacy", D::GOVERNMENT | D::MODIFIERS;
+    YearlyRepublicanTradition => YearlyRepublicanTradition, Flat, "world.politics.republican_tradition", D::GOVERNMENT | D::MODIFIERS;
+    YearlyDevotion => YearlyDevotion, Flat, "world.politics.devotion", D::GOVERNMENT | D::MODIFIERS;
+    YearlyHordeUnity => YearlyHordeUnity, Flat, "world.politics.horde_unity", D::GOVERNMENT | D::MODIFIERS;
+    GoverningCapacityModifier => GoverningCapacityModifier, Permille, "world.administration.governing_capacity", D::GOVERNMENT | D::GOVERNMENT_MECHANICS | D::TREASURY | D::DIPLOMACY | D::MONARCH_PWR;
+    MaxAbsolutism => MaxAbsolutism, Flat, "world.max_absolutism", D::AGES;
+    YearsOfNationalism => YearsOfNationalism, Flat, "world.years_of_nationalism", D::REBELS;
+    MonthlyPiety => MonthlyPiety, Flat, "world.monthly_piety", D::FAITH;
+    YearlyHarmony => YearlyHarmony, Flat, "world.yearly_harmony", D::FAITH;
+    MonthlyFervorIncrease => MonthlyFervorIncrease, Flat, "world.monthly_fervor_increase", D::FAITH;
 }}
 
 /// 声明修正项的状态；保留原始脚本键。

@@ -19,6 +19,8 @@ pub struct IdeaRules {
 
 #[derive(Debug, Clone)]
 pub struct IdeaGroup {
+    /// 仅约束新选组。已经取得的组及购买记录随国家保留。
+    pub required_government_attribute: Option<String>,
     pub branch: MonarchPowerKind,
     pub ideas: Vec<Idea>,
     pub bonus: Idea,
@@ -188,7 +190,14 @@ impl World {
 
     pub fn quote_idea_group(&self, tag: &str, group: &str) -> Result<(), IdeaError> {
         let country = self.country(tag).ok_or(IdeaError::UnknownCountry)?;
-        if !self.idea_rules.groups.contains_key(group) {
+        let definition = self
+            .idea_rules
+            .groups
+            .get(group)
+            .ok_or(IdeaError::UnknownGroup)?;
+        if let Some(attribute) = &definition.required_government_attribute
+            && self.has_attribute(tag, attribute) != Some(true)
+        {
             return Err(IdeaError::UnknownGroup);
         }
         if country.idea_groups().iter().any(|slot| slot.group == group) {

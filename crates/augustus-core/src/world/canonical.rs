@@ -1052,6 +1052,20 @@ impl World {
                 )
             }),
         )?;
+        if ideas
+            .groups
+            .values()
+            .any(|g| g.required_government_attribute.is_some())
+        {
+            target.entries(
+                "idea_group_government_attributes",
+                ideas.groups.iter().filter_map(|(id, g)| {
+                    g.required_government_attribute
+                        .as_ref()
+                        .map(|key| (id, key))
+                }),
+            )?;
+        }
         target.entries(
             "national_ideas",
             ideas.national.iter().map(|(tag, pack)| {

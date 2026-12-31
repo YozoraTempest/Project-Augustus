@@ -1787,7 +1787,7 @@ impl World {
         quote
     }
 
-    /// 按当前活动集收集政策修正；只读、按目标键筛选，不重算资格或月费。
+    /// 按目标键收集当前仍符合双门条件的活动政策修正。只读，不改活动集或结算月费。
     pub fn collect_policy_modifiers(
         &self,
         tag: &str,
@@ -1808,9 +1808,18 @@ impl World {
             return;
         }
         let rules = &self.script_catalog.policy_rules;
+        let mut facts = None;
         for policy_id in state.active().keys() {
             // policy_state_structure_block 已验证整组定义和所有修正。
             let def = &rules.definitions[policy_id];
+            if !def.modifiers.iter().any(|m| m.target == Some(key)) {
+                continue;
+            }
+            // 事务中理念可能先于政策清理改变，失格来源不能参与其间的其他结算。
+            let gates = facts.get_or_insert_with(|| self.policy_gate_facts(tag));
+            if self.policy_def_gate_block(tag, def, gates).is_some() {
+                continue;
+            }
             for modifier in &def.modifiers {
                 if modifier.target == Some(key)
                     && let Some(value) = modifier.value
