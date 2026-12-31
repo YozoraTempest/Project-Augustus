@@ -1349,6 +1349,7 @@ impl World {
         self.collect_great_power_modifiers(tag, key, modifiers);
         self.collect_estate_modifiers(tag, key, modifiers);
         self.collect_government_modifiers(tag, key, modifiers);
+        self.collect_government_balance_modifiers(tag, key, modifiers);
         self.collect_mechanic_modifiers(tag, key, modifiers);
         let sources = self.modifier_sources(key);
         if sources.campaign {

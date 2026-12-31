@@ -916,7 +916,7 @@ impl World {
         Ok(self.balance_view(tag, mechanic_id, power_id, &power, balance))
     }
 
-    fn owned_land_development(&self, tag: &str) -> Result<i64, MechanicError> {
+    pub(super) fn owned_land_development(&self, tag: &str) -> Result<i64, MechanicError> {
         let mut total: i64 = 0;
         for id in self.owned_land_provinces(tag) {
             let development = self
@@ -1006,6 +1006,22 @@ impl World {
                 Money::new(self.devotion_offset_milli(tag)?, 5),
                 S::GovernmentBasis { id: id.into() },
             ),
+            "horde_unity" | "country_development" => {
+                let (ModifierKey::YearlyHordeUnity, milli) = self.active_government_balance(tag)?
+                else {
+                    return None;
+                };
+                let ratio = if id == "horde_unity" {
+                    Money::new(i64::from(milli) - 50_000, 5)
+                } else {
+                    let scale = self.government_progress_rules().development_scale;
+                    if scale <= 0 {
+                        return None;
+                    }
+                    Money::from(self.owned_land_development(tag).ok()?) / Money::from(scale)
+                };
+                (ratio, S::GovernmentBasis { id: id.into() })
+            }
             "republican_tradition" | "inverse_republican_tradition" => {
                 let (key, milli) = self.active_government_balance(tag)?;
                 let ratio = Money::new(milli.into(), 5);

@@ -135,6 +135,52 @@ impl World {
         (key == ModifierKey::YearlyDevotion).then_some(i64::from(milli) - 50_000)
     }
 
+    pub(super) fn collect_government_balance_modifiers(
+        &self,
+        tag: &str,
+        key: ModifierKey,
+        out: &mut ModifierAccumulator,
+    ) {
+        for &(id, field, declared) in crate::government::mechanics::GOVERNMENT_BALANCE_RATES {
+            if key != declared {
+                continue;
+            }
+            let Some(coefficient) = self
+                .script_catalog
+                .political_rates
+                .get(id)
+                .and_then(|rates| rates.get(field))
+            else {
+                continue;
+            };
+            let Some((ratio, source)) =
+                self.country_power_basis(tag, id, self.government_eval_date())
+            else {
+                continue;
+            };
+            let amount = *coefficient * ratio;
+            let value = match key {
+                ModifierKey::GlobalUnrest | ModifierKey::YearlyHordeUnity => {
+                    ModifierValue::Flat(amount)
+                }
+                _ => {
+                    let Ok(rate) = i64::try_from((amount * Money::from(1000)).round()) else {
+                        continue;
+                    };
+                    if rate == 0 {
+                        continue;
+                    }
+                    ModifierValue::Permille(rate)
+                }
+            };
+            out.push(ModifierEntry {
+                scope: ModifierScope::Country,
+                source,
+                value,
+            });
+        }
+    }
+
     /// Annual decay and net monthly changes, in thousandths of a point.
     pub fn political_changes(&self, tag: &str) -> Option<(i32, i32, i32)> {
         let current = self.country(tag)?.prestige_milli;
@@ -243,8 +289,16 @@ impl World {
                 } else {
                     change % 12
                 };
-                self.change_log
-                    .country(D::GOVERNMENT | D::MODIFIERS | D::SCRIPT, tag);
+                self.change_log.country(
+                    D::GOVERNMENT
+                        | D::MODIFIERS
+                        | D::SCRIPT
+                        | D::GOVERNMENT_MECHANICS
+                        | D::ESTATES
+                        | D::MILITARY
+                        | D::FAITH,
+                    tag,
+                );
             }
             if country.prestige_milli < old.0 {
                 reduced_morale.push(tag.clone());

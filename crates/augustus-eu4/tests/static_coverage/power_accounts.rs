@@ -1200,3 +1200,128 @@ fn real_doom_and_blood_letting() {
         after.projected_remainder_micro
     );
 }
+
+#[test]
+fn political_balances_follow_the_current_government_and_owned_development() {
+    let (gov, _dir) = layer(
+        "river",
+        &[
+            (
+                "common/governments/seats.txt",
+                "republic = { reform_levels = { seat = { reforms = { city } } } } tribal = { reform_levels = { seat = { reforms = { steppe_horde } } } } theocracy = { reform_levels = { seat = { reforms = { temple } } } }",
+            ),
+            (
+                "common/government_reforms/seats.txt",
+                "city = { republic = yes modifiers = { republican_tradition = -12 } } steppe_horde = { tribal = yes } temple = { theocracy = yes }",
+            ),
+            (
+                "common/religions/press.txt",
+                "ink = { reed = { icon = 1 doom = yes religious_reforms = yes } }",
+            ),
+            (
+                "history/countries/FRA - Fen.txt",
+                "capital = 2 technology_group = belt government = republic add_government_reform = city",
+            ),
+            (
+                "history/countries/ENG - Ember.txt",
+                "capital = 5 technology_group = belt government = tribal add_government_reform = steppe_horde",
+            ),
+            (
+                "common/defines/seats.lua",
+                "NDefines.NCountry.COUNTRY_DEVELOPMENT_SCALE = 600
+NDefines.NReligion.YEARLY_DOOM_INCREASE = 1",
+            ),
+            (
+                "common/static_modifiers/seats.txt",
+                "republican_tradition = { global_unrest = -2 reform_progress_growth = 1 burghers_loyalty_modifier = 0.05 vaisyas_loyalty_modifier = 0.05 } inverse_republican_tradition = { stability_cost_modifier = 2 } horde_unity = { global_unrest = -4 discipline = 0.1 } country_development = { horde_unity = -3 } devotion = { yearly_doom_reduction = 0.5 }",
+            ),
+        ],
+    );
+    let (mut dlc, _dlc) = layer("El Dorado", &[]);
+    dlc.kind = LayerKind::Dlc;
+    let game = opening(&stack(&[dlc.clone(), gov.clone()])).unwrap();
+    let mut w = game.state().clone();
+    let value = |world: &World, tag: &str, key, source: &str| {
+        world
+            .country_modifier_breakdown(tag, key)
+            .unwrap()
+            .entries
+            .into_iter()
+            .find(|e| matches!(&e.source,ModifierSource::GovernmentBasis{id} if id==source))
+            .map(|e| e.value)
+    };
+    use ModifierKey::*;
+    for (key, v) in [
+        (GlobalUnrest, ModifierValue::Flat(Money::from(-2))),
+        (ReformProgressGrowth, ModifierValue::Permille(1000)),
+        (BurghersLoyaltyModifier, ModifierValue::Permille(50)),
+        (VaisyasLoyaltyModifier, ModifierValue::Permille(50)),
+    ] {
+        assert_eq!(value(&w, "FRA", key, "republican_tradition"), Some(v));
+        assert_eq!(value(&w, "ENG", key, "republican_tradition"), None);
+    }
+    assert_eq!(
+        value(&w, "ENG", Discipline, "horde_unity"),
+        Some(ModifierValue::Permille(50))
+    );
+    assert_eq!(
+        value(&w, "ENG", GlobalUnrest, "horde_unity"),
+        Some(ModifierValue::Flat(Money::from(-2)))
+    );
+    let dev = w
+        .owned_land_provinces("ENG")
+        .map(|id| w.province(id).unwrap().development.total().unwrap() as i64)
+        .sum::<i64>();
+    let rate = w
+        .country_modifier_breakdown("ENG", YearlyHordeUnity)
+        .unwrap()
+        .flat_total;
+    assert_eq!((rate * Money::from(1000)).round(), Money::from(-5 * dev));
+    let mut sim = Simulation::new(game.start_date());
+    sim.advance_days(&mut w, 20, Some("ENG"));
+    assert_eq!(
+        w.active_government_balance("ENG"),
+        Some((YearlyHordeUnity, 100000 - (5 * dev / 12) as u32))
+    );
+    assert_eq!(
+        w.active_government_balance("FRA"),
+        Some((YearlyRepublicanTradition, 99000))
+    );
+    assert_eq!(
+        value(
+            &w,
+            "FRA",
+            StabilityCostModifier,
+            "inverse_republican_tradition"
+        ),
+        Some(ModifierValue::Permille(20))
+    );
+    assert_eq!(
+        value(&w, "FRA", ReformProgressGrowth, "republican_tradition"),
+        Some(ModifierValue::Permille(990))
+    );
+    println!(
+        "development {dev}, horde {:?}, republic {:?}",
+        w.active_government_balance("ENG"),
+        w.active_government_balance("FRA")
+    );
+    let (temple, _dir2) = layer(
+        "temple",
+        &[(
+            "history/countries/FRA - Fen.txt",
+            "capital = 2 technology_group = belt government = theocracy add_government_reform = temple religion = reed",
+        )],
+    );
+    let game = opening(&stack(&[dlc, gov, temple])).unwrap();
+    let mut w = game.state().clone();
+    let count = w.owned_land_provinces("FRA").count() as i64;
+    assert_eq!(
+        value(&w, "FRA", YearlyDoomReduction, "devotion"),
+        Some(ModifierValue::Flat(Money::new(25, 2)))
+    );
+    Simulation::new(game.start_date()).advance_days(&mut w, 20, Some("FRA"));
+    assert_eq!(
+        w.faith_resources("FRA").unwrap().doom_twelfths(),
+        Some(count * 1_000_000 - 250_000)
+    );
+}

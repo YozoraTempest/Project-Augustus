@@ -47,6 +47,42 @@ pub const COUNTRY_POWER_SOURCES: &[&str] = &[
     "power_projection",
 ];
 
+/// 普通政体余额修正与生成键共用基数，但只有列出的字段会进入国家属性。
+pub const GOVERNMENT_BALANCE_RATES: &[(&str, &str, ModifierKey)] = &[
+    (
+        "republican_tradition",
+        "global_unrest",
+        ModifierKey::GlobalUnrest,
+    ),
+    (
+        "republican_tradition",
+        "reform_progress_growth",
+        ModifierKey::ReformProgressGrowth,
+    ),
+    (
+        "republican_tradition",
+        "burghers_loyalty_modifier",
+        ModifierKey::BurghersLoyaltyModifier,
+    ),
+    (
+        "republican_tradition",
+        "vaisyas_loyalty_modifier",
+        ModifierKey::VaisyasLoyaltyModifier,
+    ),
+    (
+        "inverse_republican_tradition",
+        "stability_cost_modifier",
+        ModifierKey::StabilityCostModifier,
+    ),
+    ("horde_unity", "global_unrest", ModifierKey::GlobalUnrest),
+    ("horde_unity", "discipline", ModifierKey::Discipline),
+    (
+        "country_development",
+        "horde_unity",
+        ModifierKey::YearlyHordeUnity,
+    ),
+];
+
 fn always_true() -> TriggerExpr {
     TriggerExpr::Always(true)
 }

@@ -110,6 +110,9 @@ fn compile_political_rates(
                     .key
                     .strip_suffix("_influence")
                     .is_some_and(|id| catalog.faction_effects.contains_key(id))
+                    || augustus_core::government::mechanics::GOVERNMENT_BALANCE_RATES
+                        .iter()
+                        .any(|&(id, name, _)| id == f.key && name == item.key)
                     || (item.key.starts_with("allowed_") && item.key.ends_with("_fraction")))
                 {
                     continue;
