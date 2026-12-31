@@ -1241,3 +1241,33 @@ fn infrastructure_merge_distinguishes_unchanged_zero_and_redaction() {
         Some(None)
     );
 }
+
+#[test]
+fn flagship_fleet_requires_the_ship_and_the_original_builder() {
+    let dict = test_dict();
+    let fleet = Fleet {
+        country: "AAA".into(),
+        province: 4,
+        ships: [(11, "light".into()), (23, "heavy".into())].into(),
+        mission: None,
+        condition: Default::default(),
+        movement: None,
+        admiral: Some(1),
+        retreating: false,
+        explorer: false,
+        flagships: [(11, "AAA".into()), (23, "BBB".into())].into(),
+    };
+    let mut writer = Writer::new(&dict);
+    fleet.encode(&mut writer).unwrap();
+    let mut reader = Reader::new(&dict, &writer.bytes);
+    assert_eq!(Fleet::decode(&mut reader).unwrap(), fleet);
+    assert!(reader.bytes.is_empty());
+    for end in 0..writer.bytes.len() {
+        assert!(Fleet::decode(&mut Reader::new(&dict, &writer.bytes[..end])).is_err());
+    }
+    let mut invalid = fleet;
+    invalid.flagships = [(99, "BBB".into())].into();
+    let mut writer = Writer::new(&dict);
+    invalid.encode(&mut writer).unwrap();
+    assert!(Fleet::decode(&mut Reader::new(&dict, &writer.bytes)).is_err());
+}

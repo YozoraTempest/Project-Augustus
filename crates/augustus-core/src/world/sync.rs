@@ -910,6 +910,9 @@ impl View<'_> {
         let mut t = Tables::default();
         self.forces(w, &mut t);
         if !controls {
+            for q in t.orders.values_mut().flatten() {
+                q.flagship_payment = None;
+            }
             t.recruitments.clear();
         }
         // Class and drill are private even when troop strength and paths are shared.
@@ -2037,6 +2040,18 @@ impl AuthoritativeDelta {
             states[id as usize] = v;
         }
         self.validate_administration(w, &states)?;
+        if self.tables.orders.values().flatten().flatten().any(|q| {
+            q.flagship_payment.is_some_and(|(cash, sailors)| {
+                observer
+                    || self.target.own() != Some(q.country.as_str())
+                    || cash < Money::ZERO
+                    || w.naval_rules.flagship.is_none_or(|r| r.sailors != sailors)
+                    || w.ship_definition(&q.model)
+                        .is_none_or(|m| m.kind == crate::ShipKind::Transport)
+            })
+        }) {
+            return Err(InvalidPatch);
+        }
         if observer
             && (self.tables.recruitments.values().any(Option::is_some)
                 || self.budget.is_some()
@@ -2714,6 +2729,13 @@ impl AuthoritativeDelta {
         }
         for (id, f) in projected_rows(baseline, w.fleets().iter(), &t.fleets) {
             if id == 0
+                || f.flagships.iter().any(|(key, tag)| {
+                    tag.is_empty()
+                        || f.ships
+                            .get(key)
+                            .and_then(|model| w.ship_definition(model))
+                            .is_none_or(|d| d.kind == crate::ShipKind::Transport)
+                })
                 || !w.valid_fleet_mission(f)
                 || !w.provinces.contains_key(&f.province)
                 || f.movement.as_ref().is_some_and(|m| m.path.is_empty())

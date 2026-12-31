@@ -509,3 +509,82 @@ fn saved_capital_siege_keeps_the_phase_when_the_positive_limit_falls() {
         );
     }
 }
+
+#[test]
+fn assault_landing_and_flagship_terms_follow_the_visible_layer() {
+    use augustus_core::revolution::guard::RegimentClass::{Janissary, Marine};
+    let (first, _f) = layer(
+        "first",
+        &[
+            (
+                "common/technologies/dip.txt",
+                "technology = { year = 1444 may_build_flagships = yes }",
+            ),
+            (
+                "common/defines/navy.lua",
+                "NDefines.NMilitary.FLAGSHIP_REQUIRED_NAVY_SIZE_IN_SAILORS = 1500
+ NDefines.NMilitary.FLAGSHIP_COST_DUCATS = 100
+ NDefines.NMilitary.FLAGSHIP_COST_SAILORS = 300
+ NDefines.NMilitary.FLAGSHIP_BUILDTIME = 730
+ NDefines.NMilitary.UNLOAD_COST_ENEMY = 48
+ NDefines.NCountry.PS_ASSAULT = 7",
+            ),
+            (
+                "common/static_modifiers/a.txt",
+                "base_values={ max_flagships=2 } inflation={ flagship_cost=0.02 }
+ marine_regiment={regiment_disembark_speed=2} janissary_regiment={assault_fort_ability=0.5}",
+            ),
+        ],
+    );
+    for (layer_text, cap, price, speed, damage) in [
+        ("", 2, Some(20), 2000, 500),
+        (
+            "base_values={max_flagships=1} inflation={flagship_cost=0.01} marine_regiment={regiment_disembark_speed=0.25} janissary_regiment={assault_fort_ability=-1}",
+            1,
+            Some(10),
+            250,
+            -1000,
+        ),
+        (
+            "base_values={max_flagships=0} inflation={flagship_cost=0} marine_regiment={regiment_disembark_speed=0} janissary_regiment={assault_fort_ability=0}",
+            0,
+            Some(0),
+            0,
+            0,
+        ),
+        (
+            "base_values={} inflation={} marine_regiment={} janissary_regiment={}",
+            0,
+            None,
+            0,
+            0,
+        ),
+    ] {
+        let (last, _l) = layer("last", &[("common/static_modifiers/z.txt", layer_text)]);
+        let game = opening(&stack(&[first.clone(), last])).unwrap();
+        let w = game.state();
+        assert_eq!(w.flagship_capacity("FRA"), cap);
+        assert_eq!(
+            w.economy_rules()
+                .unit_cost_per_inflation
+                .get(&ModifierKey::FlagshipCost)
+                .copied(),
+            price
+        );
+        assert_eq!(w.regiment_effects(Marine).disembark_speed, speed);
+        assert_eq!(w.regiment_effects(Janissary).assault_fort_ability, damage);
+        assert_eq!(w.military_rules().war_costs.assault_cost, Some(7));
+        assert_eq!(w.naval_rules().unload_enemy, Some(48));
+        let terms = w.naval_rules().flagship.unwrap();
+        assert_eq!(
+            (
+                terms.dip_tech,
+                terms.sailors,
+                terms.days,
+                terms.required_sailors,
+                terms.cost
+            ),
+            (0, 300, 730, 1500, Money::from(100))
+        );
+    }
+}

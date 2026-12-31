@@ -167,6 +167,7 @@ fn mercenary_transport_and_retreat() {
     w.naval.fleets.insert(
         1,
         crate::Fleet {
+            flagships: Default::default(),
             admiral: None,
             explorer: false,
             country: "AAA".into(),

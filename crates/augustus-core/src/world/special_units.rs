@@ -459,6 +459,7 @@ impl World {
             .ship_payments
             .get(&id)
             .copied()
+            .or(orders[i].flagship_payment)
             .ok_or(NavalError::Queue)?;
         let order = orders.remove(i);
         let mut tail = order.task.started_on.max(date);

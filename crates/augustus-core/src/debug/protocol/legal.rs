@@ -376,16 +376,20 @@ impl SessionRead<'_> {
                     }
                 }
             }
+            for kind in crate::ShipKind::ALL {
+                if let Ok(q) = world.quote_flagship(country, id, kind, date) {
+                    actions.push(action("build_flagship",json!({"province_id":id,"kind":kind.id()}),Ok(json!({"model":q.model,"cost":q.cost,"sailors":q.sailors,"completes_on":q.task.completes_on}))));
+                }
+            }
             for class in crate::SpecialShip::ALL {
                 if let Ok(q) = world.quote_special_ship(country, id, class, date) {
                     actions.push(action("build_special_ship",json!({"province_id":id,"class":class}),Ok(json!({"model":q.model,"cost":q.cost,"sailors":q.sailors,"completes_on":q.task.completes_on}))));
                 }
             }
-            for o in world
-                .ship_queue(id)
-                .iter()
-                .filter(|o| o.country == country && world.special_ship_class(o.id).is_some())
-            {
+            for o in world.ship_queue(id).iter().filter(|o| {
+                o.country == country
+                    && (o.flagship_payment.is_some() || world.special_ship_class(o.id).is_some())
+            }) {
                 actions.push(action(
                     "cancel_special_ship",
                     json!({"province_id":id,"order_id":o.id}),

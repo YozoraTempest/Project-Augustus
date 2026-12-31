@@ -52,12 +52,22 @@ pub struct ShipDefinition {
     pub trade_power: Money,
 }
 
+#[derive(Debug, Clone, Copy, Serialize)]
+pub struct FlagshipRules {
+    pub dip_tech: u32,
+    pub required_sailors: u32,
+    pub cost: Money,
+    pub sailors: u32,
+    pub days: u32,
+}
+
 #[derive(Debug, Clone, Default, Serialize)]
 pub struct NavalRules {
     pub ships: BTreeMap<String, ShipDefinition>,
     /// 贸易商品定义的 `province.naval_forcelimit` 固定省份加成。
     pub goods_naval_forcelimit: BTreeMap<String, Money>,
     pub ports: BTreeMap<u32, u32>,
+    pub flagship: Option<FlagshipRules>,
     pub unload_friendly: Option<u32>,
     pub unload_enemy: Option<u32>,
     pub landing_coasts: BTreeMap<u32, BTreeSet<u32>>,
@@ -84,6 +94,13 @@ pub struct NavalRules {
 pub struct Fleet {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mission: Option<FleetMission>,
+    /// 建造国随船号保留。战利品不占俘获国建造名额。
+    #[serde(
+        default,
+        skip_serializing_if = "BTreeMap::is_empty",
+        deserialize_with = "crate::unique_map::deserialize"
+    )]
+    pub flagships: BTreeMap<u32, String>,
 
     pub country: String,
     pub province: u32,
@@ -140,6 +157,9 @@ pub struct ShipQuote {
 pub struct ShipOrder {
     #[serde(default)]
     pub site_order: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub flagship_payment: Option<(Money, u32)>,
+
     pub id: u32,
     pub country: String,
     pub model: String,
@@ -150,6 +170,8 @@ pub struct ShipOrder {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub(crate) struct PendingShipLoss {
     pub model: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub flagship: Option<String>,
     pub owner: String,
     pub war: u32,
     pub sea: u32,

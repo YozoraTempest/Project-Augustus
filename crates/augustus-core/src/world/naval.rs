@@ -10,6 +10,7 @@ mod attrition;
 pub(super) mod blockade;
 mod combat;
 mod expedition;
+mod flagship;
 mod protection;
 mod transport;
 use crate::{
@@ -302,8 +303,11 @@ impl World {
         model: &ShipDefinition,
         port: Option<u32>,
     ) -> Option<u32> {
+        self.adjusted_ship_days(tag, model.days, port)
+    }
+    fn adjusted_ship_days(&self, tag: &str, days: u32, port: Option<u32>) -> Option<u32> {
         u32::try_from(
-            (Money::from(model.days)
+            (Money::from(days)
                 * (Money::new(
                     self.country_factor(tag, crate::ModifierKey::GlobalShipRecruitSpeed),
                     3,
@@ -333,6 +337,27 @@ impl World {
         date: GameDate,
         terms: Option<super::revolution::guard::ConstructionTerms>,
     ) -> Result<ShipQuote, E> {
+        self.ship_order_quote(tag, port, kind, date, |model| {
+            let mut cost = self.ship_build_cost(tag, model);
+            let mut sailors = model.sailors;
+            if let Some(terms) = terms {
+                cost = cost.checked_mul(terms.cost).ok_or(E::Limit)?;
+                sailors = Money::from(sailors)
+                    .checked_mul(terms.personnel)
+                    .and_then(|v| v.ceil().try_into().ok())
+                    .ok_or(E::Limit)?;
+            }
+            Ok((cost, sailors, model.days))
+        })
+    }
+    fn ship_order_quote(
+        &self,
+        tag: &str,
+        port: u32,
+        kind: ShipKind,
+        date: GameDate,
+        terms: impl FnOnce(&ShipDefinition) -> Result<(Money, u32, u32), E>,
+    ) -> Result<ShipQuote, E> {
         let country = self.country(tag).ok_or(E::Country)?;
         self.port_sea(port).ok_or(E::Port)?;
         if !self.controls_port(tag, port) {
@@ -347,15 +372,7 @@ impl World {
         }
         let model = self.ship_model(tag, kind).ok_or(E::Technology)?;
         let available = country.finances.treasury();
-        let mut cost = self.ship_build_cost(tag, model);
-        let mut sailors = model.sailors;
-        if let Some(terms) = terms {
-            cost = cost.checked_mul(terms.cost).ok_or(E::Limit)?;
-            sailors = Money::from(sailors)
-                .checked_mul(terms.personnel)
-                .and_then(|v| v.ceil().try_into().ok())
-                .ok_or(E::Limit)?;
-        }
+        let (cost, sailors, base_days) = terms(model)?;
         if available < cost {
             return Err(E::Funds { cost, available });
         }
@@ -372,7 +389,7 @@ impl World {
             .last()
             .map(|order| order.task.completes_on);
         let days = self
-            .ship_build_days(tag, model, Some(port))
+            .adjusted_ship_days(tag, base_days, Some(port))
             .ok_or(E::Limit)?;
         let task = TimedTask::append(date, tail, days).ok_or(E::Limit)?;
         Ok(ShipQuote {
@@ -407,6 +424,7 @@ impl World {
         state.sailors.insert(tag.to_owned(), sailors_left);
         state.last_id += 1;
         state.orders.entry(port).or_default().push(ShipOrder {
+            flagship_payment: None,
             site_order,
             id: state.last_id,
             country: tag.to_owned(),
@@ -679,6 +697,7 @@ impl World {
             fleet.admiral = other.admiral;
             fleet.explorer = other.explorer;
         }
+        fleet.flagships.extend(other.flagships);
         fleet.ships.extend(other.ships);
         fleet.condition.extend(other.condition);
         self.remember_fleet_arrival(id);
@@ -722,6 +741,10 @@ impl World {
         }
         let fleet = self.naval.fleets.get_mut(&id).unwrap();
         let split = Fleet {
+            flagships: keys
+                .iter()
+                .filter_map(|key| fleet.flagships.remove(key).map(|owner| (*key, owner)))
+                .collect(),
             mission: None,
             admiral: None,
             explorer: false,
@@ -960,6 +983,11 @@ impl World {
                 self.naval.fleets.insert(
                     order.id,
                     Fleet {
+                        flagships: order
+                            .flagship_payment
+                            .map(|_| (order.id, order.country.clone()))
+                            .into_iter()
+                            .collect(),
                         mission: None,
                         admiral: None,
                         explorer: false,
@@ -1106,6 +1134,7 @@ impl World {
         if date.day() != 1 {
             return;
         }
+        self.direct_flagships(humans, date);
         let mut active: BTreeSet<&str> = self
             .fleets()
             .values()
@@ -1233,6 +1262,9 @@ impl World {
                     .get(&from)
                     .is_some_and(|e| e.contains_key(&to))
         };
+        if !self.valid_flagships(&state) {
+            return Err(crate::SaveError::InvalidNaval);
+        }
         for (&id, fleet) in &state.fleets {
             if !valid_id(id)
                 || self.country(&fleet.country).is_none()

@@ -127,6 +127,27 @@ pub(super) fn load(
             .read_object()
             .map_err(|err| Error::invalid(&tech.path, err.to_string()))?;
         for (key, _, value) in table.fields() {
+            if key.read_str() == "may_build_flagships"
+                && value.read_str().ok().as_deref() == Some("yes")
+                && rules.flagship.is_none()
+                && let (Some(required_sailors), Some(cost), Some(sailors), Some(days)) = (
+                    defines.u32("NMilitary", "FLAGSHIP_REQUIRED_NAVY_SIZE_IN_SAILORS")?,
+                    defines.money("NMilitary", "FLAGSHIP_COST_DUCATS")?,
+                    defines.u32("NMilitary", "FLAGSHIP_COST_SAILORS")?,
+                    defines.u32("NMilitary", "FLAGSHIP_BUILDTIME")?,
+                )
+            {
+                if cost < Money::ZERO || days == 0 {
+                    return Err(Error::invalid(&tech.path, "invalid flagship terms"));
+                }
+                rules.flagship = Some(augustus_core::FlagshipRules {
+                    dip_tech: level as u32,
+                    required_sailors,
+                    cost,
+                    sailors,
+                    days,
+                });
+            }
             if key.read_str() == "reduced_naval_attrition"
                 && value.read_str().ok().as_deref() == Some("yes")
             {

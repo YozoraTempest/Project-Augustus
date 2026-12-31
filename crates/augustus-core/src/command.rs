@@ -851,6 +851,11 @@ pub enum Command {
         country: String,
         province: u32,
     },
+    BuildFlagship {
+        country: String,
+        province: u32,
+        kind: crate::ShipKind,
+    },
 }
 
 /// 交互报价锁定的支付快照；无付费动作必须显式声明 `None`。
@@ -1016,6 +1021,7 @@ impl Command {
             | Self::EmbarkArmy { country, .. }
             | Self::CancelLanding { country, .. }
             | Self::AssaultFort { country, .. }
+            | Self::BuildFlagship { country, .. }
             | Self::LandArmy { country, .. }
             | Self::MergeFleets { country, .. }
             | Self::SplitFleet { country, .. }
@@ -2056,6 +2062,14 @@ impl World {
             }
             Command::AssaultFort { country, province } => {
                 self.start_assault(&country, province)?;
+                Ok(CommandOutcome::Applied)
+            }
+            Command::BuildFlagship {
+                country,
+                province,
+                kind,
+            } => {
+                self.start_flagship(&country, province, kind, date)?;
                 Ok(CommandOutcome::Applied)
             }
             Command::LandArmy {

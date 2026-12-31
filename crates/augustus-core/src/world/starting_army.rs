@@ -501,6 +501,7 @@ impl World {
                 self.naval.fleets.insert(
                     id,
                     Fleet {
+                        flagships: Default::default(),
                         mission: None,
                         country: tag.clone(),
                         province: port,

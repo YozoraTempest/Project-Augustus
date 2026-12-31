@@ -283,6 +283,9 @@ fn load_layered_modifiers(
             if block == "all_nations" {
                 rules.all_nations_tax = None;
             }
+            if block == "base_values" {
+                rules.base_modifiers.remove(&ModifierKey::MaxFlagships);
+            }
             let mut merchant_seen = false;
             for (field, op, value) in object.fields() {
                 let field = field.read_str();

@@ -467,6 +467,11 @@ pub fn decode(kind: &str, values: &Map<String, Value>, country: &str) -> Result<
             country,
             province: province()?,
         },
+        "build_flagship" => Command::BuildFlagship {
+            country,
+            province: province()?,
+            kind: args.required("kind")?,
+        },
         "land_army" => Command::LandArmy {
             country,
             fleet: id("fleet_id")?,

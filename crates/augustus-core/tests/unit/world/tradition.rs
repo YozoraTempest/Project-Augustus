@@ -513,6 +513,7 @@ fn naval_tradition_decays_independently_and_reduces_morale_damage_in_combat() {
         w.naval.fleets.insert(
             id,
             Fleet {
+                flagships: Default::default(),
                 country: tag.into(),
                 admiral: None,
                 explorer: false,
@@ -1182,6 +1183,7 @@ fn wartime_recruitment_keeps_blockaded_ai_terms_until_delivery_or_refund() {
     w.naval.fleets.insert(
         10,
         Fleet {
+            flagships: Default::default(),
             country: "BBB".into(),
             admiral: None,
             explorer: false,
@@ -1271,6 +1273,7 @@ fn landing_uses_slowest_living_regiment_and_rechecks_transport() {
     w.naval.fleets.insert(
         1,
         Fleet {
+            flagships: Default::default(),
             country: "AAA".into(),
             admiral: None,
             explorer: false,
