@@ -829,3 +829,75 @@ fn knowledge_sharing_pays_for_one_capital_area_and_one_government_account() {
         );
     }
 }
+
+#[test]
+#[ignore = "requires EU4_GAME_DIR with Emperor and the 1.37.5 expansion set"]
+fn real_revolution_target_reduces_the_recipient_cost_of_unclaimed_land() {
+    use augustus_eu4::assets::dlc::rule_packs;
+    let root = std::path::PathBuf::from(std::env::var_os("EU4_GAME_DIR").unwrap());
+    let mut selection = RulesPreset::PureFiles.selection();
+    selection.dlcs = rule_packs(&root)
+        .unwrap()
+        .into_iter()
+        .map(|pack| pack.id)
+        .collect();
+    let rules = assemble_rules(&root, &ModCatalog::default(), selection).unwrap();
+    let game = rules.opening(Some("1804.5.18"), None, None).unwrap();
+    let date = game.start_date();
+    let mut w = game.into_world().with_opening_wars(
+        vec![OpeningWarSpec {
+            started_on: date,
+            casus_belli: CasusBelli::NoCb,
+            attackers: vec![("FRA".into(), date)],
+            defenders: vec![("QNG".into(), date)],
+        }],
+        vec![],
+    );
+    let key = ModifierKey::UnjustifiedDemands;
+    assert!(w.is_revolution_target("FRA"));
+    assert!(
+        w.revolution_target_modifiers()
+            .contains(&(key, ModifierValue::Permille(-500)))
+    );
+    let peace = &w.diplomacy_rules().peace;
+    assert_eq!(
+        (
+            peace.non_goal_power_permille,
+            peace.primitive_power_permille,
+            peace.rival_power_reduction_permille,
+            peace.max_option_dip
+        ),
+        (2500, 0, -330, 200)
+    );
+    let sharing = w.institution_rules().knowledge_sharing.unwrap();
+    assert_eq!(
+        (
+            sharing.duration_months,
+            sharing.income_fraction,
+            sharing.growth_milli_per_year
+        ),
+        (120, Money::new(1, 1), 12000)
+    );
+    assert_eq!(
+        w.script_catalog()
+            .faith_rules
+            .defender_of_faith
+            .as_ref()
+            .unwrap()
+            .refusal_trust_milli,
+        -15000
+    );
+    let province = w.country("QNG").unwrap().capital.unwrap();
+    let quote = |world: &World| world.quote_peace("FRA", "QNG", &[province], date).unwrap();
+    let discounted = quote(&w);
+    let mut state = w.capture_revolution();
+    state.target = Default::default();
+    w.restore_revolution(state);
+    let ordinary = quote(&w);
+    println!(
+        "FRA/QNG {province} development {} DIP {} vs {}",
+        ordinary.demands[0].development, discounted.diplomatic_power, ordinary.diplomatic_power
+    );
+    assert_eq!(discounted.cost_milli, ordinary.cost_milli);
+    assert!(discounted.diplomatic_power < ordinary.diplomatic_power);
+}
