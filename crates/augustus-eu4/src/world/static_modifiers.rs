@@ -17,6 +17,24 @@ pub enum StaticBinding {
     Unsupported,
 }
 
+pub(crate) fn campaign_block(block: &str) -> bool {
+    matches!(
+        block,
+        "ai_nation"
+            | "luck"
+            | "difficulty_very_easy_player"
+            | "difficulty_easy_player"
+            | "difficulty_normal_player"
+            | "difficulty_hard_player"
+            | "difficulty_very_hard_player"
+            | "difficulty_very_easy_ai"
+            | "difficulty_easy_ai"
+            | "difficulty_normal_ai"
+            | "difficulty_hard_ai"
+            | "difficulty_very_hard_ai"
+    )
+}
+
 /// 未纳入此处装配的块、键或作用域返回 None，不能据此推断其他领域不支持。
 pub fn resolve_binding(block: &str, field: &str, scope: ModifierScope) -> Option<StaticBinding> {
     use ModifierKey::*;
@@ -74,6 +92,9 @@ pub fn resolve_binding(block: &str, field: &str, scope: ModifierScope) -> Option
         return Some(Modifier(MonthlyHeirClaimIncrease));
     }
     let key = loyalty_key(field).or_else(|| script::parse_modifier_key(field))?;
+    if campaign_block(block) {
+        return Some(Modifier(key));
+    }
     Some(match (block, key) {
         (
             "army_tradition",

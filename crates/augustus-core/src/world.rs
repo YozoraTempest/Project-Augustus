@@ -5,6 +5,7 @@
 pub(crate) mod advisors;
 mod ages;
 mod ai;
+pub mod campaign;
 mod canonical;
 pub mod capital;
 mod celestial;
@@ -232,6 +233,8 @@ struct LocalContext<'a> {
 
 #[derive(Debug, Clone)]
 pub struct World {
+    pub(crate) campaign: campaign::Campaign,
+    campaign_rules: std::sync::Arc<campaign::CampaignRules>,
     pub(crate) rules_selection: crate::RulesSelection,
     pub(crate) rebels: Shared<crate::RebelState>,
     rebel_rules: Shared<crate::RebelRules>,
@@ -593,6 +596,8 @@ impl World {
             .into(),
             military_rules: military_rules.into(),
             land_supply_rules: Shared::default(),
+            campaign: Default::default(),
+            campaign_rules: Default::default(),
             rules_selection: Default::default(),
             traditions: Default::default(),
             politics_rules: PoliticsRules::default(),
@@ -1280,6 +1285,9 @@ impl World {
         self.collect_government_modifiers(tag, key, modifiers);
         self.collect_mechanic_modifiers(tag, key, modifiers);
         let sources = self.modifier_sources(key);
+        if sources.campaign {
+            self.collect_campaign(tag, key, modifiers);
+        }
         if sources.age {
             self.collect_age_modifiers(tag, key, modifiers);
         }

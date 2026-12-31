@@ -219,6 +219,9 @@ impl AugustusMcp {
         }
         self.play(move |session| {
             let content = ContentArgs {
+                difficulty: self.content.difficulty.clone(),
+                lucky_nations: self.content.lucky_nations.clone(),
+                luck_seed: self.content.luck_seed,
                 pure_files: self.content.pure_files,
                 mods: if args.mods.is_empty() {
                     self.content.mods.clone()

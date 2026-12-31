@@ -221,7 +221,10 @@ func _exercise(directory: String, path: String) -> String:
 	var later: String = game.get_clock_state().date
 	if game.date_stamp(later) <= game.date_stamp(saved):
 		return "Expected a date later than " + saved
-	for suffix in [".old", ".future"]:
+	var current: Dictionary = game.session.inspect_save(path)
+	if current.get("error") != "" or current.get("country") != "FRA" or current.get("date") != saved:
+		return "Current save not listed with its player and date"
+	for suffix in [".old", ".previous", ".future"]:
 		var incompatible: String = path + suffix
 		var info: Dictionary = game.session.inspect_save(incompatible)
 		if info.get("error_key") != "SAVEITEM_UNSAFE_EXPLANTION":

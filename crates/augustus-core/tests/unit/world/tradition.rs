@@ -1144,3 +1144,6 @@ fn professionalism_shortens_only_the_attackers_siege_phase() {
     w.tick_sieges(date().checked_add_days(23).unwrap(), None);
     assert!(w.province_siege(2).is_none_or(|s| s.days == 0));
 }
+
+#[path = "campaign.rs"]
+mod campaign_settlement;

@@ -391,6 +391,9 @@ pub enum ModifierScope {
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ModifierSource {
+    Campaign {
+        block: String,
+    },
     CelestialReform {
         reform_id: String,
     },

@@ -140,6 +140,9 @@ impl Report<'_> {
 
 pub fn run(args: Args) -> Result<(), Box<dyn Error>> {
     let content = ContentArgs {
+        difficulty: None,
+        lucky_nations: None,
+        luck_seed: None,
         pure_files: args.pure_files,
         mods: args.mods,
         overlays: None,

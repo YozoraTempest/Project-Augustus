@@ -123,13 +123,14 @@ fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
             countries,
             opening,
         }) => {
-            let game = content
+            let mut game = content
                 .rules(&game_dir, opening.no_scripts, None)?
                 .opening(
                     opening.start_date.as_deref(),
                     opening.bookmark.as_deref(),
                     None,
                 )?;
+            game.state_mut().configure_campaign(content.campaign()?)?;
             debug::observe_campaign(game, days, &countries)?;
         }
         Some(Commands::HeadlessSim {
@@ -202,7 +203,7 @@ fn run_headless_sim(
             .filter(|_| selection.bookmark.is_none())
             .map(|save| save.opening_date.to_string())
     });
-    let opening = content
+    let mut opening = content
         .rules(
             &game_dir,
             selection.no_scripts,
@@ -214,6 +215,17 @@ fn run_headless_sim(
         .is_some_and(|save| save.opening_date != opening.start_date())
     {
         return Err("指定开局日期与存档不符".into());
+    }
+    if source.is_none() {
+        opening
+            .state_mut()
+            .configure_campaign(content.campaign()?)?;
+        opening.state_mut().set_local_control(Some(player));
+    } else if content.difficulty.is_some()
+        || content.lucky_nations.is_some()
+        || content.luck_seed.is_some()
+    {
+        return Err("读档时无法覆盖开局选项".into());
     }
     debug::report_scripts(&opening);
     let source = source

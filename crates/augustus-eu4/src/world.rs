@@ -1528,6 +1528,15 @@ impl OpeningWorld {
         }
         opening.state.finalize_opening_manpower(manpower_baseline);
         opening.state.settle_opening_power(&landed);
+        let campaign = crate::script::campaign::load(
+            stack,
+            opening.geography.defines.as_ref(),
+            &macros,
+            &mut opening.script_diagnostics,
+            &opening.state,
+            opening_date,
+        )?;
+        opening.state = opening.state.with_campaign_rules(campaign);
         Ok(opening)
     }
 

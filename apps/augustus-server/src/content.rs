@@ -23,6 +23,15 @@ use std::{
 
 #[derive(Args)]
 pub struct Content {
+    /// 新局难度 very_easy、easy、normal、hard 或 very_hard
+    #[arg(long, conflicts_with = "save")]
+    difficulty: Option<String>,
+    /// 新局幸运国家 off、historical 或 random
+    #[arg(long, conflicts_with = "save")]
+    lucky_nations: Option<String>,
+    /// 随机幸运国家独立种子
+    #[arg(long, conflicts_with = "save")]
+    luck_seed: Option<u64>,
     #[arg(long)]
     game_dir: PathBuf,
     #[arg(long)]
@@ -282,7 +291,15 @@ impl Assets {
             } else {
                 (None, Some(requested.as_str()))
             };
-        let opening = rules.opening(date, bookmark, None)?;
+        let mut opening = rules.opening(date, bookmark, None)?;
+        if !from_save {
+            let options = augustus_core::campaign::CampaignOptions::parse(
+                self.args.difficulty.as_deref().unwrap_or("normal"),
+                self.args.lucky_nations.as_deref().unwrap_or("off"),
+                self.args.luck_seed,
+            )?;
+            opening.state_mut().configure_campaign(options)?;
+        }
         let world = opening.state();
         let mut scenario = Scenario {
             source: if from_save {

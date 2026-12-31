@@ -815,7 +815,7 @@ fn real_eu4_current_save_continues_without_history_replay() {
 }
 
 #[test]
-fn current_save_file_keeps_converted_ideas_and_empty_faith_across_month_end() {
+fn current_save_file_keeps_explicit_ideas_and_empty_faith_across_month_end() {
     use augustus_core::{
         FaithResourceKind, SAVE_SCHEMA_VERSION, SaveCodec, SaveCodecError, SaveEnvelope, SavedGame,
         Simulation,
@@ -866,7 +866,7 @@ fn current_save_file_keeps_converted_ideas_and_empty_faith_across_month_end() {
     let mut saved = json!(capture(world, &Simulation::new(opening_date)));
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("campaign.json");
-    for version in [13, 25, 26, SAVE_SCHEMA_VERSION + 1] {
+    for version in [13, 25, 26, SAVE_SCHEMA_VERSION - 1, SAVE_SCHEMA_VERSION + 1] {
         saved["schema_version"] = json!(version);
         let bytes = serde_json::to_vec(&saved).unwrap();
         fs::write(&path, &bytes).unwrap();
@@ -876,7 +876,7 @@ fn current_save_file_keeps_converted_ideas_and_empty_faith_across_month_end() {
         ));
         assert_eq!(fs::read(&path).unwrap(), bytes);
     }
-    // Shape written by a previous build after converting a campaign to v27.
+    // A current save can explicitly preserve no national idea group.
     saved["schema_version"] = json!(SAVE_SCHEMA_VERSION);
     let lineage = json!({"history":[], "province_names":{}, "countries":{
         "ENG":{"definition_id":"island","is_former_colonial_nation":false},
