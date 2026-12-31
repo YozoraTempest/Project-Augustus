@@ -543,3 +543,38 @@ fn formation_checkpoint_rejects_pre_reselection_protocol() {
     let (restored, _, _) = checkpoint.restore(&opening, 1).unwrap();
     assert!(restored.was_tag("ZZZ", "AAA"));
 }
+
+#[test]
+fn formation_moves_campaign_control_and_luck_once() {
+    use crate::{
+        ModifierKey, ModifierValue, Money,
+        campaign::{CampaignOptions, CampaignRules},
+    };
+    let mut w = world().with_campaign_rules(CampaignRules {
+        historical: vec!["AAA".into(), "BBB".into()],
+        modifiers: [
+            (
+                "difficulty_easy_player".into(),
+                [(ModifierKey::Diplomats, ModifierValue::Flat(Money::ONE))].into(),
+            ),
+            (
+                "luck".into(),
+                [(ModifierKey::Diplomats, ModifierValue::Flat(Money::from(3)))].into(),
+            ),
+        ]
+        .into(),
+        ..Default::default()
+    });
+    w.configure_campaign(CampaignOptions::parse("easy", "historical", None).unwrap())
+        .unwrap();
+    w.set_local_control(Some("AAA"));
+    let base = w.diplomat_capacity("DDD");
+    assert_eq!(w.diplomat_capacity("AAA"), base + 1);
+    assert_eq!(w.diplomat_capacity("BBB"), base + 3);
+    assert!(w.change_tag_atomic("AAA", "BBB", date()).is_err());
+    w.change_tag_atomic("AAA", "YYY", date()).unwrap();
+    w.change_tag_atomic("BBB", "ZZZ", date()).unwrap();
+    assert_eq!(w.diplomat_capacity("YYY"), base + 1);
+    assert_eq!(w.diplomat_capacity("ZZZ"), base + 3);
+    assert_eq!(w.diplomat_capacity("AAA"), base);
+}

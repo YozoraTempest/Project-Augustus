@@ -268,6 +268,7 @@ pub enum ModifierKey {
     GhulamsLoyaltyModifier,
     MonthlyHeirClaimIncrease,
     PlacedMerchantPower,
+    MercenaryManpower,
     HasSamurai,
     AllowedSamuraiFraction,
     AmountOfSamurai,
@@ -333,6 +334,7 @@ impl ModifierKey {
             LandAttrition
                 | InfantryCost
                 | MercenaryCost
+                | MercMaintenanceModifier
                 | CavalryCost
                 | ArtilleryCost
                 | HeavyShipCost
@@ -400,6 +402,7 @@ impl ModifierKey {
                 | CenterOfTradeUpgradeCost
                 | LocalCenterOfTradeUpgradeCost
                 | MoveCapitalCostModifier
+                | ArmyTraditionDecay
                 | NavyTraditionDecay
                 | AeImpact
                 | LocalGoverningCost
@@ -424,6 +427,9 @@ pub enum ModifierScope {
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ModifierSource {
+    Campaign {
+        block: String,
+    },
     GovernmentBasis {
         id: String,
     },
@@ -605,6 +611,10 @@ pub enum ModifierSource {
     TradeCompanyBonus {
         region: String,
         owner: String,
+    },
+    ArmyProfessionalism {
+        high: bool,
+        balance: Money,
     },
     LeftTradeCompany {
         until: crate::GameDate,

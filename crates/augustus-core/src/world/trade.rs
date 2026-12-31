@@ -859,7 +859,10 @@ impl World {
                     key,
                     national(key),
                     || {
-                        self.tolerance_with(id, |faith| {
+                        self.tolerance_with(id, |faith, scope| {
+                            if scope == crate::ModifierScope::Country {
+                                return Some(national(faith).finish().flat_total);
+                            }
                             Some(
                                 self.add_province_modifiers(id, province, faith, national(faith))
                                     .finish()

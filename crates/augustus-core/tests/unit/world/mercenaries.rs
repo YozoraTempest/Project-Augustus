@@ -435,6 +435,71 @@ fn emergency_company_reserves_upkeep_and_refunds_original_inflated_price() {
         .unwrap()
         .finances
         .refund(Money::new(1, 3));
+    let mut costly = w.economy_rules().clone();
+    costly.base_modifiers.insert(
+        crate::ModifierKey::MercMaintenanceModifier,
+        crate::ModifierValue::Permille(100),
+    );
+    let mut premium = w.clone().with_economy_rules(costly);
+    assert_eq!(price(&premium), Money::new(484, 2));
+    assert_eq!(choose(&mut premium), None);
+    premium.guard_rules_mut().low_range = Some([Money::ZERO, Money::new(5, 1)]);
+    premium.guard_rules_mut().mercenary_cost = -150;
+    assert_eq!(price(&premium), Money::new(418, 2));
+
+    // Luck and professionalism add to the national hire price while upkeep stays fixed.
+    let mut lucky = premium
+        .clone()
+        .with_campaign_rules(crate::campaign::CampaignRules {
+            historical: vec!["AAA".into()],
+            modifiers: [(
+                "luck".into(),
+                [(MercenaryCost, crate::ModifierValue::Permille(-200))].into(),
+            )]
+            .into(),
+            ..Default::default()
+        });
+    lucky
+        .configure_campaign(
+            crate::campaign::CampaignOptions::parse("normal", "historical", None).unwrap(),
+        )
+        .unwrap();
+    lucky.set_local_control(None);
+    let quote = |w: &World| w.quote_mercenary("AAA", "company", 1, date()).unwrap();
+    let previous = quote(&premium);
+    let signed = quote(&lucky);
+    assert_eq!(
+        (signed.monthly, signed.capacity),
+        (previous.monthly, previous.capacity)
+    );
+    assert_eq!(signed.cost, Money::new(33, 1));
+    assert!(lucky.hire_mercenary("AAA", &previous, date()).is_err());
+    assert_eq!(choose(&mut lucky), Some(1));
+    assert_eq!(
+        lucky.countries["AAA"].finances.treasury(),
+        Money::new(21, 1)
+    );
+    lucky.set_local_control(Some("AAA"));
+    lucky.change_army_professionalism("AAA", Money::ONE);
+    lucky.provinces.get_mut(&1).unwrap().controller = Some("BBB".into());
+    lucky.settle_mercenaries(date());
+    assert_eq!(
+        lucky.countries["AAA"].finances.treasury(),
+        Money::new(54, 1)
+    );
+
+    assert_eq!(choose(&mut premium), Some(1));
+    assert_eq!(
+        premium.countries["AAA"].finances.treasury(),
+        Money::new(122, 2)
+    );
+    premium.change_army_professionalism("AAA", Money::ONE);
+    premium.provinces.get_mut(&1).unwrap().controller = Some("BBB".into());
+    premium.settle_mercenaries(date());
+    assert_eq!(
+        premium.countries["AAA"].finances.treasury(),
+        Money::new(54, 1)
+    );
     w.set_province_core(2, "AAA", false);
     assert_eq!(price(&w), Money::new(512, 2));
     assert_eq!(choose(&mut w), None);

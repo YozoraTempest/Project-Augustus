@@ -1030,6 +1030,79 @@ fn subject_opening(files: &[(&str, &str)]) -> OpeningWorld {
 }
 
 #[test]
+fn conditional_dues_follow_the_current_owner_and_rollback_with_the_decision() {
+    use augustus_core::sync::{SeatFrame, SeatSyncTarget};
+    let game=subject_opening(&[
+        ("common/static_modifiers/dues.txt","grant = { global_tax_income = 12 }"),
+        ("common/subject_types/dues.txt","vassal = {
+            modifier_subject = { modifier = grant trigger = { has_country_flag = due FROM = { tag = FRA } } }
+            modifier_subject = { modifier = grant trigger = { NOT = { monthly_income = 100 } } }
+            modifier_overlord = { modifier = grant trigger = { ROOT = { has_country_flag = due } } }
+        }"),
+        ("history/diplomacy/dues.txt","vassal = { first = FRA second = ENG start_date = 1444.11.11 }"),
+        ("decisions/dues.txt","country_decisions = {
+            fail = { effect = { set_country_flag = due change_tag = FRA } }
+            due = { effect = { set_country_flag = due } }
+            repeal = { effect = { clr_country_flag = due } }
+        }"),
+    ]);
+    let date = game.start_date();
+    let mut w = game.into_world();
+    let frame = || SeatFrame {
+        date,
+        humans: &["ENG"],
+        events: &[],
+    };
+    let (base, mut cursor) = w.extract_seat_baseline(
+        SeatSyncTarget::Country("ENG".into()),
+        &w.visibility_for(Some("ENG")),
+        frame(),
+    );
+    assert_eq!(base.initial.budget.unwrap().tax, Money::from(2));
+    let enact = |w: &mut World, id: &str| {
+        w.execute(
+            Command::EnactDecision {
+                country: "ENG".into(),
+                decision_id: id.into(),
+            },
+            date,
+        )
+    };
+    let tax = |w: &World, tag: &str| w.country_monthly_budget(tag).unwrap().tax;
+    assert!(enact(&mut w, "fail").is_err());
+    assert_eq!(tax(&w, "ENG"), Money::from(2));
+    assert!(
+        w.extract_seat_delta(&mut cursor, frame(), &Default::default(), None)
+            .budget
+            .is_none()
+    );
+    enact(&mut w, "due").unwrap();
+    assert_eq!(tax(&w, "ENG"), Money::from(3));
+    assert_eq!(
+        w.extract_seat_delta(&mut cursor, frame(), &Default::default(), None)
+            .budget
+            .unwrap()
+            .tax,
+        Money::from(3)
+    );
+    let before = tax(&w, "FRA");
+    let other = tax(&w, "CAS");
+    let mut ties = w.diplomacy().clone();
+    ties.add_subject_type_since(
+        "CAS",
+        "ENG",
+        &w.diplomacy_rules().subject_types["vassal"],
+        Some(date),
+    );
+    w = w.with_diplomacy(ties);
+    assert_eq!(tax(&w, "ENG"), Money::from(2));
+    assert_eq!(tax(&w, "FRA"), before - Money::ONE);
+    assert_eq!(tax(&w, "CAS"), other + Money::ONE);
+    enact(&mut w, "repeal").unwrap();
+    assert_eq!(tax(&w, "CAS"), other);
+}
+
+#[test]
 fn subject_status_tracks_current_pair_without_stacking_or_recursion() {
     use augustus_core::sync::{SeatFrame, SeatSyncTarget};
     use augustus_core::{ModifierKey::*, ModifierSource, SavedGame};

@@ -404,7 +404,7 @@ fn emperor_benefits_survive_reload_with_busy_diplomats_and_end_on_extinction() {
     let province = (4..=6)
         .find(|&p| w.quote_claim("FRA", "ENG", p, date).is_ok())
         .unwrap();
-    // A converted v27 campaign can retain an in-flight claim. New claims require a paid covert order.
+    // A saved campaign can retain an in-flight claim. New claims require a paid covert order.
     assert!(
         w.execute(
             Command::FabricateClaim {

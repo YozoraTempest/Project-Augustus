@@ -18,7 +18,7 @@ use crate::{
 };
 
 /// Save schema version used by every core save envelope.
-pub const SAVE_SCHEMA_VERSION: u32 = 27;
+pub const SAVE_SCHEMA_VERSION: u32 = 28;
 mod release;
 pub(crate) use release::Administration;
 pub use release::RulesSelection;
@@ -58,6 +58,7 @@ pub(crate) struct DiplomacyRestore {
 }
 
 pub(crate) struct WorldRestore {
+    pub(crate) campaign: crate::campaign::Campaign,
     pub court: crate::CourtSyncSnapshot,
     pub church: crate::ChurchState,
     pub lineage: crate::identity::IdentitySyncSnapshot,
@@ -86,7 +87,9 @@ pub(crate) struct WorldRestore {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct SavedGame {
+    campaign: crate::campaign::Campaign,
     court: crate::CourtSyncSnapshot,
     church: crate::ChurchState,
     lineage: crate::identity::IdentitySyncSnapshot,
@@ -95,7 +98,7 @@ pub struct SavedGame {
     rivalry: crate::rivalry::History,
     great_powers: crate::world::great_powers::GreatPowerHistory,
     revolution: Option<crate::world::revolution::RevolutionHistory>,
-    revolutionary_guard: Option<crate::world::revolution::guard::GuardSave>,
+    revolutionary_guard: crate::world::revolution::guard::GuardSave,
     #[serde(skip)]
     rules_selection: RulesSelection,
     administration: Administration,
@@ -139,7 +142,6 @@ pub struct SavedGame {
     countries: Vec<Country>,
     provinces: BTreeMap<u32, Province>,
     military: MilitaryState,
-    #[serde(default)]
     naval: crate::naval::NavalState,
     #[serde(default)]
     wars: WarState,
@@ -212,6 +214,7 @@ impl SavedGame {
         let (countries, provinces) = world.capture_entities();
         Self {
             court: world.capture_court(),
+            campaign: world.campaign.clone(),
             church: world.capture_church_power_and_reformation(),
             rules_selection: world.rules_selection().clone(),
             administration: world.capture_administration(),
@@ -227,7 +230,7 @@ impl SavedGame {
             rivalry: world.capture_rivalry(),
             great_powers: world.capture_great_powers(),
             revolution: Some(world.capture_revolution()),
-            revolutionary_guard: Some(world.capture_guard()),
+            revolutionary_guard: world.capture_guard(),
             espionage: world.capture_espionage(),
             defender_of_faith: world.capture_defender_of_faith(),
 
@@ -295,6 +298,19 @@ impl SavedGame {
         self.restore_with_mode(content, true)
     }
 
+    // Like SaveEnvelope, a serialized checkpoint owns its content selection.
+    pub(crate) fn restore_checkpoint(
+        mut self,
+        content: &World,
+        selection: RulesSelection,
+    ) -> Result<RestoredGame, SaveError> {
+        if !selection.valid() || &selection != content.rules_selection() {
+            return Err(SaveError::IncompatibleContent);
+        }
+        self.rules_selection = selection;
+        self.restore_with_observer(content)
+    }
+
     fn restore_with_mode(
         self,
         content: &World,
@@ -317,6 +333,7 @@ impl SavedGame {
             self.clock.date,
             WorldRestore {
                 court: self.court,
+                campaign: self.campaign,
                 church: self.church,
                 administration: self.administration,
                 companies: self.trade_companies,
@@ -366,9 +383,7 @@ impl SavedGame {
         world.restore_navy(self.naval, self.clock.date)?;
         world.restore_military(self.military, self.clock.date)?;
         world.restore_force_bindings()?;
-        if let Some(guard) = self.revolutionary_guard {
-            world.restore_guard(guard, self.clock.date)?;
-        }
+        world.restore_guard(self.revolutionary_guard, self.clock.date)?;
         // 订单、陆军身份和船号都恢复后再双向比对，不能用读档当日价格重算历史付款。
         if self.special_bindings != world.special_bindings() {
             return Err(SaveError::InvalidDomain("game.special_bindings".into()));

@@ -83,11 +83,19 @@ impl RunningGame {
         debug_dir: Option<PathBuf>,
         debug_enabled: bool,
     ) -> Result<Self> {
-        let opening = content_args
+        let mut opening = content_args
             .rules(&content_root, false, None)
             .map_err(|e| Failure::new("session.open_failed", e))?
             .opening(start_date, bookmark, None)
             .map_err(|e| Failure::new("session.open_failed", e))?;
+        let campaign = content_args
+            .campaign()
+            .map_err(|e| Failure::new("session.open_failed", e))?;
+        opening
+            .state_mut()
+            .configure_campaign(campaign)
+            .map_err(|e| Failure::new("session.open_failed", e))?;
+        opening.state_mut().set_local_control(Some(&country));
         report_scripts(&opening);
         if !opening
             .country_summary(&country)
@@ -172,6 +180,7 @@ impl RunningGame {
         self.simulation = restored.simulation;
         self.opening_date = envelope.opening_date;
         self.player = (!restored.player_country.is_empty()).then_some(restored.player_country);
+        self.world.set_local_control(self.player.as_deref());
         self.debug_tainted = envelope.debug_tainted;
         // A load starts a new timeline. Return the reset cursors in status().
         self.history = SessionEvents::default();

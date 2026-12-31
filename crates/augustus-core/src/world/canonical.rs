@@ -831,6 +831,7 @@ impl World {
         &self,
         target: &mut StateFingerprint,
     ) -> Result<(), FrameError> {
+        target.field("campaign", &self.campaign)?;
         target.entries("countries", self.country_entries())?;
         target.entries("provinces", self.province_entries())?;
         // Includes global targets and the local targets of pending and scheduled events.
@@ -991,6 +992,7 @@ impl World {
         target.field("religion_rules", &self.religion_rules)?;
         target.field("culture_groups", &self.culture_groups)?;
         target.field("trade_graph", &self.trade_graph)?;
+        target.field("campaign_rules", self.campaign_rules.as_ref())?;
         target.field("rules_selection", self.rules_selection())?;
         target.field("administration_rules", &*self.administration_rules)?;
         target.field("maintenance_rules", self.state_maintenance.as_deref())?;

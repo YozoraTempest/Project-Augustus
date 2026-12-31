@@ -1389,7 +1389,7 @@ fn inflation_prices_active_colonies_once_and_survives_monthly_settlement() {
         ("common/governments/port.txt","monarchy = { basic_reform = charter_crown }"),
         ("common/government_reforms/port.txt","charter_crown = { basic_reform = yes monarchy = yes government_abilities = { guild } }"),
         ("common/government_mechanics/port.txt","guild = { available = { NOT = { has_country_flag = suspended } } powers = { credit = { max = 100 base_monthly_growth = 0.0004 } } }"),
-        ("common/static_modifiers/credit.txt","army_tradition = { monthly_credit = 0.1 }"),
+        ("common/static_modifiers/credit.txt","base_values = { army_tradition_decay = 0.05 } army_tradition = { monthly_credit = 0.1 }"),
         ("history/countries/ENG - Ember.txt","capital = 4 technology_group = belt"),
         ("history/provinces/2 - Lark.txt", land),
         ("history/provinces/3 - Gale.txt", land),
@@ -2227,6 +2227,63 @@ fn war_goods_and_power_respect_independent_layer_winners() {
             }
         }
         assert_eq!(winners, if expected.is_some() { 3 } else { 0 });
+    }
+}
+
+#[test]
+fn subject_benefit_layers_replace_whole_blocks_and_restore_current_conditions() {
+    use augustus_core::{SavedGame, Simulation};
+    let (low, _a) = layer(
+        "base_dues",
+        &[
+            (
+                "history/diplomacy/dues.txt",
+                "vassal = { first = FRA second = ENG start_date = 1444.11.11 }",
+            ),
+            (
+                "common/subject_types/base.txt",
+                "vassal = { modifier_subject = { modifier = gift } }",
+            ),
+            (
+                "common/static_modifiers/z.txt",
+                "gift = { land_forcelimit = 4 global_tax_income = 12 }",
+            ),
+        ],
+    );
+    let (high, _b) = layer(
+        "new_dues",
+        &[(
+            "common/static_modifiers/a.txt",
+            "gift = { global_tax_income = 60 }
+         gift = { land_forcelimit = 7 land_forcelimit_flat = 0 global_tax_income = bad }",
+        )],
+    );
+    let (waive, _c) = layer(
+        "waive",
+        &[(
+            "common/subject_types/change.txt",
+            "vassal = { modifier_subject = clear
+            modifier_subject = { modifier = gift trigger = { always = no } } }",
+        )],
+    );
+    let first = opening(&stack(std::slice::from_ref(&low))).unwrap();
+    for (layers, limit, tax) in [
+        (vec![low.clone(), high.clone()], 11, 2),
+        (vec![high, low.clone()], 15, 3),
+        (vec![low, waive], 11, 2),
+    ] {
+        let next = opening(&stack(&layers)).unwrap();
+        let restored =
+            SavedGame::capture(first.state(), &Simulation::new(first.start_date()), "ENG")
+                .restore(next.state())
+                .unwrap();
+        for w in [next.state(), &restored.world] {
+            assert_eq!(w.country_land_force_limit("ENG"), Some(limit));
+            assert_eq!(
+                w.country_monthly_budget("ENG").unwrap().tax,
+                Money::from(tax)
+            );
+        }
     }
 }
 

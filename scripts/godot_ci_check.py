@@ -263,6 +263,7 @@ def main():
             output.write_text(data, encoding="utf-8")
         # The version must be checked even before any world data can be read.
         (Path(directory) / "session.augustus.old").write_bytes(b'{"schema_version":13}')
+        (Path(directory) / "session.augustus.previous").write_bytes(b'{"schema_version":27}')
         (Path(directory) / "session.augustus.future").write_bytes(
             gzip.compress(b'{"schema_version":4294967295}')
         )

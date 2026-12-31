@@ -16,7 +16,7 @@ pub(super) struct Revenue<'a> {
     month: Option<&'a super::LandMonth>,
     tax: OnceCell<Money>,
     production: OnceCell<Money>,
-    bases: [OnceCell<ModifierAccumulator>; 9],
+    bases: [OnceCell<ModifierAccumulator>; 11],
 }
 
 impl<'a> Revenue<'a> {
@@ -55,6 +55,8 @@ impl<'a> Revenue<'a> {
             ToleranceHeretic => 6,
             ToleranceHeathen => 7,
             TradeValueModifier => 8,
+            ToleranceOfHereticsCapacity => 9,
+            ToleranceOfHeathensCapacity => 10,
             _ => return world.province_modifiers(id, province, key),
         };
         let collect = |owner: &str| {
@@ -69,13 +71,19 @@ impl<'a> Revenue<'a> {
             Some(owner) => collect(owner),
             None => ModifierAccumulator::new(key),
         };
+        if matches!(
+            key,
+            ToleranceOfHereticsCapacity | ToleranceOfHeathensCapacity
+        ) {
+            return base;
+        }
         world.add_local_modifiers(
             id,
             province,
             key,
             base,
             || {
-                world.tolerance_with(id, |faith| {
+                world.tolerance_with(id, |faith, _| {
                     Some(
                         self.local(id, &world.provinces[&id], faith)
                             .finish()

@@ -21,6 +21,7 @@ mod opinions;
 mod rivals;
 mod scripted_actions;
 mod scripted_score;
+mod subject_benefits;
 mod subject_permissions;
 mod subject_upgrades;
 mod succession;

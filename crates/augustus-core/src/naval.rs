@@ -152,6 +152,7 @@ pub(crate) struct PendingShipLoss {
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub(crate) struct NavalState {
     #[serde(
         default,
@@ -175,7 +176,7 @@ pub(crate) struct NavalState {
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub cargo: BTreeMap<u32, BTreeMap<u32, Army>>,
     pub orders: BTreeMap<u32, Vec<ShipOrder>>,
-    // Absent entries are full pools, including when opening old v4 saves.
+    // Absent entries are full pools.
     pub sailors: BTreeMap<String, u32>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub months_at_sea: BTreeMap<u32, u32>,

@@ -105,6 +105,11 @@ pub struct GuardRules {
     pub full_dealt: [i64; 2],
     pub professional_dealt: [i64; 2],
     pub professional_decay: i32,
+    pub low_range: Option<[Money; 2]>,
+    pub high_range: Option<[Money; 2]>,
+    pub mercenary_cost: i32,
+    pub mercenary_manpower: i32,
+    pub professional_siege: i32,
     pub drill_budget: Money,
     pub debt_threshold: Money,
     pub stop_months: u32,
@@ -133,6 +138,14 @@ fn phases([fire, shock]: [i64; 2]) -> PhaseValues {
 }
 
 impl GuardRules {
+    fn scaled(balance: Money, [min, max]: [Money; 2]) -> Money {
+        (balance.clamp(min, max) - min) / (max - min)
+    }
+    fn high(&self, balance: Money) -> Money {
+        self.high_range
+            .map_or(balance, |range| Self::scaled(balance, range))
+    }
+
     pub(in crate::world) fn full_drill(&self) -> DamageModifiers {
         DamageModifiers {
             received: phases(self.full_received),
@@ -298,7 +311,7 @@ impl World {
     pub(in crate::world) fn strike_regiment(&self, tag: &str, unit: &Regiment) -> Combatant {
         let rules = &self.military.guard_rules;
         let scoped = self.guard_modifiers(tag);
-        let balance = self.army_professionalism(tag);
+        let balance = rules.high(self.army_professionalism(tag));
         let dealt = rules
             .professional_dealt
             .map(|bonus| i64::try_from((Money::from(bonus) * balance).trunc()).unwrap());
@@ -318,6 +331,34 @@ impl World {
                 morale_damage_received: scoped.morale_received,
                 ..Default::default()
             },
+        }
+    }
+
+    pub(in crate::world) fn collect_professionalism_modifiers(
+        &self,
+        tag: &str,
+        key: crate::ModifierKey,
+        modifiers: &mut crate::ModifierAccumulator,
+    ) {
+        use crate::{ModifierEntry, ModifierKey::*, ModifierScope, ModifierSource, ModifierValue};
+        let rules = &self.military.guard_rules;
+        let (high, rate, range) = match key {
+            MercenaryCost => (false, rules.mercenary_cost, rules.low_range),
+            MercenaryManpower => (false, rules.mercenary_manpower, rules.low_range),
+            SiegeAbility => (true, rules.professional_siege, rules.high_range),
+            _ => return,
+        };
+        let Some(range) = range else { return };
+        let balance = self.army_professionalism(tag);
+        let scale = GuardRules::scaled(balance, range);
+        let amount = Money::from(rate) * if high { scale } else { Money::ONE - scale };
+        let rate = i64::try_from(amount.trunc()).unwrap();
+        if rate != 0 {
+            modifiers.push(ModifierEntry {
+                scope: ModifierScope::Country,
+                source: ModifierSource::ArmyProfessionalism { high, balance },
+                value: ModifierValue::Permille(rate),
+            });
         }
     }
 
@@ -350,7 +391,8 @@ impl World {
         if entry.balance() == old {
             return false;
         }
-        self.change_log.country(D::MILITARY | D::SCRIPT, tag);
+        self.change_log
+            .country(D::MILITARY | D::SCRIPT | D::MODIFIERS | D::MERCENARIES, tag);
         true
     }
 
@@ -505,9 +547,10 @@ impl World {
                 .army_professionalism
                 .entry(tag.clone())
                 .or_default();
-            let decay_permille =
-                i32::try_from((balance.balance() * Money::from(rules.professional_decay)).trunc())
-                    .unwrap();
+            let decay_permille = i32::try_from(
+                (rules.high(balance.balance()) * Money::from(rules.professional_decay)).trunc(),
+            )
+            .unwrap();
             if balance.settle_month(
                 date,
                 counts.get(&tag).copied().unwrap_or_default(),
@@ -518,7 +561,8 @@ impl World {
                     balance.balance(),
                     self.military_rules.max_army_professionalism,
                 );
-                self.change_log.country(D::MILITARY, &tag);
+                self.change_log
+                    .country(D::MILITARY | D::MODIFIERS | D::MERCENARIES, &tag);
                 rates.insert(
                     tag,
                     DrillRates {

@@ -183,7 +183,7 @@ fn trade_center_six_levels_and_ownership() {
         assert_eq!(w.province_building_slot_capacity(other), Some(slots + 1));
         assert_eq!(
             w.country_rate("AAA", K::NavyTraditionDecay),
-            if id == 1 { -2 } else { 0 }
+            if id == 1 { 48 } else { 50 }
         );
         if id == 1 {
             assert_eq!(w.sailors("AAA"), (sailors, sailors * 2));
@@ -202,7 +202,7 @@ fn trade_center_six_levels_and_ownership() {
         }
         transfer(&mut w, id);
         assert_eq!(w.province_building_slot_capacity(other), Some(slots));
-        assert_eq!(w.country_rate("AAA", K::NavyTraditionDecay), 0);
+        assert_eq!(w.country_rate("AAA", K::NavyTraditionDecay), 50);
         assert_eq!(w.province_manpower(other), Some(manpower));
     }
 }

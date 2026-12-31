@@ -159,6 +159,18 @@ fn dedicated_rules_cli_playset_save_and_missing_archives() {
     );
     let save = root.join("match.json");
     assets.write(&room, &save).unwrap();
+    let current = fs::read(&save).unwrap();
+    let mut header: serde_json::Value = serde_json::from_slice(&current).unwrap();
+    assert_eq!(header["schema_version"], SAVE_SCHEMA_VERSION);
+    for version in [SAVE_SCHEMA_VERSION - 1, SAVE_SCHEMA_VERSION + 1] {
+        let incompatible = root.join("incompatible.json");
+        header["schema_version"] = version.into();
+        let bytes = serde_json::to_vec(&header).unwrap();
+        fs::write(&incompatible, &bytes).unwrap();
+        assert!(mount(&["--save", incompatible.to_str().unwrap()]).is_err());
+        assert_eq!(fs::read(incompatible).unwrap(), bytes);
+    }
+    assert_eq!(fs::read(&save).unwrap(), current);
     let path = save.to_str().unwrap();
     let restored = mount(&["--save", path]).unwrap().initial(false).unwrap();
     assert_eq!(

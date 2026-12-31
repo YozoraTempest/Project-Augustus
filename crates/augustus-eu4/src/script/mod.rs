@@ -4,6 +4,7 @@
 use crate::encoding::{Eu4Tape, Utf8OrWindows1252};
 mod action_declarations;
 pub(crate) mod ages;
+pub(crate) mod campaign;
 pub(crate) mod celestial;
 mod church_aspects;
 mod compiler;

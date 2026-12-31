@@ -334,8 +334,11 @@ pub(super) fn run_day(
 ) -> (Vec<WarAiDecision>, Vec<PeaceAiDecision>) {
     let humans = match ai {
         AiControl::Disabled => None,
-        AiControl::Enabled(humans) => Some(humans),
+        AiControl::Enabled(humans) | AiControl::Sealed(humans) => Some(humans),
     };
+    if let AiControl::Enabled(players) = ai {
+        world.set_local_control(players.first().copied());
+    }
     world.modifier_date = Some(date);
     world.expire_leaders(date);
     world.tick_great_powers(date);

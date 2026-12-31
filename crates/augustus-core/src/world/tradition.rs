@@ -100,9 +100,11 @@ impl World {
                         },
                     )
                 };
-                state
-                    .army
-                    .settle(date, income(ModifierKey::ArmyTradition), 0);
+                state.army.settle(
+                    date,
+                    income(ModifierKey::ArmyTradition),
+                    self.country_rate(tag, ModifierKey::ArmyTraditionDecay),
+                );
                 state.navy.settle(
                     date,
                     income(ModifierKey::NavyTradition),

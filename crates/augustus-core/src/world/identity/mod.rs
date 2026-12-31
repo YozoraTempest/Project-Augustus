@@ -48,6 +48,7 @@ impl World {
             }) {
                 self.terminate_companies(tag, date);
             }
+            self.campaign.retire(tag);
             self.retire_rivalries(tag);
             self.lineage.countries.remove(tag);
             *self.identity.generations.entry(tag.to_owned()).or_insert(1) += 1;
