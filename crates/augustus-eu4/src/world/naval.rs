@@ -114,6 +114,7 @@ pub(super) fn load(
         .money("NMilitary", "MAX_SAILOR_LACK_ATTRITION")?
         .unwrap_or_default();
 
+    load_sea_rules(content, defines, &mut rules)?;
     let tech = content.read("common/technologies/dip.txt")?;
     let tape = script::parse(&tech)?;
     for (level, value) in tape
@@ -126,7 +127,16 @@ pub(super) fn load(
         let table = value
             .read_object()
             .map_err(|err| Error::invalid(&tech.path, err.to_string()))?;
-        for (key, _, value) in table.fields() {
+        for (key, op, value) in table.fields() {
+            if key.read_str() == "naval_engagement_width" {
+                script::equal(&tech, op, "naval_engagement_width")?;
+                let width = value
+                    .read_str()
+                    .ok()
+                    .and_then(|s| s.parse().ok())
+                    .ok_or_else(|| Error::invalid(&tech.path, "invalid naval_engagement_width"))?;
+                rules.engagement_by_tech.insert(level as u32, width);
+            }
             if key.read_str() == "may_build_flagships"
                 && value.read_str().ok().as_deref() == Some("yes")
                 && rules.flagship.is_none()
@@ -317,4 +327,60 @@ fn field_value<T: FromStr>(
         .get(field)
         .and_then(|v| v.parse().ok())
         .ok_or_else(|| Error::invalid(path, format!("invalid {field}")))
+}
+
+fn load_sea_rules(
+    content: &ContentRoot,
+    defines: &crate::Defines,
+    rules: &mut NavalRules,
+) -> Result<(), Error> {
+    rules.engagement_base = defines.u32("NMilitary", "NAVAL_BASE_ENGAGEMENT_WIDTH")?;
+    if rules.engagement_base.is_some() {
+        for (kind, key) in [
+            (ShipKind::Heavy, "HEAVY_SHIP_COMBAT_WIDTH"),
+            (ShipKind::Light, "LIGHT_SHIP_COMBAT_WIDTH"),
+            (ShipKind::Galley, "GALLEY_COMBAT_WIDTH"),
+            (ShipKind::Transport, "TRANSPORT_COMBAT_WIDTH"),
+        ] {
+            rules
+                .engagement_cost
+                .insert(kind, defines.required_u32("NMilitary", key)?);
+        }
+    }
+    for file in content.ordered_text_files("common/static_modifiers") {
+        let file = file?;
+        let tape = script::parse(&file)?;
+        for (key, op, value) in tape.eu4_reader().fields() {
+            let block = key.read_str();
+            let field = match block.as_ref() {
+                "coastal_sea" => "local_naval_engagement_modifier",
+                "sea_zone" => "max_attrition",
+                _ => continue,
+            };
+            script::equal(&file, op, &block)?;
+            let object = value
+                .read_object()
+                .map_err(|e| Error::invalid(&file.path, e.to_string()))?;
+            // 同名块整体替换，空块也能撤销前一层。
+            let mut amount = None;
+            for (key, op, value) in object.fields() {
+                if key.read_str() == field {
+                    script::equal(&file, op, field)?;
+                    let raw = value
+                        .read_str()
+                        .map_err(|e| Error::invalid(&file.path, e.to_string()))?;
+                    amount = Some(super::economy::parse_money(&raw, &file.path, field)?);
+                }
+            }
+            if block == "coastal_sea" {
+                rules.coastal_engagement_modifier = amount.unwrap_or_default();
+            } else {
+                rules.sea_attrition_cap = amount.map(|percent| {
+                    let percent = percent.clamp(Money::ZERO, Money::from(100));
+                    u32::try_from((percent * Money::TEN).floor()).unwrap()
+                });
+            }
+        }
+    }
+    Ok(())
 }

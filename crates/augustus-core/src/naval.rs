@@ -77,6 +77,13 @@ pub struct NavalRules {
     pub straits: BTreeMap<u32, BTreeMap<u32, u32>>,
     pub inland_seas: BTreeSet<u32>,
     pub galley_inland_bonus: Money,
+    /// 未声明基础宽度的内容沿用全舰交火。
+    pub engagement_base: Option<u32>,
+    pub engagement_by_tech: BTreeMap<u32, u32>,
+    pub engagement_cost: BTreeMap<ShipKind, u32>,
+    pub coastal_engagement_modifier: Money,
+    /// 每月损耗上限，单位为满船体的千分之一。
+    pub sea_attrition_cap: Option<u32>,
     pub sailors_per_development: u32,
     pub recovery_months: u32,
     pub min_monthly_sailors: u32,
