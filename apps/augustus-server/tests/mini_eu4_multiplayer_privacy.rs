@@ -6905,6 +6905,7 @@ fn faith_dynamic_colonial_nation_never_copies_overlord_private_state_same_frame(
     patch.tables.subjects.insert(
         "C00".into(),
         Some(SubjectRelation {
+            officers: false,
             overlord: "FRA".into(),
             kind: SubjectKind::Colony,
             type_id: "colony".into(),
@@ -8019,6 +8020,7 @@ fn policy_dynamic_colonial_nation_never_copies_overlord_private_state_same_frame
     patch.tables.subjects.insert(
         "C00".into(),
         Some(SubjectRelation {
+            officers: false,
             overlord: "FRA".into(),
             kind: SubjectKind::Colony,
             type_id: "colony".into(),

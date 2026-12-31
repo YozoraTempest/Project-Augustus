@@ -184,7 +184,7 @@ fn officers_require_direct_control_and_follow_the_relation() {
     );
     let mut switched = copy.diplomacy().clone();
     switched.add_subject("FRA", "ENG", augustus_core::SubjectKind::March);
-    let mut changed = copy.with_diplomacy(switched);
+    let mut changed = copy.clone().with_diplomacy(switched);
     assert!(changed.execute(toggle("FRA", "ENG", true), date).is_err());
     assert_eq!(changed.country_morale_milli("ENG"), morale);
     let mut sink = EventSink::for_commit();
@@ -359,7 +359,7 @@ fn real_officers_and_trade_payday() {
         .restore(game.state())
         .unwrap();
     assert_eq!(upkeep(&resumed.world, "POL"), upkeep(&w, "POL"));
-    let mut control_clock = Simulation::new(sim.clock().date());
+    let mut control_clock = sim.clone();
     control_clock.advance_days(&mut league_only, 28, None);
     resumed
         .simulation
