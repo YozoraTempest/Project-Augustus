@@ -4306,3 +4306,6 @@ mod war_costs;
 
 #[path = "static_coverage/officers.rs"]
 mod officers;
+
+#[path = "static_coverage/isolationism.rs"]
+mod isolationism;

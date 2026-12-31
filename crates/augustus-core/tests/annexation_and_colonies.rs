@@ -2675,3 +2675,34 @@ fn economic_policy_union_anniversary_and_capital_continents_gate_actual_annexati
     set(&mut w, date, false);
     assert!(w.diplomacy().annexations().contains_key("BBB"));
 }
+
+#[test]
+fn isolationism_colony_inherits_only_religion() {
+    use augustus_core::{FaithChangeOrigin, FaithFeatures, IsolationLevel, Isolationism::*};
+    let mut catalog = faith_piety_catalog();
+    catalog.enabled_dlcs.insert("Mandate of Heaven".into());
+    catalog.faith_rules.features.insert(
+        "sunni".into(),
+        FaithFeatures {
+            religion: "sunni".into(),
+            group: "muslim".into(),
+            special_switches: [("uses_isolationism".into(), true)].into(),
+            ..Default::default()
+        },
+    );
+    catalog.faith_rules.isolationism.push(IsolationLevel {
+        id: "coast".into(),
+        modifiers: vec![],
+    });
+    catalog.faith_rules.initial_isolationism = Some(0);
+    let mut world = colonial_due_recruitment_world().with_script_catalog(catalog);
+    let start = day(1500, 1, 1);
+    world
+        .change_state_religion("AAA", "sunni", start, FaithChangeOrigin::Script, None)
+        .unwrap();
+    assert_eq!(world.isolationism("AAA"), Known(0));
+    Simulation::new(start).advance_days(&mut world, 31, None);
+    assert_eq!(world.isolationism("AAA"), Known(0));
+    assert_eq!(world.isolationism("C00"), Unknown);
+    assert!(world.faith_resources("C00").unwrap().is_empty());
+}
