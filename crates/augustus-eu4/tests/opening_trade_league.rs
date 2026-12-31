@@ -12,18 +12,23 @@ use augustus_eu4::{
 fn opening_trade_league_keeps_direction_dates_and_ordinary_alliances_separate() {
     let overlay = tempfile::tempdir().unwrap();
     for (relative, input) in [
+        ("decisions/league.txt","country_decisions = { invite_moss = { effect = { join_trade_league = MOS } ai_will_do = { factor = 0 } } }"),
+        ("common/governments/league.txt", "republic = { basic_reform = guild }"),
+        ("common/government_reforms/league.txt", "guild = { basic_reform = yes republic = yes can_form_trade_league = yes }"),
+        ("common/countries/Novus.txt","color = { 25 125 70 }"),
+        ("history/countries/NOV - Novus.txt","technology_group = belt"),
         ("common/static_modifiers/league.txt", "
             scaled_trade_league_leader = { trade_steering = 0.07 naval_forcelimit = 3 global_sailors = 700 land_forcelimit = 2 global_manpower = 1.5 }
             in_trade_league = { global_ship_trade_power = 0.32 diplomatic_upkeep = -1 }
         "),
         (
             "common/country_tags/trade_league.txt",
-            "MOS = \"countries/Moss.txt\"",
+            r#"MOS = "countries/Moss.txt" NOV = "countries/Novus.txt""#,
         ),
         ("common/countries/Moss.txt", "color = { 50 120 70 }"),
         (
             "history/countries/MOS - Moss.txt",
-            "capital = 6 technology_group = belt",
+            "capital = 6 technology_group = belt government = republic",
         ),
         (
             "history/provinces/6 - Moss.txt",
@@ -107,9 +112,27 @@ fn opening_trade_league_keeps_direction_dates_and_ordinary_alliances_separate() 
     let mut live = world.clone();
     assert!(live.leave_trade_league("MOS"));
     assert!(!live.join_trade_league("ENG", "MOS"));
-    assert!(live.join_trade_league("FRA", "MOS"));
+    live.execute(
+        augustus_core::Command::EnactDecision {
+            country: "FRA".into(),
+            decision_id: "invite_moss".into(),
+        },
+        active.start_date(),
+    )
+    .unwrap();
+    assert_eq!(live.diplomacy().trade_league_leader("MOS"), Some("FRA"));
     assert!(!live.join_trade_league("FRA", "MOS"));
     assert_eq!(live.sailors("FRA"), world.sailors("FRA"));
+    assert!(!live.change_trade_league_leader("FRA", "ENG"));
+    assert!(live.change_trade_league_leader("FRA", "MOS"));
+    assert_eq!(live.diplomacy().trade_league_leader("FRA"), None);
+    assert_eq!(live.diplomacy().trade_league_leader("ENG"), Some("MOS"));
+    assert_eq!(live.sailors("MOS").1, world.sailors("MOS").1 + 700);
+    assert_eq!(live.sailors("MOS").0, world.sailors("MOS").0);
+    live.change_tag_atomic("MOS", "NOV", active.start_date())
+        .unwrap();
+    assert_eq!(live.diplomacy().trade_league_leader("ENG"), Some("NOV"));
+    assert_eq!(live.sailors("NOV").1, world.sailors("MOS").1 + 700);
     let mut none = ties.clone();
     none.leave_trade_league("FRA");
     let baseline = world.clone().with_diplomacy(none);
@@ -162,6 +185,28 @@ fn opening_trade_league_keeps_direction_dates_and_ordinary_alliances_separate() 
     let ties = end.state().diplomacy();
     assert_eq!(ties.trade_league_leader("FRA"), None);
     assert!(ties.allied("FRA", "ENG"));
+
+    let file = overlay.path().join("common/static_modifiers/league.txt");
+    fs::write(
+        &file,
+        "scaled_trade_league_leader = { global_sailors = 250 } in_trade_league = {}",
+    )
+    .unwrap();
+    let replaced = open("1444.11.12");
+    assert_eq!(
+        replaced.state().sailors("FRA").1,
+        baseline.sailors("FRA").1 + 500
+    );
+    assert_eq!(steering(replaced.state(), "FRA"), 0);
+    assert_eq!(
+        replaced.state().relation_slots("ENG"),
+        baseline.relation_slots("ENG")
+    );
+    fs::write(file, "scaled_trade_league_leader = {}").unwrap();
+    assert_eq!(
+        open("1444.11.12").state().sailors("FRA").1,
+        baseline.sailors("FRA").1
+    );
 }
 
 #[test]
@@ -189,6 +234,19 @@ fn real_hanseatic_accounts() {
     assert_eq!(members, ["BRE", "HAM", "LUN", "MAG", "OLD", "RIG"]);
     let mut off = w.clone();
     assert!(off.leave_trade_league("HSA"));
+    let node = w.trade_graph().province_node(38).unwrap();
+    let active_power = &w.trade_projection().nodes[node].powers;
+    let inactive_power = &off.trade_projection().nodes[node].powers;
+    eprintln!(
+        "{} HSA {} -> {} RIG {} -> {}",
+        node,
+        inactive_power.get("HSA").copied().unwrap_or_default(),
+        active_power["HSA"],
+        inactive_power["RIG"],
+        active_power["RIG"]
+    );
+    assert!(active_power["RIG"] < inactive_power["RIG"]);
+    assert!(active_power["HSA"] > inactive_power.get("HSA").copied().unwrap_or_default());
     assert_eq!(w.goods_output(38).unwrap().quantity, Money::new(1115, 3));
     assert_eq!(off.goods_output(38).unwrap().quantity, Money::ONE);
     assert_eq!(w.country_land_force_limit("HSA"), Some(13));

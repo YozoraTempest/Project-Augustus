@@ -11,11 +11,18 @@ impl World {
     pub fn join_trade_league(&mut self, leader: &str, member: &str) -> bool {
         if self.shadow_target.is_some()
             || !self.is_playable_country(leader)
+            || !self.is_playable_country(member)
             || self.owned_land_provinces(member).count() != 1
+            || self.at_war(leader, member)
+            || self.war_state.truces.iter().any(|truce| {
+                truce.trade.as_ref().is_some_and(|t| t.recipient != member)
+                    && truce.countries().iter().any(|tag| *tag == member)
+                    && truce.active_on(self.government_eval_date())
+            })
             || self.diplomacy.subject(member).is_some()
             || self.diplomacy.trade_league_leader(member).is_some()
             || (self.diplomacy.trade_league_leader(leader).is_none()
-                && self.has_attribute(leader, "can_form_trade_league") != Some(true))
+                && self.government_flag(leader, "can_form_trade_league") != Some(true))
             || !self
                 .diplomacy
                 .add_opening_trade_league_member(leader, member)
@@ -24,6 +31,32 @@ impl World {
         }
         self.league_changed(leader);
         self.league_changed(member);
+        true
+    }
+
+    /// Promote a current member, retaining the old leader only if it can
+    /// remain an ordinary member. Election timing is handled by the caller.
+    pub fn change_trade_league_leader(&mut self, old: &str, new: &str) -> bool {
+        if self.shadow_target.is_some()
+            || !self.is_playable_country(new)
+            || self.government_flag(new, "can_form_trade_league") != Some(true)
+            || !self.diplomacy.change_trade_league_leader(old, new)
+        {
+            return false;
+        }
+        if self.owned_land_provinces(old).count() != 1 {
+            self.diplomacy.leave_trade_league(old);
+            self.league_changed(old);
+        }
+        let members: Vec<_> = self
+            .diplomacy
+            .trade_league_members(new)
+            .map(str::to_owned)
+            .collect();
+        for tag in members {
+            self.league_changed(&tag);
+        }
+        self.league_changed(new);
         true
     }
 
