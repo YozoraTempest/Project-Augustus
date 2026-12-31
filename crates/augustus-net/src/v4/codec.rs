@@ -522,6 +522,12 @@ impl Record for FaithResourceState {
     fn encode(&self, w: &mut Writer) -> Result<()> {
         w.var(self.revision());
         if let Some(value) = self.doom_twelfths() {
+            if self.balance().is_some()
+                || !self.active_foci().is_empty()
+                || Self::new_doom(self.revision(), value).is_none()
+            {
+                return Err(invalid());
+            }
             w.bytes.push(6);
             w.var(value as u64);
         } else {

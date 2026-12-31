@@ -1097,6 +1097,11 @@ fn doom_balance_drives_gain_only_on_positive_actions_and_survives_checkpoint() {
         Some(2 * count * 12_000_001)
     );
     assert_eq!(read(&w, next).balance.remainder_micro, 468);
+    // 从次年一月初再经过十个结算日，累计满十二期，含每期不足一微点的余量。
+    resumed
+        .simulation
+        .advance_days(&mut resumed.world, 304, None);
+    assert_eq!(resumed.world.doom_micro("FRA"), Some(count * 12_000_001));
     w.change_state_religion("FRA", "chalk", next, FaithChangeOrigin::Script, None)
         .unwrap();
     assert_eq!(w.doom_micro("FRA"), None);

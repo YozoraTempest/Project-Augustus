@@ -2621,6 +2621,42 @@ fn economic_policy_union_anniversary_and_capital_continents_gate_actual_annexati
     ));
     w = w.with_script_geography(geography("home"));
     assert_eq!(w.liberty_desire("BBB"), Some(43));
+    // 令军力、好感和声誉中性，单独核对同洲政策与派遣撤销的次序。
+    let mut rules = w.diplomacy_rules().clone();
+    rules.liberty.relative_power = Money::ZERO;
+    rules.liberty.positive_opinion = Money::ZERO;
+    rules.liberty.diplomatic_reputation = Money::ZERO;
+    rules.subject_types.insert(
+        "vassal".into(),
+        augustus_core::SubjectTypeRules {
+            type_id: "vassal".into(),
+            send_officers: true,
+            base_liberty_desire: Money::from(60),
+            ..Default::default()
+        },
+    );
+    let mut economy = w.economy_rules().clone();
+    economy.officer_liberty = Money::from(-7);
+    let mut stationed = w
+        .clone()
+        .with_diplomacy_rules(rules)
+        .with_economy_rules(economy);
+    let send = |enabled| Command::SetSendOfficers {
+        actor: "AAA".into(),
+        subject: "BBB".into(),
+        enabled,
+    };
+    assert_eq!(stationed.liberty_desire("BBB"), Some(40));
+    stationed.execute(send(true), date).unwrap();
+    assert_eq!(stationed.liberty_desire("BBB"), Some(33));
+    let mut abroad = stationed.clone().with_script_geography(geography("away"));
+    assert_eq!(abroad.liberty_desire("BBB"), Some(43));
+    abroad.execute(send(false), date).unwrap();
+    assert_eq!(abroad.liberty_desire("BBB"), Some(50));
+    set(&mut stationed, date, false);
+    assert_eq!(stationed.liberty_desire("BBB"), Some(43));
+    stationed.execute(send(false), date).unwrap();
+    assert_eq!(stationed.liberty_desire("BBB"), Some(50));
     w.clone().execute(command.clone(), date).unwrap();
     set(&mut w, date, false);
     let mut dip = w.diplomacy().clone();
