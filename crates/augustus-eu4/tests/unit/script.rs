@@ -6252,6 +6252,8 @@ fn real_eu4_government_interaction_commands_apply_effects_and_cooldowns() {
         ("perfectionism_mechanic", "inward_focus"),
         ("perfectionism_mechanic", "outward_focus"),
         ("perfectionism_mechanic", "expansion_focus"),
+        ("iqta_mechanic", "efficient_tax_farming"),
+        ("iqta_mechanic", "land_acquisition"),
         ("iqta_mechanic", "lenient_taxation"),
     ] {
         let report = catalog.interaction_support(mechanic, interaction);
@@ -7007,14 +7009,91 @@ fn real_eu4_government_interaction_commands_apply_effects_and_cooldowns() {
 
     // 伊克塔：零费用无声明扣款、显式共享令牌与 20 年冷却，真实持久修正生效。
     let mut iqta = base.clone();
-    for id in ["efficient_tax_farming", "land_acquisition"] {
-        let blocked = iqta
-            .quote_government_interaction("ADE", "iqta_mechanic", id, start, humans)
-            .unwrap();
-        assert!(
-            !blocked.available && !blocked.supported && blocked.expected.is_none(),
-            "{blocked:?}"
-        );
+    for tag in ["ADE", "TIM"] {
+        let development: u64 = base
+            .country_tags()
+            .filter(|subject| {
+                base.diplomacy()
+                    .subject(subject)
+                    .is_some_and(|tie| tie.overlord == tag)
+            })
+            .flat_map(|subject| base.owned_land_provinces(subject))
+            .map(|id| base.province(id).unwrap().development.total().unwrap())
+            .sum();
+        assert_eq!(development == 0, tag == "ADE");
+        for (id, key, rate) in [
+            ("efficient_tax_farming", K::GlobalTaxModifier, 150),
+            ("land_acquisition", K::CoreCreationCost, -50),
+        ] {
+            let mut w = base.clone();
+            let quote = w
+                .quote_government_interaction(tag, "iqta_mechanic", id, start, humans)
+                .unwrap();
+            assert!(quote.available && quote.supported, "{quote:?}");
+            let expected = quote.expected.unwrap();
+            let subject = expected.subject_reward.as_ref().unwrap();
+            assert_eq!(subject.development, development as i64);
+            let reward = subject.reward.as_ref().unwrap();
+            let cash = if rate > 0 { development * 2 } else { 0 };
+            let men = if rate < 0 { development * 50 } else { 0 };
+            assert_eq!(
+                (reward.ducats_milli, reward.manpower),
+                ((cash * 1000) as i64, men as i64)
+            );
+            let command = Command::UseGovernmentInteraction {
+                country: tag.into(),
+                mechanic_id: "iqta_mechanic".into(),
+                interaction_id: id.into(),
+                expected,
+            };
+            assert_eq!(
+                w.execute(command.clone(), start).unwrap(),
+                CommandOutcome::Applied
+            );
+            assert!(w.execute(command, start).is_err());
+            let treasury = |state: &World| state.country(tag).unwrap().finances.treasury();
+            assert_eq!(
+                treasury(&w) - treasury(&base),
+                augustus_core::Money::from(cash)
+            );
+            assert_eq!(
+                w.country_manpower(tag).unwrap().available,
+                base.country_manpower(tag).unwrap().available + men
+            );
+            let name = format!("{id}_modifier");
+            let until = start.checked_add_days(7300);
+            assert_eq!(w.government_cooldown(tag, "iqta_mechanic", start), until);
+            assert_eq!(
+                w.script_state().country_modifiers[tag]
+                    .iter()
+                    .filter(|m| m.id == name && m.expires_on == until)
+                    .count(),
+                1
+            );
+            assert_eq!(
+                w.country_modifier_breakdown(tag, key)
+                    .unwrap()
+                    .entries
+                    .iter()
+                    .filter(|entry| entry.source
+                        == ModifierSource::TimedModifier { id: name.clone() }
+                        && entry.value == ModifierValue::Permille(rate))
+                    .count(),
+                1
+            );
+            assert_eq!(
+                w.quote_government_interaction(
+                    tag,
+                    "iqta_mechanic",
+                    "lenient_taxation",
+                    start,
+                    humans
+                )
+                .unwrap()
+                .block,
+                Some(MechanicBlock::Cooldown)
+            );
+        }
     }
     let quote = iqta
         .quote_government_interaction("ADE", "iqta_mechanic", "lenient_taxation", start, humans)
