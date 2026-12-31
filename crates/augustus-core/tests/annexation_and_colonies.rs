@@ -1559,6 +1559,32 @@ fn colonial_nation_forms_on_fifth_city_and_absorbs_subsequent_colonies() {
         colony_budget.vassal_fee,
         colony_budget.tax * Money::new(90, 3)
     );
+    {
+        let mut branch = economic_policy::with_policy(
+            world.clone(),
+            &[(K::GlobalTariffs, ModifierValue::Permille(500))],
+        );
+        let mut sim = simulation.clone();
+        economic_policy::set(&mut branch, sim.clock().date(), true);
+        let forecast = branch.country_monthly_budget("C00").unwrap().vassal_fee;
+        assert!(forecast > colony_budget.vassal_fee);
+        sim.advance_days(&mut branch, 30, None);
+        let posted = |tag: &str| {
+            branch
+                .country(tag)
+                .unwrap()
+                .finances
+                .last_settlement()
+                .unwrap()
+        };
+        assert_eq!(posted("C00").vassal_fee, posted("AAA").vassal_income);
+        assert!(posted("C00").vassal_fee > colony_budget.vassal_fee);
+        eprintln!(
+            "tariffs {} -> {}",
+            colony_budget.vassal_fee,
+            posted("C00").vassal_fee
+        );
+    }
     let formation_trade = world.trade_projection();
     let formation_powers = &formation_trade.nodes["bay"].powers;
     let formation_aaa = formation_powers["AAA"];
@@ -2489,4 +2515,57 @@ fn annexation_clears_landless_subject_policies_and_keeps_overlord_policies() {
             .iter()
             .all(|entry| !matches!(entry.source, ModifierSource::Policy { .. }))
     );
+}
+
+use augustus_core as game;
+#[path = "common/economic_policy.rs"]
+mod economic_policy;
+
+#[test]
+fn economic_policy_annexation_reprices_only_remaining_progress_and_tribute() {
+    use economic_policy::*;
+    let date = day(1500, 1, 1);
+    let base = annexation_world((2, 2, 2), day(1485, 1, 1), 115000, 6);
+    let mut w = with_policy(
+        base,
+        &[
+            (
+                K::ReducedLibertyDesire,
+                ModifierValue::Flat(Money::from(10)),
+            ),
+            (
+                K::LibertyDesireFromSubjectDevelopment,
+                ModifierValue::Permille(-500),
+            ),
+            (K::DiplomaticAnnexationCost, ModifierValue::Permille(-100)),
+            (K::DiplomaticReputation, ModifierValue::Flat(Money::ONE)),
+            (K::VassalIncome, ModifierValue::Permille(100)),
+        ],
+    );
+    let command = Command::StartAnnexation {
+        actor: "AAA".into(),
+        target: "BBB".into(),
+    };
+    let initial = w.liberty_desire("BBB").unwrap();
+    assert!(w.execute(command.clone(), date).is_err());
+    set(&mut w, date, true);
+    let loyal = w.liberty_desire("BBB").unwrap();
+    assert!(initial - loyal > 10);
+    assert!(loyal < 50);
+    w.execute(command, date).unwrap();
+    let mut sim = Simulation::new(date);
+    sim.advance_days(&mut w, 31, None);
+    let progress = &w.diplomacy().annexations()["BBB"];
+    assert_eq!(progress.total_dip_milli, 23040);
+    assert_eq!(progress.progress_dip_milli, 13000);
+    let paid = |tag: &str| w.country(tag).unwrap().finances.last_settlement().unwrap();
+    let tribute = paid("BBB").vassal_fee;
+    assert!(tribute > Money::ZERO);
+    assert_eq!(paid("AAA").vassal_income, tribute);
+    eprintln!("liberty {initial}->{loyal}, tribute {tribute}");
+    set(&mut w, sim.clock().date(), false);
+    sim.advance_days(&mut w, 28, None);
+    let progress = &w.diplomacy().annexations()["BBB"];
+    assert_eq!(progress.progress_dip_milli, 13000);
+    assert!(progress.paused);
 }

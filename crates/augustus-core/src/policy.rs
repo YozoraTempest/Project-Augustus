@@ -348,7 +348,7 @@ macro_rules! policy_consumers {
         pub enum PolicyConsumer { $($consumer,)+ }
 
         impl PolicyConsumer {
-            pub const ALL: [Self; 46] = [$(Self::$consumer,)+];
+            pub const ALL: [Self; [$(stringify!($consumer)),+].len()] = [$(Self::$consumer,)+];
 
             pub const fn as_str(self) -> &'static str {
                 match self { $(Self::$consumer => $path,)+ }
@@ -362,7 +362,8 @@ macro_rules! policy_consumers {
             }
 
             pub fn accepts(self, value: ModifierValue) -> bool {
-                match self { $(Self::$consumer => matches!(value, ModifierValue::$unit(_)),)+ }
+                (match self { $(Self::$consumer => matches!(value, ModifierValue::$unit(_)),)+ })
+                    && economy::valid_quantity(self, value)
             }
 
             pub fn domains(self) -> D {
@@ -372,7 +373,9 @@ macro_rules! policy_consumers {
     }
 }
 
-policy_consumers! {
+mod economy;
+
+economy::with_economic_consumers! { policy_consumers {
     GlobalTaxModifier => GlobalTax, Permille, "world.politics.tax", D::TREASURY | D::PROVINCE_ECO;
     GlobalAutonomy => MonthlyAutonomy, Flat, "world.politics.autonomy", D::TREASURY | D::PROVINCE_ECO;
     ProductionEfficiency => ProductionEfficiency, Permille, "world.economy.production", D::TREASURY | D::PROVINCE_ECO | D::TRADE;
@@ -419,7 +422,7 @@ policy_consumers! {
     Discipline => Discipline, Permille, "world.combat.discipline", D::MILITARY;
     SameCultureAdvisorCost => SameCultureAdvisorCost, Permille, "world.advisors.same_culture_cost", D::TREASURY | D::MODIFIERS;
     SameReligionAdvisorCost => SameReligionAdvisorCost, Permille, "world.advisors.same_religion_cost", D::TREASURY | D::MODIFIERS;
-}
+}}
 
 /// 声明修正项的状态；保留原始脚本键。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
@@ -1186,3 +1189,10 @@ pub struct PolicyAssemblyReport {
 #[cfg(test)]
 #[path = "../tests/unit/policy.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "../tests/common/economic_policy.rs"]
+pub(crate) mod economic_tests;
+
+#[cfg(test)]
+use crate as game;

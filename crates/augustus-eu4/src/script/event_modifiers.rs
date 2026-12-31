@@ -203,7 +203,7 @@ pub(crate) fn parse_modifier_key(key: &str) -> Option<ModifierKey> {
         "trade_value_modifier" => TradeValueModifier,
         "min_local_autonomy" => MinLocalAutonomy,
         "trade_company_investment_cost" => TradeCompanyInvestmentCost,
-        "trade_range" => TradeRange,
+        "trade_range" | "trade_range_modifier" => TradeRange,
         "envoy_travel_time" => EnvoyTravelTime,
         "spy_action_cost_modifier" => SpyActionCostModifier,
         "rebel_support_efficiency" => RebelSupportEfficiency,
