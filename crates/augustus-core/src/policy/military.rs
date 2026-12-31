@@ -26,6 +26,16 @@ macro_rules! with_military_consumers {
             GlobalManpowerModifier => GlobalManpowerModifier, Permille, "world.global_manpower_modifier", D::MILITARY | D::MANPOWER;
             ManpowerRecoverySpeed => ManpowerRecoverySpeed, Permille, "world.manpower_recovery_speed", D::MILITARY | D::MANPOWER;
             GlobalSailorsModifier => GlobalSailorsModifier, Permille, "world.global_sailors_modifier", D::MILITARY | D::MANPOWER | D::BLOCKADES;
+            LeaderLandFire => LeaderLandFire, Flat, "world.leader_land_fire", D::MILITARY;
+            LeaderLandShock => LeaderLandShock, Flat, "world.leader_land_shock", D::MILITARY;
+            LeaderLandManeuver => LeaderLandManeuver, Flat, "world.leader_land_maneuver", D::MILITARY;
+            LeaderSiege => LeaderSiege, Flat, "world.leader_siege", D::MILITARY;
+            LeaderNavalFire => LeaderNavalFire, Flat, "world.leader_naval_fire", D::MILITARY;
+            LeaderNavalShock => LeaderNavalShock, Flat, "world.leader_naval_shock", D::MILITARY;
+            LeaderNavalManeuver => LeaderNavalManeuver, Flat, "world.leader_naval_maneuver", D::MILITARY;
+            HeavyShipPower => HeavyShipPower, Permille, "world.heavy_ship_power", D::MILITARY;
+            GalleyPower => GalleyPower, Permille, "world.galley_power", D::MILITARY;
+            MoraleDamageReceived => MoraleDamageReceived, Permille, "world.morale_damage_received", D::MILITARY;
         }
     };
 }

@@ -430,6 +430,8 @@ impl World {
                 })
                 .collect();
             let inland = self.inland_sea(fleet.province);
+            let heavy = self.country_rate(&fleet.country, crate::ModifierKey::HeavyShipPower);
+            let galley = self.country_rate(&fleet.country, crate::ModifierKey::GalleyPower);
             for ((&ship, model), (&target, &enemy)) in
                 fleet.ships.iter().zip(targets.iter().cycle())
             {
@@ -449,7 +451,14 @@ impl World {
                 use crate::revolution::guard::ShipEffects;
                 let power = Money::from(attack.cannons)
                     * ShipEffects::factor(offense.cannons)
-                    * ShipEffects::factor(offense.power)
+                    * ShipEffects::factor(
+                        offense.power
+                            + match attack.kind {
+                                ShipKind::Heavy => heavy,
+                                ShipKind::Galley => galley,
+                                _ => 0,
+                            },
+                    )
                     * Money::from(health.hull)
                     * (Money::ONE + bonus)
                     * self.naval_leader_damage_factor(id, enemy, attack.kind)

@@ -327,7 +327,8 @@ fn maintenance_manpower_and_limits_settle_then_revert() {
                     && during.2 > before.2
                     && during.3 > before.3
             );
-            assert!(sailors.0 > stock.0);
+            assert_eq!(during, (Some(12), Some(12), 11000, 2200));
+            assert_eq!(sailors, (1120, 1200));
             cancel_policy_at(&mut world, "service", date(1444, 12, 1));
             assert_eq!(world.sailors("AAA"), stock);
             assert_eq!(limits(&world), before);
@@ -338,7 +339,58 @@ fn maintenance_manpower_and_limits_settle_then_revert() {
     let base = run(false, 100);
     let capacity = run(true, 0);
     let fast = run(true, 100);
-    assert!(base.0 < capacity.0 && capacity.0 < fast.0 && fast.1 < base.1);
+    assert_eq!([base.0, capacity.0, fast.0], [9833, 9916, 10008]);
+    assert_eq!((base.1, fast.1), (Money::ONE, Money::new(9, 1)));
+}
+
+#[test]
+fn officer_bonus_is_locked_at_commission() {
+    use ModifierKey::*;
+    let effects = [
+        ("leader_land_fire", LeaderLandFire),
+        ("leader_land_shock", LeaderLandShock),
+        ("leader_land_manuever", LeaderLandManeuver),
+        ("leader_siege", LeaderSiege),
+        ("leader_naval_fire", LeaderNavalFire),
+        ("leader_naval_shock", LeaderNavalShock),
+        ("leader_naval_manuever", LeaderNavalManeuver),
+    ]
+    .map(|(k, v)| (k, v, ModifierValue::Flat(Money::ONE)));
+    let run = |active: bool| {
+        let mut w = campaign(&effects);
+        for round in 0..3 {
+            if active && round == 1 {
+                enable_policy_at(&mut w, "service", opening());
+            }
+            if active && round == 2 {
+                cancel_policy_at(&mut w, "service", opening());
+            }
+            for cmd in [
+                Command::RecruitGeneral {
+                    country: "AAA".into(),
+                },
+                Command::RecruitAdmiral {
+                    country: "AAA".into(),
+                },
+            ] {
+                w.execute(cmd, opening()).unwrap();
+            }
+        }
+        w.generals()
+            .values()
+            .map(|l| [l.fire, l.shock, l.maneuver, l.siege])
+            .collect::<Vec<_>>()
+    };
+    let mut base = run(false);
+    let boosted = run(true);
+    eprintln!("officers {base:?} -> {boosted:?}");
+    for v in &mut base[2] {
+        *v = (*v + 1).min(6);
+    }
+    for v in &mut base[3][..3] {
+        *v = (*v + 1).min(6);
+    }
+    assert_eq!(boosted, base);
 }
 
 fn build(w: &mut World, tag: &str, province: u32, kind: ShipKind) {
@@ -387,6 +439,85 @@ fn orders_keep_their_original_price_and_duration() {
     Simulation::new(opening()).advance_days(&mut w, 18, None);
     assert!(w.ship_queue(1).is_empty());
     assert_eq!(w.fleets().values().map(|f| f.ships.len()).sum::<usize>(), 2);
+}
+
+#[test]
+fn ship_power_hits_only_its_class_and_naval_morale_only_its_owner() {
+    use ModifierKey::*;
+    let fight = |kind, heavy, galley, morale| {
+        let mut w = campaign(&[
+            (
+                "heavy_ship_power",
+                HeavyShipPower,
+                ModifierValue::Permille(heavy),
+            ),
+            ("galley_power", GalleyPower, ModifierValue::Permille(galley)),
+            (
+                "naval_morale",
+                NavalMoraleModifier,
+                ModifierValue::Permille(morale),
+            ),
+        ]);
+        build(&mut w, "AAA", 1, kind);
+        build(&mut w, "BBB", 2, ShipKind::Heavy);
+        let mut sim = Simulation::new(opening());
+        sim.advance_days(&mut w, 10, None);
+        let now = sim.clock().date();
+        w.execute(
+            Command::DeclareWar {
+                attacker: "AAA".into(),
+                defender: "BBB".into(),
+            },
+            now,
+        )
+        .unwrap();
+        enable_policy_at(&mut w, "service", now);
+        let fleets = w
+            .fleets()
+            .iter()
+            .map(|(&id, f)| (id, f.country.clone()))
+            .collect::<Vec<_>>();
+        assert_eq!(fleets.len(), 2);
+        for (fleet, country) in fleets {
+            w.execute(
+                Command::MoveFleet {
+                    country,
+                    fleet,
+                    destination: 3,
+                },
+                now,
+            )
+            .unwrap();
+        }
+        for _ in 0..10 {
+            sim.advance_days(&mut w, 1, None);
+            let [a, b] = ["AAA", "BBB"].map(|tag| {
+                let f = w.fleets().values().find(|f| f.country == tag).unwrap();
+                f.ship_condition(*f.ships.keys().next().unwrap())
+            });
+            if a.hull < 1000 {
+                return (a.hull, a.morale, b.hull, b.morale);
+            }
+        }
+        panic!("fleets did not engage")
+    };
+    for kind in [ShipKind::Heavy, ShipKind::Galley] {
+        let base = fight(kind, 0, 0, 0);
+        let heavy = fight(kind, 100, 0, 0);
+        let galley = fight(kind, 0, 150, 0);
+        let morale = fight(kind, 0, 0, 100);
+        eprintln!("{kind:?} base {base:?}, heavy {heavy:?}, galley {galley:?}, morale {morale:?}");
+        let (right, other) = if kind == ShipKind::Heavy {
+            (heavy, galley)
+        } else {
+            (galley, heavy)
+        };
+        assert_eq!(other, base);
+        assert!(right.2 < base.2 && right.3 < base.3);
+        assert_eq!((right.0, right.1), (base.0, base.1));
+        assert!(morale.1 > base.1);
+        assert_eq!((morale.0, morale.2, morale.3), (base.0, base.2, base.3));
+    }
 }
 
 #[test]
@@ -474,6 +605,63 @@ fn annual_tradition_and_decay_survive_monthly_restore() {
 }
 
 #[test]
+fn morale_damage_and_cavalry_are_directional() {
+    use ModifierKey::*;
+    let run = |kind, power, dealt, received| {
+        let mut w = battle_policy_world(vec![prototype_policy_def(
+            "service",
+            MonarchPowerKind::Mil,
+            &[
+                (
+                    "cavalry_power",
+                    CavalryPower,
+                    ModifierValue::Permille(power),
+                ),
+                (
+                    "morale_damage",
+                    MoraleDamage,
+                    ModifierValue::Permille(dealt),
+                ),
+                (
+                    "morale_damage_received",
+                    MoraleDamageReceived,
+                    ModifierValue::Permille(received),
+                ),
+            ],
+        )]);
+        let mut sim = march_to_battle(&mut w, Some("service"), kind);
+        for _ in 0..10 {
+            sim.advance_days(&mut w, 1, None);
+            if w.battle_in_province(2)
+                .is_some_and(|b| b.elapsed_days() == 1)
+            {
+                return ["AAA", "BBB"].map(|tag| {
+                    let a = w.armies().values().find(|a| a.country == tag).unwrap();
+                    (
+                        a.strength(),
+                        a.regiments.iter().map(|r| r.morale).sum::<u32>(),
+                    )
+                });
+            }
+        }
+        panic!("no battle")
+    };
+    let base = run(UnitKind::Cavalry, 0, 0, 0);
+    let cav = run(UnitKind::Cavalry, 100, 0, 0);
+    let attack = run(UnitKind::Cavalry, 0, 100, 0);
+    let defense = run(UnitKind::Cavalry, 0, 0, -100);
+    eprintln!("cavalry {base:?} {cav:?} {attack:?} {defense:?}");
+    assert_eq!(
+        run(UnitKind::Infantry, 100, 0, 0),
+        run(UnitKind::Infantry, 0, 0, 0)
+    );
+    assert!(cav[1].0 < base[1].0);
+    assert_eq!(attack[0], base[0]);
+    assert_eq!(defense[1], base[1]);
+    assert!(attack[1].1 < base[1].1 && defense[0].1 > base[0].1);
+}
+
+#[test]
 fn forts_recover_only_on_month_tick_and_clamp_on_removal() {
     let mut w = campaign(&[
         (
@@ -520,7 +708,9 @@ fn forts_recover_only_on_month_tick_and_clamp_on_removal() {
         morale(&w)
     );
     assert_eq!(cost, Money::new(9, 1));
-    assert!(w.province_garrison(1).unwrap() > start && morale(&w) > before);
+    assert_eq!(w.province_garrison(1), Some(2200));
+    // 当前上限 3000，己方领土每月恢复 20%，政策再加 15%。
+    assert_eq!(morale(&w), 2690);
     cancel_policy_at(&mut w, "service", sim.clock().date());
     assert_eq!(w.province_garrison(1), Some(start));
     assert_eq!(morale(&w), before);

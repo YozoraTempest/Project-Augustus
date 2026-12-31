@@ -5,7 +5,10 @@
 //! 本模块只产生不可变声明与装配报告，不写运行态、不修改枚举或协议。
 
 use super::compiler::{Compiler, Field};
+use super::event_modifiers::modifier_value;
+#[cfg(test)]
 use super::event_modifiers::{parse_modifier_key, parse_modifier_value};
+mod military;
 use super::{Macros, ScriptDiagnostic, parse};
 use crate::Defines;
 use crate::content::{ContentFile, ContentStack, ordered_files};
@@ -700,7 +703,9 @@ fn parse_declaration(c: &mut Compiler<'_>, decl: &Field, id: &str, path: &str) -
             continue;
         }
         let key = field.key.clone();
-        let Some(target) = parse_modifier_key(&key) else {
+        let Some(target) =
+            military::modifier(&key).or_else(|| super::event_modifiers::parse_modifier_key(&key))
+        else {
             modifiers.push(PolicyModifier {
                 key: key.clone(),
                 target: None,
@@ -722,7 +727,7 @@ fn parse_declaration(c: &mut Compiler<'_>, decl: &Field, id: &str, path: &str) -
             field
                 .value
                 .as_deref()
-                .and_then(|raw| parse_modifier_value(&key, raw))
+                .and_then(|raw| military::parse_value(target, &key, raw))
         } else {
             None
         };

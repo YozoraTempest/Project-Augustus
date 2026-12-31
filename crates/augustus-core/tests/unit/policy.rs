@@ -134,6 +134,34 @@ fn policy_gate_evaluation_keeps_unknown_three_valued() {
 fn policy_consumers_match_supported_modifier_keys() {
     let consumers = [
         (
+            ModifierKey::MoraleDamageReceived,
+            PolicyConsumer::MoraleDamageReceived,
+        ),
+        (ModifierKey::GalleyPower, PolicyConsumer::GalleyPower),
+        (ModifierKey::HeavyShipPower, PolicyConsumer::HeavyShipPower),
+        (
+            ModifierKey::LeaderNavalManeuver,
+            PolicyConsumer::LeaderNavalManeuver,
+        ),
+        (
+            ModifierKey::LeaderNavalShock,
+            PolicyConsumer::LeaderNavalShock,
+        ),
+        (
+            ModifierKey::LeaderNavalFire,
+            PolicyConsumer::LeaderNavalFire,
+        ),
+        (ModifierKey::LeaderSiege, PolicyConsumer::LeaderSiege),
+        (
+            ModifierKey::LeaderLandManeuver,
+            PolicyConsumer::LeaderLandManeuver,
+        ),
+        (
+            ModifierKey::LeaderLandShock,
+            PolicyConsumer::LeaderLandShock,
+        ),
+        (ModifierKey::LeaderLandFire, PolicyConsumer::LeaderLandFire),
+        (
             ModifierKey::GlobalSailorsModifier,
             PolicyConsumer::GlobalSailorsModifier,
         ),
@@ -326,6 +354,16 @@ fn policy_consumers_match_supported_modifier_keys() {
             GlobalManpowerModifier | ManpowerRecoverySpeed => D::MILITARY | D::MANPOWER,
             GlobalSailorsModifier => D::MILITARY | D::MANPOWER | D::BLOCKADES,
             ArtilleryPower
+            | MoraleDamageReceived
+            | GalleyPower
+            | HeavyShipPower
+            | LeaderNavalManeuver
+            | LeaderNavalShock
+            | LeaderNavalFire
+            | LeaderSiege
+            | LeaderLandManeuver
+            | LeaderLandShock
+            | LeaderLandFire
             | GarrisonSizeModifier
             | Defensiveness
             | SiegeAbility
