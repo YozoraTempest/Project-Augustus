@@ -2014,6 +2014,7 @@ impl World {
             self.war_state.remove(scope.war_id);
             self.naval.blockade_participation.remove(&scope.war_id);
         }
+        self.prune_defender_calls(date);
         self.settle_port_stocks(stocks);
         // 历史战争中的宗属双方可能都没有签字；另和时只恢复退出组与敌方的共享视野。
         for attacker in &attackers {

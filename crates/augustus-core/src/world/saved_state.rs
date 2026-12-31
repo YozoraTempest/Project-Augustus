@@ -1153,6 +1153,14 @@ impl World {
         restored
             .restore_defender_of_faith(defender_of_faith, date)
             .map_err(|e| SaveError::InvalidDomain(format!("game.defender_of_faith: {e}")))?;
+        if restored.diplomacy.diplomatic_offers.values().any(|o| {
+            matches!(o.kind, crate::DiplomaticOfferKind::DefenderCall { .. })
+                && !restored.valid_defender_call(o, date)
+        }) {
+            return Err(SaveError::InvalidDomain(
+                "game.diplomacy.defender_call".into(),
+            ));
+        }
         restored
             .restore_trade_propagation(trade_propagation, date)
             .map_err(SaveError::InvalidDomain)?;

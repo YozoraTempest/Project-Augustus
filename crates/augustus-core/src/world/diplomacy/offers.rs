@@ -31,6 +31,11 @@ impl World {
 
     pub(in crate::world) fn accepts_diplomatic_offer_kind(&self, kind: &Kind) -> bool {
         match kind {
+            Kind::DefenderCall {
+                war_id,
+                religion,
+                generation,
+            } => *war_id > 0 && *generation > 0 && !religion.is_empty(),
             Kind::Native(action) => action.needs_acceptance() && !action.is_tributary(),
             Kind::Scripted(id) => self
                 .script_catalog
@@ -60,6 +65,21 @@ impl World {
         date: GameDate,
         dispatch: (usize, DiplomatTask),
     ) -> Result<(), E> {
+        self.register_invitation(actor, target, kind, date)?;
+        self.diplomacy
+            .diplomats
+            .entry(actor.into())
+            .or_default()
+            .assign(dispatch.0, dispatch.1);
+        Ok(())
+    }
+    pub(in crate::world) fn register_invitation(
+        &mut self,
+        actor: &str,
+        target: &str,
+        kind: Kind,
+        date: GameDate,
+    ) -> Result<(), E> {
         let months = self
             .script_catalog
             .tributary_rules
@@ -84,11 +104,6 @@ impl World {
         };
         self.diplomacy.last_diplomatic_offer = id;
         self.diplomacy.diplomatic_offers.insert(id, offer);
-        self.diplomacy
-            .diplomats
-            .entry(actor.into())
-            .or_default()
-            .assign(dispatch.0, dispatch.1);
         self.change_log.country(D::DIPLOMACY, actor);
         self.change_log.country(D::DIPLOMACY, target);
         Ok(())
@@ -171,6 +186,7 @@ impl World {
                 self.answer_scripted_action((actor, target), &action, accept, date, humans, sink)?;
             }
             Kind::Native(_) => {}
+            Kind::DefenderCall { .. } => self.answer_defender_call(&offer, accept, date, sink)?,
         }
         self.diplomacy.diplomatic_offers.remove(&id);
         self.change_log.country(D::DIPLOMACY, actor);
@@ -182,6 +198,7 @@ impl World {
         if self.diplomacy.diplomatic_offers.is_empty() {
             return;
         }
+        self.prune_defender_calls(date);
         self.diplomacy.diplomatic_offers.retain(|_, o| {
             if date < o.expires_on
                 && self.owned_land.contains_key(&o.actor)

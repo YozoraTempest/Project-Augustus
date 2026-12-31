@@ -2507,7 +2507,7 @@ impl World {
                     None,
                     Vec::new(),
                     None,
-                    (date, humans),
+                    (date, humans, players),
                     sink,
                 )?;
                 Ok(CommandOutcome::Applied)
@@ -2523,7 +2523,7 @@ impl World {
                     cb,
                     call_allies,
                     None,
-                    (date, humans),
+                    (date, humans, players),
                     sink,
                 )?;
                 Ok(CommandOutcome::Applied)
@@ -2540,7 +2540,7 @@ impl World {
                     Some(cb),
                     call_allies,
                     Some(expected),
-                    (date, humans),
+                    (date, humans, players),
                     sink,
                 )?;
                 Ok(CommandOutcome::Applied)

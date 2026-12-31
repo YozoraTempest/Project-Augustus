@@ -1272,6 +1272,9 @@ impl World {
             && self.is_defender_of_faith(tag) != Ok(true);
         if lost {
             self.end_defender_term(tag, date);
+        } else if !self.diplomacy.diplomatic_offers.is_empty() {
+            // 被保卫国也可能因改宗或成为附庸而不再有资格。
+            self.prune_defender_calls(date);
         }
         if let Some(religion) = self.country(tag).and_then(|c| c.religion.clone()) {
             self.refresh_defender_modifiers(&religion);
@@ -2564,6 +2567,7 @@ impl World {
                 .find(|term| term.lost_on.is_none())
         }) {
             term.lost_on = Some(date);
+            self.prune_defender_calls(date);
             self.invalidate_defender_country(tag);
         }
     }

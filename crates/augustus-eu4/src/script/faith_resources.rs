@@ -1181,6 +1181,13 @@ fn read_params(
             (Some(cost), Some(months)) => {
                 ruleset.cost = Money::new(cost, 6);
                 ruleset.protection_months = (months / FAITH_MICRO_PER_UNIT) as u32;
+                ruleset.refusal_trust_milli = defines
+                    .money("NDiplomacy", "DEFENDER_OF_FAITH_TRUST_LOSS")
+                    .ok()
+                    .flatten()
+                    .and_then(|v| v.checked_mul(Money::from(1000)))
+                    .and_then(|v| i32::try_from(v.round()).ok())
+                    .unwrap_or_default();
                 ruleset.refusal_penalty_days = get("DEFENDER_OF_FAITH_PENALTY_DAYS")
                     .map(|days| (days / FAITH_MICRO_PER_UNIT) as u32);
             }

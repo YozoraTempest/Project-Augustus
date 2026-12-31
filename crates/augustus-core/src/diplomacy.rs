@@ -1082,6 +1082,11 @@ pub struct DiplomaticOffer {
 pub enum DiplomaticOfferKind {
     Native(DiplomaticAction),
     Scripted(String),
+    DefenderCall {
+        war_id: u32,
+        religion: String,
+        generation: u64,
+    },
 }
 
 impl TributaryOffer {

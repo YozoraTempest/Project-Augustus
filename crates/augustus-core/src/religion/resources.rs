@@ -783,6 +783,8 @@ pub struct DefenderOfFaithRules {
     /// 拒绝护教时独立于任期保护期的限时国家修正。缺少有效期限时仅失去头衔。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub refusal_penalty_days: Option<u32>,
+    #[serde(default)]
+    pub refusal_trust_milli: i32,
     pub tiers: [DefenderOfFaithTier; 5],
 }
 
