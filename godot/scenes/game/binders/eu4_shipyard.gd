@@ -159,7 +159,6 @@ func _refresh(change: Dictionary) -> void:
 		while _queue_labels.size() < orders.size():
 			var label := Label.new()
 			_queue.add_child(label)
-			label.gui_input.connect(_order_input.bind(label))
 			_queue_labels.append(label)
 		for index in _queue_labels.size():
 			var label := _queue_labels[index]
@@ -175,16 +174,16 @@ func _bind_order(row: Control, order: Dictionary, is_new: bool) -> void:
 	_icon(row, KINDS.find(order.kind))
 	var band := _ui.view.get_control_in(row, "qband_regiment")
 	if band != null:
-		# 列表为新订单分配的行可能来自回收池，控件仍保留已有连接。
-		var handler := _order_input.bind(band)
-		if not band.gui_input.is_connected(handler):
-			band.gui_input.connect(handler)
 		_order_hint(band, order)
 
 func _order_name(order: Dictionary) -> String:
 	return tr("AUG_FLAGSHIP_NAME").format({"name": order.name}) if order.get("flagship", false) else str(order.name)
 
 func _order_hint(control: Control, order: Dictionary) -> void:
+	# 原版模板和后备列表都会复用订单控件，只接一次信号，每次更新订单号。
+	var handler := _order_input.bind(control)
+	if not control.gui_input.is_connected(handler):
+		control.gui_input.connect(handler)
 	var tip := "%d%%" % (float(order.progress) / 10.0)
 	var flagship: bool = order.get("flagship", false)
 	control.set_meta("flagship_order", order.id if flagship else 0)
@@ -205,6 +204,10 @@ func _order_input(event: InputEvent, control: Control) -> void:
 		_failure = result.message
 		GameSession.ui_refresh.request(_refresh_id, false)
 
+static func _has_flagship_quote(info: Dictionary, kind: String) -> bool:
+	return info.get("offers", []).any(func(offer: Dictionary) -> bool:
+		return offer.get("kind") == kind and offer.has("flagship_cost"))
+
 func _build(kind: String) -> void:
 	if _port <= 0 or not GameSession.ui_refresh.describe(_refresh_id).get("active", false):
 		return
@@ -214,9 +217,7 @@ func _build(kind: String) -> void:
 	var command := "build_ship"
 	if Input.is_key_pressed(KEY_SHIFT):
 		var info: Dictionary = GameSession.backend.get_shipyard(port)
-		var available: bool = info.get("offers", []).any(func(offer: Dictionary) -> bool:
-			return offer.get("kind") == kind and offer.has("flagship_cost"))
-		if not available:
+		if not _has_flagship_quote(info, kind):
 			_failure = tr("AUG_FLAGSHIP_UNAVAILABLE")
 			GameSession.ui_feedback.play_cue("illegal_moveorder")
 			GameSession.ui_refresh.request(_refresh_id, false)
