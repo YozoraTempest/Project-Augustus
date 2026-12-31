@@ -4194,3 +4194,5 @@ mod power_accounts;
 
 #[path = "static_coverage/local_yields.rs"]
 mod local_yields;
+#[path = "static_coverage/war_costs.rs"]
+mod war_costs;

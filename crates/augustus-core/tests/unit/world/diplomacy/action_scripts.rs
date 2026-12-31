@@ -113,6 +113,7 @@ fn diplomatic_gates_respect_actor_penalty_and_recipient_government() {
             development_land_forcelimit: Money::ZERO,
             land_forcelimit_extra_cost_factor: Money::ZERO,
             goods_land_forcelimit: Default::default(),
+            war_costs: Default::default(),
             tax_recruitment_time: Money::ZERO,
             starting_army_size: Money::ZERO,
             starting_army_size_at_war: Money::ZERO,

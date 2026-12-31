@@ -582,7 +582,12 @@ impl TradeLedger {
         let Some(batch) = self.data.get_mut() else {
             return;
         };
-        if batch.revision != previous || batch.accounts.len() != world.countries.keys().len() {
+        // 一港的发展度或归属会改变同海区其他国家的分配，以及该国所有节点的权重。
+        if (!world.war_state.active.is_empty()
+            && ids.iter().any(|&id| world.port_sea(id).is_some()))
+            || batch.revision != previous
+            || batch.accounts.len() != world.countries.keys().len()
+        {
             self.data.take();
             return;
         }

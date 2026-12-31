@@ -26,6 +26,8 @@ fn world() -> World {
 }
 fn world_with_ally(ally: bool) -> World {
     let mut rules = common::military_rules();
+    // 本组比较二级要塞对炮兵和围城阶段的影响。
+    rules.war_costs.capital_level = Some(2);
     rules.base_land_forcelimit = Money::from(6);
     rules.supply_base = 4;
     rules.starting_army_size = Money::ONE;
@@ -784,6 +786,24 @@ fn siege_tradition_requires_a_fort_and_an_actual_change_of_control() {
     w.tick_sieges(date().checked_add_days(31).unwrap(), None);
     assert_eq!(w.traditions("AAA").unwrap(), captured);
     assert_eq!(w.traditions("BBB").unwrap().army.balance_micro, 0);
+    assert_eq!(w.province_fort_level(2), 2);
+    w.military_rules.war_costs.city_growth = Some(Money::new(2, 1));
+    w.military_rules.war_costs.manpower_growth = Some(Money::new(1, 1));
+    w.reinforce_garrisons();
+    assert_eq!(w.province_garrison(2), Some(0));
+    w.set_province_controller(2, "BBB");
+    w.reinforce_garrisons();
+    assert_eq!(w.province_garrison(2), Some(600));
+    w.military_rules.war_costs.city_growth = None;
+    w.reinforce_garrisons();
+    assert_eq!(w.province_garrison(2), Some(800));
+    w.military_rules.war_costs.manpower_growth = None;
+    w.reinforce_garrisons();
+    assert_eq!(w.province_garrison(2), Some(800));
+    w.military_rules.war_costs.city_growth = Some(Money::ONE);
+    w.reinforce_garrisons();
+    w.reinforce_garrisons();
+    assert_eq!(w.province_garrison(2), Some(2000));
 }
 
 #[test]
@@ -1147,3 +1167,69 @@ fn professionalism_shortens_only_the_attackers_siege_phase() {
 
 #[path = "campaign.rs"]
 mod campaign_settlement;
+
+#[test]
+fn wartime_recruitment_keeps_blockaded_ai_terms_until_delivery_or_refund() {
+    use crate::UnitKind::Infantry;
+    let mut ship = cutter();
+    ship.speed = Money::from(9);
+    let mut w = war().with_naval_rules(NavalRules {
+        ports: [(1, 5)].into(),
+        sea_edges: [(5, Default::default())].into(),
+        ships: [("cutter".into(), ship)].into(),
+        ..Default::default()
+    });
+    w.naval.fleets.insert(
+        10,
+        Fleet {
+            country: "BBB".into(),
+            admiral: None,
+            explorer: false,
+            mission: None,
+            province: 5,
+            ships: [(11, "cutter".into())].into(),
+            movement: None,
+            condition: Default::default(),
+            retreating: false,
+        },
+    );
+    w.military_rules.infantry_days = 10;
+    w.military_rules.war_costs.blockaded.insert(
+        ModifierKey::RegimentRecruitSpeed,
+        ModifierValue::Permille(200),
+    );
+    let c = w.country_mut("AAA").unwrap();
+    c.finances.refund(Money::from(100));
+    c.manpower.as_mut().unwrap().available = 1000;
+    let budget = w.country_monthly_budget("AAA").unwrap();
+    let order = w
+        .ai_regiment("AAA", 1, Infantry, date(), || &budget, true)
+        .unwrap();
+    assert_eq!(
+        order,
+        w.quote_recruitment("AAA", 1, Infantry, date()).unwrap()
+    );
+    assert_eq!(date().days_until(order.completes_on), 12);
+    w.start_quoted_regiment("AAA", &order, date()).unwrap();
+    let id = w.recruitment_queue(1)[0].id();
+    w.force_white_peace("AAA", "BBB", date()).unwrap();
+    assert_eq!(w.recruitment_terms(1, Infantry).1, 10);
+    let mut cancelled = w.clone();
+    assert!(cancelled.cancel_recruitment("BBB", 1, id, date()).is_err());
+    let refund = cancelled.cancel_recruitment("AAA", 1, id, date()).unwrap();
+    assert_eq!((refund.cost, refund.manpower), (order.cost, order.manpower));
+    assert_eq!(cancelled.country_manpower("AAA").unwrap().available, 1000);
+    let size = |w: &World| {
+        w.armies()
+            .values()
+            .filter(|a| a.country == "AAA")
+            .map(|a| a.regiments.len())
+            .sum::<usize>()
+    };
+    let before = size(&w);
+    w.complete_recruitments(date().checked_add_days(10).unwrap(), None);
+    assert_eq!(size(&w), before);
+    w.complete_recruitments(order.completes_on, None);
+    assert_eq!(size(&w), before + 1);
+    assert!(w.recruitment_queue(1).is_empty());
+}

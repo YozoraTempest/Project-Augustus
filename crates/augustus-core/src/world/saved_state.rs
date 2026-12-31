@@ -797,7 +797,8 @@ impl World {
             }
             let finances = &country.finances;
             let mut ids = BTreeSet::new();
-            if finances.army_maintenance_permille() > 1_000
+            if (finances.war_taxes && tag == crate::REBEL_TAG)
+                || finances.army_maintenance_permille() > 1_000
                 || finances.next_loan_id == 0
                 || finances
                     .bankrupt_until()

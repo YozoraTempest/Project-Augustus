@@ -7,7 +7,7 @@ use std::{
 
 use super::{World, economy::ForceLimit};
 mod attrition;
-mod blockade;
+pub(super) mod blockade;
 mod combat;
 mod expedition;
 mod protection;
@@ -57,6 +57,7 @@ struct NavalAiRoutes {
 impl World {
     pub fn with_naval_rules(mut self, rules: NavalRules) -> Self {
         self.naval_rules = rules.into();
+        self.blockade_cache = Default::default();
         self
     }
 
@@ -295,7 +296,9 @@ impl World {
                 * (Money::new(
                     self.country_factor(tag, crate::ModifierKey::GlobalShipRecruitSpeed),
                     3,
-                ) + port.map_or(Money::ZERO, |id| self.blockade_recruit_time(id)))
+                ) + port.map_or(Money::ZERO, |id| {
+                    self.local_recruit_time(id, crate::ModifierKey::ShipRecruitSpeed)
+                }))
                 .max(Money::new(1, 3)))
             .ceil(),
         )
@@ -880,11 +883,7 @@ impl World {
                 voyage.leg = leg;
                 self.naval.fleets.get_mut(&id).unwrap().movement = Some(voyage);
             }
-            let domains = if self.fleets()[&id].mission.is_some() {
-                D::MILITARY | D::BLOCKADES | D::TRADE
-            } else {
-                D::MILITARY | D::BLOCKADES
-            };
+            let domains = D::MILITARY | D::BLOCKADES | D::TRADE | D::MODIFIERS;
             self.change_log.country(domains | D::PROVINCE_ECO, &country);
         }
         self.patrol_trade(date);
@@ -1371,6 +1370,7 @@ impl World {
             }
         }
         self.naval = state.into();
+        self.blockade_cache = Default::default();
         Ok(())
     }
 }

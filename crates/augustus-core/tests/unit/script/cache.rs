@@ -36,6 +36,7 @@ fn rules() -> MilitaryRules {
         development_land_forcelimit: Money::ZERO,
         land_forcelimit_extra_cost_factor: Money::ZERO,
         goods_land_forcelimit: BTreeMap::new(),
+        war_costs: Default::default(),
         tax_recruitment_time: Money::ZERO,
         starting_army_size: Money::ZERO,
         starting_army_size_at_war: Money::ZERO,

@@ -250,7 +250,7 @@ pub fn province_report(
     date: GameDate,
 ) -> Result<Value, String> {
     let province = world.province(id).ok_or("Unknown province")?;
-    Ok(json!({
+    let mut report = json!({
         "id": id,
         "name": name,
         "kind": province_kind(province),
@@ -310,7 +310,10 @@ pub fn province_report(
             "completes_on": order.completes_on.to_string(),
             "progress": order.progress(date),
         })).collect::<Vec<_>>(),
-    }))
+    });
+    report["building_fort_levels"] = json!(world.building_fort_levels(id));
+    report["garrison_growth_rate"] = json!(world.garrison_growth_rate(id));
+    Ok(report)
 }
 
 pub fn army_report(world: &World, id: u32, date: GameDate) -> Result<Value, String> {

@@ -393,7 +393,7 @@ impl World {
             })
             .collect();
         for id in completed {
-            let previous_fort = self.fort_sources_at(id);
+            let previous_fort = self.province_fort_level(id);
             let province = self.provinces.get_mut(&id).expect("core_text");
             let project = province.construction.take().expect("core_text");
             emit(sink.as_deref_mut(), date, || EventKind::BuildingCompleted {
@@ -408,7 +408,7 @@ impl World {
                 id,
                 province.owner.as_deref(),
             );
-            if self.fort_sources_at(id) != previous_fort {
+            if self.province_fort_level(id) != previous_fort {
                 self.sync_province_fort(id);
             }
         }

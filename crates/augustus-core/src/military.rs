@@ -282,8 +282,19 @@ impl Default for OfficerRules {
     }
 }
 
+#[derive(Debug, Clone, Default, Serialize)]
+pub struct WarCostRules {
+    pub capital_level: Option<i32>,
+    pub city_growth: Option<Money>,
+    pub manpower_growth: Option<Money>,
+    pub blockaded: BTreeMap<crate::ModifierKey, crate::ModifierValue>,
+    pub total_blockaded: BTreeMap<crate::ModifierKey, crate::ModifierValue>,
+    pub war_taxes: BTreeMap<crate::ModifierKey, crate::ModifierValue>,
+}
+
 #[derive(Debug, Clone, Serialize)]
 pub struct MilitaryRules {
+    pub war_costs: WarCostRules,
     pub officers: OfficerRules,
     /// 将领每项能力的上限，取自 NMilitary.LEADER_MAX_PIPS。
     pub leader_max_pips: u8,

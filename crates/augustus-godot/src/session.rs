@@ -2002,6 +2002,16 @@ impl AugustusSession {
         budget.map_or_else(VarDictionary::new, |budget| {
             let mut info =
                 crate::economy::country_economy_with_budget(world.state(), &tag, date, &budget);
+            if self.player_country.as_deref() == Some(tag.as_str()) {
+                info.set("war_taxes_enabled", world.state().war_taxes_enabled(&tag));
+                info.set(
+                    "war_taxes_monthly_mil",
+                    world
+                        .state()
+                        .war_taxes_monthly_cost(&tag)
+                        .unwrap_or_default(),
+                );
+            }
             let history = self.inflation_history.borrow();
             let values: Vec<f64> = history
                 .get(&tag)
@@ -8522,6 +8532,11 @@ fn parse_player_command(
         "cancel_conversion" => Command::CancelConversion {
             country,
             province: province()?,
+        },
+        "set_war_taxes" => Command::SetWarTaxes {
+            country,
+            active: boolean("active")?,
+            monthly_mil: integer("monthly_mil")?,
         },
         "set_automatic_missionaries" => Command::SetAutomaticMissionaries {
             country,

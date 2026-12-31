@@ -400,6 +400,7 @@ pub(super) fn load(
         land_forcelimit_extra_cost_factor: defines
             .required_money("NCountry", "LAND_FORCELIMIT_EXTRA_COST_FACTOR")?,
         goods_land_forcelimit: limits.goods_land,
+        war_costs: load_war_costs(content)?,
         tax_recruitment_time: Money::ZERO,
         starting_army_size: starting("STARTING_ARMY_SIZE")?,
         starting_army_size_at_war: starting("STARTING_ARMY_SIZE_AT_WAR")?,
@@ -479,3 +480,57 @@ fn load_military_modifiers(content: &ContentRoot, rules: &mut MilitaryRules) -> 
 #[cfg(test)]
 #[path = "../../tests/unit/world/military.rs"]
 mod tests;
+
+/// 可见层按整段替换。驻军保留小数，直到本月人数结算才截位。
+fn load_war_costs(content: &ContentRoot) -> Result<augustus_core::WarCostRules, Error> {
+    use super::static_modifiers::{self, StaticBinding};
+    use augustus_core::ModifierScope::{Country, Province};
+    let mut rules = augustus_core::WarCostRules::default();
+    for file in content.ordered_text_files("common/static_modifiers") {
+        let file = file?;
+        let tape = crate::script::parse(&file)?;
+        for (name, op, value) in tape.eu4_reader().fields() {
+            let name = name.read_str();
+            let scope = match name.as_ref() {
+                "total_blockaded" | "war_taxes" => Country,
+                "capital_city" | "city" | "manpower" | "blockaded" => Province,
+                _ => continue,
+            };
+            crate::script::equal(&file, op, &name)?;
+            let object = value
+                .read_object()
+                .map_err(|e| Error::invalid(&file.path, e.to_string()))?;
+            let values = super::economy::read_modifier_values(
+                &file,
+                &object,
+                static_modifiers::parse_value,
+                |field, key| {
+                    matches!(static_modifiers::resolve_binding(&name,field,scope),
+                    Some(StaticBinding::Modifier(found)|StaticBinding::Settlement(found)) if found==key)
+                },
+            )?;
+            let flat = |key| match values.get(&key) {
+                Some(augustus_core::ModifierValue::Flat(amount)) => Some(*amount),
+                _ => None,
+            };
+            use augustus_core::ModifierKey::{FortLevel, GarrisonGrowth};
+            match name.as_ref() {
+                "city" => rules.city_growth = flat(GarrisonGrowth),
+                "manpower" => rules.manpower_growth = flat(GarrisonGrowth),
+                "capital_city" => {
+                    rules.capital_level = flat(FortLevel)
+                        .map(|v| {
+                            i32::try_from(v.trunc())
+                                .map_err(|_| Error::invalid(&file.path, "fort level outside range"))
+                        })
+                        .transpose()?
+                }
+                "war_taxes" => rules.war_taxes = values,
+                "total_blockaded" => rules.total_blockaded = values,
+                "blockaded" => rules.blockaded = values,
+                _ => unreachable!(),
+            }
+        }
+    }
+    Ok(rules)
+}
