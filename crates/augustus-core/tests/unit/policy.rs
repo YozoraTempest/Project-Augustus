@@ -134,6 +134,14 @@ fn policy_gate_evaluation_keeps_unknown_three_valued() {
 fn policy_consumers_match_supported_modifier_keys() {
     let consumers = [
         (
+            ModifierKey::ManpowerInTrueFaithProvinces,
+            PolicyConsumer::ManpowerInTrueFaithProvinces,
+        ),
+        (
+            ModifierKey::AllowedMarineFraction,
+            PolicyConsumer::AllowedMarineFraction,
+        ),
+        (
             ModifierKey::BlockadeEfficiency,
             PolicyConsumer::BlockadeEfficiency,
         ),
@@ -360,6 +368,7 @@ fn policy_consumers_match_supported_modifier_keys() {
         use crate::DirtyDomains as D;
         use PolicyConsumer::*;
         let expected = match consumer {
+            ManpowerInTrueFaithProvinces => D::MILITARY | D::MANPOWER | D::PROVINCE_ECO,
             BlockadeEfficiency => {
                 D::MILITARY | D::BLOCKADES | D::TRADE | D::TREASURY | D::PROVINCE_ECO
             }
@@ -374,7 +383,9 @@ fn policy_consumers_match_supported_modifier_keys() {
                 D::TREASURY | D::MODIFIERS
             }
             YearlyCorruption => D::CELESTIAL | D::SCRIPT,
-            GlobalManpowerModifier | ManpowerRecoverySpeed => D::MILITARY | D::MANPOWER,
+            AllowedMarineFraction | GlobalManpowerModifier | ManpowerRecoverySpeed => {
+                D::MILITARY | D::MANPOWER
+            }
             GlobalSailorsModifier => D::MILITARY | D::MANPOWER | D::BLOCKADES,
             ArtilleryPower
             | ArtilleryLevelsAvailableVsFort
