@@ -313,3 +313,42 @@ fn lucky_republic_carries_fractional_tradition_over_twelve_months() {
     };
     assert_eq!(annual("historical"), annual("off") + 500);
 }
+#[test]
+fn professionalism_stacks_with_luck_and_hard_siege_only_for_attacker() {
+    use ModifierKey::*;
+    for (difficulty, luck, professional, expected) in [
+        ("normal", "off", false, 30),
+        ("hard", "off", false, 27),
+        ("hard", "historical", false, 25),
+        ("hard", "historical", true, 19),
+    ] {
+        let mut w = war().with_campaign_rules(CampaignRules {
+            historical: vec!["AAA".into()],
+            modifiers: [
+                (
+                    "luck".into(),
+                    [(SiegeAbility, ModifierValue::Permille(50))].into(),
+                ),
+                (
+                    "difficulty_hard_ai".into(),
+                    [(SiegeAbility, ModifierValue::Permille(100))].into(),
+                ),
+            ]
+            .into(),
+            ..Default::default()
+        });
+        w.configure_campaign(CampaignOptions::parse(difficulty, luck, None).unwrap())
+            .unwrap();
+        w.set_local_control(Some("BBB"));
+        w.guard_rules_mut().high_range = Some([Money::new(2, 1), Money::new(8, 1)]);
+        w.guard_rules_mut().professional_siege = 200;
+        w.military.armies.get_mut(&1).unwrap().province = 2;
+        w.military.armies.get_mut(&2).unwrap().province = 4;
+        w.tick_sieges(date(), None);
+        assert!(w.change_army_professionalism("BBB", Money::ONE));
+        if professional {
+            assert!(w.change_army_professionalism("AAA", Money::ONE));
+        }
+        assert_eq!(w.siege_phase_days(2), expected);
+    }
+}

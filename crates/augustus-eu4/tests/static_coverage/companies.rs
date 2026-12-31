@@ -480,3 +480,59 @@ fn company_base_merges_by_key_while_professionalism_replaces_the_section() {
         }
     }
 }
+
+#[test]
+fn hard_lucky_company_quotes_charge_current_professionalism_and_maintenance() {
+    use augustus_core::campaign::CampaignOptions;
+    let (mut overlay, _dir) = layer(
+        "Cradle of Civilization",
+        &[
+            (
+                "common/mercenary_companies/reed.txt",
+                "reed = { min_size = 4 cost_modifier = 0.75 }",
+            ),
+            ("common/historial_lucky.txt", "FRA = { always = yes }"),
+            (
+                "common/static_modifiers/joint.txt",
+                "base_values = { merc_maintenance_modifier = 0.1 }
+low_army_professionalism = { mercenary_cost = -0.15 mercenary_manpower = 0.15 }
+high_army_professionalism = { siege_ability = 0.2 }
+difficulty_hard_ai = { mercenary_cost = 0.1 siege_ability = 0.1 }
+luck = { mercenary_cost = -0.2 siege_ability = 0.05 }",
+            ),
+            (
+                "decisions/train.txt",
+                "country_decisions = { train = { effect = { add_army_professionalism = 1 } } }",
+            ),
+        ],
+    );
+    overlay.kind = LayerKind::Dlc;
+    let game = opening(&stack(&[overlay])).unwrap();
+    let date = game.start_date();
+    for (player, difficulty, luck, trained, expected, siege) in [
+        ("FRA", "hard", "historical", false, 16830, 0),
+        ("ENG", "normal", "off", false, 16830, 0),
+        ("ENG", "hard", "off", false, 18810, 100),
+        ("ENG", "hard", "historical", false, 14850, 150),
+        ("ENG", "hard", "historical", true, 17820, 350),
+    ] {
+        let mut w = game.state().clone();
+        w.configure_campaign(CampaignOptions::parse(difficulty, luck, None).unwrap())
+            .unwrap();
+        w.set_local_control(Some(player));
+        if trained {
+            w.execute(enact("train"), date).unwrap();
+        }
+        let quote = w.quote_mercenary("FRA", "reed", 2, date).unwrap();
+        let ability = w
+            .country_modifier_breakdown("FRA", ModifierKey::SiegeAbility)
+            .unwrap()
+            .permille_total;
+        let before = cash(&w);
+        w.hire_mercenary("FRA", &quote, date).unwrap();
+        assert_eq!(before - cash(&w), Money::new(expected, 3));
+        assert_eq!(quote.monthly, Money::new(4125, 4));
+        assert_eq!(ability, siege);
+        assert_eq!(quote.capacity, if trained { 8000 } else { 9200 });
+    }
+}
