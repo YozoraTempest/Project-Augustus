@@ -97,8 +97,8 @@ fn real_military_policy_consumers() {
         assert!(rules.definition(id).unwrap().is_executable(), "{id}");
     }
     let def = rules.definition("the_best_defense_policy").unwrap();
-    assert!(!def.is_executable());
-    assert!(def.support.has_gap(
+    assert!(def.is_executable());
+    assert!(!def.support.has_gap(
         augustus_core::PolicySupportGapCode::MissingReference,
         Some("horde_gov_ideas")
     ));
@@ -161,13 +161,123 @@ fn military_mod_preserves_units_and_blocks_whole_unresolved_policy() {
     assert!(!rules.definition("fraction").unwrap().is_executable());
 }
 
+use augustus_core::{
+    Command, Country, CountryMilitary, GameDate, LandConnection, MilitaryRules, Money, Province,
+    ProvinceKind, REBEL_TAG, Simulation, UnitKind, World,
+};
+
+pub(super) fn battle_world(
+    mut rules: MilitaryRules,
+    attacker: Option<(Country, Province)>,
+) -> World {
+    rules.combat = augustus_core::CombatRules::baseline();
+    rules.infantry_days = 1;
+    rules.infantry_cost = Money::ZERO;
+    rules.infantry_speed = Money::ONE;
+    rules.manpower.base_capacity = 100000;
+    rules.tax_recruitment_time = Money::ZERO;
+    let side = |tag: &str, id| {
+        let mut c = Country::new(tag);
+        c.capital = Some(id);
+        c.military = Some(CountryMilitary::from_shared(&rules.combat));
+        let mut p = Province::new(ProvinceKind::Land);
+        p.owner = Some(tag.into());
+        p.controller = p.owner.clone();
+        p.cores.insert(tag.into());
+        p.development.tax = Some(2);
+        p.development.production = Some(1);
+        p.development.manpower = Some(2);
+        (c, p)
+    };
+    let (mut a, p) = attacker.unwrap_or_else(|| side("AAA", 1));
+    a.military = Some(CountryMilitary::from_shared(&rules.combat));
+    let (b, q) = side("BBB", 2);
+    World::new(
+        [a, b, Country::new(REBEL_TAG)],
+        [(1, p), (2, q)].into(),
+        [1, 2],
+        [],
+        rules,
+        [LandConnection {
+            from: 1,
+            to: 2,
+            distance: 1,
+        }],
+    )
+    .unwrap()
+}
+
+fn recruit(w: &mut World, start: GameDate) -> Simulation {
+    let mut sim = Simulation::new(start);
+    for (tag, province) in [("AAA", 1), ("BBB", 2)] {
+        for _ in 0..4 {
+            w.execute(
+                Command::StartRecruitment {
+                    country: tag.into(),
+                    province,
+                    kind: UnitKind::Infantry,
+                    class: Default::default(),
+                    expected: None,
+                },
+                start,
+            )
+            .unwrap();
+        }
+    }
+    sim.advance_days(w, 4, None);
+
+    sim
+}
+
+pub(super) fn defense_losses(mut w: World, date: GameDate) -> Vec<u64> {
+    let sim = recruit(&mut w, date);
+    losses(w, sim)
+}
+
+fn losses(mut w: World, mut sim: Simulation) -> Vec<u64> {
+    let now = sim.clock().date();
+    let army_id = w
+        .armies()
+        .values()
+        .find(|a| a.country == "AAA")
+        .unwrap()
+        .id();
+    w.execute(
+        Command::DeclareWar {
+            attacker: "AAA".into(),
+            defender: "BBB".into(),
+        },
+        now,
+    )
+    .unwrap();
+    w.execute(
+        Command::MoveArmy {
+            country: "AAA".into(),
+            army_id,
+            destination: 2,
+        },
+        now,
+    )
+    .unwrap();
+    let mut losses = Vec::new();
+    for _ in 0..14 {
+        sim.advance_days(&mut w, 1, None);
+        if let Some(b) = w.battle_in_province(2)
+            && b.elapsed_days() > 0
+        {
+            let side = usize::from(!b.side_armies(0).contains(&army_id));
+            losses.push(b.strength_lost(side));
+            if losses.len() == 4 {
+                return losses;
+            }
+        }
+    }
+    panic!("missing battle");
+}
+
 // 通过独立 Mod 走完整的解析、开关和日结，不绕过原版条件理念组限制。
 #[test]
 fn mod_defense_terms_reach_existing_armies() {
-    use augustus_core::{
-        Command, Country, CountryMilitary, GameDate, LandConnection, Money, Province, ProvinceKind,
-        REBEL_TAG, Simulation, UnitKind, World,
-    };
     let terms = POLICY_DEFINES_PATCH.replace("MINIMUM_POLICY_TIME = 10", "MINIMUM_POLICY_TIME = 0");
     let run = |fire: &str, shock: &str, active: bool, remove: bool| {
         let script = format!(
@@ -193,60 +303,10 @@ fn mod_defense_terms_reach_existing_armies() {
             ],
             "1444.11.11",
         );
-        let mut rules = loaded.state().military_rules().clone();
-        rules.combat = augustus_core::CombatRules::baseline();
-        rules.infantry_days = 1;
-        rules.infantry_cost = Money::ZERO;
-        rules.infantry_speed = Money::ONE;
-        rules.manpower.base_capacity = 100000;
-        rules.tax_recruitment_time = Money::ZERO;
-        let side = |tag: &str, id| {
-            let mut c = Country::new(tag);
-            c.capital = Some(id);
-            c.military = Some(CountryMilitary::from_shared(&rules.combat));
-            let mut p = Province::new(ProvinceKind::Land);
-            p.owner = Some(tag.into());
-            p.controller = p.owner.clone();
-            p.cores.insert(tag.into());
-            p.development.tax = Some(2);
-            p.development.production = Some(1);
-            p.development.manpower = Some(2);
-            (c, p)
-        };
-        let (a, p) = side("AAA", 1);
-        let (b, q) = side("BBB", 2);
-        let mut w = World::new(
-            [a, b, Country::new(REBEL_TAG)],
-            [(1, p), (2, q)].into(),
-            [1, 2],
-            [],
-            rules,
-            [LandConnection {
-                from: 1,
-                to: 2,
-                distance: 1,
-            }],
-        )
-        .unwrap()
-        .with_script_catalog(loaded.state().script_catalog().clone());
+        let mut w = battle_world(loaded.state().military_rules().clone(), None)
+            .with_script_catalog(loaded.state().script_catalog().clone());
         let start = GameDate::new(1444, 11, 11).unwrap();
-        let mut sim = Simulation::new(start);
-        for (tag, province) in [("AAA", 1), ("BBB", 2)] {
-            for _ in 0..4 {
-                w.execute(
-                    Command::StartRecruitment {
-                        country: tag.into(),
-                        province,
-                        kind: UnitKind::Infantry,
-                        class: Default::default(),
-                        expected: None,
-                    },
-                    start,
-                )
-                .unwrap();
-            }
-        }
-        sim.advance_days(&mut w, 4, None);
+        let sim = recruit(&mut w, start);
         let now = sim.clock().date();
         assert!(
             !w.quote_policy("AAA", "closed_drill", true, now, None)
@@ -271,43 +331,7 @@ fn mod_defense_terms_reach_existing_armies() {
                 }
             }
         }
-        let army_id = w
-            .armies()
-            .values()
-            .find(|a| a.country == "AAA")
-            .unwrap()
-            .id();
-        w.execute(
-            Command::DeclareWar {
-                attacker: "AAA".into(),
-                defender: "BBB".into(),
-            },
-            now,
-        )
-        .unwrap();
-        w.execute(
-            Command::MoveArmy {
-                country: "AAA".into(),
-                army_id,
-                destination: 2,
-            },
-            now,
-        )
-        .unwrap();
-        let mut losses = Vec::new();
-        for _ in 0..14 {
-            sim.advance_days(&mut w, 1, None);
-            if let Some(b) = w.battle_in_province(2)
-                && b.elapsed_days() > 0
-            {
-                let side = usize::from(!b.side_armies(0).contains(&army_id));
-                losses.push(b.strength_lost(side));
-                if losses.len() == 4 {
-                    return losses;
-                }
-            }
-        }
-        panic!("missing battle");
+        losses(w, sim)
     };
     let fire = "fire_damage_received = -0.05";
     let shock = "shock_damage_received = -0.05";

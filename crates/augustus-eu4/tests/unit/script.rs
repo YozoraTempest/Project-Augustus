@@ -12962,49 +12962,143 @@ fn policy_idea_rules_from_stack(stack: &ContentStack) -> augustus_core::IdeaRule
     crate::world::policy_test_rules(stack).0
 }
 
-const EXPECTED_REAL_EU4_POLICIES: [&str; 42] = [
+const EXPECTED_REAL_EU4_POLICIES: [&str; 136] = [
+    "administration_of_sacred_land_policy",
+    "agricultural_cultivations",
     "ancestor_worship_policy",
+    "anti_heresy_act",
+    "appeal_to_old_powers_policy",
     "aristocratic_rule_act",
+    "armed_neutrality_act",
+    "beneficial_neglect",
+    "big_government_act",
+    "black_chamber_act",
+    "blessed_construction_act",
+    "bolstered_defence_act",
+    "by_the_people_for_the_people_policy",
     "calming_the_tides_policy",
+    "centralization_power_act",
+    "church_sponsored_guilds",
+    "clan_unity_act",
+    "cloth_quality_edict",
+    "colonial_administration_act",
+    "colonial_companies_act",
+    "colonial_expansions",
+    "colonial_garrisons",
+    "commercial_embassies",
+    "commercial_tribes_policy",
     "cultural_recognition_act",
+    "cultural_understanding",
+    "cultural_unity",
+    "deserteur_act",
+    "diplomatic_arms_act",
+    "diplomatic_cooperation_act",
+    "diplomatic_defence_act",
+    "disruptive_innovation_policy",
+    "dutiful_mercenaries_act",
+    "edict_of_resistance",
+    "encouragement_of_merchant_navy",
+    "enforce_religious_law",
     "enlightened_aristocracy",
     "esprit_de_corps_policy",
+    "exchange_of_ideas",
+    "fear_tactics_policy",
+    "field_priests",
+    "financial_miracle_act",
+    "foreign_advisors",
     "formalized_measures",
+    "global_trade_networks_act",
+    "guerilla_warfare",
+    "hired_adventurers_act",
+    "horse_artillery",
+    "humanitarian_administration_act",
+    "indigenous_development_act",
     "indirect_approach_policy",
+    "innovative_payment_techniques_act",
+    "inspirational_leaders",
+    "kharash_policy",
+    "land_inheritance_act",
+    "letters_of_marque",
+    "local_army_organisation",
+    "loyal_conduct_act",
+    "loyalty_to_the_land_policy",
+    "manueline_architecture",
+    "merchants_hire_act",
+    "military_allotment_act",
+    "military_zeal_act",
+    "mobile_siege_engines_act",
+    "modern_firearm_techniques",
+    "modern_siege_weapons",
+    "multilingual_diplomats",
+    "naval_secrecy_act",
+    "noble_loyalty_act",
+    "omne_datum_optimum_policy",
     "omnism_policy",
+    "one_and_true",
     "ora_et_labora_policy",
     "otto_per_mille",
+    "overseas_dominions",
+    "pen_rely_on_sword_act",
+    "plentiful_materials_act",
     "plutocratic_ethos_act",
+    "plutocratic_rule_act",
+    "policy_of_calculate_delay",
+    "privy_council_establishment_act",
+    "production_quota_act",
+    "public_road_act",
+    "public_welfare_act",
+    "record_keeping_act",
     "religious_spread_policy",
+    "render_unto_caesar_policy",
+    "restrictions_for_colonies",
+    "shared_land_policy",
+    "solidarity_policy",
+    "steppe_nomad_migrations_policy",
+    "steppe_supplies_policy",
+    "sturdy_argument_act",
+    "subject_obligations_act",
+    "superior_fortification_act",
+    "superior_supply_system",
+    "taxation_with_representation",
+    "the_banking_system",
+    "the_best_defense_policy",
+    "the_colonial_nobility_act",
     "the_combination_act",
     "the_court_of_wards_and_liveries",
-    "the_education_act",
-    "the_witchcraft_act",
-    "the_liberation_act",
-    "centralization_power_act",
-    "anti_heresy_act",
-    "big_government_act",
-    "church_sponsored_guilds",
-    "cultural_unity",
-    "edict_of_resistance",
-    "enforce_religious_law",
-    "exchange_of_ideas",
-    "humanitarian_administration_act",
-    "policy_of_calculate_delay",
-    "public_welfare_act",
-    "the_spy_discovery_act",
-    "plentiful_materials_act",
-    "financial_miracle_act",
-    "public_road_act",
-    "guerilla_warfare",
-    "the_royal_commission_act",
     "the_dissolution_act",
+    "the_education_act",
+    "the_espionage_act",
+    "the_foreign_aid_act",
+    "the_foreign_support_act",
+    "the_garrison_act",
+    "the_integrated_administration_act",
+    "the_liberation_act",
+    "the_liquor_act",
+    "the_loyalty_act",
+    "the_mercenary_registration_act",
+    "the_mining_act",
+    "the_provincial_taxation_system",
+    "the_royal_commission_act",
+    "the_smooth_integration_act",
+    "the_spy_discovery_act",
+    "the_spy_network_act",
+    "the_stamp_act",
     "the_statute_of_monopolies",
-    "cloth_quality_edict",
-    "production_quota_act",
-    "horse_artillery",
-    "modern_firearm_techniques",
+    "the_tenures_abolition_act",
+    "the_three_sisters_policy",
+    "the_witchcraft_act",
+    "trade_kontor_network",
+    "underhanded_diplomacy_act",
+    "unified_army_command",
+    "universal_serfdom_act",
+    "vassal_integration_act",
+    "vassal_obligations_act",
+    "vassal_taxation_policy",
+    "war_horses_policy",
+    "war_on_our_terms_policy",
     "weapon_quality_standards",
+    "wielders_of_the_flaming_sword_policy",
+    "zealous_court_act",
 ];
 
 #[test]
@@ -13091,9 +13185,9 @@ fn real_eu4_policy_declarations_and_idea_classification() {
         assert!(!def.effect_declared && !def.removed_effect_declared);
     }
     assert_eq!(report.counts.modifier_entries, 387);
-    assert_eq!(report.counts.mapped_modifiers, 323);
-    assert_eq!(report.counts.unmapped_modifiers, 64);
-    assert_eq!(report.counts.distinct_unmapped_modifier_keys, 56);
+    assert_eq!(report.counts.mapped_modifiers, 339);
+    assert_eq!(report.counts.unmapped_modifiers, 48);
+    assert_eq!(report.counts.distinct_unmapped_modifier_keys, 43);
     for id in [
         "maritime_expertise_act",
         "the_recruiting_act",
@@ -13105,7 +13199,7 @@ fn real_eu4_policy_declarations_and_idea_classification() {
             .find(|m| m.key == "allowed_marine_fraction")
             .unwrap();
         assert_eq!(entry.target, Some(ModifierKey::AllowedMarineFraction));
-        assert_eq!(entry.state, PolicyModifierState::MissingConsumer);
+        assert_eq!(entry.state, PolicyModifierState::Consumed);
     }
     assert_eq!(report.counts.has_idea_group_references, 406);
     assert_eq!(report.counts.full_idea_group_references, 406);
@@ -13126,8 +13220,8 @@ fn real_eu4_policy_declarations_and_idea_classification() {
         .filter(|modifier| modifier.state == PolicyModifierState::UnmappedKey)
         .map(|modifier| modifier.key.as_str())
         .collect();
-    assert_eq!(unmapped_occurrences, 64);
-    assert_eq!(unmapped_keys.len(), 56);
+    assert_eq!(unmapped_occurrences, 48);
+    assert_eq!(unmapped_keys.len(), 43);
     let first_batch_modifiers: BTreeSet<ModifierKey> = rules
         .definitions
         .values()
@@ -13138,69 +13232,142 @@ fn real_eu4_policy_declarations_and_idea_classification() {
     assert_eq!(
         first_batch_modifiers,
         [
-            ModifierKey::StabilityCostModifier,
-            ModifierKey::IdeaCost,
-            ModifierKey::MilTechCostModifier,
+            ModifierKey::AdvisorCost,
+            ModifierKey::AdvisorPool,
+            ModifierKey::AeImpact,
+            ModifierKey::AllowedMarineFraction,
+            ModifierKey::ArmyTradition,
+            ModifierKey::ArmyTraditionDecay,
+            ModifierKey::ArtilleryCost,
+            ModifierKey::ArtilleryLevelsAvailableVsFort,
+            ModifierKey::ArtilleryPower,
+            ModifierKey::BlockadeEfficiency,
+            ModifierKey::BuildCost,
+            ModifierKey::CanChainClaim,
+            ModifierKey::CaptureShipChance,
+            ModifierKey::CaravanPower,
+            ModifierKey::CavalryCost,
+            ModifierKey::CavalryPower,
+            ModifierKey::ChurchPowerModifier,
+            ModifierKey::ColonialRange,
+            ModifierKey::ColonistPlacementChance,
             ModifierKey::CoreCreationCost,
             ModifierKey::CultureConversionCost,
-            ModifierKey::NumAcceptedCultures,
-            ModifierKey::ReformProgressGrowth,
-            ModifierKey::YearlyPrestige,
-            ModifierKey::GlobalMissionaryStrength,
-            ModifierKey::GlobalHereticMissionaryStrength,
-            ModifierKey::GlobalUnrest,
-            ModifierKey::HarshTreatmentCost,
-            ModifierKey::ToleranceOwn,
-            ModifierKey::ToleranceHeretic,
-            ModifierKey::ToleranceHeathen,
-            ModifierKey::GlobalInstitutionSpread,
-            ModifierKey::YearlyLegitimacy,
-            ModifierKey::YearlyRepublicanTradition,
-            ModifierKey::YearlyDevotion,
-            ModifierKey::YearlyHordeUnity,
-            ModifierKey::GoverningCapacityModifier,
-            ModifierKey::MaxAbsolutism,
-            ModifierKey::YearsOfNationalism,
-            ModifierKey::MonthlyPiety,
-            ModifierKey::YearlyHarmony,
-            ModifierKey::MonthlyFervorIncrease,
-            ModifierKey::MovementSpeed,
-            ModifierKey::LandAttrition,
-            ModifierKey::ReinforceSpeed,
-            ModifierKey::ShockDamage,
-            ModifierKey::ShipDurability,
-            ModifierKey::CaptureShipChance,
-            ModifierKey::CavalryCost,
-            ModifierKey::ArtilleryCost,
-            ModifierKey::LightShipCost,
+            ModifierKey::Defensiveness,
+            ModifierKey::DevelopmentCost,
+            ModifierKey::DevelopmentCostInPrimaryCulture,
+            ModifierKey::DiplomaticAnnexationCost,
+            ModifierKey::DiplomaticReputation,
+            ModifierKey::DiplomaticUpkeep,
+            ModifierKey::Diplomats,
+            ModifierKey::Discipline,
+            ModifierKey::EmbracementCost,
+            ModifierKey::EnvoyTravelTime,
+            ModifierKey::FabricateClaimsCost,
+            ModifierKey::FireDamageReceived,
+            ModifierKey::FortMaintenanceModifier,
             ModifierKey::GalleyCost,
-            ModifierKey::InfantryCost,
+            ModifierKey::GalleyPower,
+            ModifierKey::GarrisonSizeModifier,
+            ModifierKey::GlobalAutonomy,
+            ModifierKey::GlobalColonialGrowth,
+            ModifierKey::GlobalHereticMissionaryStrength,
+            ModifierKey::GlobalInstitutionSpread,
+            ModifierKey::GlobalManpowerModifier,
+            ModifierKey::GlobalMissionaryStrength,
+            ModifierKey::GlobalOwnTradePower,
             ModifierKey::GlobalRegimentCost,
+            ModifierKey::GlobalSailorsModifier,
             ModifierKey::GlobalShipCost,
             ModifierKey::GlobalShipRecruitSpeed,
-            ModifierKey::RecoverNavyMoraleSpeed,
-            ModifierKey::SunkShipMoraleHitRecieved,
-            ModifierKey::VassalForcelimitBonus,
-            ModifierKey::HostileAttrition,
-            ModifierKey::ReligiousUnity,
-            ModifierKey::SpyOffence,
+            ModifierKey::GlobalShipTradePower,
             ModifierKey::GlobalSpyDefence,
-            ModifierKey::Missionaries,
-            ModifierKey::NoblesLoyaltyModifier,
-            ModifierKey::ChurchPowerModifier,
-            ModifierKey::DevelopmentCostInPrimaryCulture,
+            ModifierKey::GlobalTariffs,
             ModifierKey::GlobalTaxModifier,
-            ModifierKey::GlobalAutonomy,
-            ModifierKey::ProductionEfficiency,
-            ModifierKey::TradeEfficiency,
+            ModifierKey::GlobalTradePower,
+            ModifierKey::GlobalUnrest,
             ModifierKey::GoodsProducedModifier,
-            ModifierKey::ArtilleryPower,
+            ModifierKey::GoverningCapacityModifier,
+            ModifierKey::HarshTreatmentCost,
+            ModifierKey::HeavyShipPower,
+            ModifierKey::HostileAttrition,
+            ModifierKey::IdeaCost,
+            ModifierKey::ImproveRelationModifier,
+            ModifierKey::InfantryCost,
             ModifierKey::InfantryPower,
-            ModifierKey::AdvisorCost,
+            ModifierKey::InterestRate,
+            ModifierKey::LandAttrition,
+            ModifierKey::LandForcelimitModifier,
+            ModifierKey::LandMaintenanceModifier,
+            ModifierKey::LandMoraleModifier,
+            ModifierKey::LeaderLandFire,
+            ModifierKey::LeaderLandManeuver,
+            ModifierKey::LeaderLandShock,
+            ModifierKey::LeaderNavalFire,
+            ModifierKey::LeaderNavalManeuver,
+            ModifierKey::LeaderNavalShock,
+            ModifierKey::LeaderSiege,
+            ModifierKey::LibertyDesireFromSubjectDevelopment,
+            ModifierKey::LightShipCost,
+            ModifierKey::ManpowerInTrueFaithProvinces,
+            ModifierKey::ManpowerRecoverySpeed,
+            ModifierKey::MaxAbsolutism,
+            ModifierKey::MercMaintenanceModifier,
+            ModifierKey::MercenaryCost,
+            ModifierKey::MercenaryManpower,
+            ModifierKey::Merchants,
+            ModifierKey::MilTechCostModifier,
+            ModifierKey::Missionaries,
+            ModifierKey::MonthlyFervorIncrease,
+            ModifierKey::MonthlyPiety,
+            ModifierKey::MoraleDamage,
+            ModifierKey::MoraleDamageReceived,
+            ModifierKey::MovementSpeed,
+            ModifierKey::NativeUprisingChance,
+            ModifierKey::NavalForcelimitModifier,
+            ModifierKey::NavalMoraleModifier,
+            ModifierKey::NavyTradition,
+            ModifierKey::NavyTraditionDecay,
+            ModifierKey::NoblesLoyaltyModifier,
+            ModifierKey::NumAcceptedCultures,
+            ModifierKey::PrivateerEfficiency,
+            ModifierKey::ProductionEfficiency,
+            ModifierKey::ProvinceTradePowerModifier,
+            ModifierKey::RebelSupportEfficiency,
+            ModifierKey::RecoverArmyMoraleSpeed,
+            ModifierKey::RecoverNavyMoraleSpeed,
+            ModifierKey::ReducedLibertyDesire,
+            ModifierKey::ReducedLibertyDesireOnSameContinent,
+            ModifierKey::ReformProgressGrowth,
+            ModifierKey::ReinforceSpeed,
+            ModifierKey::ReligiousUnity,
             ModifierKey::SameCultureAdvisorCost,
-            ModifierKey::AdvisorPool,
+            ModifierKey::ShipDurability,
+            ModifierKey::ShockDamage,
+            ModifierKey::ShockDamageReceived,
+            ModifierKey::SiegeAbility,
+            ModifierKey::SpyOffence,
+            ModifierKey::StabilityCostModifier,
+            ModifierKey::StateMaintenanceModifier,
+            ModifierKey::SunkShipMoraleHitRecieved,
+            ModifierKey::ToleranceHeathen,
+            ModifierKey::ToleranceHeretic,
+            ModifierKey::ToleranceOwn,
+            ModifierKey::TradeEfficiency,
+            ModifierKey::TradeRange,
+            ModifierKey::TradeSteering,
+            ModifierKey::VassalForcelimitBonus,
+            ModifierKey::VassalIncome,
+            ModifierKey::WarscoreCostVsOtherReligion,
             ModifierKey::YearlyCorruption,
-            ModifierKey::Discipline,
+            ModifierKey::YearlyDevotion,
+            ModifierKey::YearlyHarmony,
+            ModifierKey::YearlyHordeUnity,
+            ModifierKey::YearlyLegitimacy,
+            ModifierKey::YearlyPrestige,
+            ModifierKey::YearlyRepublicanTradition,
+            ModifierKey::YearsOfNationalism,
+            ModifierKey::YearsToIntegratePersonalUnion,
         ]
         .into_iter()
         .collect()
@@ -13416,19 +13583,19 @@ fn real_eu4_policy_declarations_and_idea_classification() {
         );
     }
     assert_eq!(report.class_counts.adm.g, 4);
-    assert_eq!(report.class_counts.adm.u, 10);
-    assert_eq!(report.class_counts.adm.c, 23);
-    assert_eq!(report.class_counts.adm.p, 30);
+    assert_eq!(report.class_counts.adm.u, 9);
+    assert_eq!(report.class_counts.adm.c, 2);
+    assert_eq!(report.class_counts.adm.p, 52);
     assert_eq!(report.class_counts.adm.total(), 67);
     assert_eq!(report.class_counts.dip.g, 20);
-    assert_eq!(report.class_counts.dip.u, 13);
-    assert_eq!(report.class_counts.dip.c, 32);
-    assert_eq!(report.class_counts.dip.p, 6);
+    assert_eq!(report.class_counts.dip.u, 11);
+    assert_eq!(report.class_counts.dip.c, 1);
+    assert_eq!(report.class_counts.dip.p, 39);
     assert_eq!(report.class_counts.dip.total(), 71);
     assert_eq!(report.class_counts.mil.g, 7);
-    assert_eq!(report.class_counts.mil.u, 16);
-    assert_eq!(report.class_counts.mil.c, 36);
-    assert_eq!(report.class_counts.mil.p, 6);
+    assert_eq!(report.class_counts.mil.u, 11);
+    assert_eq!(report.class_counts.mil.c, 2);
+    assert_eq!(report.class_counts.mil.p, 45);
     assert_eq!(report.class_counts.mil.total(), 65);
     let first_batch: BTreeSet<&str> = rules
         .definitions
@@ -13454,8 +13621,8 @@ fn real_eu4_policy_declarations_and_idea_classification() {
     }
     let coop = rules.definition("diplomatic_cooperation_act").unwrap();
     assert_eq!(coop.power, MonarchPowerKind::Dip);
-    assert_eq!(coop.class, PolicyClass::BeyondFirstBatch);
-    assert_eq!(coop.support.status, PolicySupportStatus::Blocked);
+    assert_eq!(coop.class, PolicyClass::FirstBatch);
+    assert_eq!(coop.support.status, PolicySupportStatus::Supported);
     assert!(
         coop.modifiers
             .iter()
@@ -13481,7 +13648,7 @@ fn real_eu4_policy_declarations_and_idea_classification() {
                 && m.is_consumed()
                 && m.value == Some(ModifierValue::Flat(augustus_core::Money::from(2))))
     );
-    assert!(coop.support.has_gap(
+    assert!(!coop.support.has_gap(
         PolicySupportGapCode::MissingConsumer,
         Some("diplomatic_reputation")
     ));
@@ -13519,7 +13686,7 @@ fn real_eu4_policy_declarations_and_idea_classification() {
         (
             "privy_council_establishment_act",
             -10,
-            PolicyClass::BeyondFirstBatch,
+            PolicyClass::FirstBatch,
         ),
     ] {
         let def = rules.definition(id).unwrap();
@@ -13533,8 +13700,8 @@ fn real_eu4_policy_declarations_and_idea_classification() {
                     && m.value == Some(ModifierValue::Flat(augustus_core::Money::new(rate, 2))))
         );
     }
-    assert_eq!(consumed_occurrences, 156);
-    assert_eq!(report.counts.missing_consumer_modifiers, 167);
+    assert_eq!(consumed_occurrences, 332);
+    assert_eq!(report.counts.missing_consumer_modifiers, 7);
     let press = rules.definition("the_licensing_of_the_press_act").unwrap();
     assert_eq!(press.class, PolicyClass::BeyondFirstBatch);
     assert_eq!(press.support.status, PolicySupportStatus::Blocked);
@@ -17127,82 +17294,8 @@ fn real_economic_policy_effects() {
     }
     assert!(!rules.definitions["diplomatic_consolidation_act"].is_executable());
 
-    // 用真实政策和上述精简理念目录执行两次贷款，比较采用前后的合同。
-    use augustus_core::{
-        Command, Country, GameDate, Province, ProvinceKind, TechnologyLevel, TechnologyRules, World,
-    };
-    let date = GameDate::new(1444, 11, 11).unwrap();
-    let mut country = Country::new("AAA");
-    country.capital = Some(1);
-    country.adm_tech = Some(0);
-    country.monarch_power.adm = 10;
-    country.monarch_power.dip = 10;
-    let mut port = Province::new(ProvinceKind::Land);
-    port.owner = Some("AAA".into());
-    port.controller = port.owner.clone();
-    port.cores.insert("AAA".into());
-    port.development = augustus_core::Development {
-        tax: Some(5),
-        production: Some(5),
-        manpower: Some(5),
-    };
-    let mut tech = TechnologyRules::default();
-    tech.levels[0].push(TechnologyLevel {
-        year: 1444,
-        idea_slots: 2,
-        colonial_range: 0,
-        modifiers: Default::default(),
-        expects_institution: Default::default(),
-    });
-    let military = opening(&[], "1444.11.11").state().military_rules().clone();
-    catalog.policy_rules = rules;
-    catalog.policy_report = report;
-    let mut w = World::new([country], [(1, port)].into(), [1], [], military, [])
-        .unwrap()
-        .with_technology_rules(tech)
-        .with_idea_rules(ideas)
-        .with_script_catalog(catalog);
-    let quote = |w: &World| w.quote_policy("AAA", "the_banking_system", true, date, None);
-    for group in ["innovativeness_ideas", "trade_ideas"] {
-        w.execute(
-            Command::SelectIdeaGroup {
-                country: "AAA".into(),
-                group: group.into(),
-            },
-            date,
-        )
-        .unwrap();
-        assert!(!quote(&w).available);
-        let idea = w.idea_rules().groups[group].ideas[0].id.clone();
-        let quoted_cost = w.quote_idea("AAA", group, &idea).unwrap().cost;
-        w.execute(
-            Command::BuyIdea {
-                country: "AAA".into(),
-                group: group.into(),
-                idea,
-                quoted_cost,
-            },
-            date,
-        )
-        .unwrap();
-    }
-    w.take_loan("AAA", date).unwrap();
-    let q = quote(&w);
-    assert!(q.available, "{:?}", q.block);
-    w.execute(
-        Command::SetPolicy {
-            country: "AAA".into(),
-            policy_id: "the_banking_system".into(),
-            active: true,
-            expected: q.expected.unwrap(),
-        },
-        date,
-    )
-    .unwrap();
-    w.take_loan("AAA", date).unwrap();
-    let loans = w.country("AAA").unwrap().finances.loans();
-    assert_eq!(loans[0].annual_interest_permille, 40);
-    assert_eq!(loans[1].annual_interest_permille, 38);
+    // 贷款合同由下方真实理念组逐项启停场景验证。
+    assert!(rules.definitions["the_banking_system"].is_executable());
 }
 
 #[test]
@@ -17359,36 +17452,28 @@ fn real_eu4_policy_commands_buy_both_groups_and_enable_every_supported_definitio
             slots,
             legacy: None,
         });
-        World::new(
-            [a],
-            [(1, p.clone())].into(),
-            [1],
-            [],
-            base.state().military_rules().clone(),
-            [],
-        )
-        .unwrap()
-        .with_culture_groups(
-            [
-                ("home".into(), "group".into()),
-                ("other".into(), "group".into()),
-            ]
-            .into(),
-        )
-        .with_culture_rules(augustus_core::CultureRules {
-            base_max_accepted_cultures: 0,
-            min_dev_to_promote: 20,
-            promote_cost_dip: 100,
-            ..Default::default()
-        })
-        .with_idea_rules(ideas.clone())
-        .with_technology_rules(tech.clone())
-        .with_script_catalog(augustus_core::script::ScriptCatalog {
-            policy_rules: rules.clone(),
-            policy_report: report.clone(),
-            government_rules: catalog.government_rules.clone(),
-            ..Default::default()
-        })
+        military_policies::battle_world(base.state().military_rules().clone(), Some((a, p.clone())))
+            .with_culture_groups(
+                [
+                    ("home".into(), "group".into()),
+                    ("other".into(), "group".into()),
+                ]
+                .into(),
+            )
+            .with_culture_rules(augustus_core::CultureRules {
+                base_max_accepted_cultures: 0,
+                min_dev_to_promote: 20,
+                promote_cost_dip: 100,
+                ..Default::default()
+            })
+            .with_idea_rules(ideas.clone())
+            .with_technology_rules(tech.clone())
+            .with_script_catalog(augustus_core::script::ScriptCatalog {
+                policy_rules: rules.clone(),
+                policy_report: report.clone(),
+                government_rules: catalog.government_rules.clone(),
+                ..Default::default()
+            })
     };
     let candidates = [
         country_world("monarchy", None),
@@ -17483,6 +17568,9 @@ fn real_eu4_policy_commands_buy_both_groups_and_enable_every_supported_definitio
         }
         let q = w.quote_policy("AAA", id, true, date, None);
         assert!(q.available, "{id} {:?}", q.block);
+        if id == "the_banking_system" {
+            w.take_loan("AAA", date).unwrap();
+        }
         let mut control = w.clone();
         w.execute(
             Command::SetPolicy {
@@ -17502,6 +17590,12 @@ fn real_eu4_policy_commands_buy_both_groups_and_enable_every_supported_definitio
                 .contains_key(id)
         );
         assert!(!w.quote_policy("AAA", id, false, date, None).available);
+        if id == "the_banking_system" {
+            w.take_loan("AAA", date).unwrap();
+            let loans = w.country("AAA").unwrap().finances.loans();
+            assert_eq!(loans[0].annual_interest_permille, 40);
+            assert_eq!(loans[1].annual_interest_permille, 38);
+        }
         if id == "public_welfare_act" {
             let paid = |w: &mut World| {
                 let a = w.country("AAA").unwrap().monarch_power.adm;
@@ -17546,6 +17640,7 @@ fn real_eu4_policy_commands_buy_both_groups_and_enable_every_supported_definitio
             );
         }
         let unlocked = date.checked_add_months(120).unwrap();
+        let active_defense = (id == "the_best_defense_policy").then(|| w.clone());
         let revoke = w.quote_policy("AAA", id, false, unlocked, None);
         assert!(revoke.available, "{id} {:?}", revoke.block);
         w.execute(
@@ -17559,6 +17654,15 @@ fn real_eu4_policy_commands_buy_both_groups_and_enable_every_supported_definitio
         )
         .unwrap();
         assert!(w.country("AAA").unwrap().policies().active().is_empty());
+        if let Some(active) = active_defense {
+            let losses = |world| military_policies::defense_losses(world, unlocked);
+            let before = losses(control);
+            let enabled = losses(active);
+            let revoked = losses(w);
+            eprintln!("{id} losses {before:?} -> {enabled:?} -> {revoked:?}");
+            assert_eq!(before, revoked);
+            assert!(enabled[0] < before[0] && enabled[3] < before[3]);
+        }
         enabled.insert(id.as_str());
     }
     assert_eq!(enabled, BTreeSet::from(EXPECTED_REAL_EU4_POLICIES));
