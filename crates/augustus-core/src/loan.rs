@@ -29,6 +29,7 @@ pub struct BankruptcyState {
 /// 同一直属关系的同名条件取并集，双方各自独立。
 #[derive(Debug, Clone, Default, Serialize)]
 pub struct SubjectBenefits {
+    pub gives_daimyo_bonuses: bool,
     pub subject: BTreeMap<String, SubjectBenefit>,
     pub overlord: BTreeMap<String, SubjectBenefit>,
 }
@@ -129,6 +130,7 @@ pub struct EconomyRules {
     pub league_leader: BTreeMap<ModifierKey, crate::ModifierValue>,
     pub league_member: BTreeMap<ModifierKey, crate::ModifierValue>,
     pub league_goods_permille: i64,
+    pub daimyo_peace: BTreeMap<String, BTreeMap<ModifierKey, crate::ModifierValue>>,
     pub subject_benefits: BTreeMap<String, SubjectBenefits>,
     pub base_modifiers: BTreeMap<ModifierKey, crate::ModifierValue>,
     pub opening_modifiers:
@@ -226,6 +228,7 @@ impl Default for EconomyRules {
             league_leader: BTreeMap::new(),
             league_member: BTreeMap::new(),
             league_goods_permille: 0,
+            daimyo_peace: BTreeMap::new(),
             subject_benefits: BTreeMap::new(),
             base_modifiers: BTreeMap::from([
                 (

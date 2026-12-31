@@ -674,6 +674,18 @@ impl Compiler<'_> {
                 invalid.push(f.key.clone());
                 continue;
             }
+            if block.key == "subject_expel_ronin" && f.key == "liberty_desire" {
+                if let Some(amount) = f.value.as_deref().and_then(|raw| raw.parse().ok()) {
+                    parsed.push((
+                        augustus_core::ModifierKey::LibertyDesire,
+                        augustus_core::ModifierValue::Flat(amount),
+                    ));
+                } else {
+                    self.invalid(f);
+                    invalid.push(f.key.clone());
+                }
+                continue;
+            }
             if let Some(generated) = rules.resolve_generated_power_key(&f.key) {
                 if event_modifiers::parse_modifier_key(&f.key)
                     .is_some_and(event_modifiers::is_fixed_faith_income_key)

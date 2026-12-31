@@ -215,6 +215,7 @@ impl World {
                 - reduction.trunc()
                 + upgrade
         };
+        let base = base + self.country_flat(subject, ModifierKey::LibertyDesire);
         let max = Money::from(100);
         let result =
             (base.clamp(Money::ZERO, max) + Money::from(tie.liberty_delta)).clamp(Money::ZERO, max);

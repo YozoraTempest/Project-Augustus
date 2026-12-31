@@ -81,6 +81,7 @@ mod rebels;
 mod rule_views;
 mod saved_state;
 mod script;
+mod shogunate;
 mod siege;
 pub(crate) mod snapshot;
 mod sources;
@@ -1365,6 +1366,7 @@ impl World {
         self.collect_government_modifiers(tag, key, modifiers);
         self.collect_government_balance_modifiers(tag, key, modifiers);
         self.collect_mechanic_modifiers(tag, key, modifiers);
+        self.collect_daimyo_peace(tag, key, modifiers);
         let sources = self.modifier_sources(key);
         if sources.league {
             self.collect_league_modifiers(tag, key, modifiers);

@@ -105,13 +105,21 @@ fn load_layered_modifiers(
                     | "prosperity"
             );
             let weather = static_modifiers::weather_block(&block);
-            if !ordinary_block && !weather && yield_source.is_none() {
+            let daimyo = static_modifiers::daimyo_peace_block(&block);
+            if !daimyo && !ordinary_block && !weather && yield_source.is_none() {
                 continue;
             }
             script::equal(&file, operator, &block)?;
             let object = value
                 .read_object()
                 .map_err(|e| Error::invalid(&file.path, e.to_string()))?;
+            if daimyo {
+                let values = filtered_modifier_values(&file, &object, |field, key| {
+                    static_modifiers::country(&block, field) == Some(StaticBinding::Settlement(key))
+                })?;
+                rules.daimyo_peace.insert(block.into_owned(), values);
+                continue;
+            }
             if block == "in_capital_state" {
                 // Preserve the decimal rate in the dedicated capital charge, including an empty replacement.
                 maintenance.capital_state = Money::ZERO;
