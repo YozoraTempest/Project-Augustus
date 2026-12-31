@@ -16450,7 +16450,8 @@ fn check_static_power_sources(
         },
     );
     println!("resources {groups:?} gain {gain}");
-    assert_eq!(groups, [13, 26, 6, 39]);
+    // 新装配九项：四项仍受阻、两项受全局抑制、三项支持；议事会三项君主能力解除阻断。
+    assert_eq!(groups, [4, 27, 8, 45]);
     assert_eq!(groups.iter().sum::<usize>(), 84);
     assert_eq!(gain, 2);
 }

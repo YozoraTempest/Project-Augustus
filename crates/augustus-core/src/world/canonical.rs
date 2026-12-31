@@ -952,6 +952,9 @@ impl World {
         if !catalog.on_actions.is_empty() {
             target.field("on_actions", &catalog.on_actions)?;
         }
+        if !catalog.country_power_bases.is_empty() {
+            target.field("country_power_bases", &catalog.country_power_bases)?;
+        }
         target.field(
             "script_catalog",
             (

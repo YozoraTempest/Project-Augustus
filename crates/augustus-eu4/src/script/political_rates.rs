@@ -298,7 +298,6 @@ pub(super) fn scan_uncovered_power_modifier_keys(
                         let known = matches!(
                             (field.key.as_str(), key.as_str()),
                             ("knowledge_sharing", MODERN)
-                                | ("scaled_trade_league_leader", AUTHORITY)
                         ) && field.named(&key).count() == 1
                             && field.get(&key).is_some_and(|f| f.op == Operator::Equal)
                             && field

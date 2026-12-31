@@ -2208,6 +2208,19 @@ pub struct LandRules {
     pub decline_monthly: Option<crate::Money>,
 }
 
+/// 国家资源的实时缩放依据。内容层负责把静态段绑定到对应事实。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum CountryPowerBasis {
+    ReligiousUnity,
+    DefenderOfFaith,
+    ToleranceOwn,
+    TradeLeagueMembers,
+    AverageAutonomy,
+    InverseAverageAutonomy,
+    AverageSubjectLibertyDesire,
+    InverseOverseasSubjectLibertyDesire,
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ScriptCatalog {
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -2282,6 +2295,8 @@ pub struct ScriptCatalog {
     /// 静态目录中具有国家缩放依据的资源声明，不含同名事件。
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     pub country_power_modifiers: BTreeSet<String>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub country_power_bases: BTreeMap<String, CountryPowerBasis>,
     // 装配报告只含路径、来源序号与诊断，不进入内容序列化或指纹。
     #[serde(skip)]
     pub government_report: crate::GovernmentAssemblyReport,

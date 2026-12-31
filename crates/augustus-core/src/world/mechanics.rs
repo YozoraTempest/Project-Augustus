@@ -938,6 +938,10 @@ impl World {
     ) -> Option<(Money, ModifierSource)> {
         use ModifierSource as S;
         let c = self.country(tag)?;
+        if let Some(&basis) = self.script_catalog.country_power_bases.get(id) {
+            let ratio = self.live_power_ratio(tag, basis)?;
+            return (!ratio.is_zero()).then(|| (ratio, S::GovernmentBasis { id: id.into() }));
+        }
         let level = c.stability;
         let basis = match id {
             "war_exhaustion" => (
@@ -1021,6 +1025,52 @@ impl World {
             _ => return None,
         };
         (!basis.0.is_zero()).then_some(basis)
+    }
+
+    fn live_power_ratio(
+        &self,
+        tag: &str,
+        basis: crate::script::CountryPowerBasis,
+    ) -> Option<Money> {
+        use crate::script::CountryPowerBasis::*;
+        match basis {
+            ReligiousUnity => Some(Money::new(self.religious_unity_permille(tag)?.into(), 3)),
+            DefenderOfFaith => self.is_defender_of_faith(tag).ok()?.then_some(Money::ONE),
+            ToleranceOwn => self.country_tolerances(tag)[0],
+            TradeLeagueMembers => Some(Money::from(
+                self.diplomacy.trade_league_members(tag).count(),
+            )),
+            AverageAutonomy | InverseAverageAutonomy => {
+                let average = self.country_autonomy(tag).ok()?;
+                let ratio = Money::from(average.numerator) / Money::from(average.denominator);
+                Some(if basis == AverageAutonomy {
+                    ratio
+                } else {
+                    Money::ONE - ratio
+                })
+            }
+            AverageSubjectLibertyDesire | InverseOverseasSubjectLibertyDesire => {
+                let inverse = basis == InverseOverseasSubjectLibertyDesire;
+                let continent = |country: &str| {
+                    let capital = self.country(country)?.capital?;
+                    self.script_geography.get(&capital)?.continent.as_deref()
+                };
+                let mut count = 0u64;
+                let mut sum = 0u64;
+                let mut strengths = None;
+                for (subject, tie) in &self.diplomacy.subjects {
+                    if tie.overlord != tag || (inverse && continent(tag)? == continent(subject)?) {
+                        continue;
+                    }
+                    let armies = strengths.get_or_insert_with(|| self.diplomatic_army_strength());
+                    sum += u64::from(self.liberty_desire_with_strengths(subject, armies)?);
+                    count += 1;
+                }
+                // 没有符合条件的属国时没有平均值，反向项也不凭空发放。
+                let ratio = Money::from(sum).checked_div(Money::from(count * 100))?;
+                Some(if inverse { Money::ONE - ratio } else { ratio })
+            }
+        }
     }
 
     fn power_modifier_totals(

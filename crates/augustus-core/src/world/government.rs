@@ -21,6 +21,14 @@ use crate::{
     World,
 };
 
+pub(super) struct CountryAutonomy {
+    pub(super) numerator: i128,
+    pub(super) denominator: i128,
+    average_milli: i64,
+    development_total: u64,
+    simple_average: bool,
+}
+
 /// 进度账本余额的单位：每 1 点改革进度对应 1000 个千分点。
 pub const REFORM_PROGRESS_MILLI_PER_POINT: i64 = 1_000;
 /// 每千分点余额对应的年化百万分点分母：`12 × 1000`。
@@ -2178,44 +2186,10 @@ impl World {
         modifiers.finish()
     }
 
-    pub fn reform_progress_breakdown(
+    pub(super) fn country_autonomy(
         &self,
         tag: &str,
-    ) -> Result<GovernmentProgressBreakdown, GovernmentProgressError> {
-        let country = self
-            .country(tag)
-            .ok_or(GovernmentProgressError::UnknownCountry)?;
-        let government = country
-            .government
-            .as_ref()
-            .ok_or(GovernmentProgressError::NoGovernment)?;
-        if !self.has_government_content() {
-            return Err(GovernmentProgressError::NoGovernment);
-        }
-        let rules = self.government_rules();
-        if rules.government(&government.kind).is_none() {
-            return Err(GovernmentProgressError::UnknownGovernment);
-        }
-        let config = &self.government_progress_rules;
-        if config.yearly_base_progress_milli < 0 {
-            return Err(GovernmentProgressError::InvalidConfiguration(
-                "yearly_base_progress_milli",
-            ));
-        }
-        if country.reform_progress_milli < 0 {
-            return Err(GovernmentProgressError::InvalidConfiguration(
-                "reform_progress_milli",
-            ));
-        }
-        let denominator = REFORM_PROGRESS_REMAINDER_DENOMINATOR;
-        let remainder = self
-            .government_history
-            .get(tag)
-            .map_or(0, |history| history.remainder);
-        if !(0..denominator).contains(&remainder) {
-            return Err(GovernmentProgressError::InvalidRemainder);
-        }
-
+    ) -> Result<CountryAutonomy, GovernmentProgressError> {
         let mut development_total: u64 = 0;
         let mut autonomy_dev_sum: i128 = 0;
         let mut autonomy_sum: i128 = 0;
@@ -2280,6 +2254,61 @@ impl World {
         reduce_fraction(&mut autonomy_num, &mut autonomy_den);
         let autonomy_average_milli =
             i64::try_from(average_milli).map_err(|_| GovernmentProgressError::Overflow)?;
+
+        Ok(CountryAutonomy {
+            numerator: autonomy_num,
+            denominator: autonomy_den,
+            average_milli: autonomy_average_milli,
+            development_total,
+            simple_average,
+        })
+    }
+
+    pub fn reform_progress_breakdown(
+        &self,
+        tag: &str,
+    ) -> Result<GovernmentProgressBreakdown, GovernmentProgressError> {
+        let country = self
+            .country(tag)
+            .ok_or(GovernmentProgressError::UnknownCountry)?;
+        let government = country
+            .government
+            .as_ref()
+            .ok_or(GovernmentProgressError::NoGovernment)?;
+        if !self.has_government_content() {
+            return Err(GovernmentProgressError::NoGovernment);
+        }
+        let rules = self.government_rules();
+        if rules.government(&government.kind).is_none() {
+            return Err(GovernmentProgressError::UnknownGovernment);
+        }
+        let config = &self.government_progress_rules;
+        if config.yearly_base_progress_milli < 0 {
+            return Err(GovernmentProgressError::InvalidConfiguration(
+                "yearly_base_progress_milli",
+            ));
+        }
+        if country.reform_progress_milli < 0 {
+            return Err(GovernmentProgressError::InvalidConfiguration(
+                "reform_progress_milli",
+            ));
+        }
+        let denominator = REFORM_PROGRESS_REMAINDER_DENOMINATOR;
+        let remainder = self
+            .government_history
+            .get(tag)
+            .map_or(0, |history| history.remainder);
+        if !(0..denominator).contains(&remainder) {
+            return Err(GovernmentProgressError::InvalidRemainder);
+        }
+
+        let CountryAutonomy {
+            numerator: autonomy_num,
+            denominator: autonomy_den,
+            average_milli: autonomy_average_milli,
+            development_total,
+            simple_average,
+        } = self.country_autonomy(tag)?;
 
         let growth = self
             .country_modifier_breakdown(tag, ModifierKey::ReformProgressGrowth)

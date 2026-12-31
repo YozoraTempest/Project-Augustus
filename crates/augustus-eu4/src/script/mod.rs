@@ -230,7 +230,7 @@ pub(crate) fn compile_with_macros(
                     | "same_culture_group"
                     | "non_accepted_culture_republic"
                     | "merchants_slandered"
-            ) && !COUNTRY_POWER_SOURCES.contains(&name)
+            ) && !is_country_power_source(name)
                 && !referenced_static.contains(name)
             {
                 return;
@@ -244,7 +244,7 @@ pub(crate) fn compile_with_macros(
                 });
                 return;
             }
-            if COUNTRY_POWER_SOURCES.contains(&name) && !referenced_static.contains(name) {
+            if is_country_power_source(name) && !referenced_static.contains(name) {
                 compile_power_fields(c, f, &mut catalog, &government_rules);
             } else {
                 event_modifiers::compile(c, f, &mut catalog, &government_rules);
@@ -364,6 +364,25 @@ pub(crate) fn referenced_static_modifiers(
 
 use augustus_core::government::mechanics::COUNTRY_POWER_SOURCES;
 
+fn country_power_basis(id: &str) -> Option<augustus_core::script::CountryPowerBasis> {
+    use augustus_core::script::CountryPowerBasis::*;
+    Some(match id {
+        "religious_unity" => ReligiousUnity,
+        "defender_of_faith" => DefenderOfFaith,
+        "tolerance_own" => ToleranceOwn,
+        "scaled_trade_league_leader" => TradeLeagueMembers,
+        "average_global_autonomy" => AverageAutonomy,
+        "reverse_average_global_autonomy" => InverseAverageAutonomy,
+        "average_subject_liberty_desire" => AverageSubjectLibertyDesire,
+        "reverse_average_overseas_subject_liberty_desire" => InverseOverseasSubjectLibertyDesire,
+        _ => return None,
+    })
+}
+
+fn is_country_power_source(id: &str) -> bool {
+    COUNTRY_POWER_SOURCES.contains(&id) || country_power_basis(id).is_some()
+}
+
 const TRADITIONS: [&str; 2] = ["army_tradition", "navy_tradition"];
 
 fn link_static_power_sources(
@@ -372,11 +391,13 @@ fn link_static_power_sources(
 ) {
     catalog.country_power_modifiers = compiled
         .iter()
-        .filter(|id| {
-            COUNTRY_POWER_SOURCES.contains(&id.as_str())
-                && !catalog.ambiguous_modifiers.contains(*id)
-        })
+        .filter(|id| is_country_power_source(id) && !catalog.ambiguous_modifiers.contains(*id))
         .cloned()
+        .collect();
+    catalog.country_power_bases = catalog
+        .country_power_modifiers
+        .iter()
+        .filter_map(|id| Some((id.clone(), country_power_basis(id)?)))
         .collect();
     catalog.tradition_modifiers.clear();
     for id in TRADITIONS {
@@ -436,7 +457,7 @@ pub(crate) fn compile_static_power_sources(
                 )
             {
                 event_modifiers::compile(c, f, catalog, rules);
-            } else if COUNTRY_POWER_SOURCES.contains(&f.key.as_str()) {
+            } else if is_country_power_source(&f.key) {
                 compile_power_fields(c, f, catalog, rules);
             } else {
                 return;

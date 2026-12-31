@@ -441,6 +441,7 @@ struct SupportAnalyzer<'a> {
     ambiguous_modifiers: Option<&'a BTreeSet<String>>,
     partial_monthly_keys: Option<&'a BTreeSet<String>>,
     uncovered_power_keys: Option<&'a BTreeSet<String>>,
+    country_sources: Option<&'a BTreeSet<String>>,
     faith_rules: Option<&'a FaithResourceRules>,
     policy_rules: Option<&'a PolicyRules>,
     gaps: Vec<SupportGap>,
@@ -459,6 +460,7 @@ impl<'a> SupportAnalyzer<'a> {
             ambiguous_modifiers: None,
             partial_monthly_keys: None,
             uncovered_power_keys: None,
+            country_sources: None,
             faith_rules: None,
             policy_rules: None,
             gaps: Vec::new(),
@@ -1112,7 +1114,7 @@ fn analyze_power(a: &mut SupportAnalyzer<'_>, index: usize, power: &MechanicPowe
                 "navy_tradition",
             ]
             .into_iter()
-            .chain(COUNTRY_POWER_SOURCES.iter().copied())
+            .chain(a.country_sources.into_iter().flatten().map(String::as_str))
             {
                 if !a
                     .modifiers
@@ -1459,6 +1461,7 @@ struct SupportCatalog<'a> {
     ambiguous_modifiers: &'a BTreeSet<String>,
     partial_monthly_keys: &'a BTreeSet<String>,
     uncovered_power_keys: &'a BTreeSet<String>,
+    country_sources: &'a BTreeSet<String>,
     faith_rules: &'a FaithResourceRules,
     policy_rules: &'a PolicyRules,
 }
@@ -1479,6 +1482,7 @@ fn analyzer_for<'a>(
                 catalog.faith_rules,
                 catalog.policy_rules,
             );
+            analyzer.country_sources = Some(catalog.country_sources);
             analyzer.partial_monthly_keys = Some(catalog.partial_monthly_keys);
             analyzer.runtime = catalog.runtime;
             analyzer
@@ -1663,6 +1667,7 @@ impl ScriptCatalog {
             ambiguous_modifiers: &self.ambiguous_modifiers,
             partial_monthly_keys: &self.partial_monthly_keys,
             uncovered_power_keys: &self.uncovered_power_modifier_keys,
+            country_sources: &self.country_power_modifiers,
             faith_rules: &self.faith_rules,
             policy_rules: &self.policy_rules,
         }

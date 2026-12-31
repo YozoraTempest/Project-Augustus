@@ -9,6 +9,101 @@ use augustus_eu4::assets::{
     mods::ModCatalog,
 };
 
+#[test]
+fn conditional_ledger_uses_live_unity_and_expires_only_the_timed_entry() {
+    let (mint, _dir) = layer(
+        "mint",
+        &[
+            (
+                "common/governments/press.txt",
+                "monarchy = { basic_reform = press }",
+            ),
+            (
+                "common/government_reforms/press.txt",
+                "press = { basic_reform = yes monarchy = yes conditional = { allow = { NOT = { has_country_flag = recessed } } government_abilities = { mint } } }",
+            ),
+            (
+                "common/government_mechanics/press.txt",
+                "mint = { available = { always = yes } powers = { seals = { max = 2 } } }",
+            ),
+            (
+                "common/religions/press.txt",
+                "ink = { reed = { icon = 1 } }",
+            ),
+            (
+                "history/countries/FRA - Fen.txt",
+                "capital = 2 technology_group = belt government = monarchy religion = reed monarch = { name = Vale adm = 3 dip = 1 mil = 2 }",
+            ),
+            (
+                "common/static_modifiers/press.txt",
+                "religious_unity = { monthly_seals = 0.010123 seals_gain_modifier = 0.25 } ruler_adm = { monthly_seals = 0.002 } reverse_average_global_autonomy = { monthly_seals = 0.02 }",
+            ),
+            (
+                "common/event_modifiers/press.txt",
+                "scaled_trade_league_leader = { monthly_seals = 0.1 }",
+            ),
+        ],
+    );
+    let game = opening(&stack(&[mint])).unwrap();
+    let start = game.start_date();
+    let read = |w: &World, date| w.power_monthly_breakdown("FRA", "mint", "seals", date, None);
+    let initial = game.state();
+    assert_eq!(initial.religious_unity_permille("FRA"), Some(1000));
+    let mut league = initial.diplomacy().clone();
+    assert!(league.add_opening_trade_league_member("FRA", "ENG"));
+    let member = initial.clone().with_diplomacy(league);
+    assert_eq!(read(&member, start).unwrap().monthly_micro, 36_123);
+    let expires = GameDate::new(1444, 12, 15).unwrap();
+    let mut world = initial.clone().with_initial_country_modifiers(
+        [(
+            "FRA".into(),
+            vec![("scaled_trade_league_leader".into(), Some(expires))],
+        )]
+        .into(),
+    );
+    let change = |w: &mut World, op| {
+        w.change_government_power("FRA", "mint", "seals", op, start, None, None)
+            .unwrap()
+    };
+    change(&mut world, PowerChange::AddMilli(100));
+    assert_eq!(read(&world, start).unwrap().balance.value_milli, 125);
+    assert_eq!(read(&world, start).unwrap().monthly_micro, 136_123);
+    assert_eq!(read(&world, expires).unwrap().monthly_micro, 36_123);
+    let mut frozen = world.clone();
+    change(&mut frozen, PowerChange::Freeze);
+    assert_eq!(read(&frozen, start).unwrap().monthly_micro, 0);
+    let mut capped = world.clone();
+    change(&mut capped, PowerChange::SetMilli(1999));
+    assert_eq!(read(&capped, start).unwrap().monthly_micro, 1000);
+    let mut sim = Simulation::new(start);
+    sim.advance_days(&mut world, 20, Some("FRA"));
+    let save = augustus_core::SavedGame::capture(&world, &sim, "FRA");
+    let mut restored = save.restore(initial).unwrap();
+    let balance = |world: &World, date| {
+        let b = read(world, date).unwrap().balance;
+        (b.value_milli, b.remainder_micro)
+    };
+    assert_eq!(balance(&restored.world, sim.clock().date()), (261, 123));
+    let mut inactive = restored
+        .world
+        .clone()
+        .with_initial_country_flags([("FRA".into(), ["recessed".into()].into())].into());
+    assert!(read(&inactive, sim.clock().date()).is_err());
+    Simulation::new(sim.clock().date()).advance_days(&mut inactive, 31, Some("FRA"));
+    restored
+        .simulation
+        .advance_days(&mut restored.world, 31, Some("FRA"));
+    let next = restored.simulation.clock().date();
+    assert_eq!(balance(&restored.world, next), (297, 246));
+    assert_eq!(
+        balance(
+            &inactive.with_initial_country_flags(Default::default()),
+            next
+        ),
+        (261, 123)
+    );
+}
+
 // 实际目录与独立国家。只撤下一个自动来源，保留同名脚本、其他修正及国家状态。
 #[test]
 #[ignore = "requires EU4_GAME_DIR with Domination"]
@@ -36,6 +131,19 @@ fn real_country_power_rows_change_next_month_balance() {
         slots[gov.reform_tiers[reform]] = Some(reform.into());
         let mut c = Country::new("RIV");
         c.capital = Some(1);
+        if reform == "system_of_councils_reform" {
+            c.monarch = Some(augustus_core::CourtPerson {
+                name: "Elm".into(),
+                adm: 2,
+                dip: 3,
+                mil: 4,
+                dynasty: None,
+                birth_date: None,
+                female: false,
+                culture: None,
+                religion: None,
+            });
+        }
         c.finances.inflation = inflation;
         c.legitimacy_milli = 80_000;
         c.war_exhaustion_milli = 2500;
@@ -77,6 +185,68 @@ fn real_country_power_rows_change_next_month_balance() {
         })
     };
     let make = |reform: &str| nation(reform, Money::ZERO);
+    // 已选改革与可供选择的改革不同。只验证已持有时的授予，逐一撤掉生成键。
+    let council = make("system_of_councils_reform");
+    let mid = "system_of_councils_mechanic";
+    let pid = "council_consensus";
+    assert!(
+        make("tsardom")
+            .power_balance("RIV", mid, pid, date, None)
+            .is_err()
+    );
+    let mut ties = council.diplomacy().clone();
+    ties.add_subject("RIV", "SEA", augustus_core::SubjectKind::Vassal);
+    let continents = [(1, "ridge"), (2, "strand")].map(|(id, name)| {
+        (
+            id,
+            augustus_core::script::ProvinceGeography {
+                continent: Some(name.into()),
+                ..Default::default()
+            },
+        )
+    });
+    let overseas = council
+        .clone()
+        .with_diplomacy(ties)
+        .with_script_geography(continents.into());
+    let foreign = "reverse_average_overseas_subject_liberty_desire";
+    assert!(
+        !council
+            .country_power_inputs("RIV", pid, date)
+            .any(|(id, _, _)| id == foreign)
+    );
+    let settle_council = |mut trial: World| {
+        let mut sim = Simulation::new(date);
+        sim.advance_days(&mut trial, 1, Some("RIV"));
+        let b = trial
+            .power_balance("RIV", mid, pid, sim.clock().date(), None)
+            .unwrap();
+        b.value_milli * 1000 + i64::from(b.remainder_micro)
+    };
+    for (id, expected) in [
+        ("ruler_adm", 200_000),
+        ("ruler_dip", 300_000),
+        ("ruler_mil", 400_000),
+        ("reverse_average_global_autonomy", 200_000),
+        (
+            foreign,
+            2_000 * (100 - i64::from(overseas.liberty_desire("SEA").unwrap())),
+        ),
+    ] {
+        let trial = if id == foreign { &overseas } else { &council };
+        let mut other = (*catalog).clone();
+        other
+            .modifiers
+            .get_mut(id)
+            .unwrap()
+            .power_values
+            .retain(|value| value.power_id != pid);
+        let control = trial.clone().with_script_catalog(other);
+        let delta = settle_council(trial.clone()) - settle_council(control);
+        eprintln!("{id} {pid} monthly_delta_micro={delta}");
+        assert_eq!(delta, expected, "{id}");
+        assert_ne!(delta, 0);
+    }
     let inflation = blocks.iter().find(|b| b.name == "inflation").unwrap();
     for amount in [Money::ZERO, Money::new(125, 2)] {
         let mut w =
