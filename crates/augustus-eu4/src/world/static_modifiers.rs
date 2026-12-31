@@ -57,6 +57,10 @@ pub fn yield_source(block: &str) -> Option<augustus_core::LocalYieldSource> {
         "city" => City,
         "port" => Port,
         "active_missionary" => ActiveMissionary,
+        "national_defense" => NationalDefense,
+        "unrest" => Unrest,
+        "development_scaled" => DevelopmentScaled,
+        "provincial_production_size" => ProvincialProductionSize,
         "in_state" => InState,
         "in_capital_state" => InCapitalState,
         "provincial_tax_income" => ProvincialTaxIncome,
@@ -132,6 +136,15 @@ pub fn resolve_binding(block: &str, field: &str, scope: ModifierScope) -> Option
             return Some(Settlement(AllowedNumOfManufactories));
         }
         return match (block, field) {
+            ("provincial_production_size" | "unrest", "ship_recruit_speed") => {
+                Some(Modifier(ShipRecruitSpeed))
+            }
+            ("unrest", "regiment_recruit_speed") => Some(Modifier(RegimentRecruitSpeed)),
+            ("unrest", "local_tax_modifier") => Some(Modifier(LocalTaxModifier)),
+            ("development_scaled", "local_development_cost") => {
+                Some(Modifier(LocalDevelopmentCost))
+            }
+            ("national_defense", "local_unrest") => Some(Modifier(LocalUnrest)),
             ("active_missionary", "local_unrest" | "local_institution_spread") => {
                 Some(Modifier(script::parse_modifier_key(field)?))
             }
@@ -479,6 +492,7 @@ pub(super) fn local_rates(
     diagnostics: &mut Vec<script::ScriptDiagnostic>,
 ) -> std::collections::BTreeMap<String, augustus_core::Money> {
     let mut climate = std::collections::BTreeMap::new();
+    let mut uprising_declared = false;
     script::for_file(
         stack,
         "common/static_modifiers",
@@ -499,6 +513,7 @@ pub(super) fn local_rates(
                     amount
                 };
                 match block.key.as_str() {
+                    "recent_uprising" => uprising_declared = value("local_unrest").is_some(),
                     "nationalism" => rebels.unrest_per_year = value("local_unrest"),
                     "friendly_regiments" => rebels.unrest_per_suppression = value("local_unrest"),
                     "arctic" | "tropical" | "arid" => {
@@ -513,5 +528,8 @@ pub(super) fn local_rates(
             }
         },
     );
+    if !uprising_declared {
+        rebels.recent_uprising_months = 0;
+    }
     climate
 }

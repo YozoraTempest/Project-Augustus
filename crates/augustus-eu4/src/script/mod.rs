@@ -232,6 +232,7 @@ pub(crate) fn compile_with_macros(
                     | "same_culture_group"
                     | "non_accepted_culture_republic"
                     | "merchants_slandered"
+                    | "recent_uprising"
             ) && !is_country_power_source(name)
                 && !referenced_static.contains(name)
             {
@@ -662,7 +663,9 @@ impl Compiler<'_> {
         let mut unsupported = Vec::new();
         let mut invalid = Vec::new();
         for f in &block.fields {
-            if f.key == "num_of_age_rewards" {
+            if f.key == "num_of_age_rewards"
+                || (block.key == "recent_uprising" && f.key == "picture")
+            {
                 continue;
             }
             if f.op != Operator::Equal {
