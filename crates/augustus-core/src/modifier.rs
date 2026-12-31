@@ -268,6 +268,7 @@ pub enum ModifierKey {
     GhulamsLoyaltyModifier,
     MonthlyHeirClaimIncrease,
     PlacedMerchantPower,
+    MercenaryManpower,
 }
 impl ModifierKey {
     /// 判断修正是否是脚本许可项。每个来源以 0 或 1 计入，合计大于零即生效。
@@ -297,6 +298,7 @@ impl ModifierKey {
             LandAttrition
                 | InfantryCost
                 | MercenaryCost
+                | MercMaintenanceModifier
                 | CavalryCost
                 | ArtilleryCost
                 | HeavyShipCost
@@ -364,6 +366,7 @@ impl ModifierKey {
                 | CenterOfTradeUpgradeCost
                 | LocalCenterOfTradeUpgradeCost
                 | MoveCapitalCostModifier
+                | ArmyTraditionDecay
                 | NavyTraditionDecay
                 | AeImpact
                 | LocalGoverningCost
@@ -569,6 +572,10 @@ pub enum ModifierSource {
     TradeCompanyBonus {
         region: String,
         owner: String,
+    },
+    ArmyProfessionalism {
+        high: bool,
+        balance: Money,
     },
     LeftTradeCompany {
         until: crate::GameDate,

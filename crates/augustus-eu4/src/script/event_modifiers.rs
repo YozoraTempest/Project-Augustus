@@ -23,6 +23,8 @@ pub(crate) fn parse_modifier_key(key: &str) -> Option<ModifierKey> {
         "transport_cost" => TransportCost,
         "infantry_cost" => InfantryCost,
         "mercenary_cost" => MercenaryCost,
+        "mercenary_manpower" => MercenaryManpower,
+        "merc_maintenance_modifier" => MercMaintenanceModifier,
         "global_regiment_cost" => GlobalRegimentCost,
         "naval_maintenance_modifier" => NavalMaintenanceModifier,
         "global_ship_cost" => GlobalShipCost,
@@ -228,6 +230,7 @@ pub(crate) fn parse_modifier_key(key: &str) -> Option<ModifierKey> {
         "free_dip_policy" => FreeDipPolicy,
         "free_mil_policy" => FreeMilPolicy,
         "move_capital_cost_modifier" => MoveCapitalCostModifier,
+        "army_tradition_decay" => ArmyTraditionDecay,
         "navy_tradition_decay" => NavyTraditionDecay,
         "allowed_num_of_buildings" => AllowedNumOfBuildings,
         "local_sailors_modifier" => LocalSailorsModifier,
@@ -289,12 +292,10 @@ pub(super) fn parse_personality_modifier(
 ) -> Option<(ModifierKey, ModifierValue)> {
     use ModifierKey::*;
     let kind = match key {
-        "army_tradition_decay" => ArmyTraditionDecay,
         "available_province_loot" => AvailableProvinceLoot,
         "leader_land_manuever" => LeaderLandManeuver,
         "leader_land_shock" => LeaderLandShock,
         "leader_naval_shock" => LeaderNavalShock,
-        "merc_maintenance_modifier" => MercMaintenanceModifier,
         "monthly_blood" => MonthlyBlood,
         "raze_power_gain" => RazePowerGain,
         "ship_durability" => ShipDurability,

@@ -23,6 +23,7 @@ pub(super) struct Sources {
     pub technology: bool,
     pub colony: bool,
     pub subject_overlord: bool,
+    pub subject: bool,
 }
 
 impl World {
@@ -110,6 +111,14 @@ impl World {
             .flat_map(|r| &r.modifier_overlord)
         {
             include(key, |s| s.subject_overlord = true);
+        }
+        for pair in self.economy_rules.subject_benefits.values() {
+            for &key in pair.subject.values().flat_map(|b| b.values.keys()) {
+                include(key, |s| s.subject = true);
+            }
+            for &key in pair.overlord.values().flat_map(|b| b.values.keys()) {
+                include(key, |s| s.subject_overlord = true);
+            }
         }
         let ideas = &self.idea_rules;
         for effect in ideas.national.values().flat_map(|n| &n.traditions).chain(

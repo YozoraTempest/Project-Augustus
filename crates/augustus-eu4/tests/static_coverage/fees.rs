@@ -488,3 +488,6 @@ fn besieged_walls_bill_the_owner_and_no_fort_costs_nothing() {
 
 #[path = "fees/infrastructure.rs"]
 mod infrastructure;
+
+#[path = "companies.rs"]
+mod companies;

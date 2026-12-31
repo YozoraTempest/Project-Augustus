@@ -10,7 +10,6 @@ use std::collections::BTreeMap;
 pub const MICRO_PER_POINT: i64 = 1_000_000;
 const MAX: i64 = 100 * MICRO_PER_POINT;
 const MONTH_DIVISOR: i64 = 12 * 1000;
-const DECAY_PERMILLE: i64 = 50;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Branch {
@@ -65,8 +64,8 @@ impl TraditionAccount {
         self.balance_micro - old
     }
 
-    pub(crate) fn settle(&mut self, on: GameDate, annual_income_micro: i64, decay_modifier: i64) {
-        let decay_permille = (DECAY_PERMILLE + decay_modifier).max(0);
+    pub(crate) fn settle(&mut self, on: GameDate, annual_income_micro: i64, decay_permille: i64) {
+        let decay_permille = decay_permille.max(0);
         if self.last_month.is_some_and(|m| m.on >= on) {
             return;
         }
@@ -75,7 +74,9 @@ impl TraditionAccount {
             - i128::from(opening_micro) * i128::from(decay_permille)
             + i128::from(self.remainder);
         self.remainder = (net % i128::from(MONTH_DIVISOR)) as i64;
-        let delta_micro = self.apply((net / i128::from(MONTH_DIVISOR)) as i64);
+        let delta_micro = self.apply(
+            (net / i128::from(MONTH_DIVISOR)).clamp(-i128::from(MAX), i128::from(MAX)) as i64,
+        );
         self.last_month = Some(TraditionMonth {
             on,
             opening_micro,

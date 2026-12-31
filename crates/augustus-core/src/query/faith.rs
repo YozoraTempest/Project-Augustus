@@ -188,16 +188,7 @@ pub(crate) fn build_faith_resources(
     let mut base = FaithResourcesView {
         unity_permille: world.religious_unity_permille(tag),
         missionaries: world.missionaries(tag),
-        tolerance: [
-            crate::ModifierKey::ToleranceOwn,
-            crate::ModifierKey::ToleranceHeretic,
-            crate::ModifierKey::ToleranceHeathen,
-        ]
-        .map(|key| {
-            world
-                .country_modifier_breakdown(tag, key)
-                .map(|b| b.flat_total)
-        }),
+        tolerance: world.country_tolerances(tag),
         conversions: world
             .owned_land_provinces(tag)
             .filter_map(|id| {

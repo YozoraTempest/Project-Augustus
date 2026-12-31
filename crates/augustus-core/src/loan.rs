@@ -26,6 +26,21 @@ pub struct BankruptcyState {
     pub until: GameDate,
 }
 
+/// 同一直属关系的同名条件取并集，双方各自独立。
+#[derive(Debug, Clone, Default, Serialize)]
+pub struct SubjectBenefits {
+    pub subject: BTreeMap<String, SubjectBenefit>,
+    pub overlord: BTreeMap<String, SubjectBenefit>,
+}
+
+#[derive(Debug, Clone, Default, Serialize)]
+pub struct SubjectBenefit {
+    pub conditions: Vec<crate::script::TriggerExpr>,
+    pub values: BTreeMap<ModifierKey, crate::ModifierValue>,
+    /// 宗主原有的显式无条件声明按出现次数计入。
+    pub unconditional: usize,
+}
+
 #[derive(Debug, Clone, Serialize)]
 pub struct EconomyRules {
     pub war_taxes_monthly_mil: u32,
@@ -91,6 +106,7 @@ pub struct EconomyRules {
     pub occupied_modifiers: BTreeMap<ModifierKey, crate::ModifierValue>,
     /// 由生效属国类型重建，不随存档中的外交规则冻结。
     pub subject_nation_by_type: BTreeMap<String, Vec<crate::script::TriggerExpr>>,
+    pub subject_benefits: BTreeMap<String, SubjectBenefits>,
     pub base_modifiers: BTreeMap<ModifierKey, crate::ModifierValue>,
     pub opening_modifiers:
         BTreeMap<String, Vec<(ModifierKey, ModifierSource, crate::ModifierValue)>>,
@@ -102,6 +118,9 @@ pub struct EconomyRules {
     pub negative_stability_modifiers: BTreeMap<ModifierKey, crate::ModifierValue>,
     /// Flat national unrest per full point of war exhaustion.
     pub unrest_per_war_exhaustion: Option<Money>,
+    pub autonomy_increased_unrest: Option<Money>,
+    pub autonomy_decreased_unrest: Option<Money>,
+    pub peace_declared: bool,
     pub peace_modifiers: BTreeMap<ModifierKey, crate::ModifierValue>,
 }
 
@@ -172,10 +191,29 @@ impl Default for EconomyRules {
             prosperity_modifiers: BTreeMap::new(),
             occupied_modifiers: BTreeMap::new(),
             subject_nation_by_type: BTreeMap::new(),
-            base_modifiers: BTreeMap::from([(
-                ModifierKey::PrestigeDecay,
-                crate::ModifierValue::Permille(50),
-            )]),
+            subject_benefits: BTreeMap::new(),
+            base_modifiers: BTreeMap::from([
+                (
+                    ModifierKey::PrestigeDecay,
+                    crate::ModifierValue::Permille(50),
+                ),
+                (
+                    ModifierKey::ArmyTraditionDecay,
+                    crate::ModifierValue::Permille(50),
+                ),
+                (
+                    ModifierKey::NavyTraditionDecay,
+                    crate::ModifierValue::Permille(50),
+                ),
+                (
+                    ModifierKey::ToleranceOfHereticsCapacity,
+                    crate::ModifierValue::Flat(Money::from(3)),
+                ),
+                (
+                    ModifierKey::ToleranceOfHeathensCapacity,
+                    crate::ModifierValue::Flat(Money::from(3)),
+                ),
+            ]),
             opening_modifiers: BTreeMap::new(),
             prestige_modifiers: BTreeMap::new(),
             legitimacy_modifiers: BTreeMap::new(),
@@ -206,6 +244,9 @@ impl Default for EconomyRules {
                 ),
             ]),
             unrest_per_war_exhaustion: None,
+            autonomy_increased_unrest: Some(Money::from(-10)),
+            autonomy_decreased_unrest: Some(Money::from(10)),
+            peace_declared: false,
             peace_modifiers: BTreeMap::new(),
         }
     }
