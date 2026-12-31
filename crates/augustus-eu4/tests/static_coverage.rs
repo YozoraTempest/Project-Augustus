@@ -19,6 +19,8 @@ mod scan;
 
 #[path = "static_coverage/joint_campaign.rs"]
 mod joint_campaign;
+#[path = "static_coverage/state_actions.rs"]
+mod state_actions;
 
 const DIR: &str = "common/static_modifiers";
 
