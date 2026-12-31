@@ -206,14 +206,20 @@ pub fn resolve_binding(block: &str, field: &str, scope: ModifierScope) -> Option
     if matches!(
         (block, field),
         (
-            "total_blockaded",
-            "war_exhaustion" | "global_trade_power" | "trade_steering"
-        ) | (
-            "war_taxes",
-            "land_maintenance_modifier"
-                | "naval_maintenance_modifier"
-                | "merc_maintenance_modifier"
-        )
+            "num_of_marriages",
+            "legitimacy" | "heir_chance" | "improve_relation_modifier"
+        ) | ("trade_refusal", "trade_efficiency")
+            | ("total_occupation", "war_exhaustion")
+            | (
+                "total_blockaded",
+                "war_exhaustion" | "global_trade_power" | "trade_steering"
+            )
+            | (
+                "war_taxes",
+                "land_maintenance_modifier"
+                    | "naval_maintenance_modifier"
+                    | "merc_maintenance_modifier"
+            )
     ) {
         return Some(Modifier(script::parse_modifier_key(field)?));
     }

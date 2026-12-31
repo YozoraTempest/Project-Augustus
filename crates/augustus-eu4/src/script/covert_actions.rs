@@ -275,6 +275,7 @@ pub fn compile_covert_actions(stack: &ContentStack) -> CovertCatalog {
                 if !matches!(
                     root.key.as_str(),
                     "merchants_slandered"
+                        | "dishonoured_alliance"
                         | "recruitment_sabotaged"
                         | "discontent_sowed"
                         | "reputation_sabotaged"

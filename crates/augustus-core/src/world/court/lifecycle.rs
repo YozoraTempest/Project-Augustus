@@ -394,7 +394,11 @@ impl World {
                     .diplomacy
                     .subject(&tag)
                     .is_some_and(|r| r.kind == SubjectKind::PersonalUnion)
-                || self.has_attribute(&tag, "heir") != Some(true)
+                || (if self.has_government_content() {
+                    self.government_flag_at(&tag, "heir", date)
+                } else {
+                    self.has_attribute(&tag, "heir")
+                }) != Some(true)
             {
                 continue;
             }

@@ -170,11 +170,15 @@ impl World {
                 .iter()
                 .filter(|e| !self.is_rival(a, &e.to.tag))
                 .count();
-            if count > 0 {
+            if count > 0 && self.diplomacy_rules.trade_refusal_permille != 0 {
                 out.push(ModifierEntry {
                     scope: ModifierScope::Country,
                     source: ModifierSource::Embargo,
-                    value: ModifierValue::Permille(-50 * count as i64),
+                    value: ModifierValue::Permille(
+                        self.diplomacy_rules
+                            .trade_refusal_permille
+                            .saturating_mul(count as i64),
+                    ),
                 })
             }
         }

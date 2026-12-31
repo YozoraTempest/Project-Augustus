@@ -314,6 +314,10 @@ pub enum AnnexationCancelReason {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct DiplomacyRules {
+    pub marriage_modifiers: BTreeMap<crate::ModifierKey, crate::ModifierValue>,
+    pub trade_refusal_permille: i64,
+    pub dishonoured_alliance_days: u32,
+    pub occupation_exhaustion_per_percent: crate::Money,
     pub peace: crate::PeaceRules,
     pub liberty: LibertyRules,
     pub opinions: OpinionRules,
@@ -354,6 +358,10 @@ pub struct DiplomacyRules {
 impl Default for DiplomacyRules {
     fn default() -> Self {
         Self {
+            marriage_modifiers: BTreeMap::new(),
+            trade_refusal_permille: -50,
+            dishonoured_alliance_days: 1800,
+            occupation_exhaustion_per_percent: crate::Money::ZERO,
             peace: crate::PeaceRules::default(),
             liberty: LibertyRules::default(),
             opinions: OpinionRules::default(),

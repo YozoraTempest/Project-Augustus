@@ -51,6 +51,29 @@ impl ArmiesByProvince {
 }
 
 impl World {
+    // 只结算可以确认的 100% 敌占端点。部分占领的权重还没有确定。
+    pub(super) fn collect_total_occupation(&self, tag: &str, out: &mut crate::ModifierAccumulator) {
+        let rate = self.diplomacy_rules.occupation_exhaustion_per_percent;
+        if rate.is_zero()
+            || !self.owned_land.contains_key(tag)
+            || !self.owned_land_provinces(tag).all(|id| {
+                self.provinces[&id]
+                    .controller
+                    .as_deref()
+                    .is_some_and(|other| {
+                        other != tag && other != crate::REBEL_TAG && self.at_war(tag, other)
+                    })
+            })
+        {
+            return;
+        }
+        out.push(crate::ModifierEntry {
+            scope: crate::ModifierScope::Country,
+            source: crate::ModifierSource::TotalOccupation,
+            value: crate::ModifierValue::Flat(rate.saturating_mul(100.into())),
+        });
+    }
+
     /// 有效要塞等级为正时走围城流程，首都也按同一规则判断。
     pub fn province_is_fortified(&self, id: u32) -> bool {
         self.occupation_fort_level(id) > 0

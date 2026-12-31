@@ -758,6 +758,10 @@ pub enum ModifierSource {
     SentOfficers {
         overlord: String,
     },
+    RoyalMarriages {
+        count: u32,
+    },
+    TotalOccupation,
 }
 
 pub type ModifierValue = modifier::ModifierValue<Money>;
