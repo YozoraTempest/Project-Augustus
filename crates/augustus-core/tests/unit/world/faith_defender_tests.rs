@@ -111,6 +111,35 @@ fn defender_tiers_follow_state_religion_land_and_independence() {
     let date = opening();
     assert_eq!(w.defender_tier_for_religion("sun"), None);
     let mut catalog = w.script_catalog().clone();
+    let id = "defender_of_faith";
+    catalog.country_power_modifiers.insert(id.into());
+    catalog
+        .country_power_bases
+        .insert(id.into(), crate::script::CountryPowerBasis::DefenderOfFaith);
+    catalog.modifiers.insert(
+        id.into(),
+        crate::script::ModifierDef {
+            id: id.into(),
+            values: Default::default(),
+            unsupported_keys: vec![],
+            invalid_keys: vec![],
+            power_values: vec![crate::PowerModifierValue {
+                power_id: "wisdom".into(),
+                kind: crate::PowerModifierValueKind::Monthly,
+                amount: 250_000,
+            }],
+        },
+    );
+    let mut ordinary = w.clone().with_script_catalog(catalog.clone());
+    ordinary.claim_defender_of_faith("A01", date).unwrap();
+    assert_eq!(
+        ordinary.country_power_inputs("A01", "wisdom", date).count(),
+        1
+    );
+    assert_eq!(
+        ordinary.country_power_inputs("A02", "wisdom", date).count(),
+        0
+    );
     catalog.enabled_dlcs.insert("Emperor".into());
     w = w.with_script_catalog(catalog);
     assert_eq!(w.defender_tier_for_religion("stars"), None);
@@ -118,6 +147,7 @@ fn defender_tiers_follow_state_religion_land_and_independence() {
     assert_eq!(w.defender_of_faith_tier("A01"), Ok(None));
     w.claim_defender_of_faith("A01", date).unwrap();
     w.claim_defender_of_faith("A05", date).unwrap();
+    assert_eq!(w.country_power_inputs("A01", "wisdom", date).count(), 0);
     assert_eq!(w.defender_of_faith_tier("A05"), Ok(Some(4)));
     assert_eq!(w.defender_of_faith_tier("A01"), Ok(Some(1)));
     let mut previous = 4;

@@ -1046,6 +1046,8 @@ impl World {
         use crate::script::CountryPowerBasis::*;
         match basis {
             ReligiousUnity => Some(Money::new(self.religious_unity_permille(tag)?.into(), 3)),
+            // Emperor 档位声明与旧静态段互斥，即使持有头衔也不能借用旧段数值。
+            DefenderOfFaith if self.script_catalog.enabled_dlcs.contains("Emperor") => None,
             DefenderOfFaith => self.is_defender_of_faith(tag).ok()?.then_some(Money::ONE),
             ToleranceOwn => self.country_tolerances(tag)[0],
             OverlordBenefit => Some(Money::from(self.overlord_benefit_count(tag, id))),
