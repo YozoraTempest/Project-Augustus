@@ -1434,14 +1434,24 @@ fn real_focus_switch_removes_the_old_modifier_without_linking_unknown_keys() {
             let sample = &field["trace"]["sample"];
             assert_eq!(sample["country"], tag, "{sample}");
             let target = sample["target"].as_str().unwrap();
-            let cost = w
-                .quote_declaration(tag, target, None, &[], day)
-                .unwrap()
-                .cost;
+            let preview = w.quote_declaration(tag, target, None, &[], day).unwrap();
+            let cost = preview.cost;
             assert_eq!(sample["stability_delta"], cost.stability_delta);
             let before = w.country(tag).unwrap().stability;
             let mut declared = w.clone();
-            declared.declare_war(tag, target, day).unwrap();
+            declared
+                .execute(
+                    Command::DeclareWarQuoted {
+                        attacker: tag.into(),
+                        defender: target.into(),
+                        cb: preview.war.casus_belli(),
+                        call_allies: vec![],
+                        expected: cost,
+                    },
+                    day,
+                )
+                .unwrap();
+            assert!(declared.at_war(tag, target));
             assert_eq!(
                 declared.country(tag).unwrap().stability,
                 before + cost.stability_delta
