@@ -2761,6 +2761,74 @@ fn static_faith_income_conditions_follow_stability_prestige_unity_peace_and_bank
 }
 
 #[test]
+fn devotion_scales_fervor_and_country_effects_only_for_theocracy() {
+    let mut rules = base_rules();
+    rules.static_income.insert(
+        "devotion".into(),
+        static_income(
+            "devotion",
+            Some(FaithIncomeCondition::Devotion),
+            &[(FaithResourceKind::Fervor, 2_000_000)],
+            FaithSupportStatus::Supported,
+        ),
+    );
+    rules.passive.insert(
+        "devotion".into(),
+        passive_segment(
+            "devotion",
+            FaithSupportStatus::Partial,
+            vec![(ModifierKey::GlobalTaxModifier, ModifierValue::Permille(500))],
+        ),
+    );
+    for (kind, religion, tax, monthly) in [
+        ("theocracy", "reformed", 250, 2_000_000),
+        ("republic", "reformed", 0, 1_000_000),
+        ("theocracy", "none_rel", 250, 0),
+    ] {
+        let mut world = configured_faith_world(
+            religion,
+            rules.clone(),
+            |country| {
+                country.government = Some(augustus_core::GovernmentPublic {
+                    kind: kind.into(),
+                    base_rank: 1,
+                    slots: vec![],
+                    legacy: None,
+                });
+            },
+            |_| {},
+        );
+        assert_eq!(
+            world
+                .country_modifier_breakdown("AAA", ModifierKey::GlobalTaxModifier)
+                .unwrap()
+                .permille_total,
+            tax
+        );
+        if monthly > 0 {
+            let mut simulation = Simulation::new(opening());
+            for (days, n) in [(20, 1), (31, 2)] {
+                assert_eq!(
+                    world
+                        .faith_monthly_breakdown("AAA", simulation.clock().date(), None)
+                        .unwrap()
+                        .gross_income_micro,
+                    monthly
+                );
+                simulation.advance_days(&mut world, days, None);
+                assert_eq!(
+                    world
+                        .faith_resource("AAA", FaithResourceKind::Fervor)
+                        .unwrap()
+                        .value_micro,
+                    monthly * n
+                );
+            }
+        }
+    }
+}
+
+#[test]
 fn harmony_yearly_income_uses_prefix_rounding_and_accumulates_exact_annual_total() {
     let world = configured_faith_world("confucian", base_rules(), |_| {}, |_| {});
     for (date, expected) in [

@@ -7595,7 +7595,12 @@ fn real_eu4_faith_resource_declarations_and_deferred_catalogs() {
             "{segment}"
         );
     }
-    for segment in ["defender_of_faith", "devotion"] {
+    assert_eq!(
+        rules.static_income["devotion"].support.status,
+        FaithSupportStatus::Supported
+    );
+    {
+        let segment = "defender_of_faith";
         let income = &rules.static_income[segment];
         assert_eq!(
             income.support.status,
@@ -8452,10 +8457,12 @@ fn faith_static_parameters_income_sources_and_passive_segments_parse_fixed_point
         unity.values.get(&FaithResourceKind::Harmony),
         Some(&1_000_000)
     );
-    for condition in [
-        FaithIncomeCondition::DefenderOfFaith,
-        FaithIncomeCondition::Devotion,
-    ] {
+    assert_eq!(
+        rules.static_income["devotion"].support.status,
+        FaithSupportStatus::Supported
+    );
+    {
+        let condition = FaithIncomeCondition::DefenderOfFaith;
         let income = rules.income_by_condition(condition).unwrap();
         assert_eq!(income.support.status, FaithSupportStatus::Deferred);
         assert!(income.support.has_code(FaithSupportGapCode::DeferredSource));
@@ -8562,7 +8569,7 @@ fn faith_static_parameters_income_sources_and_passive_segments_parse_fixed_point
             .any(|gap| gap.key.as_deref() == Some("defender_of_faith"))
     );
     assert!(
-        fervor_feature
+        !fervor_feature
             .support
             .gaps
             .iter()

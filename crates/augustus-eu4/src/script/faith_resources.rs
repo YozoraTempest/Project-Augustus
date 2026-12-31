@@ -1980,9 +1980,7 @@ fn compile_static_segments(
                     }
                 }
                 // 旧静态段保留审计结果。守护者实际收入随档位收集，不能再计一次。
-                if condition.is_none_or(FaithIncomeCondition::is_deferred)
-                    || condition == Some(FaithIncomeCondition::DefenderOfFaith)
-                {
+                if condition.is_none_or(FaithIncomeCondition::is_deferred) {
                     support.add(
                         FaithSupportStatus::Deferred,
                         FaithSupportGapCode::DeferredSource,

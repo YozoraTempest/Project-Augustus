@@ -995,12 +995,15 @@ impl World {
                 Money::new(self.power_projection(tag).into(), 2),
                 S::PowerProjection,
             ),
-            "republican_tradition" | "inverse_republican_tradition" | "devotion" => {
+            "devotion" => (
+                Money::new(self.devotion_offset_milli(tag)?, 5),
+                S::GovernmentBasis { id: id.into() },
+            ),
+            "republican_tradition" | "inverse_republican_tradition" => {
                 let (key, milli) = self.active_government_balance(tag)?;
                 let ratio = Money::new(milli.into(), 5);
                 let weight = match (id, key) {
-                    ("republican_tradition", ModifierKey::YearlyRepublicanTradition)
-                    | ("devotion", ModifierKey::YearlyDevotion) => ratio,
+                    ("republican_tradition", ModifierKey::YearlyRepublicanTradition) => ratio,
                     ("inverse_republican_tradition", ModifierKey::YearlyRepublicanTradition) => {
                         Money::ONE - ratio
                     }

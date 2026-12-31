@@ -519,9 +519,9 @@ pub enum FaithIncomeCondition {
 }
 
 impl FaithIncomeCondition {
-    /// 对应权威状态尚未出现，收入只披露缺口而不计入。
+    /// 普通护教段由档位替代，不重复发放固定收入。
     pub fn is_deferred(self) -> bool {
-        matches!(self, Self::Devotion)
+        matches!(self, Self::DefenderOfFaith)
     }
 
     pub fn from_segment(segment: &str) -> Option<Self> {

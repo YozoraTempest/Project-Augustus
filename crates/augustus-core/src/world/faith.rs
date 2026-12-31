@@ -1817,6 +1817,30 @@ impl World {
             return;
         }
         self.collect_defender_modifiers(tag, key, out);
+        // 神权政体也可信奉没有独立宗教账户的宗教。
+        if let Some(segment) = rules.passive.get("devotion")
+            && matches!(
+                segment.support.status,
+                FaithSupportStatus::Supported | FaithSupportStatus::Partial
+            )
+            && let Some(offset) = self.devotion_offset_milli(tag)
+            && offset != 0
+        {
+            for (declared, value) in &segment.modifiers {
+                if *declared == key
+                    && let Some(value) = scale_faith_modifier(*value, i128::from(offset), 100_000)
+                    && !modifier_value_is_zero(value)
+                {
+                    out.push(ModifierEntry {
+                        scope: ModifierScope::Country,
+                        source: ModifierSource::GovernmentBasis {
+                            id: "devotion".into(),
+                        },
+                        value,
+                    });
+                }
+            }
+        }
         let Ok((kind, resolved)) = self.resolve_active_faith_ref(tag) else {
             return;
         };
@@ -2299,7 +2323,7 @@ impl World {
                 1,
             ),
             DefenderOfFaith => (i128::from(self.is_defender_of_faith(tag).ok()?), 1),
-            Devotion => return None,
+            Devotion => (i128::from(self.devotion_offset_milli(tag)?), 100_000),
         })
     }
 }
@@ -2910,6 +2934,7 @@ fn faith_modifier_keys_for(rules: &FaithResourceRules) -> BTreeSet<ModifierKey> 
         }
     }
     for segment in [
+        "devotion",
         "positive_piety",
         "negative_piety",
         "karma_just_right",
