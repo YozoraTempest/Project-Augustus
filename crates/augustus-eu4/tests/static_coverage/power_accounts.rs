@@ -84,6 +84,20 @@ fn conditional_ledger_uses_live_unity_and_expires_only_the_timed_entry() {
             .unwrap()
     };
     change(&mut world, PowerChange::AddMilli(100));
+    assert!(matches!(
+        world.change_government_power(
+            "FRA",
+            "mint",
+            "seals",
+            PowerChange::AddMilli(-1),
+            start,
+            None,
+            None
+        ),
+        Err(augustus_core::script::ScriptError::Mechanic(
+            augustus_core::MechanicBlock::UncalibratedGain
+        ))
+    ));
     assert_eq!(read(&world, start).unwrap().balance.value_milli, 125);
     assert_eq!(read(&world, start).unwrap().monthly_micro, 136_123);
     assert_eq!(read(&world, expires).unwrap().monthly_micro, 36_123);

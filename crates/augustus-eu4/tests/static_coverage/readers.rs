@@ -869,7 +869,9 @@ fn permissions_and_political_rates_keep_uncertain_bases_out_of_receipts() {
     assert_eq!(permit["consumer"], "special_regiment_quota", "{permit}");
     assert_eq!(permit["reader_origin"], "工具识别");
     assert_eq!(permit["aggregate"], "已见明细");
-    assert_eq!(permit["consumption"], "许可条件");
+    assert_eq!(permit["consumption"], "受限");
+    assert_eq!(permit["blocker"], "当前规则没有海军陆战队征募合同");
+    assert!(permit["sample"]["quota"].is_null());
     assert_eq!(permit["settlement"], "未执行");
     let peace = current_trace(&rows, "revolution_target", "unjustified_demands");
     assert!(peace["consumer"].is_null(), "{peace}");
@@ -1300,4 +1302,120 @@ fn real_revolution_aggregate_and_marine_permission_do_not_imply_payment_or_slots
     assert_eq!(permit["sample"]["quota"]["cap"], 0, "{permit}");
     assert_eq!(permit["consumption"], "许可条件");
     assert_eq!(permit["settlement"], "未执行");
+}
+
+#[test]
+#[ignore = "requires EU4_GAME_DIR including Domination"]
+fn real_focus_switch_removes_the_old_modifier_without_linking_unknown_keys() {
+    use augustus_core::Command;
+    use augustus_eu4::assets::{
+        dlc::{RulesPreset, assemble_rules, rule_packs},
+        mods::ModCatalog,
+    };
+    let root = std::path::PathBuf::from(std::env::var_os("EU4_GAME_DIR").unwrap());
+    let mut selection = RulesPreset::Base1375Free.selection();
+    selection.dlcs.push(
+        rule_packs(&root)
+            .unwrap()
+            .into_iter()
+            .find(|p| p.id.ends_with("dlc119.zip"))
+            .unwrap()
+            .id,
+    );
+    let rules = assemble_rules(&root, &ModCatalog::default(), selection).unwrap();
+    let game = rules.opening(None, None, None).unwrap();
+    let mut w = game.state().clone();
+    let mut blocks = scan::scan(&rules.stack).unwrap();
+    blocks.retain(|b| b.name.ends_with("_focus_modifier"));
+    let mid = "perfectionism_mechanic";
+    let tag = "KOR";
+    let mut day = game.start_date();
+    for (id, missing) in [
+        (
+            "inward_focus",
+            &["province_warscore_cost", "development_cost_modifier"][..],
+        ),
+        ("outward_focus", &["harmonization_speed"][..]),
+        ("expansion_focus", &["development_cost_modifier"][..]),
+    ] {
+        let quote = w
+            .quote_government_interaction(tag, mid, id, day, None)
+            .unwrap();
+        assert!(quote.available, "{quote:?}");
+        w.execute(
+            Command::UseGovernmentInteraction {
+                country: tag.into(),
+                mechanic_id: mid.into(),
+                interaction_id: id.into(),
+                expected: quote.expected.unwrap(),
+            },
+            day,
+        )
+        .unwrap();
+        let rows = audit::report_at(&blocks, Some(&w), Some(day));
+        let name = format!("{id}_modifier");
+        let block = rows
+            .iter()
+            .find(|b| b["name"] == name && b["last_layer_block"] == true)
+            .unwrap();
+        let fields = block["fields"].as_array().unwrap();
+        let refs = block["script"]["references"].as_array().unwrap();
+        let add = refs.iter().find(|r| r["op"] == "add").unwrap();
+        assert_eq!(add["origin"], format!("interaction/{mid}/{id}"));
+        assert!(add["days"].is_null());
+        assert_eq!(add["interaction"]["available_count"], 0);
+        let removals: std::collections::BTreeSet<_> = refs
+            .iter()
+            .filter(|r| r["op"] == "remove")
+            .map(|r| r["origin"].as_str().unwrap())
+            .collect();
+        assert!(removals.contains("reform/korean_monarchy/remove"));
+        for other in ["inward_focus", "outward_focus", "expansion_focus"] {
+            assert!(removals.contains(format!("interaction/{mid}/{other}").as_str()));
+        }
+        for key in missing {
+            let f = fields.iter().find(|f| f["raw_key"] == *key).unwrap();
+            assert!(
+                block["script"]["unsupported"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|k| k == key)
+            );
+            assert!(
+                f["trace"]["consumer"].is_null() && f["trace"]["timed"].is_null(),
+                "{f}"
+            );
+        }
+        let mut seen = 0;
+        for f in fields {
+            let t = &f["trace"];
+            if t["provider"] != "script_catalog.modifiers" {
+                continue;
+            }
+            let row = &t["timed"]["country"];
+            assert_eq!(row["country"], tag, "{t}");
+            assert_eq!(row["entries"], 1, "{t}");
+            assert!(row["until"].is_null());
+            assert_eq!(t["settlement"], "未执行");
+            seen += 1;
+        }
+        assert!(seen > 0);
+        eprintln!("{id}: {seen} country entries");
+        let active: Vec<_> = w
+            .script_state()
+            .country_modifiers
+            .get(tag)
+            .unwrap()
+            .iter()
+            .filter(|m| m.id.ends_with("_focus_modifier"))
+            .map(|m| m.id.as_str())
+            .collect();
+        assert_eq!(active, [name.as_str()]);
+        let next = w
+            .quote_government_interaction(tag, mid, id, day, None)
+            .unwrap();
+        assert_eq!(next.block, Some(augustus_core::MechanicBlock::Cooldown));
+        day = next.ready_on.unwrap();
+    }
 }

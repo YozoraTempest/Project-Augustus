@@ -38,7 +38,15 @@ pub(super) fn observe(
             t["reader_origin"] = json!("工具识别");
             t["requires"] =
                 json!("有征募合同且比例非正时检查许可，文化也可授权。正比例独立给出配额");
-            t["consumption"] = json!("许可条件");
+            use augustus_core::revolution::guard::RegimentClass;
+            if w.guard_rules()
+                .special_construction
+                .contains_key(RegimentClass::Marine.id())
+            {
+                t["consumption"] = json!("许可条件");
+            } else {
+                t["blocker"] = json!("当前规则没有海军陆战队征募合同");
+            }
             (
                 "special_regiment_quota",
                 "许可不增加名额，容量按比例向下取整",
