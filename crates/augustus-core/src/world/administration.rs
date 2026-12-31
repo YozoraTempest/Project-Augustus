@@ -237,6 +237,17 @@ impl World {
         state: bool,
         date: GameDate,
     ) -> Result<AreaQuote, PoliticsError> {
+        self.prepare_area_status(tag, area, state, date)
+            .map(|(quote, _)| quote)
+    }
+
+    fn prepare_area_status(
+        &self,
+        tag: &str,
+        area: &str,
+        state: bool,
+        date: GameDate,
+    ) -> Result<(AreaQuote, Option<Self>), PoliticsError> {
         let country = self.country(tag).ok_or(PoliticsError::UnknownCountry)?;
         if self.script_geography.is_empty() || area.is_empty() {
             return Err(PoliticsError::UnknownArea);
@@ -262,11 +273,6 @@ impl World {
             } else {
                 from
             };
-            let status = if state {
-                LandStatus::State
-            } else {
-                LandStatus::Territory
-            };
             provinces.push(AreaProvinceChange {
                 id,
                 revision: p.administration_revision,
@@ -274,22 +280,43 @@ impl World {
                 from,
                 to,
                 autonomy_before_milli: self.province_effective_autonomy_milli(id).unwrap(),
-                autonomy_after_milli: p
-                    .local_autonomy_milli
-                    .max(self.projected_floor(id, status, to)),
+                autonomy_after_milli: p.local_autonomy_milli,
             });
         }
         if provinces.is_empty() {
             return Err(PoliticsError::InvalidAreaChange);
         }
-        Ok(AreaQuote {
-            country: tag.into(),
-            area: area.into(),
-            state,
-            date,
-            provinces,
-            prosperity: self.state_prosperity(tag, area),
-        })
+        // Forced exits also remove investments and run hooks. Project all affected
+        // provinces on the same staged world that the command can commit.
+        let mut staged = None;
+        for row in provinces.iter().filter(|p| p.leaves_trade_company) {
+            staged
+                .get_or_insert_with(|| self.clone())
+                .force_company_exit(tag, row.id, date)
+                .map_err(|_| PoliticsError::InvalidAreaChange)?;
+        }
+        let next = staged.as_ref().unwrap_or(self);
+        let status = if state {
+            LandStatus::State
+        } else {
+            LandStatus::Territory
+        };
+        for row in &mut provinces {
+            row.autonomy_after_milli = next.provinces[&row.id]
+                .local_autonomy_milli
+                .max(next.projected_floor(row.id, status, row.to));
+        }
+        Ok((
+            AreaQuote {
+                country: tag.into(),
+                area: area.into(),
+                state,
+                date,
+                provinces,
+                prosperity: self.state_prosperity(tag, area),
+            },
+            staged,
+        ))
     }
 
     pub(crate) fn set_area_status(
@@ -298,16 +325,13 @@ impl World {
         expected: AreaQuote,
         date: GameDate,
     ) -> Result<(), PoliticsError> {
-        if self.quote_area_status(tag, &expected.area, expected.state, date)? != expected {
+        let (quote, staged) =
+            self.prepare_area_status(tag, &expected.area, expected.state, date)?;
+        if quote != expected {
             return Err(PoliticsError::StaleAdministrationQuote);
         }
         let stocks = self.stocks_before_local_changes(expected.provinces.iter().map(|p| p.id));
-        if expected.provinces.iter().any(|p| p.leaves_trade_company) {
-            let mut next = self.clone();
-            for row in expected.provinces.iter().filter(|p| p.leaves_trade_company) {
-                next.force_company_exit(tag, row.id, date)
-                    .map_err(|_| PoliticsError::InvalidAreaChange)?;
-            }
+        if let Some(next) = staged {
             *self = next;
         }
         let states = &mut self.land_conditions.states;
