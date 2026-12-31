@@ -227,6 +227,54 @@ pub(super) fn max_siege_status(level: u32) -> u32 {
     SIEGE_MEMORY.saturating_add(level.saturating_mul(SIEGE_MEMORY_SCALED_PERMILLE) / 1_000)
 }
 
+impl SiegeProgress {
+    fn limit_to_fort(&mut self, level: u32) {
+        self.status = self.status.min(max_siege_status(level));
+    }
+}
+
+// v28 capitals could reach the level-two status ceiling without a building.
+// Reconcile only the excess status of a live siege, as for a capital move.
+// A siege cannot be interpreted as an unfortified occupation.
+pub(super) fn reconcile_saved_capital(
+    id: u32,
+    p: &mut Province,
+    level: u32,
+    wars: &crate::WarState,
+    military: &crate::MilitaryState,
+) {
+    if level == 0 {
+        p.garrison = None;
+        return;
+    }
+    let Some(progress) = &mut p.siege else { return };
+    if progress.status > max_siege_status(level)
+        && progress.status <= max_siege_status(2)
+        && p.occupation.is_none()
+        && !p.fort_mothballed
+        && p.garrison.is_some_and(|men| men > 0)
+        && progress
+            .last_roll
+            .is_some_and(|roll| (1..=SIEGE_DICE_SIDES).contains(&u32::from(roll)))
+        && !matches!(progress.last_result, None | Some(SiegeRoll::Surrender))
+        && p.controller.as_ref().is_some_and(|tag| {
+            wars.active
+                .values()
+                .any(|war| war.binds(tag, &progress.besieger))
+        })
+        && military.armies.values().any(|army| {
+            army.country == progress.besieger
+                && army.province == id
+                && army.movement.is_none()
+                && army.strength() > 0
+                && !army.is_exiled()
+                && !army.is_retreating()
+        })
+    {
+        progress.limit_to_fort(level);
+    }
+}
+
 fn breach_bonus(breach: u32) -> u32 {
     breach.min(MAX_BREACH)
 }
@@ -774,7 +822,7 @@ impl World {
         });
         province.occupation = None;
         if let Some(progress) = &mut province.siege {
-            progress.status = progress.status.min(max_siege_status(level));
+            progress.limit_to_fort(level);
         }
     }
 

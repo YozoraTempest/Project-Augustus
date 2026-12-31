@@ -719,6 +719,7 @@ impl World {
 
     pub(crate) fn restore_state(
         &self,
+        military: &crate::MilitaryState,
         countries: Vec<Country>,
         mut provinces: BTreeMap<u32, Province>,
         date: GameDate,
@@ -944,18 +945,13 @@ impl World {
             province.terrain_defence = self.provinces[id].terrain_defence;
             province.terrain_building_slots = self.provinces[id].terrain_building_slots;
         }
-        // Earlier v28 worlds gave capitals a garrison even when the content
-        // declared no capital fort. An absent fort has no stock row. Keep
-        // siege and mothball validation strict, as for any other absent fort.
-        if self.military_rules.war_costs.capital_level.is_none() {
-            for country in &countries {
-                if let Some(id) = country.capital
-                    && let Some(p) = provinces.get_mut(&id)
-                    && p.owner.as_deref() == Some(country.tag())
-                    && self.preview_fort_level(id, p, country) == 0
-                {
-                    p.garrison = None;
-                }
+        for country in &countries {
+            if let Some(id) = country.capital
+                && let Some(p) = provinces.get_mut(&id)
+                && p.owner.as_deref() == Some(country.tag())
+            {
+                let level = self.preview_fort_level(id, p, country);
+                super::siege::reconcile_saved_capital(id, p, level, &wars, military);
             }
         }
         // Construction clamps to the opening cap. Restore saved men against the

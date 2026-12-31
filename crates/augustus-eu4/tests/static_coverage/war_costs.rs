@@ -423,3 +423,89 @@ fn v28_capital_stock_obeys_current_fort_capacity_without_hiding_an_invalid_siege
     data["provinces"]["2"]["fort_mothballed"] = serde_json::json!(true);
     assert!(restore(data).is_err());
 }
+
+#[test]
+fn saved_capital_siege_keeps_the_phase_when_the_positive_limit_falls() {
+    let scenario = |level| {
+        let (content, _root) = layer(
+            "watch",
+            &[(
+                "common/static_modifiers/z.txt",
+                &format!(
+                    "all_nations = {{ land_forcelimit = 14 }} capital_city = {{ fort_level = {level} }}"
+                ),
+            )],
+        );
+        opening(&stack(&[content])).unwrap()
+    };
+    let game = scenario(2);
+    let mut sim = Simulation::new(game.start_date());
+    let mut w = game.into_world();
+    let army = |tag: &str| w.armies().values().find(|a| a.country == tag).unwrap().id();
+    let (attack, defend) = (army("FRA"), army("ENG"));
+    w.move_army("ENG", defend, 6, sim.clock().date()).unwrap();
+    sim.advance_days(&mut w, 20, None);
+    w.declare_war("FRA", "ENG", sim.clock().date()).unwrap();
+    w.move_army("FRA", attack, 5, sim.clock().date()).unwrap();
+    let zero = scenario(0);
+    let idle = SavedGame::capture(&w, &sim, "FRA")
+        .restore(zero.state())
+        .unwrap();
+    assert_eq!(idle.world.province_garrison(5), None);
+    sim.advance_days(&mut w, 444, None);
+    let mut expected = w.province_siege(5).unwrap().clone();
+    assert_eq!((expected.days, expected.status), (7, 12));
+    let save = SavedGame::capture(&w, &sim, "FRA");
+    assert!(matches!(
+        save.clone().restore(zero.state()),
+        Err(augustus_core::SaveError::InvalidWorld(
+            augustus_core::WorldError::InvalidSiege { province: 5 }
+        ))
+    ));
+    let one = scenario(1);
+    let mut loaded = save.clone().restore(one.state()).unwrap();
+    expected.status = 11;
+    assert_eq!(loaded.world.province_siege(5), Some(&expected));
+    assert_eq!(loaded.world.province_garrison(5), Some(1000));
+    assert_eq!(
+        loaded.world.province(5).unwrap().controller.as_deref(),
+        Some("ENG")
+    );
+    let mut replay = SavedGame::capture(&loaded.world, &loaded.simulation, "FRA")
+        .restore(one.state())
+        .unwrap();
+    for state in [&mut loaded, &mut replay] {
+        state.simulation.advance_days(&mut state.world, 33, None);
+        assert_eq!(state.world.province_siege(5).unwrap().days, 10);
+        assert_eq!(
+            state.world.province(5).unwrap().controller.as_deref(),
+            Some("ENG")
+        );
+    }
+    assert_eq!(
+        loaded.world.province_siege(5),
+        replay.world.province_siege(5)
+    );
+    assert_eq!(
+        loaded.world.country("FRA").unwrap().finances,
+        replay.world.country("FRA").unwrap().finances
+    );
+    for (path, value) in [
+        ("/provinces/5/siege/status", serde_json::json!(13)),
+        ("/provinces/5/siege/last_roll", serde_json::Value::Null),
+        ("/provinces/5/siege/besieger", serde_json::json!("ENG")),
+        ("/provinces/5/garrison", serde_json::Value::Null),
+        ("/wars/active", serde_json::json!({})),
+        ("/military/armies", serde_json::json!({})),
+    ] {
+        let mut broken = serde_json::to_value(&save).unwrap();
+        *broken.pointer_mut(path).unwrap() = value;
+        assert!(
+            serde_json::from_value::<SavedGame>(broken)
+                .unwrap()
+                .restore(one.state())
+                .is_err(),
+            "{path}"
+        );
+    }
+}

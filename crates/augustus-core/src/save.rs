@@ -360,6 +360,7 @@ impl SavedGame {
         }
         let tracked = self.exploration.contains_key(&self.player_country);
         let mut world = content.restore_state(
+            &self.military,
             self.countries,
             self.provinces,
             self.clock.date,
