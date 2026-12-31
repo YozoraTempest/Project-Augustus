@@ -1289,6 +1289,48 @@ fn landing_uses_slowest_living_regiment_and_rechecks_transport() {
     w.embark_army("AAA", 1, 1).unwrap();
     w.naval.fleets.get_mut(&1).unwrap().province = 5;
     assert_eq!(w.landing_days("AAA", 1, 1, 1), Ok(4));
+    let mut ai = w.clone();
+    ai.naval_rules.ports.insert(4, 5);
+    ai.naval.expeditions.insert(
+        "AAA".into(),
+        crate::naval::Expedition {
+            army: 1,
+            carrier: 1,
+            port: 1,
+            sea: 5,
+            target: 4,
+            enemy: "BBB".into(),
+            regiments: 2,
+            returning: false,
+        },
+    );
+    ai.direct_naval_ai(&["BBB"], date());
+    let deadline = date().checked_add_days(12).unwrap();
+    assert_eq!(
+        ai.embarked_armies(1)
+            .next()
+            .unwrap()
+            .landing
+            .unwrap()
+            .task
+            .completes_on,
+        deadline
+    );
+    ai.direct_naval_ai(&["BBB"], date().checked_add_days(1).unwrap());
+    assert_eq!(
+        ai.embarked_armies(1)
+            .next()
+            .unwrap()
+            .landing
+            .unwrap()
+            .task
+            .completes_on,
+        deadline
+    );
+    ai.advance_landings(deadline, None);
+    ai.direct_naval_ai(&["BBB"], deadline);
+    assert_eq!(ai.armies()[&1].province, 4);
+    assert!(!ai.naval.expeditions.contains_key("AAA"));
     assert_eq!(w.landing_days("AAA", 1, 1, 2), Ok(12));
     w.naval
         .cargo
