@@ -304,8 +304,9 @@ fn landless_spies_restore_immediately_after_a_zero_day_peace_frame() {
         save.as_ref().err(),
         checkpoint.as_ref().err()
     );
-    let (replica, _, _) = checkpoint.unwrap();
-    for state in [&w, &save.unwrap().world, &replica] {
+    let (mut replica, mut replay, _) = checkpoint.unwrap();
+    let mut resumed = save.unwrap();
+    for state in [&w, &resumed.world, &replica] {
         let after = state.capture_espionage();
         assert_eq!(after.networks.len(), 1);
         assert_eq!(after.networks[0].key, other);
@@ -327,10 +328,43 @@ fn landless_spies_restore_immediately_after_a_zero_day_peace_frame() {
         }
     }
     assert_eq!(old.capture_espionage().assignments.len(), 3);
+    let mut only_assignment = before.clone();
+    only_assignment.networks.clear();
+    only_assignment
+        .assignments
+        .retain(|row| row.assignment.mission == Counterespionage);
+    only_assignment.assignments[0].slot = 1;
+    assert_eq!(
+        w.restore_espionage(only_assignment, date()),
+        Err(SpyError::InvalidState)
+    );
     assert_eq!(
         w.restore_espionage(before, date()),
         Err(SpyError::InvalidState)
     );
+    let mut expected = None;
+    for (state, clock) in [
+        (&mut w, &mut sim),
+        (&mut replica, &mut replay),
+        (&mut resumed.world, &mut resumed.simulation),
+    ] {
+        clock.advance_days(state, 31, None);
+        assert_eq!(clock.clock().date(), date().checked_add_months(1).unwrap());
+        for &(actor, slot) in &posted {
+            assert_eq!(
+                state.diplomacy.diplomat_pool(actor).tasks()[slot],
+                DiplomatTask::Idle
+            );
+        }
+        let espionage = serde_json::to_value(state.capture_espionage()).unwrap();
+        assert_eq!(
+            expected.get_or_insert_with(|| espionage.clone()),
+            &espionage
+        );
+        SavedGame::capture(state, clock, "AAA")
+            .restore(&opening)
+            .unwrap();
+    }
 }
 
 #[test]

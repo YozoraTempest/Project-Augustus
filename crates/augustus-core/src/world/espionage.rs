@@ -257,6 +257,18 @@ impl World {
         for key in invalid {
             self.remove_spy_network(&key);
         }
+        let revoked: Vec<_> = self
+            .espionage
+            .privileges
+            .keys()
+            .filter(|tag| !self.owned_land.contains_key(*tag))
+            .cloned()
+            .collect();
+        for tag in revoked {
+            self.espionage.privileges.remove(&tag);
+            self.invalidate_covert_quotes(&tag);
+        }
+        self.end_landless_operations(date);
     }
 
     pub(super) fn settle_monthly_espionage(&mut self, date: GameDate) {

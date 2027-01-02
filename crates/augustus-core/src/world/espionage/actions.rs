@@ -8,6 +8,13 @@ use crate::{
 };
 use std::{cell::LazyCell, collections::BTreeMap};
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum CovertReview {
+    Daily,
+    Monthly,
+    LandLoss,
+}
+
 impl From<crate::DiplomacyError> for SpyError {
     fn from(_: crate::DiplomacyError) -> Self {
         Self::Script
@@ -882,11 +889,43 @@ impl World {
         }
     }
 
+    pub(super) fn end_landless_operations(&mut self, date: GameDate) {
+        self.review_covert_operations(date, CovertReview::LandLoss);
+    }
+
     pub(in crate::world) fn settle_covert_operations(&mut self, date: GameDate, monthly: bool) {
+        self.review_covert_operations(
+            date,
+            if monthly {
+                CovertReview::Monthly
+            } else {
+                CovertReview::Daily
+            },
+        );
+    }
+
+    fn review_covert_operations(&mut self, date: GameDate, review: CovertReview) {
         if self.espionage.operations.is_empty() {
             return;
         }
-        let operations = std::mem::take(&mut self.espionage.operations);
+        let land_loss = review == CovertReview::LandLoss;
+        let operations = if land_loss {
+            // 先取出本次灭国使之失效的行动，保留其他行动对同省宣称的引用。
+            let land = &self.owned_land;
+            self.espionage
+                .operations
+                .extract_if(.., |_, op| {
+                    let lost_beneficiary = matches!(&op.effect,
+                        E::Claims { beneficiary, .. } if !land.contains_key(beneficiary));
+                    lost_beneficiary
+                        || [&op.actor, &op.target, &op.host]
+                            .into_iter()
+                            .any(|tag| !land.contains_key(tag))
+                })
+                .collect()
+        } else {
+            std::mem::take(&mut self.espionage.operations)
+        };
         let rules = self.espionage.rules;
         for (id, mut op) in operations {
             if let E::Claims {
@@ -908,7 +947,7 @@ impl World {
                         .get_mut(&op.target)
                         .filter(|s| s.overlord == op.host)
                     {
-                        if !retain && !*winding_down && *amount > 0 {
+                        if !land_loss && !retain && !*winding_down && *amount > 0 {
                             *winding_down = true;
                             let months = amount.div_ceil(rules.agitation_per_month.max(1));
                             op.expires_on =
@@ -918,7 +957,7 @@ impl World {
                         let before = *amount;
                         if !retain {
                             *amount = 0
-                        } else if monthly && date > op.started_on {
+                        } else if review == CovertReview::Monthly && date > op.started_on {
                             *amount = if *winding_down {
                                 amount.saturating_sub(rules.agitation_per_month.max(1))
                             } else {
@@ -929,9 +968,13 @@ impl World {
                             retain = !*winding_down || *amount > 0;
                         }
                         if before != *amount {
-                            tie.liberty_delta = tie
-                                .liberty_delta
-                                .saturating_add(i16::from(*amount) - i16::from(before));
+                            let delta = i16::from(*amount) - i16::from(before);
+                            if land_loss {
+                                // 脚本可能已把合计写到下限，终止时仍须满足外交存档范围。
+                                tie.adjust_liberty_delta(delta);
+                            } else {
+                                tie.liberty_delta = tie.liberty_delta.saturating_add(delta);
+                            }
                             self.change_log.country(D::DIPLOMACY, &op.target);
                         }
                     }
@@ -941,6 +984,14 @@ impl World {
                     provinces,
                 } if !retain => {
                     for &p in provinces.iter() {
+                        if land_loss
+                            && self.espionage.operations.values().any(|other| {
+                                matches!(&other.effect, E::Claims { beneficiary: owner, provinces }
+                                    if owner == beneficiary && provinces.contains(&p))
+                            })
+                        {
+                            continue;
+                        }
                         if !self.diplomacy.has_permanent_claim(beneficiary, p)
                             && let Some(claims) = self.diplomacy.claims.get_mut(beneficiary)
                         {

@@ -1380,6 +1380,14 @@ fn landless_spies_only_retire_at_a_successful_command_boundary() {
     let date = day(1).checked_add_days(2).unwrap();
     let ab = NetworkKey::new("AAA", "BBB");
     w.adjust_spy_network(&ab, 12345).unwrap();
+    w.set_covert_privileges(
+        "BBB",
+        CovertPrivileges {
+            claim_states: true,
+            ..Default::default()
+        },
+    )
+    .unwrap();
     let slot = w
         .start_spy_mission("AAA", "BBB", BuildSpyNetwork, day(1))
         .unwrap();
@@ -1390,6 +1398,7 @@ fn landless_spies_only_retire_at_a_successful_command_boundary() {
     assert_eq!(same.spy_network(&ab), before.spy_network(&ab));
     assert_eq!(same.spy_slot("AAA", "BBB", BuildSpyNetwork), Some(slot));
     assert_eq!(same.covert_revision("AAA"), before.covert_revision("AAA"));
+    assert!(same.capture_espionage().privileges["BBB"].claim_states);
 
     w.execute(decide("lose"), date).unwrap();
     assert!(!w.is_playable_country("BBB"));
@@ -1406,6 +1415,7 @@ fn landless_spies_only_retire_at_a_successful_command_boundary() {
             before.country_instance("BBB")
         );
         assert!(state.capture_espionage().networks.is_empty());
+        assert!(!state.capture_espionage().privileges.contains_key("BBB"));
         assert_eq!(state.spy_slot("AAA", "BBB", BuildSpyNetwork), None);
         assert_eq!(
             state.covert_revision("AAA"),
@@ -1436,6 +1446,16 @@ fn landless_spies_follow_the_surviving_identity_and_roll_back_with_effects() {
         w.start_spy_mission(actor, target, BuildSpyNetwork, date)
             .unwrap();
     }
+    w.set_covert_privileges("BBB", CovertPrivileges::default())
+        .unwrap();
+    w.set_covert_privileges(
+        "CCC",
+        CovertPrivileges {
+            claim_states: true,
+            ..Default::default()
+        },
+    )
+    .unwrap();
     let before = serde_json::to_value(w.capture_espionage()).unwrap();
     assert!(w.execute(decide("fail"), date).is_err());
     assert_eq!(serde_json::to_value(w.capture_espionage()).unwrap(), before);
@@ -1443,6 +1463,7 @@ fn landless_spies_follow_the_surviving_identity_and_roll_back_with_effects() {
     assert!(w.identity_events().is_empty());
     w.execute(decide("form"), date).unwrap();
     assert!(w.was_tag("BBB", "CCC"));
+    assert!(w.capture_espionage().privileges["BBB"].claim_states);
     assert_eq!(w.capture_espionage().networks.len(), 2);
     assert_eq!(w.capture_espionage().assignments.len(), 2);
     for (actor, target, value) in [("AAA", "BBB", 3000), ("BBB", "AAA", 4000)] {
@@ -1521,10 +1542,25 @@ fn landless_spies_restore_with_covert_rights_or_an_active_operation() {
         } else {
             act(&mut w, K::InfiltrateAdministration, S::None);
         }
-        w.restore_espionage(w.capture_espionage(), day(1)).unwrap();
+        w.set_covert_privileges(
+            "DDD",
+            CovertPrivileges {
+                claim_states: true,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let mut invalid = w.capture_espionage();
+        invalid.networks.clear();
+        w.restore_espionage(invalid.clone(), day(1)).unwrap();
         w.absorb_country_provinces("CCC", "AAA", crate::AbsorptionCause::Inheritance, day(1))
             .unwrap();
         let snapshot = w.capture_espionage();
+        assert!(snapshot.privileges["DDD"].claim_states);
+        assert_eq!(
+            w.restore_espionage(invalid, day(1)),
+            Err(SpyError::InvalidState)
+        );
         assert!(snapshot.networks.is_empty());
         assert!(snapshot.assignments.is_empty());
         assert_eq!(
@@ -1556,4 +1592,125 @@ fn landless_spies_cannot_leave_agitation_on_an_unrelated_subject() {
         w.diplomacy.subject("CCC").unwrap().liberty_delta,
         raised - 1
     );
+}
+
+#[test]
+fn landless_spies_preserve_other_claim_sources() {
+    use crate::espionage::CovertEffect;
+    let mut w = frontier();
+    let mut d = w.diplomacy().clone();
+    d.add_subject("AAA", "CCC", crate::SubjectKind::Vassal);
+    w = w.with_diplomacy(d);
+    w.set_covert_privileges(
+        "AAA",
+        CovertPrivileges {
+            claim_states: true,
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    act(
+        &mut w,
+        K::ClaimState,
+        S::Area {
+            area: "plain".into(),
+            beneficiary: "CCC".into(),
+        },
+    );
+    let mut lost_beneficiary = w.clone();
+    lost_beneficiary
+        .absorb_country_provinces("DDD", "CCC", crate::AbsorptionCause::Inheritance, day(1))
+        .unwrap();
+    assert!(lost_beneficiary.capture_espionage().operations.is_empty());
+    assert!(lost_beneficiary.capture_espionage().privileges["AAA"].claim_states);
+    lost_beneficiary
+        .restore_espionage(lost_beneficiary.capture_espionage(), day(1))
+        .unwrap();
+    let mut expired = w.clone();
+    expired
+        .absorb_country_provinces("DDD", "AAA", crate::AbsorptionCause::Inheritance, day(1))
+        .unwrap();
+    assert!(!expired.diplomacy.has_claim("CCC", 2));
+    let mut saved = w.capture_espionage();
+    let mut overlap = saved.operations[0].clone();
+    let CovertEffect::Claims { provinces, .. } = &mut overlap.effect else {
+        unreachable!()
+    };
+    assert!(provinces.contains(&2) && provinces.contains(&4));
+    provinces.retain(|&p| p == 2);
+    saved.serial += 1;
+    overlap.id = saved.serial;
+    overlap.actor = "DDD".into();
+    saved.operations.push(overlap);
+    w.restore_espionage(saved, day(1)).unwrap();
+    w.diplomacy
+        .permanent_claims
+        .entry("CCC".into())
+        .or_default()
+        .insert(4);
+    w.absorb_country_provinces("DDD", "AAA", crate::AbsorptionCause::Inheritance, day(1))
+        .unwrap();
+    assert!(w.diplomacy.has_claim("CCC", 2));
+    assert!(w.diplomacy.has_claim("CCC", 4));
+    assert_eq!(w.capture_espionage().operations.len(), 1);
+    w.restore_espionage(w.capture_espionage(), day(1)).unwrap();
+}
+
+#[test]
+fn landless_spies_remove_only_the_recorded_agitation_after_script_changes() {
+    use crate::script::{EffectStmt, ScopeContext};
+    let mut w = frontier();
+    let mut d = w.diplomacy().clone();
+    d.add_subject("BBB", "CCC", crate::SubjectKind::Vassal);
+    w = w.with_diplomacy(d);
+    let order = w
+        .quote_covert("AAA", "CCC", K::AgitateForLiberty, S::None, day(1))
+        .unwrap();
+    w.execute_covert("AAA", &order, day(1), None).unwrap();
+    // An accepted snapshot can have overlapping sources even though a second order is refused.
+    let mut saved = w.capture_espionage();
+    let mut second = saved.operations[0].clone();
+    saved.serial += 1;
+    second.id = saved.serial;
+    second.actor = "DDD".into();
+    saved.operations.push(second);
+    w.restore_espionage(saved, day(1)).unwrap();
+    month_start(&mut w, 2);
+    assert_eq!(w.diplomacy.subject("CCC").unwrap().liberty_delta, 2);
+    let date = day(2).checked_add_days(1).unwrap();
+    for (add, expected) in [(7, 8), (100, 99), (-110, -100)] {
+        let mut branch = w.clone();
+        branch
+            .script_change(
+                &ScopeContext::country("CCC"),
+                &EffectStmt::AddLibertyDesire(add),
+                date,
+                None,
+            )
+            .unwrap();
+        branch
+            .absorb_country_provinces("DDD", "AAA", crate::AbsorptionCause::Inheritance, date)
+            .unwrap();
+        assert_eq!(
+            branch.diplomacy.subject("CCC").unwrap().liberty_delta,
+            expected
+        );
+        let state = branch.capture_espionage();
+        assert_eq!(state.operations.len(), 1);
+        assert_eq!(state.operations[0].actor, "DDD");
+        branch.restore_espionage(state, date).unwrap();
+        branch.reconcile_landless_spies(date);
+        let restored = crate::SavedGame::capture(&branch, &Simulation::new(date), "DDD")
+            .restore(&w)
+            .unwrap();
+        assert_eq!(
+            restored
+                .world
+                .diplomacy
+                .subject("CCC")
+                .unwrap()
+                .liberty_delta,
+            expected
+        );
+    }
 }
