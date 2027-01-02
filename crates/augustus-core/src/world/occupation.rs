@@ -37,6 +37,10 @@ impl ArmiesByProvince {
         Self(stationed)
     }
 
+    pub(super) fn groups(&self) -> impl Iterator<Item = &[(u32, u32)]> {
+        self.0.chunk_by(|a, b| a.0 == b.0)
+    }
+
     pub(super) fn at<'a>(
         &'a self,
         world: &'a World,

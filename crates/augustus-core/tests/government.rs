@@ -700,6 +700,39 @@ fn world_government_state_reads_effective_rank_attributes_abilities_and_modifier
 }
 
 #[test]
+fn reform_modifier_candidates_follow_replaced_definitions_and_live_conditions() {
+    let world = world_with_governments();
+    let read = |world: &World, tag: &str| government_flat(world, tag, K::Merchants);
+    let mut rules = world.government_rules().clone();
+    rules.reforms.remove("gamma_reform");
+    rules.reforms.get_mut("delta_reform").unwrap().modifiers =
+        vec![(K::Merchants, ModifierValue::Flat(Money::ONE))];
+    let missing = world.with_government_rules(rules.clone());
+    assert!(read(&missing, "AAA").1.is_empty());
+    assert_eq!(read(&missing, "BBB").0, Money::ONE);
+
+    // 轻量装配可按引用键替换定义。不要拿输出来源 ID 当查找键，也不要提前求条件。
+    let mut replacement = reform("replacement");
+    let mut grant = conditional(T::Tag("AAA".into()));
+    grant.modifiers = vec![(K::Merchants, ModifierValue::Flat(Money::from(-2)))];
+    replacement.conditionals.push(grant);
+    rules.reforms.insert("gamma_reform".into(), replacement);
+    let active = missing.clone().with_government_rules(rules);
+    assert_eq!(
+        read(&active, "AAA"),
+        (
+            Money::from(-2),
+            vec![ModifierSource::GovernmentReform {
+                id: "replacement".into()
+            }]
+        )
+    );
+    assert!(read(&active, "HHH").1.is_empty());
+    let removed = active.with_government_rules(missing.government_rules().clone());
+    assert!(read(&removed, "AAA").1.is_empty());
+}
+
+#[test]
 fn quote_government_reform_orders_costs_availability_and_projects_progress() {
     let world = world_with_governments();
     let date = day(1450, 1, 2);
@@ -1124,6 +1157,109 @@ fn monthly_world() -> World {
     })
     .with_government_rules(rules)
     .with_government_history(histories)
+}
+
+#[test]
+fn monthly_progress_reads_after_autonomy_and_before_any_progress_write() {
+    use augustus_core::script::{CompareOp, ScopeRef};
+
+    let base = monthly_world();
+    let mut rules = base.government_rules().clone();
+    let mut loss = conditional(T::And(vec![
+        T::Tag("A01".into()),
+        T::Compare(Metric::AdmPower, CompareOp::Eq, 5),
+        T::Scope(
+            ScopeRef::CountryTag("A00".into()),
+            Box::new(T::Compare(
+                Metric::GovernmentReformProgress,
+                CompareOp::Eq,
+                0,
+            )),
+        ),
+    ]));
+    loss.modifiers = vec![(K::MonthlyReformProgress, ModifierValue::Flat(-Money::ONE))];
+    rules
+        .reforms
+        .get_mut("neutral_reform")
+        .unwrap()
+        .conditionals
+        .push(loss);
+
+    for count in [5, 40] {
+        let mut countries = Vec::new();
+        let mut provinces = BTreeMap::new();
+        let mut histories = BTreeMap::new();
+        for i in (0..count).rev() {
+            let tag = format!("A{i:02}");
+            let mut country = Country::new(tag.clone());
+            country.government = base.country("HIGH").unwrap().government.clone();
+            let mut row = base.government_history("HIGH").unwrap().clone();
+            match i {
+                1 => {
+                    country.monarch = Some(CourtPerson {
+                        name: "Ruler".into(),
+                        adm: 2,
+                        dip: 3,
+                        mil: 4,
+                        dynasty: None,
+                        birth_date: None,
+                        female: false,
+                        culture: None,
+                        religion: None,
+                    });
+                    country.reform_progress_milli = 1;
+                    row.remainder = 1;
+                }
+                2 => country.reform_progress_milli = i64::MAX,
+                3 => row.remainder = -1,
+                _ => {}
+            }
+            provinces.insert(i + 1, owned_province(&tag, (10, 0, 0), 50_000));
+            histories.insert(tag, row);
+            countries.push(country);
+        }
+        let mut world = World::new(
+            countries,
+            provinces,
+            1..=count,
+            [],
+            common::military_rules(),
+            [],
+        )
+        .unwrap()
+        .with_politics_rules(PoliticsRules {
+            autonomy_peace_decay_milli: 25_000,
+            ..Default::default()
+        })
+        .with_government_rules(rules.clone())
+        .with_government_history(histories);
+        Simulation::new(day(1450, 1, 31)).advance_days(&mut world, 1, None);
+        let progress = |tag| {
+            (
+                world.country(tag).unwrap().reform_progress_milli,
+                world.government_history(tag).unwrap().remainder,
+            )
+        };
+        // 政治阶段先结算君主点并把自治降到 25%。A01 仍读取 A00 的旧余额。
+        assert_eq!(world.country("A01").unwrap().monarch_power.adm, 5);
+        assert_eq!(world.province_effective_autonomy_milli(1), Some(25_000));
+        assert_eq!(progress("A00"), (666, 8_000));
+        assert_eq!(progress("A01"), (0, 0));
+        assert_eq!(progress("A02"), (i64::MAX, 0));
+        assert_eq!(progress("A03"), (0, -1));
+        assert_eq!(progress("A04"), (666, 8_000));
+        assert_eq!(
+            world
+                .government_diagnostics()
+                .iter()
+                .map(|d| (d.tag.as_str(), d.code.as_str()))
+                .collect::<Vec<_>>(),
+            [
+                ("A02", "government.overflow"),
+                ("A03", "government.invalid_remainder")
+            ]
+        );
+    }
 }
 
 #[test]
@@ -2145,6 +2281,11 @@ fn government_runtime_triggers_resolve_flags_mechanics_and_unknown_under_not() {
         );
     }
     let world = world_with_governments().with_government_rules(rules);
+    assert_eq!(world.government_flag("MISSING", "revolutionary"), None);
+    assert_eq!(world.government_flag("NOGOV", "revolutionary"), Some(false));
+    assert_eq!(world.government_flag("NOGOV", "unknown_flag"), None);
+    assert_eq!(world.has_ability("MISSING", "open_mech"), None);
+    assert_eq!(world.has_government_mechanic("MISSING", "open_mech"), None);
     let eval = Evaluator::new(&world, day(1450, 1, 2), None);
     let aaa = ScopeContext::country("AAA");
     let gap = ScopeContext::country("GAP");
@@ -4453,7 +4594,11 @@ fn mechanic_modifier_prefilter_matches_conditional_reference_and_key_scope() {
         let mut cond = conditional(T::Always(true));
         cond.government_abilities = vec!["alpha".into()];
         base.conditionals.push(cond);
-    });
+    })
+    .with_government_history(BTreeMap::from([(
+        "AAA".to_owned(),
+        history(&[], &["base_mech"]),
+    )]));
     let date = day(1450, 1, 1);
     let values = |world: &World, tag: &str, key: K| -> Vec<ModifierValue> {
         world
@@ -4476,6 +4621,7 @@ fn mechanic_modifier_prefilter_matches_conditional_reference_and_key_scope() {
     // 声明窗口不输出的键与没有政府/引用的国家不产生机制来源。
     assert!(values(&world, "AAA", K::Diplomats).is_empty());
     assert!(values(&world, "BBB", K::MaxAbsolutism).is_empty());
+    let opening = world.clone();
     // 资源状态变化后下一次读取立即按新值重算，不保留上次结果。
     world
         .change_government_power(
@@ -4503,6 +4649,31 @@ fn mechanic_modifier_prefilter_matches_conditional_reference_and_key_scope() {
     assert_eq!(
         values(&world, "AAA", K::MaxAbsolutism),
         vec![ModifierValue::Flat(Money::from(10))]
+    );
+    let restored = SavedGame::capture(&world, &Simulation::new(date), "AAA")
+        .restore(&opening)
+        .unwrap()
+        .world;
+    assert_eq!(
+        values(&restored, "AAA", K::MaxAbsolutism),
+        values(&world, "AAA", K::MaxAbsolutism)
+    );
+    let declared = restored.government_rules().clone();
+    let mut missing = declared.clone();
+    missing.mechanics.remove("alpha");
+    let revoked = restored.with_government_rules(missing);
+    assert!(values(&revoked, "AAA", K::MaxAbsolutism).is_empty());
+    let reinstated = revoked.with_government_rules(declared);
+    assert_eq!(
+        reinstated
+            .power_balance("AAA", "alpha", "p_scale", date, None)
+            .unwrap()
+            .value_milli,
+        5_000
+    );
+    assert_eq!(
+        values(&reinstated, "AAA", K::MaxAbsolutism),
+        values(&world, "AAA", K::MaxAbsolutism)
     );
 }
 

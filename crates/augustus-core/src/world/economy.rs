@@ -15,7 +15,7 @@ use crate::{
     economy::AnnualBudget,
 };
 
-use super::{World, prosperity::LandMonth, trade_companies::RegionCache};
+use super::{World, politics::Garrisons, prosperity::LandMonth, trade_companies::RegionCache};
 mod revenue;
 use revenue::Revenue;
 
@@ -73,10 +73,8 @@ struct RecruitBudgetInputs<'a> {
 pub(super) enum RecruitBudget {
     Pending,
     AtLimit,
-    Available {
-        monthly_tax: Money,
-        monthly_maintenance: Money,
-    },
+    MaintenanceExceedsTax,
+    Available,
 }
 
 #[derive(Clone, Copy)]
@@ -357,10 +355,11 @@ impl World {
                 .large_colonial_modifiers
                 .iter()
                 .any(|(modifier_key, _)| *modifier_key == key)
+            && let Some(subjects) = self.diplomacy.subjects_of(tag)
         {
-            for (colony, tie) in &self.diplomacy.subjects {
-                if tie.overlord != tag
-                    || tie.kind != SubjectKind::Colony
+            for colony in &subjects.ordinary {
+                let tie = &self.diplomacy.subjects[colony];
+                if tie.kind != SubjectKind::Colony
                     || self
                         .economy_rules
                         .subject_benefits
@@ -450,13 +449,14 @@ impl World {
             );
         }
         let inputs: Vec<_> = by_country.into_iter().collect();
+        let garrisons = Garrisons::default();
         per_owner(
             &inputs,
             32,
             BatchSize::Ordinary,
             |(_, provinces)| 1 + provinces.len(),
             |(tag, provinces)| {
-                let revenue = Revenue::new(self, Some(tag), None);
+                let revenue = Revenue::new(self, Some(tag), None).with_garrisons(&garrisons);
                 let mut annual = self.country_flat(tag, ModifierKey::GlobalTaxIncome);
                 for id in provinces {
                     annual += revenue.active_tax(*id);
@@ -590,7 +590,7 @@ impl World {
 
     /// 属国费用只取实收税基。月结预测沿用财政余量，脚本估算直接按年税除以十二。
     fn annual_tax_only(&self, tag: &str) -> AnnualBudget {
-        let revenue = Revenue::new(self, Some(tag), None);
+        let revenue = Revenue::new(self, Some(tag), None).with_unrest();
         let mut tax = self.country_flat(tag, ModifierKey::GlobalTaxIncome);
         for id in self.territory_ids(tag) {
             if self.province_tax_country(id) == Some(tag) {
@@ -657,7 +657,9 @@ impl World {
             }
         };
         let regions = RegionCache::new(self);
-        let revenue = Revenue::new(self, Some(tag), Some(&regions)).for_month(month);
+        let revenue = Revenue::new(self, Some(tag), Some(&regions))
+            .for_month(month)
+            .with_unrest();
         for id in self.territory_ids(tag) {
             if self.province_tax_country(id) == Some(tag) {
                 revenue.add(id, &mut budget);
@@ -762,6 +764,7 @@ impl World {
             BatchSize::Ordinary
         };
         let regions = RegionCache::new(self);
+        let garrisons = Garrisons::default();
         per_owner(
             &inputs,
             32,
@@ -770,7 +773,9 @@ impl World {
             |(tag, sources)| {
                 let mut budget = self
                     .initial_annual_budget(tag, maintenance.get(*tag).copied().unwrap_or_default());
-                let revenue = Revenue::new(self, Some(tag), Some(&regions)).for_month(month);
+                let revenue = Revenue::new(self, Some(tag), Some(&regions))
+                    .for_month(month)
+                    .with_garrisons(&garrisons);
                 for &id in &sources.income_provinces {
                     revenue.add(id, &mut budget);
                 }
@@ -837,7 +842,7 @@ impl World {
         inputs
     }
 
-    /// 按国家计算招募预算。各省年税先求和、再除以 12，与完整月预算的舍入一致。
+    /// 按国家计算招募限制，只保留决策所需的首个拒绝原因。
     pub(super) fn recruit_budgets<'a>(
         &'a self,
         tags: impl IntoIterator<Item = &'a str>,
@@ -865,6 +870,7 @@ impl World {
             }
         }
         let inputs: Vec<_> = inputs.into_iter().collect();
+        let garrisons = Garrisons::default();
         let limits = self.force_limits(
             ForceLimit::Land,
             inputs
@@ -892,7 +898,7 @@ impl World {
                     if sources.fielded >= limit {
                         RecruitBudget::AtLimit
                     } else {
-                        self.recruit_finances(tag, limit, &sources.armies)
+                        self.recruit_finances(tag, limit, &sources.armies, &garrisons)
                     }
                 };
                 ((*tag).to_owned(), budget)
@@ -900,23 +906,68 @@ impl World {
         )
     }
 
-    fn recruit_finances(&self, tag: &str, limit: u64, armies: &[&Army]) -> RecruitBudget {
-        let monthly = Money::from(12);
-        let revenue = Revenue::new(self, Some(tag), None);
-        let annual_tax: Money = self
-            .territory_ids(tag)
-            .filter(|&id| self.province_tax_country(id) == Some(tag))
-            .map(|id| revenue.active_tax(id))
-            .sum();
+    fn recruit_finances(
+        &self,
+        tag: &str,
+        limit: u64,
+        armies: &[&Army],
+        garrisons: &Garrisons,
+    ) -> RecruitBudget {
         let upkeep = self.army_cost_from(tag, limit, armies.iter().copied());
-        RecruitBudget::Available {
-            monthly_tax: (annual_tax + self.country_flat(tag, ModifierKey::GlobalTaxIncome))
-                / monthly,
-            monthly_maintenance: (upkeep.total_annual() + self.annual_officer_cost(tag)) / monthly
-                + self
-                    .monthly_state_maintenance(tag)
-                    .expect("registered owner"),
+        let monthly = (upkeep.total_annual() + self.annual_officer_cost(tag)) / Money::from(12)
+            + self
+                .monthly_state_maintenance(tag)
+                .expect("registered owner");
+        if self.recruitment_tax_covers(tag, monthly, garrisons) {
+            RecruitBudget::Available
+        } else {
+            RecruitBudget::MaintenanceExceedsTax
         }
+    }
+
+    // Revenue::tax 的税基为无符号值，税率与自治系数均有零下限。只需知道能否
+    // 覆盖军费，仍按省序累加、最后加可能为负的固定税额，再按原顺序折月。
+    pub(super) fn recruitment_tax_covers(
+        &self,
+        tag: &str,
+        monthly: Money,
+        garrisons: &Garrisons,
+    ) -> bool {
+        let flat = self.country_flat(tag, ModifierKey::GlobalTaxIncome);
+        let covers = |tax: Money| (tax + flat) / Money::from(12) >= monthly;
+        if covers(Money::ZERO) {
+            return true;
+        }
+        let revenue = Revenue::new(self, Some(tag), None).with_garrisons(garrisons);
+        let mut tax = Money::ZERO;
+        self.territory_ids(tag)
+            .filter(|&id| self.province_tax_country(id) == Some(tag))
+            .any(|id| {
+                tax += revenue.active_tax(id);
+                covers(tax)
+            })
+    }
+
+    // 按下单时的世界重取费用。月结对基础和超额两项分别计余数，不能以
+    // recruit_finances 的普通折月军费替代，也不能沿用和约或委任前的数值。
+    pub(super) fn recruitment_cash_reserve(
+        &self,
+        tag: &str,
+        date: GameDate,
+        projected: Money,
+    ) -> Option<Money> {
+        let upkeep = self.country_army_cost(tag, None);
+        let current = self.countries[tag]
+            .finances
+            .budget_for_settlement(AnnualBudget {
+                base_maintenance: upkeep.base_annual + self.annual_officer_cost(tag),
+                excess_maintenance: upkeep.excess_annual,
+                ..Default::default()
+            });
+        let extra = projected.checked_sub(current.army_maintenance)?;
+        extra
+            .checked_mul(Money::from(12))?
+            .checked_add(self.reinforcement_cost_ceiling(tag, date)?)
     }
 
     pub(super) fn refresh_operating_costs(&self, tag: &str, limit: u64, budget: &mut AnnualBudget) {
@@ -953,7 +1004,7 @@ impl World {
                 month.as_ref(),
             )
         };
-        let trade = || self.trade_incomes();
+        let trade = || self.monthly_trade_incomes();
         // The preparation stage already runs in the shared pool for large worlds.
         let (mut budgets, income) = if rayon::current_thread_index().is_some() {
             rayon::join(domestic, trade)
@@ -1264,7 +1315,7 @@ impl World {
             .and_then(|good| goods.get(good));
         let good = good.copied().unwrap_or_default();
         let mut extra = ModifierAccumulator::new(key);
-        self.collect_timed_province_modifiers(id, key, &mut extra);
+        self.collect_timed_province_modifiers_with(id, key, &mut extra, None);
         self.collect_building_modifiers(province, key, &mut extra);
         if apply_company {
             self.collect_company_modifiers(id, key, &mut extra, None);

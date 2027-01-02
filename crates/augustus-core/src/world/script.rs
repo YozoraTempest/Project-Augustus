@@ -18,6 +18,9 @@ use std::{
     sync::Arc,
 };
 
+// 仅供同一只读世界、同一国家的连续修正键借用。缺项也复用，条目仍按键读取。
+pub(super) type TimedInputs<'a> = std::cell::OnceCell<[Option<&'a Vec<TimedModifier>>; 3]>;
+
 impl World {
     pub fn with_script_colonial_regions(mut self, names: &BTreeMap<u32, String>) -> Self {
         for (&id, name) in names {
@@ -57,9 +60,15 @@ impl World {
 
     pub fn with_script_catalog(mut self, catalog: impl Into<Arc<ScriptCatalog>>) -> Self {
         self.modifier_keys.faith.take();
+        self.modifier_keys.sources.take();
         self.script_catalog = catalog.into();
         self.script_index = Arc::new(ScriptIndex::new(&self.script_catalog));
         self
+    }
+
+    pub(super) fn modifier_definitions_mut(&mut self) -> &mut BTreeMap<String, ModifierDef> {
+        self.modifier_keys.sources.take();
+        &mut Arc::make_mut(&mut self.script_catalog).modifiers
     }
 
     pub fn with_initial_country_flags(mut self, flags: BTreeMap<String, BTreeSet<String>>) -> Self {
@@ -132,7 +141,7 @@ impl World {
         self.province_name_override(id)
     }
     pub fn script_state(&self) -> &ScriptState {
-        &self.script_state
+        self.script_state.public()
     }
 
     pub(crate) fn script_culture_group(&self, c: &str) -> Option<&str> {
@@ -143,14 +152,14 @@ impl World {
         self.religion_rules.group_of(r)
     }
 
-    fn collect_timed(
+    fn collect_timed_row(
         &self,
-        items: Option<&Vec<TimedModifier>>,
+        items: &[TimedModifier],
         scope: ModifierScope,
         key: ModifierKey,
         out: &mut ModifierAccumulator,
     ) {
-        for m in items.into_iter().flatten() {
+        for m in items {
             if let Some(&value) = self
                 .script_catalog
                 .modifiers
@@ -166,47 +175,59 @@ impl World {
         }
     }
 
-    pub(super) fn collect_timed_country_modifiers(
-        &self,
+    pub(super) fn collect_timed_country_modifiers<'a>(
+        &'a self,
         t: &str,
         k: ModifierKey,
+        sources: &super::sources::Sources,
         out: &mut ModifierAccumulator,
+        inputs: Option<&TimedInputs<'a>>,
     ) {
-        for (id, def) in self.ruler_traits(t) {
-            if let Some(&value) = def.modifiers.get(&k) {
-                out.push(ModifierEntry {
-                    scope: ModifierScope::Country,
-                    source: ModifierSource::TimedModifier { id: id.into() },
-                    value,
-                });
-            }
+        if !sources.ruler_trait && !sources.timed {
+            return;
         }
-        self.collect_timed(
-            self.officeholder(t, crate::court::Role::Ruler)
-                .map(|p| &p.modifiers),
-            ModifierScope::Country,
-            k,
-            out,
-        );
-        self.collect_timed(
-            self.revolutionary_ruler_modifiers(t),
-            ModifierScope::Country,
-            k,
-            out,
-        );
-        self.collect_timed(
-            self.script_state.country_modifiers.get(t),
-            ModifierScope::Country,
-            k,
-            out,
-        )
+        // 特质键始终按当前宫廷及摄政状态重取特质。
+        let rows = if !sources.ruler_trait
+            && let Some(rows) = inputs.and_then(TimedInputs::get)
+        {
+            *rows
+        } else {
+            let (ruler, traits) = self.ruler_effects(t);
+            if sources.ruler_trait {
+                for (id, def) in traits {
+                    if let Some(&value) = def.modifiers.get(&k) {
+                        out.push(ModifierEntry {
+                            scope: ModifierScope::Country,
+                            source: ModifierSource::TimedModifier { id: id.into() },
+                            value,
+                        });
+                    }
+                }
+            }
+            if !sources.timed {
+                return;
+            }
+            let rows = [
+                ruler.map(|p| &p.modifiers),
+                self.revolutionary_ruler_modifiers(t),
+                self.script_state.country_modifiers.get(t),
+            ];
+            if let Some(input) = inputs {
+                let _ = input.set(rows);
+            }
+            rows
+        };
+        for row in rows.into_iter().flatten() {
+            self.collect_timed_row(row, ModifierScope::Country, k, out);
+        }
     }
 
-    pub(super) fn collect_timed_province_modifiers(
+    pub(super) fn collect_timed_province_modifiers_with(
         &self,
         id: u32,
         k: ModifierKey,
         out: &mut ModifierAccumulator,
+        row: Option<&[TimedModifier]>,
     ) {
         if k == ModifierKey::LocalUnrest
             && self.revolution_enabled()
@@ -223,12 +244,15 @@ impl World {
                 value: crate::ModifierValue::Flat(Money::new(i64::from(points.0) * 25, 7)),
             });
         }
-        self.collect_timed(
-            self.script_state.province_modifiers.get(&id),
-            ModifierScope::Province,
-            k,
-            out,
-        )
+        let items = row.unwrap_or_else(|| self.timed_province_row(id));
+        self.collect_timed_row(items, ModifierScope::Province, k, out)
+    }
+
+    pub(super) fn timed_province_row(&self, id: u32) -> &[TimedModifier] {
+        self.script_state
+            .province_modifiers
+            .get(&id)
+            .map_or(&[], Vec::as_slice)
     }
 
     pub(crate) fn expire_script_modifiers(
@@ -1660,22 +1684,32 @@ impl World {
             return Ok(());
         }
         if let SetCountryFlag(f) | ClrCountryFlag(f) = e {
-            let dates = &mut self.script_state.country_flag_dates;
+            // 开局旗标可能没有日期，跨日重设也要更新日期。空行在清除时仍须移除。
+            let dates = self.script_state.country_flag_dates.get(t);
+            let flags = || self.script_state.country_flags.get(t);
             if matches!(e, SetCountryFlag(_)) {
-                dates.row(t).insert(f.clone(), date);
-            } else if let Some(flags) = dates.get_mut(t) {
-                flags.remove(f);
-                if flags.is_empty() {
-                    dates.remove(t);
+                if dates.and_then(|row| row.get(f)) != Some(&date)
+                    || !flags().is_some_and(|row| row.contains(f))
+                {
+                    let state = &mut *self.script_state;
+                    state.country_flag_dates.row(t).insert(f.clone(), date);
+                    state.country_flags.row(t).insert(f.clone());
                 }
-            }
-            let flags = &mut self.script_state.country_flags;
-            if matches!(e, SetCountryFlag(_)) {
-                flags.row(t).insert(f.clone());
-            } else if let Some(row) = flags.get_mut(t) {
-                row.remove(f);
-                if row.is_empty() {
-                    flags.remove(t);
+            } else if dates.is_some_and(|row| row.is_empty() || row.contains_key(f))
+                || flags().is_some_and(|row| row.is_empty() || row.contains(f))
+            {
+                let state = &mut *self.script_state;
+                if let Some(row) = state.country_flag_dates.get_mut(t) {
+                    row.remove(f);
+                    if row.is_empty() {
+                        state.country_flag_dates.remove(t);
+                    }
+                }
+                if let Some(row) = state.country_flags.get_mut(t) {
+                    row.remove(f);
+                    if row.is_empty() {
+                        state.country_flags.remove(t);
+                    }
                 }
             }
             self.change_log.country(D::SCRIPT, t);

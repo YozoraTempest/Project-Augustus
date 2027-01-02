@@ -33,11 +33,15 @@ impl World {
     pub fn country_instance(&self, tag: &str) -> CountryInstance {
         CountryInstance {
             tag: tag.into(),
-            generation: if self.shadow_target.is_some() {
-                self.projected_generation(tag).unwrap_or(1)
-            } else {
-                self.identity.generation(tag)
-            },
+            generation: self.country_generation(tag),
+        }
+    }
+
+    pub(super) fn country_generation(&self, tag: &str) -> u64 {
+        if self.shadow_target.is_some() {
+            self.projected_generation(tag).unwrap_or(1)
+        } else {
+            self.identity.generation(tag)
         }
     }
 

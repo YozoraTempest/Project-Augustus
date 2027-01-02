@@ -809,6 +809,18 @@ impl ModifierAccumulator {
         Self(modifier::ModifierAccumulator::new(key))
     }
 
+    pub(crate) fn entries(&self) -> &[ModifierEntry] {
+        self.0.entries()
+    }
+
+    pub(crate) fn finish_with_local(&self, local: &Self) -> ModifierBreakdown {
+        let mut combined = self.clone();
+        for entry in local.entries() {
+            combined.push(entry.clone());
+        }
+        combined.finish()
+    }
+
     pub fn push(&mut self, entry: ModifierEntry) {
         self.0.push(entry);
     }

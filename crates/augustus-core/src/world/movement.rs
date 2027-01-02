@@ -69,7 +69,7 @@ impl From<&Army> for LandPosition {
 }
 
 /// 一批同国陆路查询共用的通行方式。
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Transit {
     Diplomatic,
     DomesticOnly,
@@ -94,6 +94,13 @@ enum FortZone {
     InZone,
 }
 
+/// 控制者决定是否受要塞约束和采用哪类速度修正，修正值仍按目的省读取。
+#[derive(Clone, Copy)]
+struct TravelControl {
+    hostile: bool,
+    speed_key: Option<crate::ModifierKey>,
+}
+
 struct TravelCandidate {
     days: u32,
     position: LandPosition,
@@ -109,6 +116,26 @@ struct TravelEntry {
 }
 
 type TravelEntries = HashMap<u32, Option<TravelEntry>>;
+const PARALLEL_AT: usize = 4;
+
+/// 求路结束后只点查或按省号遍历。每个可达省只保留最短天数。
+#[derive(Debug, PartialEq, Eq)]
+pub(super) struct TravelDays(Vec<(u32, u32)>);
+
+impl TravelDays {
+    pub(super) fn get(&self, province: &u32) -> Option<&u32> {
+        let i = self.0.binary_search_by_key(province, |&(id, _)| id).ok()?;
+        Some(&self.0[i].1)
+    }
+
+    pub(super) fn len(&self) -> usize {
+        self.0.len()
+    }
+
+    pub(super) fn iter(&self) -> impl Iterator<Item = (u32, u32)> + '_ {
+        self.0.iter().copied()
+    }
+}
 
 impl PartialEq for TravelCandidate {
     fn eq(&self, other: &Self) -> bool {
@@ -181,27 +208,37 @@ impl World {
         }
     }
     // 通行资格由调用方判断。中立借道不构成同盟，占领后以目的省控制方为准。
-    fn destination_movement_rate(&self, country: &str, to: u32) -> i64 {
+    fn travel_control(
+        &self,
+        country: &str,
+        controller: Option<&str>,
+        local_speed: bool,
+    ) -> TravelControl {
         use crate::ModifierKey::{LocalFriendlyMovementSpeed, LocalHostileMovementSpeed};
-        let Some(controller) = self.provinces[&to].controller.as_deref() else {
-            return 0;
-        };
-        let key = if self.hostile_control(country, controller) {
-            LocalHostileMovementSpeed
-        } else if self.same_war_side(country, controller)
-            || self.diplomacy.allied(country, controller)
-            || self.diplomacy.subject_pair(country, controller)
-        {
-            LocalFriendlyMovementSpeed
+        let hostile = controller.is_some_and(|tag| self.hostile_control(country, tag));
+        let speed_key = if !local_speed {
+            None
+        } else if hostile {
+            Some(LocalHostileMovementSpeed)
+        } else if controller.is_some_and(|tag| {
+            self.same_war_side(country, tag)
+                || self.diplomacy.allied(country, tag)
+                || self.diplomacy.subject_pair(country, tag)
+        }) {
+            Some(LocalFriendlyMovementSpeed)
         } else {
-            return 0;
+            None
         };
+        TravelControl { hostile, speed_key }
+    }
+
+    fn local_movement_rate(&self, to: u32, key: crate::ModifierKey) -> i64 {
         let damage = self
             .scaled_devastation_by(to, None, || {
                 self.economy_rules.devastation_permille.get(&key).copied()
             })
             .unwrap_or_default();
-        let damage = if key == LocalHostileMovementSpeed && self.scorched(to) {
+        let damage = if key == crate::ModifierKey::LocalHostileMovementSpeed && self.scorched(to) {
             damage.saturating_add(self.land_supply_rules.scorch_speed.unwrap_or_default())
         } else {
             damage
@@ -217,15 +254,11 @@ impl World {
 
     /// 已知相邻距离及部队速度时的单段天数。完整路线、通行与改道使用 quote_movement。
     pub fn land_leg_days(&self, country: &str, to: u32, distance: u32, speed: Money) -> u32 {
-        leg_days(distance, speed, self.destination_movement_rate(country, to))
-    }
-
-    fn zone_forts<'a>(&'a self, country: &'a str, province: u32) -> impl Iterator<Item = u32> + 'a {
-        let hostile_controller = self.provinces[&province]
-            .controller
-            .as_deref()
-            .filter(|controller| self.hostile_control(country, controller));
-        self.forts_of_hostile_controller(province, hostile_controller)
+        let control = self.travel_control(country, self.provinces[&to].controller.as_deref(), true);
+        let rate = control
+            .speed_key
+            .map_or(0, |key| self.local_movement_rate(to, key));
+        leg_days(distance, speed, rate)
     }
 
     fn forts_of_hostile_controller<'a>(
@@ -253,18 +286,26 @@ impl World {
 
     fn fort_zone(&self, country: &str, province: u32) -> FortZone {
         let data = &self.provinces[&province];
-        let Some(controller) = data
+        if data
             .controller
             .as_deref()
-            .filter(|controller| self.hostile_control(country, controller))
-        else {
-            return FortZone::Free;
-        };
+            .is_some_and(|tag| self.hostile_control(country, tag))
+        {
+            self.hostile_fort_zone(province, data)
+        } else {
+            FortZone::Free
+        }
+    }
+
+    fn hostile_fort_zone(&self, province: u32, data: &Province) -> FortZone {
         // 首都固有的围城等级不等于堡垒建筑，不投射控制区。
-        if !data.fort_mothballed && self.building_fort_levels(province) > 0 {
+        if !data.fort_mothballed
+            && !data.buildings.is_empty()
+            && self.building_fort_levels(province) > 0
+        {
             FortZone::Fort
         } else if self
-            .forts_of_hostile_controller(province, Some(controller))
+            .forts_of_hostile_controller(province, data.controller.as_deref())
             .next()
             .is_some()
         {
@@ -289,6 +330,7 @@ impl World {
             return Some(to.into());
         }
         let source = zone_at(from);
+        let destination = zone_at(to);
         let in_zone = source != FortZone::Free;
         let back = at.return_to.or(at.previous);
         // Older v4 saves can have an army inside a zone but no entry history.
@@ -307,12 +349,16 @@ impl World {
             && !(if source == FortZone::Fort {
                 at.previous == Some(to)
             } else {
-                back == Some(to) || self.zone_forts(country, from).any(|fort| fort == to)
+                // 两端来自同一条陆路边。控制区内只能退回，或进入同一控制者、不隔海峡的相邻堡垒。
+                back == Some(to)
+                    || (destination == FortZone::Fort
+                        && self.strait_sea(from, to).is_none()
+                        && self.provinces[&from].controller == self.provinces[&to].controller)
             })
         {
             return None;
         }
-        let in_dest_zone = zone_at(to) != FortZone::Free;
+        let in_dest_zone = destination != FortZone::Free;
         // 搜索时合并没有进攻方向约束的状态，实际过边时仍记录来路。
         if route && !in_dest_zone {
             Some(to.into())
@@ -842,14 +888,12 @@ impl World {
         let Some(owner) = province.owner.as_deref() else {
             return false;
         };
+        let controller = province.controller.as_deref();
         country == crate::REBEL_TAG
             || owner == country
             || self.at_war(country, owner)
             || self.war_allies(country, owner)
-            || province
-                .controller
-                .as_deref()
-                .is_some_and(|controller| self.same_war_side(country, controller))
+            || controller.is_some_and(|tag| self.same_war_side(country, tag))
             || self.diplomacy.allied(country, owner)
             || self.diplomacy.subject_pair(country, owner)
             || self.diplomacy.has_military_access(country, owner)
@@ -956,11 +1000,13 @@ impl World {
 
     /// 陆路图的端点在建图时已验证为有效陆地，寻路时只需判断通行规则。
     fn may_transit_on_land(&self, country: &str, province: u32, transit: Transit) -> bool {
+        self.may_transit_province(country, &self.provinces[&province], transit)
+    }
+
+    fn may_transit_province(&self, country: &str, province: &Province, transit: Transit) -> bool {
         match transit {
-            Transit::Diplomatic => {
-                self.territorial_passage_on_land(country, &self.provinces[&province])
-            }
-            Transit::DomesticOnly => self.provinces[&province].owner.as_deref() == Some(country),
+            Transit::Diplomatic => self.territorial_passage_on_land(country, province),
+            Transit::DomesticOnly => province.owner.as_deref() == Some(country),
             Transit::Exiled => true,
         }
     }
@@ -973,10 +1019,18 @@ impl World {
         routes: &[(LandPosition, Money)],
         blocked: &BTreeSet<u32>,
         transit: Transit,
-    ) -> Vec<BTreeMap<u32, u32>> {
-        const PARALLEL_AT: usize = 4;
+    ) -> Vec<TravelDays> {
         if routes.is_empty() {
             return Vec::new();
+        }
+        let local_speed = self.has_local_movement_rates();
+        if routes.len() < PARALLEL_AT {
+            let mut entries = TravelEntries::new();
+            let mut entry_for = self.travel_entries(country, transit, blocked, local_speed);
+            return routes
+                .iter()
+                .map(|&route| self.land_travel_days(country, route, &mut entries, &mut entry_for))
+                .collect();
         }
         let heavy_batch = routes.len() >= 20;
         let reachable =
@@ -985,19 +1039,21 @@ impl World {
         let mut regions = Vec::new();
         if heavy_batch {
             // 沿用分包估算的连通域遍历。只准备本批起点所在的区域，边界不可通行的省份也只判定一次。
-            let local_speed = self.has_local_movement_rates();
+            let mut entry_for = self.travel_entries(country, transit, blocked, local_speed);
             for &(position, speed) in routes {
                 let from = position.province;
                 if speed <= Money::ZERO
                     || components.contains_key(&from)
                     || !self.is_active_land(from)
-                    || !reachable(from)
                 {
                     continue;
                 }
+                let Some(first) = entry_for(from) else {
+                    continue;
+                };
                 let mut entries = TravelEntries::new();
                 let mut pending = vec![from];
-                entries.insert(from, Some(self.travel_entry(country, from, local_speed)));
+                entries.insert(from, Some(first));
                 let mut cost = 0;
                 while let Some(id) = pending.pop() {
                     components.insert(id, regions.len());
@@ -1005,12 +1061,9 @@ impl World {
                     if let Some(neighbors) = self.land_neighbors(id) {
                         cost += neighbors.len();
                         for &next in neighbors.keys() {
-                            entries.entry(next).or_insert_with(|| {
-                                reachable(next).then(|| {
-                                    pending.push(next);
-                                    self.travel_entry(country, next, local_speed)
-                                })
-                            });
+                            entries
+                                .entry(next)
+                                .or_insert_with(|| entry_for(next).inspect(|_| pending.push(next)));
                         }
                     }
                 }
@@ -1031,7 +1084,10 @@ impl World {
         };
         let travel = |&(from, speed): &(LandPosition, Money)| {
             let prepared = components.get(&from.province).map(|&idx| &regions[idx].1);
-            self.land_travel_days(country, from, speed, transit, blocked, prepared)
+            let mut entries = prepared.cloned().unwrap_or_default();
+            let mut entry_for =
+                self.travel_entries(country, transit, blocked, prepared.is_none() && local_speed);
+            self.land_travel_days(country, (from, speed), &mut entries, &mut entry_for)
         };
         if heavy_batch {
             ROUTE_CALIBRATION.with_borrow_mut(|calibration| {
@@ -1053,33 +1109,46 @@ impl World {
     pub(super) fn land_travel_by_country(
         &self,
         routes: &[(&str, LandPosition, Money, Transit)],
-    ) -> Vec<BTreeMap<u32, u32>> {
+    ) -> Vec<TravelDays> {
         let blocked = BTreeSet::new();
         let Some(&(country, _, _, transit)) = routes.first() else {
             return Vec::new();
         };
-        if routes.iter().all(|&(tag, _, _, _)| tag == country) {
+        if let &[(_, from, speed, _)] = routes {
+            return self.land_travel_batch(country, &[(from, speed)], &blocked, transit);
+        }
+        if routes
+            .iter()
+            .all(|&(tag, _, _, mode)| tag == country && mode == transit)
+        {
             let routes: Vec<_> = routes
                 .iter()
                 .map(|&(_, from, speed, _)| (from, speed))
                 .collect();
             return self.land_travel_batch(country, &routes, &blocked, transit);
         }
+        let local_speed = self.has_local_movement_rates();
         per_owner(
             routes,
-            4,
+            PARALLEL_AT,
             BatchSize::Heavy,
-            |&(tag, from, _, transit)| {
+            |&(tag, from, _, mode)| {
                 self.land_neighbors(from.province)
                     .filter(|neighbors| {
                         neighbors
                             .keys()
-                            .any(|&id| self.may_transit_on_land(tag, id, transit))
+                            .any(|&id| self.may_transit_on_land(tag, id, mode))
                     })
                     .map_or(1, |_| 32)
             },
-            |&(tag, from, speed, transit)| {
-                self.land_travel_days(tag, from, speed, transit, &blocked, None)
+            |&(tag, from, speed, mode)| {
+                let mut entry_for = self.travel_entries(tag, mode, &blocked, local_speed);
+                self.land_travel_days(
+                    tag,
+                    (from, speed),
+                    &mut TravelEntries::new(),
+                    &mut entry_for,
+                )
             },
         )
     }
@@ -1091,14 +1160,14 @@ impl World {
         } else {
             !self.land_conditions.devastation.is_empty()
         };
-        (self.land_supply_rules.scorch_speed.is_some()
-            && self
-                .script_state
-                .province_modifiers
-                .values()
-                .flatten()
-                .any(Self::land_record))
-            || !self.economy_rules.weather.monsoon.is_empty()
+        !self.economy_rules.weather.monsoon.is_empty()
+            || (self.land_supply_rules.scorch_speed.is_some()
+                && self
+                    .script_state
+                    .province_modifiers
+                    .values()
+                    .flatten()
+                    .any(Self::land_record))
             || damaged
                 && [LocalFriendlyMovementSpeed, LocalHostileMovementSpeed]
                     .into_iter()
@@ -1110,37 +1179,59 @@ impl World {
                     })
     }
 
-    fn travel_entry(&self, country: &str, province: u32, local_speed: bool) -> TravelEntry {
-        TravelEntry {
-            zone: self.fort_zone(country, province),
-            best_days: None,
-            movement_rate: if local_speed {
-                self.destination_movement_rate(country, province)
+    /// 只在本次同国、同通行方式的只读查询内复用外交判断。
+    fn travel_entries<'a>(
+        &'a self,
+        country: &'a str,
+        transit: Transit,
+        blocked: &'a BTreeSet<u32>,
+        local_speed: bool,
+    ) -> impl FnMut(u32) -> Option<TravelEntry> + 'a {
+        let mut passage = BTreeMap::new();
+        move |id| {
+            if blocked.contains(&id) {
+                return None;
+            }
+            let province: &'a Province = &self.provinces[&id];
+            let owner = province.owner.as_deref();
+            let controller = province.controller.as_deref();
+            let control = if owner == Some(country) && controller == owner {
+                self.travel_control(country, controller, local_speed)
             } else {
-                0
-            },
+                (*passage.entry((owner, controller)).or_insert_with(|| {
+                    self.may_transit_province(country, province, transit)
+                        .then(|| self.travel_control(country, controller, local_speed))
+                }))?
+            };
+            Some(TravelEntry {
+                zone: if control.hostile {
+                    self.hostile_fort_zone(id, province)
+                } else {
+                    FortZone::Free
+                },
+                best_days: None,
+                movement_rate: control
+                    .speed_key
+                    .map_or(0, |key| self.local_movement_rate(id, key)),
+            })
         }
     }
 
     fn land_travel_days(
         &self,
         country: &str,
-        from: LandPosition,
-        speed: Money,
-        transit: Transit,
-        blocked: &BTreeSet<u32>,
-        prepared: Option<&TravelEntries>,
-    ) -> BTreeMap<u32, u32> {
+        (from, speed): (LandPosition, Money),
+        entries: &mut TravelEntries,
+        entry_for: &mut impl FnMut(u32) -> Option<TravelEntry>,
+    ) -> TravelDays {
         if !self.is_active_land(from.province) || speed <= Money::ZERO {
-            return BTreeMap::new();
+            return TravelDays(Vec::new());
         }
-        let mut days = BTreeMap::from([(from.province, 0)]);
         let Some(mut edges) = self.land_neighbors(from.province) else {
-            return days;
+            return TravelDays(vec![(from.province, 0)]);
         };
+        let mut reached = 1;
         // 每个省只算一次进入资格和堡垒状态；同一速度下，相同边长及目的省修正只换算一次天数。
-        let local_speed = prepared.is_none() && self.has_local_movement_rates();
-        let mut entries = prepared.cloned().unwrap_or_default();
         let mut edge_days = HashMap::new();
         let mut zone_best = HashMap::new();
         let mut queue = BinaryHeap::<TravelCandidate>::new();
@@ -1162,16 +1253,19 @@ impl World {
             for (&province, &distance) in edges {
                 let Some(entry) = entries
                     .entry(province)
-                    .or_insert_with(|| {
-                        (!blocked.contains(&province)
-                            && self.may_transit_on_land(country, province, transit))
-                        .then(|| self.travel_entry(country, province, local_speed))
-                    })
+                    .or_insert_with(|| entry_for(province))
                     .as_mut()
                 else {
                     continue;
                 };
                 let destination_zone = entry.zone;
+                // 行军边非负，自由省无来路状态，已知天数不大于当前值时不可能改善。
+                // 控制区内每个来路和返回点仍须单独比较。
+                if destination_zone == FortZone::Free
+                    && entry.best_days.is_some_and(|known| known <= elapsed)
+                {
+                    continue;
+                }
                 let check_blockade = straits.is_some_and(|ends| ends.contains_key(&province));
                 let Some(next) =
                     self.route_step(country, at, province, false, check_blockade, |id| {
@@ -1207,7 +1301,14 @@ impl World {
                         Entry::Occupied(_) => continue,
                     }
                 }
-                entry.best_days = Some(entry.best_days.map_or(cost, |known| known.min(cost)));
+                // 只计首次到达的非起点省份，不计同省其他来路或共享表里的不可达项。
+                entry.best_days = Some(match entry.best_days {
+                    Some(known) => known.min(cost),
+                    None => {
+                        reached += usize::from(province != from.province);
+                        cost
+                    }
+                });
                 queue.push(TravelCandidate {
                     days: cost,
                     position: next,
@@ -1230,14 +1331,15 @@ impl World {
             edges = &self.land_routes[&next.position.province];
             current = next;
         }
-        // 只需要到各省的最短天数，无需再分配一份带前驱的全路径结果。
-        days.extend(entries.into_iter().filter_map(|(province, entry)| {
-            if province == from.province {
-                return None;
-            }
-            Some((province, entry?.best_days?))
+        // 下一起点只复用进入规则。起点若经另一来路回到自身也要清掉暂存天数。
+        let mut days = Vec::with_capacity(reached);
+        days.push((from.province, 0));
+        days.extend(entries.iter_mut().filter_map(|(&province, entry)| {
+            let best = entry.as_mut()?.best_days.take()?;
+            (province != from.province).then_some((province, best))
         }));
-        days
+        days.sort_unstable_by_key(|&(id, _)| id);
+        TravelDays(days)
     }
 
     /// 从当前位置沿任意有效陆地走到最近的本国省份。已经站在本国时返回该省。

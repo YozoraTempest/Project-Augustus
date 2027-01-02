@@ -131,6 +131,122 @@ fn opposite_traits_are_excluded() {
 }
 
 #[test]
+fn timed_country_effects_follow_catalog_regency_and_shared_ruler() {
+    use crate::{ModifierKey, ModifierSource, SavedGame, Simulation};
+    use augustus_engine::modifier::ModifierValue::Permille;
+    let date = day(1444);
+    let key = ModifierKey::AdministrativeEfficiency;
+    let read = |w: &World, tag: &str| {
+        // 先读限时行，再读可能带有特质的键，最后复用行。摄政只屏蔽特质。
+        let rows = crate::world::script::TimedInputs::new();
+        for k in [
+            ModifierKey::PlacedMerchantPower,
+            key,
+            ModifierKey::PlacedMerchantPowerModifier,
+        ] {
+            let mut values = crate::ModifierAccumulator::new(k);
+            let input = crate::world::ModifierCountry::new(w, tag);
+            w.collect_country_modifiers_for(&input, k, &mut values, Some(&rows));
+            if k == ModifierKey::PlacedMerchantPower {
+                assert_eq!(rows.get().is_some(), w.modifier_sources(k).timed);
+            }
+            assert_eq!(
+                values.finish(),
+                w.country_modifier_breakdown(tag, k).unwrap()
+            );
+        }
+        w.country_modifier_breakdown(tag, key).unwrap()
+    };
+    let mut w = world();
+    assert!(read(&w, "DAN").entries.is_empty());
+
+    let mut rules = catalog();
+    let personality = "just_personality";
+    rules
+        .ruler_personalities
+        .entries
+        .get_mut(personality)
+        .unwrap()
+        .modifiers
+        .insert(key, Permille(30));
+    w = w.with_script_catalog(rules.clone());
+    assert!(w.change_personality("DAN", Role::Ruler, personality, true, date));
+    // 没有任何限时列表项，仍有共享君主的特质。
+    assert_eq!(read(&w, "SWE").permille_total, 30);
+    let id = "mandate";
+    rules.modifiers.insert(
+        id.into(),
+        crate::script::ModifierDef {
+            id: id.into(),
+            values: [
+                (key, Permille(-7)),
+                (
+                    ModifierKey::PlacedMerchantPower,
+                    crate::ModifierValue::Flat(crate::Money::ONE),
+                ),
+                (ModifierKey::PlacedMerchantPowerModifier, Permille(-125)),
+            ]
+            .into(),
+            power_values: vec![],
+            unsupported_keys: vec![],
+            invalid_keys: vec![],
+        },
+    );
+    w = w
+        .with_script_catalog(rules)
+        .with_initial_country_modifiers([("DAN".into(), vec![(id.into(), None)])].into());
+    let grant = |w: &mut World| {
+        w.country_effects(
+            "DAN",
+            &[E::RulerModifier(id.into(), 1)],
+            date,
+            None,
+            None,
+            |_| {},
+        )
+        .unwrap()
+    };
+    grant(&mut w);
+    let active = read(&w, "DAN");
+    assert_eq!(active.permille_total, 16);
+    assert_eq!(active.entries.len(), 3);
+    assert_eq!(
+        active
+            .entries
+            .iter()
+            .filter(
+                |e| matches!(&e.source, ModifierSource::TimedModifier { id } if id == "mandate")
+            )
+            .count(),
+        2
+    );
+    assert_eq!(read(&w, "SWE").permille_total, 23);
+    let restored = SavedGame::capture(&w, &Simulation::new(date), "DAN")
+        .restore(&w)
+        .unwrap()
+        .world;
+    assert_eq!(read(&restored, "DAN"), active);
+
+    w.appoint(
+        "DAN",
+        Role::Ruler,
+        profile(1410, 2),
+        Appointment {
+            regent: true,
+            traits: [(personality.into(), date)].into(),
+            ..Default::default()
+        },
+    );
+    assert_eq!(read(&w, "DAN").permille_total, -7);
+    grant(&mut w);
+    assert_eq!(read(&w, "DAN").permille_total, -14);
+    w.expire_script_modifiers(date.checked_add_days(1).unwrap(), None);
+    assert_eq!(read(&w, "DAN").permille_total, -7);
+    assert_eq!(read(&w, "SWE").permille_total, 30);
+    assert_eq!(read(&restored, "DAN"), active);
+}
+
+#[test]
 fn death_cleans_personal_effects_and_preserves_heir() {
     let mut w = world().with_script_catalog(catalog());
     let date = day(1444);

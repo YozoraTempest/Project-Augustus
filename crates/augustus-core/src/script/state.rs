@@ -53,8 +53,50 @@ pub struct PriceChange {
 /// 以国家标签排序的脚本状态，与军团表共用增删行和快照分离机制。
 pub type CountryRows<T> = crate::world::rows::PagedRows<String, T>;
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct ScriptState {
+// 同一份有序字段声明供公开存档值和模拟使用。只有延迟队列的所有权不同，
+// 位置和空队列的省略规则保持一致，公开字段仍可直接赋值或按值取出。
+macro_rules! script_records {
+    ($($(#[$before_attr:meta])* pub $before:ident: $before_ty:ty,)*
+     @queue $(#[$queue_attr:meta])* pub scheduled_events: $queue:ty,
+     $($(#[$after_attr:meta])* pub $after:ident: $after_ty:ty,)*) => {
+        #[derive(Debug, Clone, Serialize, Deserialize)]
+        pub struct ScriptState {
+            $($(#[$before_attr])* pub $before: $before_ty,)*
+            $(#[$queue_attr])* pub scheduled_events: $queue,
+            $($(#[$after_attr])* pub $after: $after_ty,)*
+        }
+
+        #[derive(Clone, Serialize)]
+        #[serde(rename = "ScriptState")]
+        pub(crate) struct LiveScript {
+            $($(#[$before_attr])* pub(crate) $before: $before_ty,)*
+            $(#[$queue_attr])* pub(crate) scheduled_events: Shared<$queue>,
+            $($(#[$after_attr])* pub(crate) $after: $after_ty,)*
+        }
+
+        impl From<ScriptState> for LiveScript {
+            fn from(state: ScriptState) -> Self {
+                Self {
+                    $($before: state.$before,)*
+                    scheduled_events: state.scheduled_events.into(),
+                    $($after: state.$after,)*
+                }
+            }
+        }
+
+        impl LiveScript {
+            pub(crate) fn capture(&self) -> ScriptState {
+                ScriptState {
+                    $($before: self.$before.clone(),)*
+                    scheduled_events: (*self.scheduled_events).clone(),
+                    $($after: self.$after.clone(),)*
+                }
+            }
+        }
+    };
+}
+
+script_records! {
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub price_changes: BTreeMap<String, BTreeMap<String, PriceChange>>,
     #[serde(default, skip_serializing_if = "CountryRows::is_empty")]
@@ -83,6 +125,7 @@ pub struct ScriptState {
     pub enacted_decisions: CountryRows<BTreeSet<String>>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub pending_events: Shared<Vec<Shared<PendingEvent>>>,
+    @queue
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub scheduled_events: Vec<ScheduledEvent>,
     #[serde(default = "default_next_id")]
@@ -93,21 +136,20 @@ pub struct ScriptState {
     pub rng: RandomStream,
 }
 
-impl ScriptState {
+impl LiveScript {
     pub(super) fn has_country_flag(&self, tag: &str, flag: &str) -> bool {
         self.country_flags
             .get(tag)
             .is_some_and(|flags| flags.contains(flag))
     }
 
-    pub fn variable(&self, scope: &ScopeTarget, name: &str) -> i64 {
-        match scope {
-            ScopeTarget::Country(tag) => self.country_variables.get(tag),
-            ScopeTarget::Province(id) => self.province_variables.get(id),
-        }
-        .and_then(|vars| vars.get(name))
-        .copied()
-        .unwrap_or(0)
+    pub(crate) fn variable(&self, scope: &ScopeTarget, name: &str) -> i64 {
+        variable(
+            &self.country_variables,
+            &self.province_variables,
+            scope,
+            name,
+        )
     }
 
     pub(crate) fn operand(&self, scope: &ScopeTarget, value: &super::VariableOperand) -> i64 {
@@ -177,7 +219,31 @@ fn default_next_id() -> u64 {
     1
 }
 
+fn variable(
+    countries: &CountryRows<BTreeMap<String, i64>>,
+    provinces: &BTreeMap<u32, BTreeMap<String, i64>>,
+    scope: &ScopeTarget,
+    name: &str,
+) -> i64 {
+    match scope {
+        ScopeTarget::Country(tag) => countries.get(tag),
+        ScopeTarget::Province(id) => provinces.get(id),
+    }
+    .and_then(|vars| vars.get(name))
+    .copied()
+    .unwrap_or(0)
+}
+
 impl ScriptState {
+    pub fn variable(&self, scope: &ScopeTarget, name: &str) -> i64 {
+        variable(
+            &self.country_variables,
+            &self.province_variables,
+            scope,
+            name,
+        )
+    }
+
     fn default_rng() -> RandomStream {
         RandomStream::seeded(0x5343_5249_5054_1444)
     }

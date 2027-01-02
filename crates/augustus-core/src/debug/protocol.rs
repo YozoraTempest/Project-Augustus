@@ -777,7 +777,7 @@ impl SessionRead<'_> {
                     .collect::<Vec<_>>();
                 Ok(json!(factions))
             }
-            "script_state" => Ok(json!(world.script_state())),
+            "script_state" => Ok(json!(&world.script_state)),
             "custom_gui" => Ok(report::custom_gui(
                 eval,
                 &tag()?,

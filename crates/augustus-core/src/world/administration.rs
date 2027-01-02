@@ -157,7 +157,7 @@ impl World {
         if p.kind != ProvinceKind::Land {
             return LandStatus::NonLand;
         }
-        if !self.is_active_land(id) {
+        if !self.active_provinces.contains(&id) {
             return LandStatus::UnknownGeography;
         }
         match p.owner.as_deref() {
@@ -165,17 +165,34 @@ impl World {
             Some(owner) if owner != tag => return LandStatus::Foreign,
             _ => {}
         }
-        match self.area_of(id) {
-            Some(_) if self.shadow_target.is_some() => {
-                if self.shadow_administration.state_land.contains_key(&id) {
-                    LandStatus::State
-                } else {
-                    LandStatus::Territory
-                }
-            }
-            Some(area) if self.is_state(tag, area) => LandStatus::State,
-            Some(_) => LandStatus::Territory,
-            None => LandStatus::UnknownGeography,
+        self.owned_land_administration(tag, id).0
+    }
+
+    // Active land owned by tag. A projected status does not imply a visible state action.
+    pub(in crate::world) fn owned_land_administration(
+        &self,
+        tag: &str,
+        id: u32,
+    ) -> (LandStatus, Option<bool>) {
+        let Some(area) = self.area_of(id) else {
+            return (LandStatus::UnknownGeography, Some(false));
+        };
+        if self.shadow_target.is_some() {
+            let status = if self.shadow_administration.state_land.contains_key(&id) {
+                LandStatus::State
+            } else {
+                LandStatus::Territory
+            };
+            return (status, None);
+        }
+        match self
+            .land_conditions
+            .states
+            .get(tag)
+            .and_then(|states| states.get(area))
+        {
+            Some(state) => (LandStatus::State, Some(state.pasha)),
+            None => (LandStatus::Territory, Some(false)),
         }
     }
 

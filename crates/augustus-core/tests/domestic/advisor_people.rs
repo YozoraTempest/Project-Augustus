@@ -85,6 +85,119 @@ fn offers(world: &World, date: GameDate) -> Vec<augustus_core::AdvisorQuote> {
 }
 
 #[test]
+fn advisor_pulses_distinguish_candidates_invalid_capacity_and_same_day_dismissal() {
+    use augustus_core::script::{
+        EffectStmt as E, Evaluator, EventDef, MtthSpec, ScopeContext, ScopeKind, TriBool,
+        TriggerExpr as T,
+    };
+    let date = GameDate::new(1500, 1, 1).unwrap();
+    let employed = T::Advisor("scribe".into(), true);
+    let vacant = T::Not(Box::new(employed.clone()));
+    let available = T::Advisor("scribe".into(), false);
+    let base = advisor_world(date, Money::ZERO);
+    let read = |w: &World, trigger: &T| {
+        Evaluator::new(w, date, None).eval_tri(&ScopeContext::country("AAA"), trigger)
+    };
+    let pool = |w: &World, size| {
+        let mut rules = w.economy_rules().clone();
+        rules
+            .base_modifiers
+            .insert(ModifierKey::AdvisorPool, ModifierValue::Flat(size));
+        w.clone().with_economy_rules(rules)
+    };
+    assert_eq!(read(&base, &available), TriBool::True);
+    assert_eq!(read(&base, &employed), TriBool::False);
+    assert_eq!(read(&pool(&base, Money::ZERO), &available), TriBool::False);
+    let overflow = Money::from(i64::from(u32::MAX) + 1);
+    assert_eq!(read(&pool(&base, overflow), &vacant), TriBool::Unknown);
+    let mut hired = base.clone();
+    hired
+        .execute(
+            Command::HireAdvisor {
+                country: "AAA".into(),
+                expected: offers(&base, date).remove(0),
+            },
+            date,
+        )
+        .unwrap();
+    assert_eq!(read(&hired, &employed), TriBool::True);
+    assert_eq!(read(&pool(&hired, overflow), &employed), TriBool::Unknown);
+    // The generated candidate generation has advanced, but this read-only
+    // view still has the original occupied slot. Occupancy alone is insufficient.
+    let expired = date.checked_add_months(24).unwrap();
+    assert_eq!(
+        Evaluator::new(&hired, expired, None).eval_tri(&ScopeContext::country("AAA"), &employed),
+        TriBool::False
+    );
+    let zero = pool(&hired, Money::ZERO);
+    assert_eq!(read(&zero, &employed), TriBool::True);
+
+    let mut catalog = ScriptCatalog::default();
+    for (id, trigger, effect) in [
+        (
+            "a_candidate",
+            available,
+            E::SetCountryFlag("candidate".into()),
+        ),
+        (
+            "b_too_high",
+            T::AdvisorSkill("scribe".into(), 4),
+            E::SetCountryFlag("wrong_skill".into()),
+        ),
+        (
+            "c_remove",
+            T::AdvisorSkill("scribe".into(), 1),
+            E::RemoveAdvisor("scribe".into()),
+        ),
+        (
+            "d_stale",
+            employed.clone(),
+            E::SetCountryFlag("stale".into()),
+        ),
+        ("e_vacant", vacant, E::SetCountryFlag("vacant".into())),
+        (
+            "f_alternative",
+            T::Or(vec![employed.clone(), T::HasCountryFlag("vacant".into())]),
+            E::SetCountryFlag("alternative".into()),
+        ),
+    ] {
+        catalog.events.insert(
+            id.into(),
+            EventDef {
+                id: id.into(),
+                kind: ScopeKind::Country,
+                title_key: id.into(),
+                desc_key: id.into(),
+                picture_key: None,
+                trigger,
+                mtth: Some(MtthSpec {
+                    base_days_milli: 1,
+                    modifiers: vec![],
+                }),
+                is_triggered_only: false,
+                fire_only_once: false,
+                hidden: true,
+                immediate: vec![effect],
+                options: vec![],
+                after: vec![],
+            },
+        );
+    }
+    for w in [base, zero] {
+        let mut w = w.with_script_catalog(catalog.clone());
+        Simulation::new(date).advance_days(&mut w, 20, None);
+        assert_eq!(read(&w, &employed), TriBool::False);
+        let flags = w.script_state().country_flags.get("AAA").unwrap();
+        assert!(
+            flags.contains("candidate")
+                && flags.contains("vacant")
+                && flags.contains("alternative")
+        );
+        assert!(!flags.contains("wrong_skill") && !flags.contains("stale"));
+    }
+}
+
+#[test]
 fn hired_advisor_keeps_birthplace_and_name_across_reload_then_yields_to_a_new_generation() {
     let opening = GameDate::new(1500, 1, 1).unwrap();
     let world = advisor_world(opening, Money::ZERO);
@@ -95,6 +208,11 @@ fn hired_advisor_keeps_birthplace_and_name_across_reload_then_yields_to_a_new_ge
     assert_eq!((first.location, first.age), (7, 40));
     assert_eq!((&*first.culture, &*first.religion), ("coast", "sun"));
     let mut hired = world.clone();
+    let unrest = |w: &World| {
+        w.country_modifier_breakdown("AAA", ModifierKey::GlobalUnrest)
+            .unwrap()
+    };
+    let before = unrest(&world);
     let hire = |expected| Command::HireAdvisor {
         country: "AAA".into(),
         expected,
@@ -102,11 +220,29 @@ fn hired_advisor_keeps_birthplace_and_name_across_reload_then_yields_to_a_new_ge
     let mut forged = first.clone();
     forged.modifiers.clear();
     assert!(hired.execute(hire(forged), opening).is_err());
+    assert_eq!(unrest(&hired), before);
     hired.execute(hire(first.clone()), opening).unwrap();
+    let active = unrest(&hired);
+    assert_eq!(active.flat_total, before.flat_total - Money::ONE);
+    assert!(active.entries.iter().any(|entry| matches!(&entry.source,
+        augustus_core::ModifierSource::Advisor { id } if id == "scribe")));
     let restored = SavedGame::capture(&hired, &Simulation::new(opening), "AAA")
         .restore(&world)
         .unwrap();
     assert_eq!(quote(&restored.world, opening), quote(&hired, opening));
+    assert_eq!(unrest(&restored.world), active);
+    let expected = quote(&hired, opening);
+    hired
+        .execute(
+            Command::DismissAdvisor {
+                country: "AAA".into(),
+                expected,
+            },
+            opening,
+        )
+        .unwrap();
+    assert_eq!(unrest(&hired), before);
+    assert_eq!(unrest(&restored.world), active);
     let later = opening.checked_add_months(24).unwrap();
     assert_ne!(quote(&world, later).id, first.id);
 }

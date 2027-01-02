@@ -260,7 +260,12 @@ impl World {
     }
 
     pub(super) fn store_sailors(&mut self, tag: &str, available: u32, cap: u32) {
-        if available < cap || self.has_global_sailor_modifier(tag) {
+        let keep = available < cap || self.has_global_sailor_modifier(tag);
+        // 缺行按港口原有满额读取。先比较实际存储的行，避免同值写入分离整份海军状态。
+        if self.naval.sailors.get(tag).copied() == keep.then_some(available) {
+            return;
+        }
+        if keep {
             self.naval.sailors.insert(tag.to_owned(), available);
         } else {
             self.naval.sailors.remove(tag);

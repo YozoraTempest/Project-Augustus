@@ -260,6 +260,58 @@ fn global_sailors_preserve_stock_through_growth_recovery_and_revocation() {
 }
 
 #[test]
+fn exhausted_sailors_survive_same_day_cap_changes_and_leave_full_pools_implicit() {
+    let mut w = source(
+        world().with_naval_rules(NavalRules {
+            ports: [(1, 5)].into(),
+            sailors_per_development: 100,
+            recovery_months: 10,
+            ..Default::default()
+        }),
+        ModifierKey::GlobalSailorsModifier,
+        ModifierValue::Permille(-1000),
+    );
+    let scope = ScopeContext::country("AAA");
+    let full = w.clone();
+    assert_eq!(w.sailors("AAA"), (300, 300));
+    assert!(!w.naval.sailors.contains_key("AAA"));
+    w.script_change(&scope, &EffectStmt::AddSailors(-300), date(), None)
+        .unwrap();
+    assert_eq!(w.naval.sailors.get("AAA"), Some(&0));
+    assert_eq!(full.sailors("AAA"), (300, 300));
+
+    // 修正生效时两国上限都为零。撤销后只有无港的 BBB 恢复为省略行。
+    for tag in ["AAA", "BBB"] {
+        toggle(&mut w, ScopeTarget::Country(tag.into()), true);
+        assert_eq!(w.sailors(tag), (0, 0));
+        assert_eq!(w.naval.sailors.get(tag), Some(&0));
+    }
+    let mut branch = w.clone();
+    branch.take_change_log();
+    branch
+        .script_change(&scope, &EffectStmt::AddSailors(1), date(), None)
+        .unwrap();
+    assert!(
+        branch
+            .change_log()
+            .domains
+            .contains(crate::DirtyDomains::SCRIPT | crate::DirtyDomains::MILITARY)
+    );
+    for tag in ["AAA", "BBB"] {
+        toggle(&mut branch, ScopeTarget::Country(tag.into()), false);
+    }
+    assert_eq!(branch.sailors("AAA"), (0, 300));
+    assert!(!branch.naval.sailors.contains_key("BBB"));
+    assert_eq!(w.naval.sailors.get("BBB"), Some(&0));
+    assert_eq!(w.sailors("AAA"), (0, 0));
+    branch
+        .script_change(&scope, &EffectStmt::AddSailors(300), date(), None)
+        .unwrap();
+    assert!(!branch.naval.sailors.contains_key("AAA"));
+    assert_eq!(branch.sailors("AAA"), (300, 300));
+}
+
+#[test]
 fn subject_sailor_rate_expands_recovery_without_granting_stock() {
     use crate::{DiplomacyRules, DiplomacyState, SubjectKind, SubjectUpgradeRules};
 
@@ -554,6 +606,121 @@ fn naval_tradition_decays_independently_and_reduces_morale_damage_in_combat() {
     let right = w.fleets()[&2].ship_condition(2);
     assert_eq!(left.hull, right.hull);
     assert!(left.morale > right.morale && left.morale < 1000);
+}
+
+#[test]
+fn mixed_army_cavalry_power_only_changes_its_own_strike_and_can_be_revoked() {
+    let mut base = source(
+        war(),
+        ModifierKey::CavalryPower,
+        ModifierValue::Permille(1000),
+    );
+    for id in [1, 2] {
+        let army = base.military.armies.get_mut(&id).unwrap();
+        army.province = 4;
+        for regiment in &mut army.regiments {
+            regiment.kind = crate::UnitKind::Infantry;
+        }
+    }
+    base.military.armies.get_mut(&1).unwrap().regiments[0].kind = crate::UnitKind::Cavalry;
+    let mut boosted = base.clone();
+    toggle(&mut boosted, ScopeTarget::Country("AAA".into()), true);
+    let mut revoked = boosted.clone();
+    toggle(&mut revoked, ScopeTarget::Country("AAA".into()), false);
+    let survivors = |mut w: World| {
+        w.resolve_battles(date(), None);
+        w.armies()[&2]
+            .regiments
+            .iter()
+            .map(|r| r.strength)
+            .collect::<Vec<_>>()
+    };
+    let ordinary = survivors(base);
+    assert_eq!(ordinary, survivors(revoked));
+    let changed = survivors(boosted);
+    assert_eq!(ordinary.len(), changed.len());
+    assert_eq!(
+        ordinary
+            .iter()
+            .zip(&changed)
+            .filter(|(before, after)| before != after)
+            .count(),
+        1
+    );
+    assert!(changed.iter().sum::<u32>() < ordinary.iter().sum::<u32>());
+}
+
+#[test]
+fn battle_discipline_follows_each_army_and_keeps_regiment_bonuses_local() {
+    use crate::revolution::guard::RegimentClass::Janissary;
+
+    let mut base = source(
+        war(),
+        ModifierKey::Discipline,
+        ModifierValue::Permille(1000),
+    );
+    for id in [1, 2] {
+        base.military.armies.get_mut(&id).unwrap().province = 4;
+    }
+    base.engage_province(4, date(), 1, None, None);
+    let survivors = |mut w: World| {
+        w.resolve_battles(date(), None);
+        [1, 2].map(|id| {
+            w.armies()[&id]
+                .regiments
+                .iter()
+                .map(|r| r.strength)
+                .collect::<Vec<_>>()
+        })
+    };
+    // 同日接战后更改纪律。任一方既要增加出击伤害，也要减少自身损失。
+    let ordinary = survivors(base.clone());
+    let mut a = base;
+    toggle(&mut a, ScopeTarget::Country("AAA".into()), true);
+    let mut b = a.clone();
+    toggle(&mut b, ScopeTarget::Country("AAA".into()), false);
+    assert_eq!(survivors(b.clone()), ordinary);
+    toggle(&mut b, ScopeTarget::Country("BBB".into()), true);
+    let stronger_a = survivors(a.clone());
+    let stronger_b = survivors(b);
+    let total = |rows: &[u32]| rows.iter().sum::<u32>();
+    assert!(total(&stronger_a[0]) > total(&ordinary[0]));
+    assert!(total(&stronger_a[1]) < total(&ordinary[1]));
+    assert!(total(&stronger_b[0]) < total(&ordinary[0]));
+    assert!(total(&stronger_b[1]) > total(&ordinary[1]));
+
+    // 同军只有一个团获得额外纪律，攻守两排各只应有一个对位团的实际战损变化。
+    a.guard_rules_mut()
+        .unit_effects
+        .regiments
+        .entry(Janissary)
+        .or_default()
+        .discipline = 1000;
+    a.military.armies.get_mut(&1).unwrap().regiments[0].class = Janissary;
+    for (normal, mixed) in stronger_a.iter().zip(survivors(a)) {
+        assert_eq!(normal.iter().zip(&mixed).filter(|(x, y)| x != y).count(), 1);
+    }
+}
+
+#[test]
+fn simultaneous_battles_follow_army_order_across_provinces() {
+    use crate::events::{EventKind, EventSink};
+    let mut w = war();
+    let a = w.split_army("AAA", 1, 3).unwrap();
+    let b = w.split_army("BBB", 2, 3).unwrap();
+    for (id, province) in [(1, 4), (2, 4), (a, 3), (b, 3)] {
+        w.military.armies.get_mut(&id).unwrap().province = province;
+    }
+    let mut events = EventSink::for_commit();
+    w.resolve_battles(date(), Some(&mut events));
+    let starts: Vec<_> = events
+        .drain()
+        .filter_map(|event| match event.kind {
+            EventKind::BattleStarted { province, .. } => Some(province),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(starts, [4, 3]);
 }
 
 #[test]
@@ -962,7 +1129,7 @@ fn recruitment_and_ai_use_the_same_pool_after_two_months_of_exhaustion() {
         }
         assert_eq!(w.country_manpower("AAA").unwrap().available, expected);
         let budget = w.country_monthly_budget("AAA").unwrap();
-        let ai = w.ai_regiment("AAA", 1, Infantry, date(), || &budget, true);
+        let ai = w.ai_regiment("AAA", Infantry, date(), || &budget, true)(1);
         assert_eq!(ai.is_some(), expected == 1000);
         let cash = w.country("AAA").unwrap().finances.treasury();
         let result = w.start_recruitment("AAA", 1, Infantry, date());
@@ -1003,6 +1170,13 @@ fn march_times_use_destination_control_for_quotes_ai_and_actual_arrivals() {
     let quote = |w: &World| w.quote_movement("AAA", 1, 4, date()).unwrap();
     // 检查进入条件、控制方或系数改变后，下一批重新计价。
     let batch_days = |w: &World| {
+        // 同样的两个起点在季风结束后要按当日费率重算。
+        let small = w.land_travel_batch(
+            "AAA",
+            &[(1.into(), Money::ONE), (3.into(), Money::ONE)],
+            &Default::default(),
+            Transit::Diplomatic,
+        );
         let maps = w.land_travel_batch(
             "AAA",
             &[(1.into(), Money::ONE); 24],
@@ -1010,6 +1184,16 @@ fn march_times_use_destination_control_for_quotes_ai_and_actual_arrivals() {
             Transit::Diplomatic,
         );
         assert!(maps.iter().all(|m| m == &maps[0]));
+        assert_eq!(small[0], maps[0]);
+        assert_eq!(
+            small[1],
+            w.land_travel_batch(
+                "AAA",
+                &[(3.into(), Money::ONE)],
+                &Default::default(),
+                Transit::Diplomatic,
+            )[0]
+        );
         maps[0].get(&4).copied()
     };
     let mut neutral = world().with_economy_rules(rates.clone());
@@ -1084,6 +1268,12 @@ fn march_times_use_destination_control_for_quotes_ai_and_actual_arrivals() {
                 })
                 .collect();
             assert_eq!(batch, single);
+            for (requests, expected) in routes.chunks(3).zip(single.chunks(3)) {
+                assert_eq!(
+                    w.land_travel_batch("AAA", requests, &blocked, transit),
+                    expected
+                );
+            }
         }
     }
     let retreat = w
@@ -1236,9 +1426,7 @@ fn wartime_recruitment_keeps_blockaded_ai_terms_until_delivery_or_refund() {
     c.finances.refund(Money::from(100));
     c.manpower.as_mut().unwrap().available = 1000;
     let budget = w.country_monthly_budget("AAA").unwrap();
-    let order = w
-        .ai_regiment("AAA", 1, Infantry, date(), || &budget, true)
-        .unwrap();
+    let order = w.ai_regiment("AAA", Infantry, date(), || &budget, true)(1).unwrap();
     assert_eq!(
         order,
         w.quote_recruitment("AAA", 1, Infantry, date()).unwrap()

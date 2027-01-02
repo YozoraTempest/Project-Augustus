@@ -12,10 +12,32 @@ use crate::{
 
 use crate::events::{EventKind, EventSink, emit};
 
-use super::{World, revolution::guard::RegimentClass};
+use super::{
+    World,
+    revolution::guard::{RegimentClass, quota::Quota},
+};
 
 pub(super) fn free_army_numbers(used: BTreeSet<u32>) -> impl Iterator<Item = u32> {
     (1..=u32::MAX).filter(move |number| !used.contains(number))
+}
+
+/// 仅供同一只读世界中一个国家、一个兵种的连续报价使用。
+pub(super) struct RegimentRates<'a> {
+    tag: &'a str,
+    kind: UnitKind,
+    cost: Option<Money>,
+    time: Option<Money>,
+}
+
+impl<'a> RegimentRates<'a> {
+    pub(super) fn new(tag: &'a str, kind: UnitKind) -> Self {
+        Self {
+            tag,
+            kind,
+            cost: None,
+            time: None,
+        }
+    }
 }
 
 impl World {
@@ -159,7 +181,8 @@ impl World {
             .province(province)
             .and_then(|p| p.owner.as_deref())
             .unwrap_or_default();
-        let (cost_modifier, time_modifier) = self.recruitment_modifiers(country, kind, province);
+        let (cost_modifier, time_modifier) =
+            self.recruitment_modifiers(&mut RegimentRates::new(country, kind), province);
         (
             self.military_rules.modified_cost(kind, cost_modifier),
             self.military_rules.modified_days(kind, time_modifier),
@@ -196,13 +219,21 @@ impl World {
             .modified_days(kind, self.national_recruitment_time(tag))
     }
 
-    fn recruitment_modifiers(&self, tag: &str, kind: UnitKind, province: u32) -> (Money, Money) {
-        let mut cost = self.national_regiment_modifier(tag, kind);
+    fn recruitment_modifiers(
+        &self,
+        rates: &mut RegimentRates<'_>,
+        province: u32,
+    ) -> (Money, Money) {
+        let mut cost = *rates
+            .cost
+            .get_or_insert_with(|| self.national_regiment_modifier(rates.tag, rates.kind));
         let delay = self.local_recruit_time(province, crate::ModifierKey::RegimentRecruitSpeed);
         let Some(province) = self.province(province) else {
             return (cost, Money::ZERO);
         };
-        let mut time = self.national_recruitment_time(tag);
+        let mut time = *rates
+            .time
+            .get_or_insert_with(|| self.national_recruitment_time(rates.tag));
         for building in &province.buildings {
             let definition = &self.buildings[building];
             cost += definition.local_regiment_cost;
@@ -232,9 +263,11 @@ impl World {
     ) -> (Money, u64) {
         let class = RegimentClass::RevolutionaryGuard;
         let manpower = self.regiment_manpower(tag, kind, class);
-        let cost = self
-            .regiment_cost(kind, class)
-            .recruitment(self.recruitment_modifiers(tag, kind, province).0, manpower);
+        let cost = self.regiment_cost(kind, class).recruitment(
+            self.recruitment_modifiers(&mut RegimentRates::new(tag, kind), province)
+                .0,
+            manpower,
+        );
         (cost.gold, cost.manpower)
     }
 
@@ -262,22 +295,43 @@ impl World {
         class: RegimentClass,
         date: GameDate,
     ) -> Result<RecruitmentQuote, RecruitmentError> {
-        let quota = if class.is_special_construction() {
-            if !class.accepts(kind) || !self.special_province(province, class) {
+        self.quote_regiment_with_quota(
+            &mut RegimentRates::new(country, kind),
+            province,
+            class,
+            date,
+            || self.recruitment_quota(country, class),
+        )
+    }
+
+    pub(super) fn recruitment_quota(&self, country: &str, class: RegimentClass) -> Option<Quota> {
+        if class == RegimentClass::RevolutionaryGuard {
+            Some(self.guard_quota(country))
+        } else {
+            self.special_regiment_quota(country, class)
+        }
+    }
+
+    pub(super) fn quote_regiment_with_quota(
+        &self,
+        rates: &mut RegimentRates<'_>,
+        province: u32,
+        class: RegimentClass,
+        date: GameDate,
+        quota: impl FnOnce() -> Option<Quota>,
+    ) -> Result<RecruitmentQuote, RecruitmentError> {
+        let (country, kind) = (rates.tag, rates.kind);
+        let quota = if class.is_special_construction() || class == RegimentClass::RevolutionaryGuard
+        {
+            let allowed = if class == RegimentClass::RevolutionaryGuard {
+                self.guard_kinds(country).contains(&kind)
+            } else {
+                class.accepts(kind) && self.special_province(province, class)
+            };
+            if !allowed {
                 return Err(RecruitmentError::GuardUnavailable);
             }
-            let quota = self
-                .special_regiment_quota(country, class)
-                .ok_or(RecruitmentError::GuardUnavailable)?;
-            if quota.free() == 0 {
-                return Err(RecruitmentError::GuardFull);
-            }
-            Some(quota)
-        } else if class == RegimentClass::RevolutionaryGuard {
-            if !self.guard_kinds(country).contains(&kind) {
-                return Err(RecruitmentError::GuardUnavailable);
-            }
-            let quota = self.guard_quota(country);
+            let quota = quota().ok_or(RecruitmentError::GuardUnavailable)?;
             if quota.free() == 0 {
                 return Err(RecruitmentError::GuardFull);
             }
@@ -285,7 +339,7 @@ impl World {
         } else {
             None
         };
-        let (modifier, time) = self.recruitment_modifiers(country, kind, province);
+        let (modifier, time) = self.recruitment_modifiers(rates, province);
         let days = self.military_rules.modified_days(kind, time);
         let mut manpower = self.regiment_manpower(country, kind, class);
         let mut cost = self

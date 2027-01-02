@@ -232,8 +232,48 @@ struct ModifierKeys {
     faith: std::sync::OnceLock<BTreeSet<ModifierKey>>,
 }
 
+/// 只在一次国家修正收集内借用。直接收集的调用方可能只需要全局规则，
+/// 因此首个需要国家的来源才查表，缺行也按各来源原有语义处理。
+struct ModifierCountry<'a> {
+    world: &'a World,
+    tag: &'a str,
+    row: std::cell::OnceCell<Option<&'a Country>>,
+}
+
+impl<'a> ModifierCountry<'a> {
+    fn new(world: &'a World, tag: &'a str) -> Self {
+        Self {
+            world,
+            tag,
+            row: std::cell::OnceCell::new(),
+        }
+    }
+
+    fn get(&self) -> Option<&'a Country> {
+        *self.row.get_or_init(|| self.world.country(self.tag))
+    }
+
+    fn required(&self) -> &'a Country {
+        self.get().expect("no entry found for key")
+    }
+}
+
+// Carry the classification already read for local yields to the autonomy fallback.
+struct LocalModifiers {
+    modifiers: ModifierAccumulator,
+    administration: Option<(
+        crate::script::LandStatus,
+        Option<crate::politics::CoreGrade>,
+    )>,
+}
+
 #[derive(Default)]
 struct LocalContext<'a> {
+    // 仅限本次只读遍历已确认的有效陆地，拟建等临时省仍须查询世界。
+    active_land: Option<&'a Province>,
+    // None 由收集方查行，空切片表示本省已查过且没有条目。
+    timed: Option<&'a [crate::script::TimedModifier]>,
+    unrest: Option<&'a dyn Fn(crate::GameDate) -> Option<Money>>,
     regions: Option<&'a trade_companies::RegionCache>,
     production_month: Option<&'a prosperity::LandMonth>,
 }
@@ -248,7 +288,7 @@ pub struct World {
     pub(crate) script_catalog: std::sync::Arc<crate::script::ScriptCatalog>,
     pub(crate) formation_hooks: crate::script::exec::FormationHooks,
     pub(crate) script_index: std::sync::Arc<crate::script::ScriptIndex>,
-    pub(crate) script_state: Shared<crate::script::ScriptState>,
+    pub(crate) script_state: snapshot::ScriptSnapshot,
     court: Shared<court::CourtSyncSnapshot>,
     countries: SnapshotTable<String, Country>,
     pub(crate) domestic_roster: Shared<std::sync::OnceLock<[Vec<String>; 27]>>,
@@ -281,6 +321,8 @@ pub struct World {
     trade_graph: Shared<crate::TradeGraph>,
     merchant_arrivals: BTreeSet<(crate::GameDate, String)>,
     trading_policy_rules: Shared<crate::TradingPolicyRules>,
+    // Daily reviews advance the date even when orders and bilateral bonuses stay shared.
+    trading_policy_date: Option<crate::GameDate>,
     trading_policies: Shared<crate::trading_policies::TradingPolicies>,
     node_siege: Shared<siege::NodeSiegeIndex>,
     pub(crate) mission_catalog: std::sync::Arc<crate::script::IndexedMissions>,
@@ -330,12 +372,12 @@ pub struct World {
     naval_rules: Shared<crate::NavalRules>,
     blockade_cache: naval::blockade::Cache,
     war_state: WarState,
-    pub(crate) diplomacy: Shared<crate::DiplomacyState>,
+    pub(crate) diplomacy: snapshot::DiplomacySnapshot,
     subject_upgrade_ties: BTreeMap<String, BTreeSet<String>>,
     next_opinion_expiry: Option<crate::GameDate>,
     pub(crate) espionage: Shared<crate::espionage::EspionageState>,
     spy_targets_need_review: bool,
-    improve_relation_bonuses: Shared<BTreeMap<(String, String), i32>>,
+    improve_relation_bonuses: rows::PagedRows<(String, String), i32>,
     diplomat_travel: Option<Shared<diplomacy::DiplomatTravel>>,
     // Debug-only runtime toggle. It is intentionally outside SavedGame so saves stay compatible.
     yesman: bool,
@@ -648,6 +690,7 @@ impl World {
             trade_graph: Default::default(),
             merchant_arrivals,
             trading_policy_rules: Default::default(),
+            trading_policy_date: None,
             trading_policies: Default::default(),
             node_siege: Default::default(),
             colonies: Default::default(),
@@ -697,12 +740,12 @@ impl World {
             blockade_cache: Default::default(),
             naval_rules: Default::default(),
             war_state: WarState::default(),
-            diplomacy: Shared::default(),
+            diplomacy: Default::default(),
             subject_upgrade_ties: BTreeMap::new(),
             next_opinion_expiry: None,
             espionage: Shared::default(),
             spy_targets_need_review: false,
-            improve_relation_bonuses: Shared::default(),
+            improve_relation_bonuses: Default::default(),
             diplomat_travel: None,
             yesman: false,
             ai_trace_enabled: false,
@@ -858,21 +901,19 @@ impl World {
     }
     pub fn with_culture_rules(mut self, rules: crate::CultureRules) -> Self {
         let id = "accepted_culture_demoted";
-        std::sync::Arc::make_mut(&mut self.script_catalog)
-            .modifiers
-            .insert(
-                id.into(),
-                crate::script::ModifierDef {
-                    id: id.into(),
-                    values: BTreeMap::from([(
-                        ModifierKey::LocalUnrest,
-                        crate::ModifierValue::Flat(rules.demote_local_unrest),
-                    )]),
-                    power_values: Vec::new(),
-                    unsupported_keys: Vec::new(),
-                    invalid_keys: Vec::new(),
-                },
-            );
+        self.modifier_definitions_mut().insert(
+            id.into(),
+            crate::script::ModifierDef {
+                id: id.into(),
+                values: BTreeMap::from([(
+                    ModifierKey::LocalUnrest,
+                    crate::ModifierValue::Flat(rules.demote_local_unrest),
+                )]),
+                power_values: Vec::new(),
+                unsupported_keys: Vec::new(),
+                invalid_keys: Vec::new(),
+            },
+        );
         self.culture_rules = rules.into();
         self
     }
@@ -1100,9 +1141,10 @@ impl World {
         tag: &str,
         key: ModifierKey,
     ) -> Option<ModifierBreakdown> {
-        self.country(tag)?;
+        let input = ModifierCountry::new(self, tag);
+        input.get()?;
         let mut modifiers = ModifierAccumulator::new(key);
-        self.collect_country_modifiers(tag, key, &mut modifiers);
+        self.collect_country_modifiers_for(&input, key, &mut modifiers, None);
         Some(modifiers.finish())
     }
 
@@ -1138,6 +1180,17 @@ impl World {
         key: ModifierKey,
         on: Option<crate::GameDate>,
     ) -> ModifierAccumulator {
+        self.province_modifiers_with_yields(id, province, key, on)
+            .modifiers
+    }
+
+    fn province_modifiers_with_yields(
+        &self,
+        id: u32,
+        province: &Province,
+        key: ModifierKey,
+        on: Option<crate::GameDate>,
+    ) -> LocalModifiers {
         let mut modifiers = ModifierAccumulator::new(key);
         let country = if key == ModifierKey::Defensiveness {
             province.controller.as_ref().or(province.owner.as_ref())
@@ -1150,7 +1203,14 @@ impl World {
         self.economy_rules
             .weather
             .collect(id, key, on, &mut modifiers);
-        self.add_province_modifiers(id, province, key, modifiers)
+        self.local_modifiers_with_yields(
+            id,
+            province,
+            key,
+            modifiers,
+            || self.province_tolerance(id),
+            LocalContext::default(),
+        )
     }
 
     fn add_province_modifiers(
@@ -1175,17 +1235,36 @@ impl World {
         id: u32,
         province: &Province,
         key: ModifierKey,
-        mut modifiers: ModifierAccumulator,
+        modifiers: ModifierAccumulator,
         tolerance: impl FnOnce() -> Option<Money>,
         context: LocalContext<'_>,
     ) -> ModifierAccumulator {
+        self.local_modifiers_with_yields(id, province, key, modifiers, tolerance, context)
+            .modifiers
+    }
+
+    fn local_modifiers_with_yields(
+        &self,
+        id: u32,
+        province: &Province,
+        key: ModifierKey,
+        mut modifiers: ModifierAccumulator,
+        tolerance: impl FnOnce() -> Option<Money>,
+        context: LocalContext<'_>,
+    ) -> LocalModifiers {
         self.collect_blockaded(id, key, &mut modifiers);
         self.collect_fort_modifiers(id, province, key, &mut modifiers);
         let sources = self.modifier_sources(key);
-        self.collect_settlement(id, key, &mut modifiers);
-        self.collect_local_yields(id, key, &mut modifiers);
+        self.collect_settlement(id, key, &mut modifiers, context.timed);
+        let administration = self.collect_local_yields(id, key, &mut modifiers, &context);
         self.collect_infrastructure(id, province, key, &mut modifiers);
-        self.collect_state_actions(id, province.owner.as_deref(), key, &mut modifiers);
+        self.collect_state_actions(
+            id,
+            province.owner.as_deref(),
+            key,
+            administration.as_ref().and_then(|a| a.pasha),
+            &mut modifiers,
+        );
         if sources.land_goods {
             self.collect_land_goods(id, province, &mut modifiers, context.production_month);
         }
@@ -1262,7 +1341,7 @@ impl World {
             }
         }
         self.collect_seat_modifiers(id, province, key, &mut modifiers);
-        self.collect_timed_province_modifiers(id, key, &mut modifiers);
+        self.collect_timed_province_modifiers_with(id, key, &mut modifiers, context.timed);
         self.collect_trade_center_province_modifiers(id, province, key, &mut modifiers);
         if key == ModifierKey::GlobalColonialGrowth
             && let Some(site) = self.colony_rules.sites.get(&id)
@@ -1297,7 +1376,11 @@ impl World {
                 _ => None,
             };
             if let Some(conditional) = conditional {
-                self.collect_mechanic_modifiers(owner, conditional, &mut modifiers);
+                self.collect_mechanic_modifiers(
+                    &ModifierCountry::new(self, owner),
+                    conditional,
+                    &mut modifiers,
+                );
             }
         }
         if matches!(
@@ -1314,7 +1397,13 @@ impl World {
             } else {
                 ModifierKey::InstitutionSpreadFromTrueFaith
             };
-            self.collect_timed_country_modifiers(tag, conditional, &mut modifiers);
+            self.collect_timed_country_modifiers(
+                tag,
+                conditional,
+                &self.modifier_sources(conditional),
+                &mut modifiers,
+                None,
+            );
             if conditional == ModifierKey::ManpowerInTrueFaithProvinces {
                 self.collect_policy_modifiers(tag, conditional, &mut modifiers);
             }
@@ -1333,7 +1422,10 @@ impl World {
         if !key.is_political_rate() {
             self.collect_building_modifiers(province, key, &mut modifiers);
         }
-        modifiers
+        LocalModifiers {
+            modifiers,
+            administration: administration.map(|a| (a.status, a.grade)),
+        }
     }
 
     fn collect_country_modifiers(
@@ -1342,6 +1434,17 @@ impl World {
         key: ModifierKey,
         modifiers: &mut ModifierAccumulator,
     ) {
+        self.collect_country_modifiers_for(&ModifierCountry::new(self, tag), key, modifiers, None);
+    }
+
+    fn collect_country_modifiers_for<'a>(
+        &'a self,
+        input: &ModifierCountry<'_>,
+        key: ModifierKey,
+        modifiers: &mut ModifierAccumulator,
+        timed: Option<&script::TimedInputs<'a>>,
+    ) {
+        let tag = input.tag;
         if key.is_political_rate() {
             for id in self.owned_land_provinces(tag) {
                 self.collect_building_modifiers(&self.provinces[&id], key, modifiers);
@@ -1367,9 +1470,9 @@ impl World {
         self.collect_rival_modifiers(tag, key, modifiers);
         self.collect_great_power_modifiers(tag, key, modifiers);
         self.collect_estate_modifiers(tag, key, modifiers);
-        self.collect_government_modifiers(tag, key, modifiers);
+        self.collect_government_modifiers(input, key, modifiers);
         self.collect_government_balance_modifiers(tag, key, modifiers);
-        self.collect_mechanic_modifiers(tag, key, modifiers);
+        self.collect_mechanic_modifiers(input, key, modifiers);
         self.collect_daimyo_modifiers(tag, key, modifiers);
         let sources = self.modifier_sources(key);
         if sources.league {
@@ -1378,10 +1481,10 @@ impl World {
         if sources.campaign {
             self.collect_campaign(tag, key, modifiers);
         }
-        if sources.age {
-            self.collect_age_modifiers(tag, key, modifiers);
+        if sources.age != 0 {
+            self.collect_age_modifiers(tag, key, sources.age, modifiers);
         }
-        self.collect_timed_country_modifiers(tag, key, modifiers);
+        self.collect_timed_country_modifiers(tag, key, &sources, modifiers, timed);
         if sources.subject {
             self.collect_subject_benefits(tag, key, modifiers);
         }
@@ -1397,13 +1500,19 @@ impl World {
         if sources.institution {
             self.collect_institution_modifiers(tag, key, modifiers);
         }
-        if sources.idea {
-            self.collect_idea_modifiers(tag, key, modifiers);
+        if sources.tradition || sources.idea {
+            let groups = input.required().idea_groups();
+            // 未选任何组时只有传统生效。已选的空组仍可能有完成奖励。
+            if sources.tradition || !groups.is_empty() {
+                self.collect_idea_entries(tag, groups, key, modifiers);
+            }
         }
-        if sources.politics {
-            self.collect_politics_country_modifiers(tag, key, modifiers);
+        if sources.politics != 0 {
+            self.collect_politics_country_modifiers(input, key, sources.politics, modifiers);
         }
-        self.collect_advisor_modifiers(tag, key, modifiers);
+        if sources.advisor {
+            self.collect_advisor_modifiers(tag, key, modifiers);
+        }
         self.collect_celestial_modifiers(tag, key, modifiers);
         self.collect_economy_country_modifiers(key, modifiers);
         if sources.technology {
@@ -1416,10 +1525,10 @@ impl World {
             self.collect_country_rule_modifiers(tag, key, modifiers);
         }
         if sources.religion {
-            self.collect_faith_modifiers(tag, key, modifiers);
+            self.collect_faith_modifiers(input, key, modifiers);
         }
-        self.collect_faith_resource_modifiers(tag, key, modifiers);
-        self.collect_policy_modifiers(tag, key, modifiers);
+        self.collect_faith_resource_modifiers(input, key, modifiers);
+        self.collect_policy_entries(input, key, modifiers);
         self.collect_reform_modifiers(tag, key, modifiers);
         self.collect_decree_modifiers(tag, key, modifiers);
         self.collect_parliament_modifiers(tag, key, modifiers);
@@ -1590,7 +1699,7 @@ impl World {
         mut earlier: WorldChangeLog,
         ledger: Option<&mut TradeLedger>,
     ) {
-        if let Some(date) = self.modifier_date.max(self.trading_policies.date) {
+        if let Some(date) = self.modifier_date.max(self.trading_policy_date) {
             self.review_trading_policies(date, ledger.map(|ledger| (ledger, earlier.revision)));
         }
         let delta = self.take_change_log();

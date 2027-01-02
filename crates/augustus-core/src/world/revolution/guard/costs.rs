@@ -43,11 +43,21 @@ impl RegimentCost {
     }
 
     pub fn reinforcements(self, extra_land_reinforce_cost: Money) -> Reinforcement {
-        Reinforcement {
-            full_cost: self.annual_base()
-                * extra_land_reinforce_cost
-                * self.factor(self.guard.reinforcement),
-        }
+        self.checked_reinforcements(extra_land_reinforce_cost)
+            .expect("reinforcement cost overflow")
+    }
+
+    pub(in crate::world) fn checked_reinforcements(
+        self,
+        extra_land_reinforce_cost: Money,
+    ) -> Option<Reinforcement> {
+        Some(Reinforcement {
+            full_cost: self
+                .base
+                .checked_mul(self.land_maintenance_factor)?
+                .checked_mul(extra_land_reinforce_cost)?
+                .checked_mul(self.factor(self.guard.reinforcement))?,
+        })
     }
 }
 
@@ -100,7 +110,15 @@ pub struct Reinforcement {
 
 impl Reinforcement {
     pub fn price(self, men: u64) -> Money {
-        (Money::from(men) * self.full_cost / Money::from(REGIMENT_STRENGTH)).trunc_with_scale(3)
+        self.checked_price(men)
+            .expect("reinforcement price overflow")
+    }
+
+    pub(in crate::world) fn checked_price(self, men: u64) -> Option<Money> {
+        Some(
+            (Money::from(men).checked_mul(self.full_cost)? / Money::from(REGIMENT_STRENGTH))
+                .trunc_with_scale(3),
+        )
     }
 
     /// 预测与实结均沿用同一分配次序，以截断后的实际支付判定可负担人数。

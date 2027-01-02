@@ -42,6 +42,23 @@ fn zealous_government_suspends_absolutism_and_pays_for_each_strengthening_once()
     assert_eq!(w.country("FRA").unwrap().monarch_power.mil, 200);
     assert_eq!(w.revolutionary_zeal("FRA").unwrap().0, 5000);
     assert_eq!(rate(&w), before - 58);
+
+    // 同日替换热忱定义。即使专制度有余额，也不能补上热忱未声明的键。
+    w.country_mut("FRA").unwrap().absolutism_milli = 50000;
+    let replace = |w: crate::World, values| {
+        w.with_revolution_modifiers(vec![], values, crate::revolution_types::MilliPoints(0), 500)
+    };
+    let w = replace(w, vec![]);
+    assert_eq!(rate(&w), before - 60);
+    let w = replace(
+        w,
+        vec![
+            (ModifierKey::Discipline, ModifierValue::Permille(-51)),
+            (ModifierKey::Discipline, ModifierValue::Permille(39)),
+        ],
+    );
+    assert_eq!(rate(&w), before - 61);
+    assert_eq!(rate(&replace(w, vec![])), before - 60);
 }
 
 #[test]

@@ -690,6 +690,84 @@ fn exhaustion_requotes_core_all_but_keeps_paid_dates_and_refunds() {
 }
 
 #[test]
+fn removing_pasha_reprices_only_the_owners_provinces_in_the_same_area() {
+    use crate::{EconomyRules, LocalYieldSource, ModifierKey::MinLocalAutonomy, ModifierValue};
+    for declared in [false, true] {
+        let mut rules = EconomyRules::default();
+        rules
+            .pasha
+            .insert(MinLocalAutonomy, ModifierValue::Flat(Money::from(30)));
+        if declared {
+            rules
+                .local_yields
+                .entry(LocalYieldSource::FullCore)
+                .or_default()
+                .insert(MinLocalAutonomy, ModifierValue::Flat(Money::ZERO));
+        }
+        let mut w = map(false, 500).with_economy_rules(rules);
+        w.land_conditions
+            .states
+            .get_mut("AAA")
+            .unwrap()
+            .get_mut("bay")
+            .unwrap()
+            .pasha = true;
+        let check = |w: &World, floor| {
+            assert_eq!(
+                w.province_trade_power(3).unwrap().effective_autonomy_milli,
+                floor
+            );
+            assert_eq!(w.province_effective_autonomy_milli(3), Some(floor));
+            assert_eq!(
+                w.province_modifier_breakdown(5, MinLocalAutonomy)
+                    .unwrap()
+                    .flat_total,
+                Money::ZERO
+            );
+        };
+        check(&w, 30_000);
+        let expected = w
+            .quote_state_action("AAA", "bay", actions::StateAction::RemovePasha, day(1))
+            .unwrap();
+        w.execute(
+            Command::StateAction {
+                country: "AAA".into(),
+                expected,
+            },
+            day(1),
+        )
+        .unwrap();
+        check(&w, 12_000);
+    }
+}
+
+#[test]
+fn autonomy_distinguishes_zero_from_missing_floor_across_same_day_area_changes() {
+    use crate::{
+        EconomyRules, LocalYieldSource::TerritoryCore, ModifierKey::MinLocalAutonomy, ModifierValue,
+    };
+    for (declared, expected) in [(false, 90_000), (true, 12_000)] {
+        let mut rules = EconomyRules::default();
+        let row = rules.local_yields.entry(TerritoryCore).or_default();
+        if declared {
+            row.insert(MinLocalAutonomy, ModifierValue::Flat(Money::ZERO));
+        }
+        let mut w = map(false, 500).with_economy_rules(rules);
+        let check = |w: &World, value| {
+            assert_eq!(w.province_effective_autonomy_milli(3), Some(value));
+            let power = w.province_trade_power(3).unwrap();
+            assert_eq!(power.stored_autonomy_milli, 12_000);
+            assert_eq!(power.effective_autonomy_milli, value);
+        };
+        check(&w, 12_000);
+        change(&mut w, "bay", false, day(1));
+        check(&w, expected);
+        change(&mut w, "bay", true, day(1));
+        check(&w, 50_000);
+    }
+}
+
+#[test]
 fn local_yields_follow_area_quotes_core_completion_and_saved_stocks() {
     use crate::{EconomyRules, LocalYieldSource::*, ModifierKey::*, NavalRules};
     use augustus_engine::modifier::ModifierValue::*;

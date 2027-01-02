@@ -7,7 +7,27 @@ use crate::{
     espionage::NetworkKey,
     script::{Evaluator, TriBool, TriggerExpr},
 };
-use std::collections::{BTreeMap, BTreeSet};
+use std::{
+    borrow::Cow,
+    collections::{BTreeMap, BTreeSet},
+};
+
+/// 派驻国和输入行都按标签严格递增。缺行时保留下一国，命中时只比较一次。
+fn take_country_row<'a, T: 'a>(
+    rows: &mut std::iter::Peekable<impl Iterator<Item = (&'a String, &'a T)>>,
+    tag: &str,
+) -> Option<&'a T> {
+    use std::cmp::Ordering;
+    loop {
+        match rows.peek()?.0.as_str().cmp(tag) {
+            Ordering::Less => {
+                rows.next()?;
+            }
+            Ordering::Equal => return rows.next().map(|(_, row)| row),
+            Ordering::Greater => return None,
+        }
+    }
+}
 
 /// 本批次已通过复核的节点中，只有完全依赖派驻国自身旗标的政策可以局部重查。
 /// 任意跨作用域、贸易份额、传教或未落定的槽位均按原顺序逐次复核。
@@ -90,6 +110,18 @@ impl World {
         &self.trading_policy_rules
     }
 
+    /// 政策槽与有地国家都按标签升序排列。撤派后只剩冷却时间的槽不含政策。
+    pub(crate) fn landed_policy_holders(&self, node: &str) -> impl Iterator<Item = &String> {
+        self.trading_policies
+            .slots
+            .get(node)
+            .into_iter()
+            .flatten()
+            .filter_map(|(tag, slot)| {
+                (slot.policy.is_some() && self.owned_land.contains_key(tag)).then_some(tag)
+            })
+    }
+
     pub fn trading_policy_slot(&self, actor: &str, node: &str) -> Option<&TradingPolicySlot> {
         self.trading_policies.slots.get(node)?.get(actor)
     }
@@ -116,13 +148,32 @@ impl World {
         })
     }
 
-    pub(crate) fn active_in_trade_node(&self, actor: &str, node: &str) -> bool {
-        self.country(actor)
-            .is_some_and(|c| c.merchants.contains_key(node))
-            || self.owns_trade_node_member(actor, &self.trade_graph.nodes()[node])
-            || self
-                .protecting_fleets(node)
-                .any(|(_, fleet)| fleet.country == actor)
+    /// 单国查询仍按节点 ID 顺序短路。只有商人和省主都未命中时才读巡航，
+    /// 一次遍历只收集本国实际执行任务的舰队，不要求有地或正贸易力量。
+    pub(crate) fn active_trade_nodes<'a>(
+        &'a self,
+        actor: &'a str,
+        cached_owner: impl Fn(usize, &str, &crate::TradeNode) -> Option<bool> + 'a,
+    ) -> impl Iterator<Item = &'a String> + 'a {
+        let country = self.country(actor);
+        let mut patrols = None;
+        self.trade_graph.nodes().iter().enumerate().filter_map(
+            move |(index, (node, definition))| {
+                let active = country.is_some_and(|c| c.merchants.contains_key(node))
+                    || cached_owner(index, node, definition)
+                        .unwrap_or_else(|| self.owns_trade_node_member(actor, definition))
+                    || patrols
+                        .get_or_insert_with(|| {
+                            self.trade_patrols()
+                                .filter_map(|(assigned, _, fleet)| {
+                                    (fleet.country == actor).then_some(assigned)
+                                })
+                                .collect::<BTreeSet<_>>()
+                        })
+                        .contains(node.as_str());
+                active.then_some(node)
+            },
+        )
     }
 
     fn policy_def(&self, actor: &str, node: &str) -> Option<&TradingPolicyDef> {
@@ -245,7 +296,7 @@ impl World {
         } else if self.policy_def(actor, node).is_some_and(|p| p.propagation) {
             self.withdraw_trade_propagation(actor, node);
         }
-        self.trading_policies.date = Some(date);
+        self.trading_policy_date = Some(date);
         self.trading_policies
             .slots
             .entry(node.into())
@@ -366,7 +417,7 @@ impl World {
     }
 
     pub(in crate::world) fn merchants_changed(&mut self, actor: &str, nodes: &[&str]) {
-        let Some(date) = self.modifier_date.max(self.trading_policies.date) else {
+        let Some(date) = self.modifier_date.max(self.trading_policy_date) else {
             return;
         };
         if self.trading_policy_rules.policies.is_empty() {
@@ -391,6 +442,90 @@ impl World {
         self.refresh_postings(Some(&affected));
     }
 
+    /// 全查时按实际订单检查派驻和冷却，同一国家只取一次资格与旗标行。
+    /// 只保留节点是否需要完整复核，首笔更新后剩余节点不再使用预判。
+    fn policy_review_nodes<'g>(
+        &self,
+        date: GameDate,
+        graph: &'g crate::TradeGraph,
+    ) -> Vec<(Cow<'g, str>, bool)> {
+        let orders = &self.trading_policies.slots;
+        let positions = &graph.position;
+        if orders.values().any(BTreeMap::is_empty)
+            || orders.values().map(BTreeMap::len).sum::<usize>()
+                < self.countries.keys().len().max(positions.len())
+        {
+            return orders
+                .keys()
+                .map(|node| (Cow::Owned(node.clone()), true))
+                .collect();
+        }
+
+        // 只借用订单的结构，规则、冷却和国家状态均取本次世界。
+        let index = orders.by_country();
+        let definitions: Vec<_> = index
+            .policies
+            .iter()
+            .map(|id| {
+                self.trading_policy_rules
+                    .policies
+                    .get(id)
+                    .filter(|def| !def.propagation)
+            })
+            .collect();
+        let mut nodes: Vec<_> = orders
+            .keys()
+            .zip(&index.earliest)
+            .map(|(node, until)| match positions.get_key_value(node) {
+                Some((name, _)) => (
+                    Cow::Borrowed(name.as_str()),
+                    until.is_some_and(|d| d <= date),
+                ),
+                None => (Cow::Owned(node.clone()), true),
+            })
+            .collect();
+
+        let mut countries = self.countries.iter().peekable();
+        let mut flags = self.script_state.country_flags.iter().peekable();
+        let mut land = self.owned_land.iter().peekable();
+        for (tag, postings) in &index.postings {
+            let country = take_country_row(&mut countries, tag);
+            let playable = tag != crate::REBEL_TAG
+                && take_country_row(&mut land, tag).is_some_and(|ids| !ids.is_empty());
+            let row = take_country_row(&mut flags, tag);
+            let has = |key: &str| row.is_some_and(|flags| flags.contains(key));
+            let passes = |gate: Option<&TriggerExpr>| {
+                gate.is_none_or(|expr| expr.eval_policy_flags(has) == Some(true))
+            };
+            let mut last = None;
+            for &(node, policy) in postings {
+                let (name, review) = &mut nodes[node];
+                if *review {
+                    continue;
+                }
+                if !playable || country.is_none_or(|c| !c.merchants.contains_key(&**name)) {
+                    *review = true;
+                    continue;
+                }
+                let Some(id) = policy else {
+                    *review = true;
+                    continue;
+                };
+                if last == Some(id) {
+                    continue;
+                }
+                if definitions[id].is_some_and(|def| {
+                    passes(def.potential.as_ref()) && passes(def.can_maintain.as_ref())
+                }) {
+                    last = Some(id);
+                } else {
+                    *review = true;
+                }
+            }
+        }
+        nodes
+    }
+
     pub fn reconcile_trading_policies(&mut self, date: GameDate) {
         self.review_trading_policies(date, None);
     }
@@ -403,7 +538,7 @@ impl World {
         if self.shadow_target.is_some() || self.trading_policy_rules.policies.is_empty() {
             return;
         }
-        if self.trading_policies.date.is_none() {
+        if self.trading_policy_date.is_none() {
             for (actor, country) in self.countries.iter() {
                 for node in country.merchants.keys() {
                     self.trading_policies
@@ -416,19 +551,30 @@ impl World {
             }
         }
         // 同日每笔事务都要重查维护条件。只读复核不要拆分与原世界共享的政策和外交加成表。
-        if self.trading_policies.date != Some(date) {
-            self.trading_policies.date = Some(date);
+        if self.trading_policy_date != Some(date) {
+            self.trading_policy_date = Some(date);
         }
         let affected = batch
             .as_ref()
             .and_then(|(ledger, previous)| ledger.review.as_ref()?.affected(self, date, *previous));
         let incremental = affected.is_some();
+        // 节点名借自独立的只读图；复核写订单时不持有订单表，也不为每个节点复制字符串。
+        let graph;
         let nodes: Vec<_> = match affected {
-            Some(nodes) => nodes.into_iter().collect(),
-            None => self.trading_policies.slots.keys().cloned().collect(),
+            Some(nodes) => nodes
+                .into_iter()
+                .map(|node| (Cow::Owned(node), true))
+                .collect(),
+            None => {
+                graph = self.trade_graph.clone();
+                self.policy_review_nodes(date, &graph)
+            }
         };
         let mut changed = false;
-        for node in nodes {
+        for (node, needs_review) in nodes {
+            if !changed && !needs_review {
+                continue;
+            }
             changed |= self.review_node(&node, date, batch.as_ref().map(|(ledger, _)| &**ledger));
         }
         if changed {
@@ -450,10 +596,11 @@ impl World {
     }
 
     fn refresh_postings(&mut self, affected: Option<&BTreeSet<String>>) {
+        use std::cmp::Ordering;
         let selected = |actor: &String| affected.is_none_or(|actors| actors.contains(actor));
         let mut siege = BTreeMap::<String, BTreeMap<_, _>>::new();
-        let mut pairs = BTreeMap::<NetworkKey, (i32, i32)>::new();
-        for (node, slots) in &self.trading_policies.slots {
+        let mut pairs = crate::trading_policies::PostingRows::new();
+        for (node, slots) in self.trading_policies.slots.iter() {
             if affected.is_some() && !slots.keys().any(selected) {
                 continue;
             }
@@ -481,9 +628,14 @@ impl World {
                 if def.spy_permille == 0 && def.relations_permille == 0 {
                     continue;
                 }
-                for &target in posted.iter().filter(|&&tag| tag != actor) {
+                let mut targets = posted.iter().filter(|&&tag| tag != actor).peekable();
+                if targets.peek().is_none() {
+                    continue;
+                }
+                let row = std::sync::Arc::make_mut(pairs.entry(actor.clone()).or_default());
+                for &target in targets {
                     // A pair receives the strongest matching posting of each kind.
-                    let bonus = pairs.entry(NetworkKey::new(actor, target)).or_default();
+                    let bonus = row.entry(NetworkKey::new(actor, target)).or_default();
                     bonus.0 = bonus.0.max(def.spy_permille);
                     bonus.1 = bonus.1.max(def.relations_permille);
                 }
@@ -501,25 +653,11 @@ impl World {
                 self.set_node_siege_modifiers(&actor, siege.remove(&actor).unwrap_or_default());
             }
         }
-        let keys: BTreeSet<_> = self
-            .trading_policies
-            .pairs
-            .keys()
-            .filter(|key| selected(&key.actor))
-            .chain(pairs.keys())
-            .collect();
         let mut changes = Vec::new();
-        for key in keys {
-            let (spy, relations) = pairs.get(key).copied().unwrap_or_default();
+        let mut compare = |key: &NetworkKey, previous, (spy, relations)| {
             let mut modifiers = self
                 .espionage
                 .modifiers
-                .get(key)
-                .copied()
-                .unwrap_or_default();
-            let previous = self
-                .trading_policies
-                .pairs
                 .get(key)
                 .copied()
                 .unwrap_or_default();
@@ -527,17 +665,54 @@ impl World {
                 modifiers.targeted_offence_permille = spy;
                 changes.push((key.clone(), modifiers, relations));
             }
+        };
+        // 两表均按行动国、目标国排序。先处理已消失的旧键，相同键仍核对实际间谍加成。
+        let current = &self.trading_policies.pairs;
+        let selected_rows = affected
+            .into_iter()
+            .flatten()
+            .filter_map(|actor| current.get(actor));
+        let all_rows = affected
+            .is_none()
+            .then(|| current.values())
+            .into_iter()
+            .flatten();
+        let mut old = selected_rows
+            .chain(all_rows)
+            .flat_map(|row| row.iter())
+            .peekable();
+        for (key, &bonus) in pairs.values().flat_map(|row| row.iter()) {
+            let mut previous = (0, 0);
+            while let Some(&(old_key, &value)) = old.peek() {
+                match old_key.cmp(key) {
+                    Ordering::Less => {
+                        old.next();
+                        compare(old_key, value, (0, 0));
+                    }
+                    Ordering::Equal => {
+                        old.next();
+                        previous = value;
+                        break;
+                    }
+                    Ordering::Greater => break,
+                }
+            }
+            compare(key, previous, bonus);
+        }
+        for (removed, &value) in old {
+            compare(removed, value, (0, 0));
         }
         for (key, modifiers, relations) in changes {
             self.set_improve_relation_bonus(&key.actor, &key.host, relations);
             self.change_log.country(D::DIPLOMACY, &key.actor);
             self.set_spy_modifiers(key, modifiers);
         }
-        if affected.is_some() {
-            self.trading_policies
-                .pairs
-                .retain(|key, _| !selected(&key.actor));
-            self.trading_policies.pairs.extend(pairs);
+        if let Some(actors) = affected {
+            let current = &mut self.trading_policies.pairs;
+            for actor in actors {
+                current.remove(actor);
+            }
+            current.extend(pairs);
         } else {
             self.trading_policies.pairs = pairs;
         }
@@ -547,7 +722,7 @@ impl World {
         if self.shadow_target.is_some() {
             return BTreeMap::new();
         }
-        self.trading_policies.slots.clone()
+        (*self.trading_policies.slots).clone()
     }
 
     /// Restore after the merchant roster and the independent propagation
@@ -568,9 +743,9 @@ impl World {
             };
         }
         let mut candidate = self.clone();
-        candidate.trading_policies.slots = saved;
-        candidate.trading_policies.date = Some(date);
-        for (node, slots) in &candidate.trading_policies.slots {
+        *candidate.trading_policies.slots = saved;
+        candidate.trading_policy_date = Some(date);
+        for (node, slots) in candidate.trading_policies.slots.iter() {
             if !self.trade_graph.nodes().contains_key(node) || slots.is_empty() {
                 return Err(Error::InvalidState);
             }

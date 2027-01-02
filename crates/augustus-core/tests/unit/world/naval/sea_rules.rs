@@ -304,3 +304,30 @@ fn narrow_line_applies_policy_and_special_power_only_to_deployed_ship_ids() {
     set(&mut base, date(), false);
     assert_eq!(losses(base, 13), regular);
 }
+
+#[test]
+fn expedition_rechecks_human_fleet_and_target_control_before_embarking() {
+    let mut w = battle();
+    w.military_rules.base_land_forcelimit = Money::from(2);
+    w.military_rules.starting_army_size_at_war = Money::ONE;
+    w.military_rules.war_costs.capital_level = Some(0);
+    w.spawn_starting_armies();
+    w.military.armies.get_mut(&2).unwrap().province = 2;
+    w.naval_rules.ports.insert(3, 4);
+    w.naval_rules.ships.get_mut("light").unwrap().kind = ShipKind::Transport;
+    w.naval.fleets.get_mut(&10).unwrap().province = 1;
+
+    // 玩家舰队不参与 AI 指派，但会拦住前往敌港的航路。
+    w.direct_expeditions(&["BBB"], date());
+    assert_eq!(w.transport_load(10).unwrap().loaded, 0);
+    w.naval.fleets.get_mut(&20).unwrap().retreating = true;
+    w.set_province_controller(3, "AAA");
+    w.direct_expeditions(&["BBB"], date());
+    assert_eq!(w.transport_load(10).unwrap().loaded, 0);
+
+    w.set_province_controller(3, "BBB");
+    w.direct_expeditions(&["BBB"], date());
+    assert_eq!(w.transport_load(10).unwrap().loaded, 2);
+    assert_eq!(w.embarked_armies(10).next().unwrap().id(), 1);
+    assert!(!w.armies().contains_key(&1));
+}

@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
 use crate::DirtyDomains as D;
+use crate::compute::{BatchSize, map_batch};
+use std::{collections::BTreeMap, sync::OnceLock};
 
 use crate::{
     AutonomyAction, Coring, Country, GameDate, MAX_AUTONOMY_MILLI, MAX_STABILITY,
@@ -12,8 +14,78 @@ use crate::{
 use crate::events::{EventKind, EventSink, emit};
 
 use super::World;
+use super::prosperity::administration::capacity::capacity_evaluation_active;
 use crate::politics::{CoreGrade, CoreOrder, CoreQuote, CoreTarget, CoreTransition};
 use crate::script::LandStatus;
+
+/// 同一次只读遍历共用驻军位置。仅索引陆上部队，资格仍由 suppression_milli 判断。
+#[derive(Default)]
+pub(super) struct Garrisons(OnceLock<BTreeMap<u32, Vec<u32>>>);
+
+impl Garrisons {
+    fn suppression(&self, world: &World, id: u32) -> u32 {
+        let armies = self.0.get_or_init(|| {
+            let mut by_province = BTreeMap::<_, Vec<_>>::new();
+            for (&army_id, army) in world.army_rows().iter() {
+                by_province.entry(army.province).or_default().push(army_id);
+            }
+            by_province
+        });
+        world.suppression_milli(
+            id,
+            armies
+                .get(&id)
+                .into_iter()
+                .flatten()
+                .map(|army| &world.army_rows()[army]),
+        )
+    }
+}
+
+/// 一次只读遍历按实际省主复用国家修正，只有全局批量查询共用驻军索引。
+#[derive(Default)]
+pub(super) struct UnrestBatch<'a> {
+    unrest: BTreeMap<&'a str, ModifierAccumulator>,
+    tolerance: BTreeMap<(&'a str, ModifierKey), ModifierAccumulator>,
+    armies: Option<&'a Garrisons>,
+}
+
+impl<'a> UnrestBatch<'a> {
+    pub(super) fn new(armies: &'a Garrisons) -> Self {
+        Self {
+            armies: Some(armies),
+            ..Default::default()
+        }
+    }
+
+    fn tolerance(
+        &mut self,
+        world: &'a World,
+        id: u32,
+        province: &'a Province,
+        owner: &'a str,
+    ) -> Option<Money> {
+        world.tolerance_with(id, |key, scope| {
+            let mut base = self
+                .tolerance
+                .entry((owner, key))
+                .or_insert_with(|| {
+                    let mut base = ModifierAccumulator::new(key);
+                    world.collect_country_modifiers(owner, key, &mut base);
+                    base
+                })
+                .clone();
+            if scope == ModifierScope::Province {
+                world
+                    .economy_rules
+                    .weather
+                    .collect(id, key, world.modifier_date, &mut base);
+                base = world.add_province_modifiers(id, province, key, base);
+            }
+            Some(base.finish().flat_total)
+        })
+    }
+}
 
 pub(super) fn prestige_domains() -> D {
     D::MODIFIERS
@@ -212,13 +284,10 @@ impl World {
         let country = self.country(tag)?;
         let rules = &self.politics_rules;
         let mut points = monthly_power_income(country, rules);
-        for (n, skill) in points
-            .iter_mut()
-            .zip(self.advisor_skills(tag, self.government_eval_date()))
-        {
-            *n = n
-                .saturating_add(skill)
-                .saturating_add(u32::from(self.power_projection(tag) >= 50));
+        let skills = self.advisor_skills(tag, self.government_eval_date());
+        let projection = u32::from(self.power_projection(tag) >= 50);
+        for (n, skill) in points.iter_mut().zip(skills) {
+            *n = n.saturating_add(skill).saturating_add(projection);
         }
         for ((n, kind), key) in points.iter_mut().zip(crate::TECHNOLOGY_BRANCHES).zip([
             ModifierKey::CountryAdminPower,
@@ -247,9 +316,10 @@ impl World {
         let relation_penalties = self
             .diplomacy
             .monthly_relation_slot_penalties(|t| self.relation_slots(t));
-        let monthly: std::collections::BTreeMap<_, _> = self
-            .country_tags()
-            .map(|tag| {
+        // 各国都读取宿敌结算后的同一世界，全部读完再按原国家顺序入账。
+        let officers = self.monthly_officer_counts();
+        let monthly: BTreeMap<_, _> =
+            map_batch(&officers, 32, BatchSize::Ordinary, |&(tag, counts)| {
                 let delta = |key| {
                     i32::try_from((self.country_flat(tag, key) * Money::from(1000)).round())
                         .unwrap_or_default()
@@ -260,13 +330,14 @@ impl World {
                         delta(ModifierKey::WarExhaustion),
                         delta(ModifierKey::GlobalAutonomy),
                         self.political_changes(tag).unwrap(),
-                        self.leader_upkeep(tag),
+                        self.leader_upkeep_for_counts(tag, counts),
                         self.gross_monarch_power(tag).unwrap(),
                         self.active_government_asset(tag)
                             .map(|(idx, key)| (idx, delta(key))),
                     ),
                 )
             })
+            .into_iter()
             .collect();
         let mut reduced_morale = Vec::new();
         for (tag, country) in &mut self.countries {
@@ -475,15 +546,13 @@ impl World {
     pub fn country_overextension_permille(&self, tag: &str) -> Option<u32> {
         self.country(tag)?;
         let total = self.non_core_development.get(tag).copied().unwrap_or(0);
-        Some(
-            u32::try_from(
-                u128::from(total)
-                    * u128::from(self.politics_rules.overextension_per_dev_permille)
-                    * self.admin_cost_factor(tag) as u128
-                    / 1000,
-            )
-            .unwrap_or(u32::MAX),
-        )
+        let base =
+            u128::from(total) * u128::from(self.politics_rules.overextension_per_dev_permille);
+        // 容量条件反查过度扩张时，即使基数为零，也要让行政效率按实际声明触发循环标记。
+        if base == 0 && !capacity_evaluation_active() {
+            return Some(0);
+        }
+        Some(u32::try_from(base * self.admin_cost_factor(tag) as u128 / 1000).unwrap_or(u32::MAX))
     }
 
     pub fn quote_stability(&self, tag: &str) -> Result<u32, PoliticsError> {
@@ -735,32 +804,65 @@ impl World {
 
     fn autonomy_floor(&self, id: u32, province: &Province) -> u32 {
         self.autonomy_floor_with(id, province, || {
-            self.province_modifiers(id, province, ModifierKey::MinLocalAutonomy)
+            (
+                self.province_modifiers_with_yields(
+                    id,
+                    province,
+                    ModifierKey::MinLocalAutonomy,
+                    self.modifier_date,
+                ),
+                None,
+            )
         })
     }
 
-    pub(super) fn autonomy_floor_with(
+    pub(super) fn autonomy_floor_with<'a>(
         &self,
         id: u32,
         province: &Province,
-        modifiers: impl FnOnce() -> ModifierAccumulator,
+        modifiers: impl FnOnce() -> (super::LocalModifiers, Option<&'a ModifierAccumulator>),
     ) -> u32 {
         let Some(owner) = province.owner.as_deref() else {
             return 0;
         };
-        let status = self.land_status(owner, id);
-        let grade = self.yield_grade(owner, id);
-        let values = modifiers().finish();
-        let floor = if values
-            .entries
-            .iter()
-            .any(|entry| matches!(entry.source, ModifierSource::LocalYield { .. }))
-        {
+        let (local, national) = modifiers();
+        let (flat, declared) = Self::autonomy_inputs(national, local.modifiers);
+        let floor = if declared {
             0
         } else {
+            let (status, grade) = local.administration.unwrap_or_else(|| {
+                (
+                    self.land_status(owner, id),
+                    self.yield_grade(owner, id, province),
+                )
+            });
             self.administrative_floor(status, grade)
         };
-        Self::combine_autonomy_floor(floor, values.flat_total)
+        Self::combine_autonomy_floor(floor, flat)
+    }
+
+    fn autonomy_inputs(
+        national: Option<&ModifierAccumulator>,
+        local: ModifierAccumulator,
+    ) -> (Money, bool) {
+        let declared =
+            |entry: &ModifierEntry| matches!(entry.source, ModifierSource::LocalYield { .. });
+        let values = if let Some(base) = national.filter(|base| !base.entries().is_empty()) {
+            // 只有实际收集完地方项后才能判断。单项无需复制排序，显式零仍携带来源。
+            if local.entries().is_empty()
+                && let [entry] = base.entries()
+            {
+                let flat = match entry.value {
+                    ModifierValue::Flat(value) => Money::ZERO + value,
+                    ModifierValue::Permille(_) => Money::ZERO,
+                };
+                return (flat, declared(entry));
+            }
+            base.finish_with_local(&local)
+        } else {
+            local.finish()
+        };
+        (values.flat_total, values.entries.iter().any(declared))
     }
 
     pub(in crate::world) fn projected_floor(
@@ -890,15 +992,12 @@ impl World {
         {
             return Err(PoliticsError::AutonomyOnCooldown { until });
         }
-        let autonomy = province
-            .local_autonomy_milli
-            .max(self.autonomy_floor(id, province));
+        let floor = self.autonomy_floor(id, province);
+        let autonomy = province.local_autonomy_milli.max(floor);
         let step = self.politics_rules.autonomy_step_milli;
         let autonomy_after = match action {
             AutonomyAction::Raise => autonomy.saturating_add(step).min(MAX_AUTONOMY_MILLI),
-            AutonomyAction::Lower => autonomy
-                .saturating_sub(step)
-                .max(self.autonomy_floor(id, province)),
+            AutonomyAction::Lower => autonomy.saturating_sub(step).max(floor),
         };
         if autonomy_after == autonomy {
             return Err(PoliticsError::AutonomyAtLimit);
@@ -930,10 +1029,33 @@ impl World {
     }
 
     pub fn province_unrest_breakdown(&self, id: u32, date: GameDate) -> Option<ModifierBreakdown> {
+        self.unrest_breakdown(id, date, None)
+    }
+
+    pub(super) fn unrest_breakdown<'a>(
+        &'a self,
+        id: u32,
+        date: GameDate,
+        mut batch: Option<&mut UnrestBatch<'a>>,
+    ) -> Option<ModifierBreakdown> {
         let province = self
             .province(id)
             .filter(|province| province.kind == ProvinceKind::Land)?;
-        let mut modifiers = ModifierAccumulator::new(ModifierKey::LocalUnrest);
+        // finish sorts the complete entry list before adding any values.
+        let national = || {
+            let mut base = ModifierAccumulator::new(ModifierKey::LocalUnrest);
+            if let Some(owner) = &province.owner {
+                self.collect_country_modifiers(owner, ModifierKey::GlobalUnrest, &mut base);
+                self.collect_country_modifiers(owner, ModifierKey::LocalUnrest, &mut base);
+            }
+            base
+        };
+        let mut modifiers = match (batch.as_deref_mut(), province.owner.as_deref()) {
+            (Some(batch), Some(owner)) => {
+                batch.unrest.entry(owner).or_insert_with(national).clone()
+            }
+            _ => national(),
+        };
         let unrest = self.script_state.variable(
             &crate::script::ScopeTarget::Province(id),
             "augustus_local_unrest",
@@ -945,37 +1067,49 @@ impl World {
                 value: ModifierValue::Flat(Money::new(unrest, 3)),
             });
         }
-        for (source, rate, basis) in [
-            (
-                ModifierSource::Separatism,
-                self.rebel_rules.unrest_per_year,
-                Self::separatism_milli as fn(&Self, u32) -> u32,
-            ),
-            (
-                ModifierSource::RebelSuppression,
-                self.rebel_rules.unrest_per_suppression,
-                Self::suppression_milli,
-            ),
-        ] {
-            if let Some(rate) = rate.filter(|v| !v.is_zero())
-                && let points = basis(self, id)
-                && points > 0
-            {
+        let mut add = |source, rate: Money, points: u32| {
+            if points > 0 {
                 modifiers.push(ModifierEntry {
                     scope: ModifierScope::Province,
                     source,
                     value: ModifierValue::Flat(rate * Money::new(points.into(), 3)),
                 });
             }
+        };
+        if let Some(rate) = self.rebel_rules.unrest_per_year.filter(|v| !v.is_zero()) {
+            add(ModifierSource::Separatism, rate, self.separatism_milli(id));
         }
-        self.collect_local_yields(id, ModifierKey::LocalUnrest, &mut modifiers);
+        if let Some(rate) = self
+            .rebel_rules
+            .unrest_per_suppression
+            .filter(|v| !v.is_zero())
+        {
+            let points = match batch.as_ref().and_then(|b| b.armies) {
+                Some(armies) => armies.suppression(self, id),
+                None => self.suppression_milli(id, self.army_rows().values()),
+            };
+            add(ModifierSource::RebelSuppression, rate, points);
+        }
+        self.collect_local_yields(
+            id,
+            ModifierKey::LocalUnrest,
+            &mut modifiers,
+            &Default::default(),
+        );
         self.collect_culture_modifier(id, ModifierKey::LocalUnrest, &mut modifiers);
-        self.collect_timed_province_modifiers(id, ModifierKey::LocalUnrest, &mut modifiers);
+        self.collect_timed_province_modifiers_with(
+            id,
+            ModifierKey::LocalUnrest,
+            &mut modifiers,
+            None,
+        );
         if let Some(owner) = &province.owner {
-            self.collect_country_modifiers(owner, ModifierKey::GlobalUnrest, &mut modifiers);
-            self.collect_country_modifiers(owner, ModifierKey::LocalUnrest, &mut modifiers);
             self.collect_building_modifiers(province, ModifierKey::LocalUnrest, &mut modifiers);
-            if let Some(tolerance) = self.province_tolerance(id)
+            let tolerance = match batch {
+                None => self.province_tolerance(id),
+                Some(batch) => batch.tolerance(self, id, province, owner),
+            };
+            if let Some(tolerance) = tolerance
                 && !tolerance.is_zero()
             {
                 let rate = if tolerance < Money::ZERO {
@@ -1012,11 +1146,14 @@ impl World {
 
     pub(super) fn collect_politics_country_modifiers(
         &self,
-        tag: &str,
+        input: &super::ModifierCountry<'_>,
         key: ModifierKey,
+        sources: u8,
         modifiers: &mut ModifierAccumulator,
     ) {
-        let country = &self.countries[tag];
+        use super::sources::political;
+        let tag = input.tag;
+        let country = input.required();
         let stability = country.stability;
         let level = i64::from(stability);
         let rules = &self.economy_rules;
@@ -1094,7 +1231,8 @@ impl World {
                 value,
             });
         }
-        if let Some(&rate) = rules.war_exhaustion_permille.get(&key)
+        if sources & political::EXHAUSTION != 0
+            && let Some(&rate) = rules.war_exhaustion_permille.get(&key)
             && let value = country.war_exhaustion_permille(rate)
             && value != 0
         {
@@ -1116,7 +1254,8 @@ impl World {
                 value: ModifierValue::Flat(points * rate),
             });
         }
-        if let Some(rate) = rules.overextension_modifiers.get(&key)
+        if sources & political::OVEREXTENSION != 0
+            && let Some(rate) = rules.overextension_modifiers.get(&key)
             && let Some(permille @ 1..) = self.country_overextension_permille(tag)
         {
             let value = match rate {

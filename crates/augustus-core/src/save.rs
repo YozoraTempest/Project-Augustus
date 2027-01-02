@@ -281,7 +281,7 @@ impl SavedGame {
             },
             countries,
             provinces,
-            script: world.script_state().clone(),
+            script: world.script_state.capture(),
             rebels: (*world.rebels).clone(),
             missions: world.missions.clone(),
             colonies: world.colonies.clone(),

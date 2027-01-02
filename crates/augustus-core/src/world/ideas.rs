@@ -137,17 +137,13 @@ impl World {
         if self.has_revolutionary_ideas(tag) {
             return self.national_definition("FRA_ideas_2");
         }
-        if self
-            .country_identity(tag)
-            .is_some_and(|c| c.no_national_ideas)
-        {
-            return None;
-        }
-        if let Some(id) = self
-            .country_identity(tag)
-            .and_then(|c| c.definition_id.as_deref())
-        {
-            return self.national_definition(id);
+        if let Some(identity) = self.country_identity(tag) {
+            if identity.no_national_ideas {
+                return None;
+            }
+            if let Some(id) = identity.definition_id.as_deref() {
+                return self.national_definition(id);
+            }
         }
         self.idea_rules.national.get(tag)
     }
@@ -299,6 +295,16 @@ impl World {
         key: ModifierKey,
         into: &mut ModifierAccumulator,
     ) {
+        self.collect_idea_entries(tag, self.countries[tag].idea_groups(), key, into);
+    }
+
+    pub(super) fn collect_idea_entries(
+        &self,
+        tag: &str,
+        groups: &[IdeaGroupProgress],
+        key: ModifierKey,
+        into: &mut ModifierAccumulator,
+    ) {
         let mut add = |effects: &[IdeaEffect], source: &dyn Fn() -> ModifierSource| {
             for effect in effects.iter().filter(|effect| effect.key == key) {
                 into.push(ModifierEntry {
@@ -308,7 +314,6 @@ impl World {
                 });
             }
         };
-        let groups = self.countries[tag].idea_groups();
         if let Some(national) = self.effective_national_ideas(tag) {
             add(&national.traditions, &|| {
                 ModifierSource::NationalTraditions {

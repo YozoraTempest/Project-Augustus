@@ -117,7 +117,13 @@ fn mercenary_organization_and_general() {
     let (mut w, id) = company();
     let other = regular(&mut w);
     let general = w.armies()[&id].general_id().unwrap();
+    w.military_rules.officers.maintenance = 2;
     assert_eq!(w.leader_upkeep("AAA"), [0, 0]);
+    let points = &mut w.country_mut("AAA").unwrap().monarch_power;
+    let cap = points.cap;
+    points.mil = cap;
+    w.settle_monthly_politics();
+    assert_eq!(w.country("AAA").unwrap().monarch_power.mil, cap);
     assert!(w.split_army("AAA", id, 1).is_err());
     assert!(w.merge_armies("AAA", other, &[id]).is_err());
     assert!(w.merge_armies("AAA", id, &[other]).is_err());
@@ -389,6 +395,54 @@ fn m7_g7_company_reserve_only_for_controlling_seat() {
             && e.assignment_version.is_empty()
             && e.mercenary_quote_version.is_empty()
     );
+}
+
+#[test]
+fn emergency_company_keeps_template_order_and_rechecks_existing_contracts() {
+    use crate::world::trade::test_fixtures::coast;
+    let mut catalog = crate::script::ScriptCatalog::default();
+    catalog.mercenaries.rules.months = Money::from(12);
+    // 夹具的陆军上限为一。首个模板更便宜但超限，其后有两个同价模板。
+    catalog.mercenaries.templates.insert(
+        "0_above_limit".into(),
+        Template {
+            min_size: 2,
+            max_size: 2,
+            counts_towards_force_limit: true,
+            ..Default::default()
+        },
+    );
+    for (id, price) in [("a", Money::TWO), ("b", Money::ONE), ("c", Money::ONE)] {
+        catalog.mercenaries.templates.insert(
+            id.into(),
+            Template {
+                min_size: 1,
+                max_size: 1,
+                cost_modifier: price,
+                ..Default::default()
+            },
+        );
+    }
+    let mut w = coast::realm().with_script_catalog(catalog);
+    let mut rules = w.military_rules().clone();
+    rules.land_maintenance_factor = Money::new(25, 2);
+    w.military_rules = rules.into();
+    w.country_mut("AAA")
+        .unwrap()
+        .finances
+        .refund(Money::from(100));
+    w.declare_war("AAA", "BBB", date()).unwrap();
+    let cash = w.countries["AAA"].finances.treasury();
+    assert_eq!(w.country_land_force_limit("AAA"), Some(1));
+    let expected = w.quote_mercenary("AAA", "b", 1, date()).unwrap();
+    assert!(expected.cost > Money::ZERO);
+    assert_eq!(w.ai_company("AAA", date(), |_| Money::ZERO), Some(1));
+    let signed = w.capture_mercenaries();
+    assert_eq!(signed.contracts.values().next().unwrap().quote, expected);
+    assert!(w.quote_mercenary("AAA", "c", 1, date()).is_ok());
+    assert_eq!(w.ai_company("AAA", date(), |_| Money::ZERO), None);
+    assert_eq!(w.capture_mercenaries(), signed);
+    assert_eq!(w.countries["AAA"].finances.treasury(), cash - expected.cost);
 }
 
 #[test]

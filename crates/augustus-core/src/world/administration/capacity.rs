@@ -83,9 +83,13 @@ thread_local! {
 
 struct CapacityEvaluation;
 
+pub(in crate::world) fn capacity_evaluation_active() -> bool {
+    CAPACITY_EVALUATION.get().is_some()
+}
+
 impl CapacityEvaluation {
     fn begin() -> Option<Self> {
-        if CAPACITY_EVALUATION.get().is_some() {
+        if capacity_evaluation_active() {
             CAPACITY_EVALUATION.set(Some(true));
             return None;
         }

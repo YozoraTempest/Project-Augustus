@@ -120,7 +120,7 @@ impl World {
     pub fn war_score(&self, viewer: &str, war_id: u32) -> Option<WarScoreView> {
         let war = self.war_state.active.get(&war_id)?;
         let side = war.side_of(viewer)?;
-        Some(self.score_view(war, side, None))
+        Some(self.score_view::<true>(war, side, None))
     }
 
     fn leader_war_between(&self, left: &str, right: &str) -> Option<&War> {
@@ -190,13 +190,18 @@ impl World {
         })
     }
 
-    fn treaty_score(&self, scope: PeaceScope, offerer: &str, target: &str) -> WarScoreView {
+    fn treaty_score<const WITH_BATTLES: bool>(
+        &self,
+        scope: PeaceScope,
+        offerer: &str,
+        target: &str,
+    ) -> WarScoreView {
         let war = &self.war_state.active[&scope.war_id];
         let side = war.side_of(offerer).unwrap();
         let separate = scope
             .separate
             .map(|focus| (focus, if focus == side { offerer } else { target }));
-        self.score_view(war, side, separate)
+        self.score_view::<WITH_BATTLES>(war, side, separate)
     }
 
     pub fn truces_of<'a>(&'a self, country: &'a str) -> impl Iterator<Item = &'a Truce> + 'a {
@@ -484,13 +489,16 @@ impl World {
             return_cores,
             special_terms,
         } = terms;
-        let score = self.treaty_score(scope, offerer, target);
+        let score_milli = self
+            .treaty_score::<false>(scope, offerer, target)
+            .total_milli;
         let war = &self.war_state.active[&scope.war_id];
         let (recipient, payer) = tribute_parties(offerer, target, offer);
-        let union_target = self.union_treaty_target(war.id(), recipient, payer);
         if (form_union
             && (scope.separate.is_some()
-                || union_target.is_none()
+                || self
+                    .union_treaty_target(war.id(), recipient, payer)
+                    .is_none()
                 || independence
                 || take_mandate
                 || rivalry.is_some()
@@ -547,10 +555,14 @@ impl World {
         if ducats_loans > rules.max_ducats_loans {
             return Err(PeaceError::InvalidDucatsLoans { ducats_loans });
         }
-        let ducats = self
-            .country_loan_size(payer)
-            .ok_or(PeaceError::UnknownCountry)?
-            * Money::from(ducats_loans);
+        let ducats = if ducats_loans == 0 {
+            self.country(payer).ok_or(PeaceError::UnknownCountry)?;
+            Money::ZERO
+        } else {
+            self.country_loan_size(payer)
+                .ok_or(PeaceError::UnknownCountry)?
+                * Money::from(ducats_loans)
+        };
         let union_cost = if form_union {
             let succession = &self.diplomacy_rules.succession;
             let factor = if war.casus_belli() == CasusBelli::ClaimThrone {
@@ -600,9 +612,9 @@ impl World {
             && return_cores.is_empty()
             && special_terms.is_empty();
         let acceptance_score_milli = if offer {
-            (-score.total_milli).max(0)
+            (-score_milli).max(0)
         } else {
-            score.total_milli
+            score_milli
         };
         if cost_milli > self.war_state.peace_cap_milli {
             return Err(if offer {
@@ -624,7 +636,7 @@ impl World {
         } else if accepted {
             format!(
                 "War score: {}. Cost: {}. Truce until {truce_until}.",
-                format_warscore_milli(score.total_milli),
+                format_warscore_milli(score_milli),
                 format_warscore_milli(cost_milli)
             )
         } else if offer {
@@ -636,7 +648,7 @@ impl World {
         } else {
             format!(
                 "Insufficient war score: current {}, required {}",
-                format_warscore_milli(score.total_milli),
+                format_warscore_milli(score_milli),
                 format_warscore_milli(cost_milli)
             )
         };
@@ -699,7 +711,7 @@ impl World {
             white_peace,
             ducats_loans,
             ducats,
-            score_milli: score.total_milli,
+            score_milli,
             acceptance_score_milli,
             cost_milli,
             accepted,
@@ -842,7 +854,7 @@ impl World {
         offer: bool,
         date: GameDate,
     ) -> Result<PeaceSheet, PeaceError> {
-        let score = self.treaty_score(scope, offerer, target);
+        let score = self.treaty_score::<true>(scope, offerer, target);
         let (recipient, payer) = tribute_parties(offerer, target, offer);
         let ids: Vec<_> = self
             .owned_land
@@ -1447,7 +1459,7 @@ impl World {
         }
     }
 
-    fn score_view(
+    fn score_view<const WITH_BATTLES: bool>(
         &self,
         war: &War,
         side: WarSide,
@@ -1484,7 +1496,7 @@ impl World {
         let occupation_milli =
             occupation_share_milli(occupied_enemy_development, enemy_development)
                 - occupation_share_milli(enemy_occupied_development, own_development);
-        let battles: Vec<_> = war
+        let scored = war
             .battles()
             .iter()
             .filter(|battle| {
@@ -1492,19 +1504,30 @@ impl World {
                     battle.participants().contains(country) || battle.loser() == country
                 })
             })
-            .map(|battle| ViewerBattle {
-                province: battle.province(),
-                on: battle.on(),
-                loser: battle.loser().to_owned(),
-                losses: battle.losses(),
-                milli: if side == WarSide::Attacker {
+            .map(|battle| {
+                let milli = if side == WarSide::Attacker {
                     battle.attacker_milli()
                 } else {
                     -battle.attacker_milli()
-                },
-            })
-            .collect();
-        let battle_unclamped_milli = battles.iter().map(|battle| battle.milli).sum();
+                };
+                (battle, milli)
+            });
+        // 报价只读总分。明细和报价共用参与者筛选、攻守方向与原战斗顺序。
+        let (battles, battle_unclamped_milli) = if WITH_BATTLES {
+            let battles: Vec<_> = scored
+                .map(|(battle, milli)| ViewerBattle {
+                    province: battle.province(),
+                    on: battle.on(),
+                    loser: battle.loser().to_owned(),
+                    losses: battle.losses(),
+                    milli,
+                })
+                .collect();
+            let total = battles.iter().map(|battle| battle.milli).sum();
+            (battles, total)
+        } else {
+            (Vec::new(), scored.map(|(_, milli)| milli).sum())
+        };
         let battle_milli = clamp_battle_milli(battle_unclamped_milli);
         let goal_milli = if separate.is_some() {
             0
@@ -1548,6 +1571,29 @@ impl World {
         }
     }
 
+    /// 领战国 AI 只要求已控制的土地。两个有序索引的交集与和谈页筛选结果同序。
+    pub(super) fn controlled_demands(
+        &self,
+        offerer: &str,
+        target: &str,
+        date: GameDate,
+    ) -> Result<Vec<ProvinceCost>, PeaceError> {
+        let (Some(occupied), Some(owned)) = (
+            self.extra_territory.get(offerer),
+            self.owned_land.get(target),
+        ) else {
+            return Ok(Vec::new());
+        };
+        let ids: Vec<_> = occupied.intersection(owned).copied().collect();
+        if ids.is_empty() {
+            return Ok(Vec::new());
+        }
+        let war = self
+            .leader_war_between(offerer, target)
+            .ok_or(PeaceError::NotAtWar)?;
+        self.demand_costs(war, offerer, target, &ids, date)
+    }
+
     fn demand_costs(
         &self,
         war: &War,
@@ -1556,6 +1602,9 @@ impl World {
         provinces: &[u32],
         date: GameDate,
     ) -> Result<Vec<ProvinceCost>, PeaceError> {
+        if provinces.is_empty() {
+            return Ok(Vec::new());
+        }
         let mut seen = BTreeSet::new();
         let mut demands = Vec::with_capacity(provinces.len());
         let capital = self.country(target).and_then(|country| country.capital);
@@ -1620,6 +1669,9 @@ impl World {
         target: &str,
         demands: &[ProvinceCost],
     ) -> BTreeMap<String, i32> {
+        if demands.is_empty() {
+            return BTreeMap::new();
+        }
         let ae_factor = i128::from(self.country_factor(offerer, crate::ModifierKey::AeImpact));
         let mut impacts = BTreeMap::<String, i32>::new();
         for demand in demands {

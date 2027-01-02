@@ -10,6 +10,7 @@ publish.workspace = true
 
 [dependencies]
 augustus-engine = { path = "../augustus-engine" }
+indexmap.workspace = true
 pathfinding.workspace = true
 rayon.workspace = true
 rust_decimal.workspace = true

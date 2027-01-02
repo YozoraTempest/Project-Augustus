@@ -106,19 +106,22 @@ pub struct SiegeContext<'a> {
 
 impl SiegeContext<'_> {
     pub fn artillery_bonus(&self) -> i32 {
-        if self.artillery_cap <= 0 {
-            return 0;
-        }
-        let fort = i32::try_from(self.fort).unwrap_or(i32::MAX);
-        let bonus = artillery_bonus(
-            fort,
-            self.artillery_strength
-                .min((i64::MAX / ARTILLERY_LEVEL_FACTOR) as u64) as i64,
-            self.artillery_cap,
-            ARTILLERY_LEVEL_FACTOR,
-        );
-        i32::try_from(bonus).unwrap_or(i32::MAX)
+        capped_artillery_bonus(self.fort, self.artillery_strength, self.artillery_cap)
     }
+}
+
+fn capped_artillery_bonus(level: u32, strength: u64, cap: i64) -> i32 {
+    if cap <= 0 {
+        return 0;
+    }
+    let fort = i32::try_from(level).unwrap_or(i32::MAX);
+    let bonus = artillery_bonus(
+        fort,
+        strength.min((i64::MAX / ARTILLERY_LEVEL_FACTOR) as u64) as i64,
+        cap,
+        ARTILLERY_LEVEL_FACTOR,
+    );
+    i32::try_from(bonus).unwrap_or(i32::MAX)
 }
 
 struct SiegeSide<'a> {
@@ -498,10 +501,24 @@ impl World {
         artillery_strength: u64,
     ) -> SiegeContext<'a> {
         let node = self.trade_graph.province_node(province);
-        let policy = attacker
-            .and_then(|tag| self.node_siege.get(tag)?.get(node?))
-            .copied()
-            .unwrap_or_default();
+        let policy = self.siege_policy(attacker, node);
+        SiegeContext {
+            attacker,
+            province,
+            node,
+            fort: self.province_fort_level(province),
+            artillery_strength,
+            artillery_cap: self.siege_artillery_cap(attacker, policy),
+            siege_ability_permille: self.siege_ability(
+                attacker,
+                province,
+                policy,
+                self.army_rows().values(),
+            ),
+        }
+    }
+
+    fn siege_artillery_cap(&self, attacker: Option<&str>, policy: NodeSiegeModifiers) -> i64 {
         let key = ModifierKey::ArtilleryLevelsAvailableVsFort;
         // 已加载的 base_values 已包含在国家汇总中，只在缺声明时补默认值。
         let base = self.economy_rules.base_modifiers.get(&key);
@@ -519,39 +536,43 @@ impl World {
                 _ => Money::from(ARTILLERY_LEVEL_CAP),
             },
         };
-        SiegeContext {
-            attacker,
-            province,
-            node,
-            fort: self.province_fort_level(province),
-            artillery_strength,
-            artillery_cap: i64::try_from(levels.trunc()).unwrap_or_default()
-                + i64::from(policy.artillery_levels),
-            siege_ability_permille: attacker
-                .map_or(0, |tag| self.country_rate(tag, ModifierKey::SiegeAbility))
-                + attacker
-                    .and_then(|tag| {
-                        let controller = self.province(province)?.controller.as_deref()?;
-                        self.army_rows()
-                            .values()
-                            .filter(|a| {
-                                a.country == tag && self.can_besiege(a, province, controller)
-                            })
-                            .filter_map(|a| {
-                                Some((
-                                    self.army_general(a.id())?.siege,
-                                    self.leader_rate(a.general, "siege_ability"),
-                                ))
-                            })
-                            .max()
-                            .map(|(_, bonus)| bonus)
-                    })
-                    .unwrap_or_default()
-                + i64::from(policy.siege_ability_permille)
-                + attacker
-                    .zip(self.province(province).and_then(|p| p.owner.as_deref()))
-                    .map_or(0, |(actor, host)| self.spy_siege_bonus(actor, host)),
-        }
+        i64::try_from(levels.trunc()).unwrap_or_default() + i64::from(policy.artillery_levels)
+    }
+
+    fn siege_policy(&self, attacker: Option<&str>, node: Option<&str>) -> NodeSiegeModifiers {
+        attacker
+            .and_then(|tag| self.node_siege.get(tag)?.get(node?))
+            .copied()
+            .unwrap_or_default()
+    }
+
+    fn siege_ability<'a>(
+        &self,
+        attacker: Option<&str>,
+        province: u32,
+        policy: NodeSiegeModifiers,
+        armies: impl Iterator<Item = &'a Army>,
+    ) -> i64 {
+        attacker.map_or(0, |tag| self.country_rate(tag, ModifierKey::SiegeAbility))
+            + attacker
+                .and_then(|tag| {
+                    let controller = self.province(province)?.controller.as_deref()?;
+                    armies
+                        .filter(|a| a.country == tag && self.can_besiege(a, province, controller))
+                        .filter_map(|a| {
+                            Some((
+                                self.army_general(a.id())?.siege,
+                                self.leader_rate(a.general, "siege_ability"),
+                            ))
+                        })
+                        .max()
+                        .map(|(_, bonus)| bonus)
+                })
+                .unwrap_or_default()
+            + i64::from(policy.siege_ability_permille)
+            + attacker
+                .zip(self.province(province).and_then(|p| p.owner.as_deref()))
+                .map_or(0, |(actor, host)| self.spy_siege_bonus(actor, host))
     }
 
     pub fn artillery_bonus_at_siege(&self, id: u32, strength: u64) -> i32 {
@@ -565,11 +586,23 @@ impl World {
         strength: u64,
         prospective: Option<&str>,
     ) -> i32 {
+        self.siege_artillery_calculator(id, prospective)(strength)
+    }
+
+    /// 固定本次选择的要塞和主攻方，候选军队与集结后的炮兵人数分别代入。
+    pub(super) fn siege_artillery_calculator(
+        &self,
+        id: u32,
+        prospective: Option<&str>,
+    ) -> impl Fn(u64) -> i32 + use<> {
         let attacker = self
             .province_siege(id)
             .map(|siege| siege.besieger.as_str())
             .or(prospective);
-        self.siege_context(attacker, id, strength).artillery_bonus()
+        let policy = self.siege_policy(attacker, self.trade_graph.province_node(id));
+        let level = self.province_fort_level(id);
+        let cap = self.siege_artillery_cap(attacker, policy);
+        move |strength| capped_artillery_bonus(level, strength, cap)
     }
 
     /// 推进围城所需的人数。没有要塞时为空。
@@ -599,6 +632,16 @@ impl World {
     }
 
     fn phase_days_for(&self, id: u32, attacker: &str, defender: &str) -> u32 {
+        self.phase_days_with_armies(id, attacker, defender, self.army_rows().values())
+    }
+
+    fn phase_days_with_armies<'a>(
+        &self,
+        id: u32,
+        attacker: &str,
+        defender: &str,
+        armies: impl Iterator<Item = &'a Army>,
+    ) -> u32 {
         let profile = |tag: &str, table: &BTreeMap<u32, u32>| {
             if tag == crate::REBEL_TAG {
                 self.country_military(&self.rebels.factions.get(table.get(&id)?)?.owner_country)
@@ -615,9 +658,8 @@ impl World {
             .province_modifier_breakdown(id, crate::ModifierKey::Defensiveness)
             .unwrap()
             .permille_total;
-        let ability = self
-            .siege_context(Some(attacker), id, 0)
-            .siege_ability_permille;
+        let policy = self.siege_policy(Some(attacker), self.trade_graph.province_node(id));
+        let ability = self.siege_ability(Some(attacker), id, policy, armies);
         phase_length_days(defense as i32, 0, ability as i32, tactics)
     }
 
@@ -684,14 +726,8 @@ impl World {
                 let chance = if province.garrison.unwrap_or(0) < SIEGE_GARRISON_SURRENDER {
                     100
                 } else {
-                    let leader = self.siege_general_pips(id, controller, side.members);
-                    let artillery = self.siege_artillery_strength(id, controller, side.members);
-                    let outcome = self.siege_phase_outcomes(
-                        self.siege_context(Some(side.lead), id, artillery),
-                        siege.status,
-                        siege.breaches,
-                        leader,
-                    );
+                    let outcome =
+                        self.siege_phase_outcomes(id, &side, siege, self.army_rows().values());
                     let wins = (1..=SIEGE_DICE_SIDES)
                         .filter(|&roll| outcome(roll).surrender)
                         .count();
@@ -959,9 +995,9 @@ impl World {
                 && side.lead == attacker
                 && assault.controller == controller
                 && garrison > 0
-                && self.assault_infantry(&attacker, id) > 0
+                && self.assault_infantry_from(&attacker, id, armies.at(self, id)) > 0
             {
-                if self.resolve_assault(id, &attacker, assault) {
+                if self.resolve_assault(id, &attacker, assault, armies) {
                     return self.finish_siege(id, &side, date, sink);
                 }
                 return false;
@@ -1011,15 +1047,8 @@ impl World {
         self.change_log
             .province(self.siege_domains(!continued), id, Some(&owner));
         let days = previous.days + 1;
-        if days >= self.phase_days_for(id, side.lead, &controller) {
-            return self.resolve_siege_phase(
-                id,
-                &side,
-                previous.status,
-                previous.breaches,
-                date,
-                sink,
-            );
+        if days >= self.phase_days_with_armies(id, side.lead, &controller, armies.at(self, id)) {
+            return self.resolve_siege_phase(id, &side, &previous, armies, date, sink);
         }
         self.provinces.get_mut(&id).expect("core_text").siege = Some(SiegeProgress {
             assault: None,
@@ -1033,44 +1062,42 @@ impl World {
         false
     }
 
-    fn siege_general_pips(&self, id: u32, controller: &str, members: &[&str]) -> i32 {
-        self.army_rows()
-            .values()
-            .filter(|army| {
-                members.contains(&army.country.as_str()) && self.can_besiege(army, id, controller)
-            })
-            .filter_map(|army| self.army_general(army.id()))
-            .map(|general| i32::from(general.siege))
-            .max()
-            .unwrap_or_default()
-    }
-
-    fn siege_artillery_strength(&self, id: u32, controller: &str, members: &[&str]) -> u64 {
-        self.army_rows()
-            .values()
-            .filter(|army| {
-                members.contains(&army.country.as_str()) && self.can_besiege(army, id, controller)
-            })
-            .map(|army| army.composition(UnitKind::Artillery).1)
-            .sum()
-    }
-
-    fn siege_phase_outcomes(
+    fn siege_phase_outcomes<'a>(
         &self,
-        context: SiegeContext<'_>,
-        status: u32,
-        breaches: u32,
-        leader: i32,
-    ) -> impl Fn(u32) -> PhaseOutcome + use<> {
-        let id = context.province;
-        let fort_level = context.fort;
+        id: u32,
+        side: &SiegeSide<'_>,
+        progress: &SiegeProgress,
+        armies: impl Iterator<Item = &'a Army>,
+    ) -> impl Fn(u32) -> PhaseOutcome {
+        let (status, breaches) = (progress.status, progress.breaches);
+        let controller = self.provinces[&id].controller.as_deref().unwrap();
+        let mut leader = 0;
+        let mut strength = 0;
+        for army in armies {
+            if side.members.contains(&army.country.as_str())
+                && self.can_besiege(army, id, controller)
+            {
+                if let Some(general) = self.army_general(army.id()) {
+                    leader = leader.max(i32::from(general.siege));
+                }
+                strength += army.composition(UnitKind::Artillery).1;
+            }
+        }
+        let fort_level = self.province_fort_level(id);
         let mothballed = self
             .province(id)
             .is_some_and(|province| province.fort_mothballed);
         let province_fort = i32::try_from(fort_level).unwrap_or(i32::MAX);
         // 能进结算说明攻方侧非空。国家 fort_level 仍传 0。
         let obsolete = obsolete_fort_term(true, mothballed, 0, province_fort);
-        let artillery = context.artillery_bonus();
+        // 轮到另一方接手时，旧进度的围城国可能与本次主攻国不同。
+        let attacker = Some(side.lead);
+        let policy = self.siege_policy(attacker, self.trade_graph.province_node(id));
+        let artillery = capped_artillery_bonus(
+            fort_level,
+            strength,
+            self.siege_artillery_cap(attacker, policy),
+        );
         // Unblockaded coastal forts impose a two-point siege penalty.
         let leader = leader
             - if self.port_sea(id).is_some() {
@@ -1090,22 +1117,19 @@ impl World {
         &mut self,
         id: u32,
         side: &SiegeSide<'_>,
-        status: u32,
-        breaches: u32,
+        progress: &SiegeProgress,
+        armies: &ArmiesByProvince,
         date: GameDate,
         sink: Option<&mut EventSink>,
     ) -> bool {
         let roll = self.military.siege_random.roll_to(SIEGE_DICE_SIDES);
-        let controller = self.provinces[&id].controller.as_deref().unwrap();
-        let leader = self.siege_general_pips(id, controller, side.members);
-        let artillery = self.siege_artillery_strength(id, controller, side.members);
-        let context = self.siege_context(Some(side.lead), id, artillery);
-        let outcome = self.siege_phase_outcomes(context, status, breaches, leader)(roll);
+        let (status, breaches) = (progress.status, progress.breaches);
+        let outcome = self.siege_phase_outcomes(id, side, progress, armies.at(self, id))(roll);
         if outcome.surrender {
             return self.finish_siege(id, side, date, sink);
         }
         if outcome.disease {
-            self.apply_siege_disease(id, side.members);
+            self.apply_siege_disease(id, side.members, armies);
         }
         if outcome.garrison_loss_per_thousand != 0 {
             let cap = self.province_garrison_cap(id);
@@ -1121,7 +1145,12 @@ impl World {
             breaches
         };
         let next_status = next_status(status, outcome.status_bonus, self.province_fort_level(id));
-        if self.besieging_men(id) == 0 {
+        // 疾病可移除整军。按原驻地编号重读存活军队，其他围城方也能维持进度。
+        let controller = self.provinces[&id].controller.as_deref().unwrap();
+        if !armies
+            .at(self, id)
+            .any(|army| self.can_besiege(army, id, controller))
+        {
             self.clear_siege(id);
             return false;
         }
@@ -1137,20 +1166,18 @@ impl World {
         false
     }
 
-    fn apply_siege_disease(&mut self, province: u32, members: &[&str]) {
+    fn apply_siege_disease(&mut self, province: u32, members: &[&str], armies: &ArmiesByProvince) {
         let controller = self.provinces[&province]
             .controller
             .as_deref()
             .expect("core_text");
-        let ids: Vec<u32> = self
-            .military
-            .armies
-            .iter()
-            .filter(|(_, army)| {
+        let ids: Vec<u32> = armies
+            .at(self, province)
+            .filter(|army| {
                 members.contains(&army.country.as_str())
                     && self.can_besiege(army, province, controller)
             })
-            .map(|(id, _)| *id)
+            .map(Army::id)
             .collect();
         let mut empty = Vec::new();
         for id in ids {

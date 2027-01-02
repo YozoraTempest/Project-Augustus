@@ -290,13 +290,12 @@ impl World {
         id: u32,
         key: K,
         out: &mut ModifierAccumulator,
+        timed: Option<&[TimedModifier]>,
     ) {
         let rules = &self.colony_rules.settlement;
         let (source, value) = match key {
             K::GoodsProducedFlat if rules.assimilated_goods.is_some() => {
-                let Some(row) = self.script_state.province_modifiers.get(&id) else {
-                    return;
-                };
+                let row = timed.unwrap_or_else(|| self.timed_province_row(id));
                 let Some(m) = row
                     .iter()
                     .find(|m| matches!(m.id.as_str(), ASSIMILATED | TRADING))

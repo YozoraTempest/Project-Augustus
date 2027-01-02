@@ -44,6 +44,7 @@ pub(super) struct EstateModifierIndex {
 struct ModifierSources {
     crown_land: bool,
     status: Vec<Option<[bool; 4]>>,
+    privilege_lengths: u64,
     privileges: BTreeMap<String, Vec<PrivilegeModifier>>,
 }
 
@@ -52,6 +53,11 @@ enum PrivilegeModifier {
     Full(Value),
     Land(Value),
     Conditional(usize),
+}
+
+// 按 ID 的字节长度排除不可能命中的特权。长 ID 共用末位，通过后仍精确查表。
+fn privilege_length_bit(id: &str) -> u64 {
+    1u64 << id.len().min(u64::BITS as usize - 1)
 }
 
 impl EstateModifierIndex {
@@ -130,6 +136,11 @@ impl EstateRules {
                         entries.push(PrivilegeModifier::Conditional(position));
                     }
                 }
+            }
+        }
+        for sources in index.keys.iter_mut().flatten() {
+            for id in sources.privileges.keys() {
+                sources.privilege_lengths |= privilege_length_bit(id);
             }
         }
         index
@@ -510,12 +521,23 @@ impl World {
                 level_key: b.key.clone(),
             });
         }
-        let has_privileges = !sources.privileges.is_empty();
+        let has_privileges = sources.privilege_lengths != 0;
         if !has_privileges && sources.status.is_empty() {
             return;
         }
         let date = self.estate_day();
+        let scope = std::cell::LazyCell::new(|| ScopeContext::country(tag));
         for (id, slot) in &state.slots {
+            // 仅由特权提供的键先按实持顺序找命中项。保留首项，避免再次查找。
+            let mut held = slot
+                .privileges
+                .iter()
+                .filter(|p| sources.privilege_lengths & privilege_length_bit(&p.id) != 0)
+                .filter_map(|p| sources.privileges.get(&p.id).map(|entries| (p, entries)))
+                .peekable();
+            if sources.status.is_empty() && held.peek().is_none() {
+                continue;
+            }
             let Some(&definition) = index.definitions.get(id) else {
                 continue;
             };
@@ -557,10 +579,7 @@ impl World {
             if !has_privileges {
                 continue;
             }
-            for p in &slot.privileges {
-                let Some(entries) = sources.privileges.get(&p.id) else {
-                    continue;
-                };
+            for (p, entries) in held {
                 let source = || Source::EstatePrivilege {
                     privilege_id: p.id.clone(),
                 };
@@ -576,9 +595,7 @@ impl World {
                         PrivilegeModifier::Conditional(position) => {
                             let d = rule.get_or_insert_with(|| &rules.privileges[&p.id]);
                             let m = &d.conditional_modifiers[position];
-                            if Evaluator::new(self, date, None)
-                                .eval_bool(&ScopeContext::country(tag), &m.trigger)
-                            {
+                            if Evaluator::new(self, date, None).eval_bool(&scope, &m.trigger) {
                                 let scale = match m.scale {
                                     ConditionalScale::None => FULL,
                                     ConditionalScale::Loyalty => slot.loyalty_milli,

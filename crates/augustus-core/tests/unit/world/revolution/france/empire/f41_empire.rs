@@ -52,6 +52,7 @@ fn bonaparte_keeps_his_command_target_and_zeal_through_coronation_and_calendar_p
     w.settle_scripts(end, &[], None, None);
     let zeal = w.revolutionary_zeal("FRA").unwrap();
     assert!(zeal > MilliPoints(0));
+    let republic = serde_json::to_value(w.script_state()).unwrap();
     let mut broken = w.clone();
     std::sync::Arc::make_mut(&mut broken.script_catalog)
         .government_rules
@@ -62,6 +63,16 @@ fn bonaparte_keeps_his_command_target_and_zeal_through_coronation_and_calendar_p
     assert_eq!(broken.government("FRA").unwrap().kind, "republic");
     assert_eq!(broken.revolutionary_zeal("FRA"), Some(zeal));
     choose(&mut w, "french_revolution.9", 0, end);
+    assert_eq!(
+        serde_json::to_value(broken.script_state()).unwrap(),
+        republic
+    );
+    assert!(
+        !w.script_state()
+            .pending_events
+            .iter()
+            .any(|p| p.event_id == "french_revolution.9")
+    );
     assert_eq!(w.revolutionary_zeal("FRA"), Some(zeal));
     assert_eq!(w.revolution_target(), Some(&country("FRA")));
     assert_eq!(

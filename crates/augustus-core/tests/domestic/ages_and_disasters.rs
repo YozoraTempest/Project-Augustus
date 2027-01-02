@@ -108,6 +108,68 @@ fn rate(w: &World, key: K) -> i64 {
 }
 
 #[test]
+fn age_sources_share_a_key_and_follow_same_day_rule_replacement() {
+    let now = date(1, 1);
+    let key = K::GlobalTradePower;
+    let effect = |value| vec![(key, ModifierValue::Permille(value))];
+    let mut rules = ages();
+    rules.ability_cost = 0;
+    rules.golden_era_modifiers = effect(11);
+    let first = &mut rules.definitions[0];
+    let mut ability = first.abilities[0].clone();
+    ability.modifiers = effect(5);
+    first.abilities = vec![ability.clone()];
+    ability.modifiers = effect(-2);
+    first.abilities.push(ability);
+    let mut other = first.clone();
+    other.abilities[0].modifiers = effect(100);
+    rules.definitions.push(other);
+
+    // 同名时代取首个，已解锁能力的同名声明则逐条生效。
+    let mut world = realm().with_age_rules(rules, now);
+    let before = rate(&world, key);
+    world.execute(unlock("low"), now).unwrap();
+    assert_eq!(rate(&world, key), before + 3);
+    let detail = world.country_modifier_breakdown("AAA", key).unwrap();
+    let values: Vec<_> = detail
+        .entries
+        .iter()
+        .filter(|e| matches!(&e.source, ModifierSource::AgeAbility { id } if id == "low"))
+        .map(|e| e.value)
+        .collect();
+    assert_eq!(
+        values,
+        [ModifierValue::Permille(-2), ModifierValue::Permille(5)]
+    );
+    world.execute(golden("AAA"), now).unwrap();
+    assert_eq!(rate(&world, key), before + 14);
+
+    let mut storm = crisis();
+    storm.modifiers = effect(-17);
+    let mut duplicate = storm.clone();
+    duplicate.modifiers = effect(200);
+    let mut state = DisasterState::default();
+    state.active.insert(
+        "AAA".into(),
+        ActiveDisaster {
+            id: storm.id.clone(),
+            started_on: now,
+        },
+    );
+    let world = world.with_disasters(
+        DisasterRules {
+            definitions: vec![storm, duplicate],
+        },
+        state,
+    );
+    assert_eq!(rate(&world, key), before - 3);
+    let world = world.with_age_rules(ages(), now);
+    assert_eq!(rate(&world, key), before - 17);
+    let world = world.with_disasters(DisasterRules::default(), DisasterState::default());
+    assert_eq!(rate(&world, key), before);
+}
+
+#[test]
 fn seat_age_overview_reports_live_objective_counts_and_thresholds() {
     use augustus_core::{
         query::{QueryError, QueryRequest, QueryResponse},

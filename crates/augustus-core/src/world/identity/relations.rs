@@ -84,7 +84,12 @@ impl World {
         m.directed(&mut d.insult_cbs);
         m.directed(&mut d.insult_opinion_expirations);
         m.directed(&mut d.tributary_trust);
-        m.directed(&mut self.improve_relation_bonuses);
+        self.improve_relation_bonuses = self
+            .improve_relation_bonuses
+            .iter()
+            .filter_map(|(pair, &value)| Some((m.edge(pair.clone())?, value)))
+            .collect::<BTreeMap<_, _>>()
+            .into();
         m.account(&mut d.claims);
         m.account(&mut d.permanent_claims);
         m.account(&mut d.coalitions);

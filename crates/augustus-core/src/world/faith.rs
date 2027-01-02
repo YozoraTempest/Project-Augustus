@@ -26,9 +26,9 @@ use crate::religion::resources::{
 use crate::script::{Evaluator, ScopeContext, TriBool};
 use crate::{
     DirtyDomains, FaithFeatures, FaithIncomeCondition, FaithResourceKind, FaithResourceRules,
-    FaithSupportGap, FaithSupportGapCode, FaithSupportStatus, FaithSwitchState, FervorExpectation,
-    GameDate, ModifierAccumulator, ModifierEntry, ModifierKey, ModifierScope, ModifierSource,
-    ModifierValue, Money, ReligionRules, World,
+    FaithSupportGap, FaithSupportGapCode, FaithSupportStatus, FervorExpectation, GameDate,
+    ModifierAccumulator, ModifierEntry, ModifierKey, ModifierScope, ModifierSource, ModifierValue,
+    Money, ReligionRules, World,
 };
 
 /// 信仰资源读取或占位命令的稳定阻断码，对外统一使用 `faith.*` 前缀。
@@ -579,44 +579,8 @@ impl World {
         kind: FaithResourceKind,
     ) -> Result<ResolvedFaithRef<'a>, FaithBlock> {
         let country = self.country(tag).ok_or(FaithBlock::UnknownCountry)?;
-        if !self.is_playable_country(tag) {
-            return Err(FaithBlock::Inactive);
-        }
-        let religion = country
-            .religion
-            .as_deref()
-            .filter(|religion| !religion.is_empty())
-            .ok_or(FaithBlock::Inactive)?;
-        let rules = &self.script_catalog.faith_rules;
-        let Some(feature) = rules.feature(religion) else {
-            if rules.features.is_empty() || self.religion_rules.faiths.contains_key(religion) {
-                return Err(FaithBlock::Inactive);
-            }
-            return Err(FaithBlock::UnknownReligion);
-        };
-        if feature.has_switch_conflict() {
-            return Err(FaithBlock::UnsupportedRule);
-        }
-        match feature.switch_state(kind) {
-            FaithSwitchState::Yes => {}
-            FaithSwitchState::Missing | FaithSwitchState::No => return Err(FaithBlock::Inactive),
-            FaithSwitchState::Invalid => return Err(FaithBlock::UnsupportedRule),
-        }
-        if feature.active_resource() != Some(kind) {
-            return Err(FaithBlock::UnsupportedRule);
-        }
-        if !self.enabled_religions.contains(religion) {
-            return Err(FaithBlock::Inactive);
-        }
-        if feature.support.status == FaithSupportStatus::Blocked {
-            return Err(FaithBlock::UnsupportedRule);
-        }
-        let bounds = valid_bounds(rules, kind).ok_or(FaithBlock::UnsupportedRule)?;
-        Ok(ResolvedFaithRef {
-            religion,
-            feature,
-            bounds,
-        })
+        self.resolve_country_faith(tag, country, Some(kind))
+            .map(|(_, resolved)| resolved)
     }
 
     fn resolve_active_faith_ref<'a>(
@@ -624,6 +588,15 @@ impl World {
         tag: &'a str,
     ) -> Result<(FaithResourceKind, ResolvedFaithRef<'a>), FaithBlock> {
         let country = self.country(tag).ok_or(FaithBlock::UnknownCountry)?;
+        self.resolve_country_faith(tag, country, None)
+    }
+
+    fn resolve_country_faith<'a>(
+        &'a self,
+        tag: &str,
+        country: &'a crate::Country,
+        requested: Option<FaithResourceKind>,
+    ) -> Result<(FaithResourceKind, ResolvedFaithRef<'a>), FaithBlock> {
         if !self.is_playable_country(tag) {
             return Err(FaithBlock::Inactive);
         }
@@ -639,12 +612,16 @@ impl World {
             }
             return Err(FaithBlock::UnknownReligion);
         };
-        if feature.has_switch_conflict() {
+        let (active, conflict) = feature.resource_switches();
+        if conflict {
             return Err(FaithBlock::UnsupportedRule);
         }
-        let Some(kind) = feature.active_resource() else {
+        let Some(kind) = active else {
             return Err(FaithBlock::Inactive);
         };
+        if requested.is_some_and(|wanted| wanted != kind) {
+            return Err(FaithBlock::Inactive);
+        }
         if !self.enabled_religions.contains(religion) {
             return Err(FaithBlock::Inactive);
         }
@@ -1894,9 +1871,9 @@ impl World {
     }
 
     /// 收集宗教被动分量与已启用热忱焦点的持续修正；只读已安装真值，不调用月结或报价。
-    pub(crate) fn collect_faith_resource_modifiers(
+    pub(super) fn collect_faith_resource_modifiers(
         &self,
-        tag: &str,
+        input: &super::ModifierCountry<'_>,
         key: ModifierKey,
         out: &mut ModifierAccumulator,
     ) {
@@ -1912,9 +1889,19 @@ impl World {
         if !self.faith_modifier_key_relevant(key) {
             return;
         }
-        self.collect_defender_modifiers(tag, key, out);
-        self.collect_doom_modifiers(tag, key, out);
-        self.collect_isolation_modifiers(tag, key, out);
+        let Some(country) = input.get() else {
+            return;
+        };
+        let tag = input.tag;
+        let state = &country.faith_resources;
+        self.collect_defender_modifiers(tag, country, key, out);
+        // 未记录的末日余额为零，未记录的孤立等级没有可用分量。
+        if state.doom_twelfths.is_some() {
+            self.collect_doom_modifiers(tag, key, out);
+        }
+        if state.isolation_level().is_some() {
+            self.collect_isolation_modifiers(tag, key, out);
+        }
         // 统一度只输出不参与其自身计算的修正，避免宽容度等输入递归。
         use ModifierKey::*;
         let unity_segment = match key {
@@ -1961,14 +1948,10 @@ impl World {
                 }
             }
         }
-        let Ok((kind, resolved)) = self.resolve_active_faith_ref(tag) else {
+        let Ok((kind, resolved)) = self.resolve_country_faith(tag, country, None) else {
             return;
         };
         let bounds = resolved.bounds;
-        let state = &self
-            .country(tag)
-            .expect("resolved faith country")
-            .faith_resources;
         let Ok(truth) = stored_truth_micro(state, kind, bounds) else {
             return;
         };
@@ -2805,18 +2788,17 @@ impl World {
     fn collect_defender_modifiers(
         &self,
         tag: &str,
+        country: &crate::Country,
         key: ModifierKey,
         out: &mut ModifierAccumulator,
     ) {
         let Some(rules) = &self.script_catalog.faith_rules.defender_of_faith else {
             return;
         };
-        let Ok(religion) = self.defender_religion(tag) else {
+        let Some(religion) = country.religion.as_deref() else {
             return;
         };
-        let own = self
-            .faith_resources(tag)
-            .and_then(FaithResourceState::current_defender_term);
+        let own = country.faith_resources.current_defender_term();
         let term = if let Some(term) = own {
             if self.is_defender_of_faith(tag) != Ok(true) {
                 return;

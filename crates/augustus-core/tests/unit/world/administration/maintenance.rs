@@ -113,6 +113,7 @@ fn national_and_local_maintenance_apply_once_and_with_opposite_signs() {
     let now = w.state_maintenance_breakdown("AAA").unwrap();
     let home = &now.areas["home"].provinces;
     assert_eq!(home[0].national_rate, Money::new(2, 1));
+    assert_eq!(home[1].national_rate, home[0].national_rate);
     assert_eq!(home[0].local_rate, Money::ZERO);
     assert_eq!(home[1].local_rate, Money::new(-3, 1));
     assert!(home[0].monthly > before.areas["home"].provinces[0].monthly);
@@ -285,6 +286,21 @@ fn economy_state_bills_conserve_treasury_and_remainder_across_reload() {
 }
 
 #[test]
+fn recruitment_tax_threshold_tracks_negative_flat_tax_and_same_day_control() {
+    use crate::world::economy::RecruitBudget;
+    let w = opening(false, StateMaintenanceRules::default());
+    let mut rules = w.economy_rules().clone();
+    rules.all_nations_tax = Some(-Money::from(5));
+    let mut w = w.with_economy_rules(rules);
+    let budget = |w: &World| w.recruit_budgets(["BBB"])[0].1;
+    assert_eq!(budget(&w), RecruitBudget::MaintenanceExceedsTax);
+    w.set_province_controller(2, "BBB");
+    assert_eq!(budget(&w), RecruitBudget::Available);
+    w.set_province_controller(2, "AAA");
+    assert_eq!(budget(&w), RecruitBudget::MaintenanceExceedsTax);
+}
+
+#[test]
 fn occupied_tax_keeps_owner_local_rates_and_controller_income_separate() {
     use crate::{ModifierKey::*, ModifierSource};
     use augustus_engine::modifier::ModifierValue::Permille;
@@ -337,12 +353,12 @@ fn occupied_tax_keeps_owner_local_rates_and_controller_income_separate() {
         (Money::new(65, 1) + Money::from(6 + 12)) / Money::from(12)
     );
     assert_eq!(w.monthly_taxes(["BBB"])[0].1, monthly.tax);
-    let crate::world::economy::RecruitBudget::Available { monthly_tax, .. } =
-        w.recruit_budgets(["BBB"])[0].1
-    else {
-        panic!("expected a recruit budget")
-    };
-    assert_eq!(monthly_tax, monthly.tax);
+    assert_eq!(
+        w.recruit_budgets(["BBB"])[0].1,
+        crate::world::economy::RecruitBudget::Available
+    );
+    assert!(w.recruitment_tax_covers("BBB", monthly.tax, &Default::default()));
+    assert!(!w.recruitment_tax_covers("BBB", monthly.tax + Money::new(1, 3), &Default::default()));
     assert_eq!(
         w.projected_monthly_income("BBB"),
         Some(monthly.total_income())
@@ -470,7 +486,9 @@ fn economic_policy_preserves_paid_contracts_and_monthly_remainders() {
         .restore(&content)
         .unwrap()
         .world;
+    assert_eq!(w.monthly_state_maintenance("AAA"), Some(expected));
     set(&mut w, d, false);
+    assert!(w.state_maintenance_breakdown("AAA").unwrap().next_payment > expected);
     let refund = w.quote_cancel_construction("AAA", 1, "hall", d).unwrap();
     assert_eq!(refund.money, Money::from(26));
     let before = gold(&w);

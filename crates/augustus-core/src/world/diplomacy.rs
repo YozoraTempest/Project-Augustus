@@ -1170,15 +1170,23 @@ impl World {
         self.expire_diplomatic_offers(date);
         self.prune_sharing(date);
         self.expire_named_opinions(date);
-        self.diplomacy.insult_cbs.retain(|(actor, target), until| {
-            if *until <= date {
-                self.change_log.country(D::DIPLOMACY, actor);
-                self.change_log.country(D::DIPLOMACY, target);
-                false
-            } else {
-                true
-            }
-        });
+        // 未到期时只读，避免为 retain 分离整份外交状态。
+        if self
+            .diplomacy
+            .insult_cbs
+            .values()
+            .any(|until| *until <= date)
+        {
+            self.diplomacy.insult_cbs.retain(|(actor, target), until| {
+                if *until <= date {
+                    self.change_log.country(D::DIPLOMACY, actor);
+                    self.change_log.country(D::DIPLOMACY, target);
+                    false
+                } else {
+                    true
+                }
+            });
+        }
         let expired: Vec<_> = self
             .diplomacy
             .insult_opinion_expirations

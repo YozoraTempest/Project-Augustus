@@ -221,7 +221,7 @@ fn inflation_regiment_ai_and_paid_contracts_use_the_same_price() {
         let mut budget = w.country_monthly_budget("AAA").unwrap();
         budget.tax = Money::ONE;
         for war in [false, true] {
-            let choose = |w: &World| w.ai_regiment("AAA", 1, kind, date, || &budget, war);
+            let choose = |w: &World| w.ai_regiment("AAA", kind, date, || &budget, war)(1);
             let mut short = w.clone();
             short
                 .country_mut("AAA")

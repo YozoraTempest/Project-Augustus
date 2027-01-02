@@ -1227,11 +1227,13 @@ fn subject_status_tracks_current_pair_without_stacking_or_recursion() {
 
 #[test]
 fn subject_dues_reach_wartime_recruitment_and_excess_maintenance() {
-    for (tax, land, reason) in [
-        ("0", 0, "recruitment_ordered"),
-        ("-13.5", 0, "recruitment_ordered"),
-        ("-13.512", 0, "maintenance_exceeds_tax"),
-        ("0", -9, "force_limit_reached"),
+    // 月结精确到千分之一金币。固定年税相差 0.012，对应月税相差 0.001。
+    for (tax, land, reason, margin_milli) in [
+        ("0", 0, "recruitment_ordered", None),
+        ("-13.488", 0, "recruitment_ordered", Some(1)),
+        ("-13.5", 0, "recruitment_ordered", Some(0)),
+        ("-13.512", 0, "maintenance_exceeds_tax", Some(-1)),
+        ("0", -9, "force_limit_reached", None),
     ] {
         let game = subject_opening(&[
             (
@@ -1267,6 +1269,7 @@ fn subject_dues_reach_wartime_recruitment_and_excess_maintenance() {
             .unwrap();
         assert_eq!(bill.army_maintenance, budget.army_maintenance);
         assert_eq!(bill.tax, budget.tax);
+        let cash = w.country("ENG").unwrap().finances.treasury();
         let result = Simulation::new(date).advance_days(&mut w, 1, Some("CAS"));
         let recruit = &result
             .decisions
@@ -1275,6 +1278,23 @@ fn subject_dues_reach_wartime_recruitment_and_excess_maintenance() {
             .unwrap()
             .recruit;
         assert_eq!(recruit.reason, reason);
+        if let Some(margin) = margin_milli {
+            assert_eq!(
+                bill.tax - bill.army_maintenance - bill.state_maintenance,
+                Money::new(margin, 3)
+            );
+            let order = w
+                .recruitments()
+                .values()
+                .flatten()
+                .find(|q| q.country == "ENG");
+            assert_eq!(order.is_some(), margin >= 0);
+            let spent = cash - w.country("ENG").unwrap().finances.treasury();
+            assert_eq!(
+                spent,
+                order.map_or(Money::ZERO, |q| w.national_recruitment_cost("ENG", q.kind))
+            );
+        }
         assert_eq!(
             budget.tax,
             (Money::from(24) + tax.parse::<Money>().unwrap()) / Money::from(12)

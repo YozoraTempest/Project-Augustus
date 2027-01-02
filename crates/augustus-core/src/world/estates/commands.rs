@@ -2,7 +2,6 @@
 use super::*;
 use crate::{
     Command, CommandError,
-    compute::{BatchSize, per_owner},
     script::{ScriptError, TriggerExpr},
 };
 use EstateError as E;
@@ -57,9 +56,15 @@ impl World {
                     if p.land_share_milli > state.crown_land_milli as i32 {
                         return Err(E::InsufficientCrownLand.into());
                     }
-                    if !eval.eval_bool(&scope, &p.is_valid)
-                        || !eval.eval_bool(&scope, &p.can_select)
-                    {
+                    // 授予前仍按命令顺序校验。仅这段只读检查可借用批次贸易报价。
+                    let allowed = |eval: Evaluator<'_>| {
+                        eval.eval_bool(&scope, &p.is_valid) && eval.eval_bool(&scope, &p.can_select)
+                    };
+                    let valid = match ledger.as_deref() {
+                        Some(prices) => eval.with_trade_ledger(Some(prices), allowed),
+                        None => allowed(eval),
+                    };
+                    if !valid {
                         return Err(E::PrivilegeNotAllowed.into());
                     }
                     let cooldown_until = if p.cooldown_years == 0 {
@@ -319,53 +324,30 @@ impl World {
         let auto =
             eval.is_ai(tag) || eval.eval_bool(&scope, &TriggerExpr::HasEstateAgendaAutoCompletion);
         let rules = &self.estate_rules;
-        let definitions: Vec<_> = self.estates.countries[tag]
-            .slots
-            .keys()
-            .filter_map(|id| rules.definitions.iter().find(|d| d.id == *id))
-            .filter(|d| !d.agendas.is_empty())
-            .collect();
-        let assess = |d: &EstateDef, eval: Evaluator<'_>| {
-            d.agendas
-                .iter()
-                .filter_map(|id| rules.agendas.get(id))
-                .filter(|a| {
-                    a.selection_weight.base_milli > 0 && eval.eval_bool(&scope, &a.can_select)
+        // 交互效果已生效。各阶层按槽序共享本次只读估算，贸易账本可按节点并行。
+        let mut groups: Vec<_> = eval.with_trade_ledger(prices, |eval| {
+            self.estates.countries[tag]
+                .slots
+                .keys()
+                .filter_map(|id| rules.definitions.iter().find(|d| d.id == *id))
+                .filter_map(|d| {
+                    let choices: Vec<_> = d
+                        .agendas
+                        .iter()
+                        .filter_map(|id| rules.agendas.get(id))
+                        .filter(|a| {
+                            a.selection_weight.base_milli > 0
+                                && eval.eval_bool(&scope, &a.can_select)
+                        })
+                        .filter_map(|a| {
+                            let weight = eval.eval_weight_milli(&scope, &a.selection_weight);
+                            (weight > 0).then_some((weight, &a.id))
+                        })
+                        .collect();
+                    (!choices.is_empty()).then_some((&d.id, choices))
                 })
-                .filter_map(|a| {
-                    let weight = eval.eval_weight_milli(&scope, &a.selection_weight);
-                    (weight > 0).then_some((weight, &a.id))
-                })
-                .collect::<Vec<_>>()
-        };
-        // 议程条件只读同一世界。分组和组内候选按原顺序返回，抽签留在提交线程。
-        let choices = if definitions.len() > 1
-            && definitions.iter().map(|d| d.agendas.len()).sum::<usize>() >= 96
-        {
-            let world = &*self;
-            per_owner(
-                &definitions,
-                2,
-                BatchSize::Ordinary,
-                |d| d.agendas.len(),
-                |d| {
-                    let discovery = std::cell::OnceCell::new();
-                    let mut eval = Evaluator::new(world, date, humans);
-                    eval.discovery = Some(&discovery);
-                    eval.trade_rank = Some(&rank);
-                    eval.with_trade_ledger(prices, |eval| assess(d, eval))
-                },
-            )
-        } else {
-            eval.with_trade_ledger(prices, |eval| {
-                definitions.iter().map(|d| assess(d, eval)).collect()
-            })
-        };
-        let mut groups: Vec<_> = definitions
-            .into_iter()
-            .zip(choices)
-            .filter_map(|(d, choices)| (!choices.is_empty()).then_some((&d.id, choices)))
-            .collect();
+                .collect()
+        });
         let mut selected = Vec::new();
         while !groups.is_empty() && selected.len() < 3 {
             let index = self.estates.rng.next_bounded(groups.len() as u64) as usize;

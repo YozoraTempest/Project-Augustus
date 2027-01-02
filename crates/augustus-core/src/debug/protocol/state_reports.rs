@@ -38,7 +38,7 @@ pub fn pending_events(eval: Evaluator<'_>, t: &str) -> Value {
     let world = eval.world;
     json!(
         world
-            .script_state()
+            .script_state
             .pending_events
             .iter()
             .filter(|p| p.target_country == t)

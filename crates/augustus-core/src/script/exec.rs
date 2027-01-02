@@ -272,6 +272,23 @@ struct DecisionTrade<'a> {
     revision: u64,
 }
 
+struct EventStart {
+    relevant: bool,
+    policy_relevant: bool,
+    auto_resolve_on: GameDate,
+    next_instance_id: u64,
+}
+
+fn unsupported_effect(key: &str) -> ScriptError {
+    if is_known_unsupported_faith_effect(key) {
+        crate::FaithBlock::UnsupportedEffect.into()
+    } else if unsupported_parliament_write(key) {
+        ScriptError::Debate(crate::DebateBlock::Unsupported)
+    } else {
+        ScriptError::Unavailable
+    }
+}
+
 struct Runner<'a> {
     world: &'a mut World,
     date: GameDate,
@@ -1094,6 +1111,17 @@ impl Runner<'_> {
         weighted(&mut self.world.script_state.rng, weights)
     }
 
+    fn list_weights(
+        &self,
+        c: &ScopeContext,
+        items: &[(WeightSpec, Vec<EffectStmt>)],
+    ) -> Result<Vec<u64>> {
+        items
+            .iter()
+            .map(|(w, _)| self.eval().effect_weight_milli(c, w))
+            .collect()
+    }
+
     fn run_in_scope(
         &mut self,
         c: &mut ScopeContext,
@@ -1764,13 +1792,8 @@ impl Runner<'_> {
                     )?;
                 }
                 ScriptDescription(_) | PreviewEffects(_) => {}
-                UnsupportedNamed(key) if is_known_unsupported_faith_effect(key) => {
-                    return Err(crate::FaithBlock::UnsupportedEffect.into());
-                }
-                UnsupportedNamed(key) if unsupported_parliament_write(key) => {
-                    return Err(ScriptError::Debate(crate::DebateBlock::Unsupported));
-                }
-                Unsupported | UnsupportedNamed(_) => return Err(ScriptError::Unavailable),
+                UnsupportedNamed(key) => return Err(unsupported_effect(key)),
+                Unsupported => return Err(ScriptError::Unavailable),
                 UnsupportedGovernment(_) => {
                     return Err(crate::GovernmentReformBlock::CompanionUnsupported.into());
                 }
@@ -1796,10 +1819,7 @@ impl Runner<'_> {
                     }
                 }
                 RandomList(items) => {
-                    let weights = items
-                        .iter()
-                        .map(|(w, _)| self.eval().effect_weight_milli(c, w))
-                        .collect::<Result<Vec<_>>>()?;
+                    let weights = self.list_weights(c, items)?;
                     if let Some(i) = self.weighted(&weights) {
                         self.run(c, &items[i].1, depth + 1)?
                     }
@@ -2278,27 +2298,24 @@ impl Runner<'_> {
         Ok(())
     }
 
-    fn fire(
-        &mut self,
+    fn event_start(
+        &self,
         d: &EventDef,
         tag: &str,
         province: Option<u32>,
-        from: Option<&str>,
-        event_targets: std::collections::BTreeMap<String, ScopeTarget>,
+        c: &ScopeContext,
         force: bool,
-    ) -> Result {
+    ) -> Result<Option<EventStart>> {
         if self.world.country(tag).is_none()
             || province.is_some() != (d.kind == ScopeKind::Province)
             || province.is_some_and(|p| self.world.province(p).is_none())
         {
             return Err(ScriptError::InvalidScope);
         }
-        let mut c = context(province, tag, from);
-        c.event_targets = event_targets;
         let relevant = d.trigger.references_faith_lexeme();
         let policy_relevant = d.trigger.references_domestic_lexeme::<true>();
-        let catalog = self.world.script_catalog.clone();
         if !force && (relevant || policy_relevant) {
+            let catalog = &self.world.script_catalog;
             for trigger in std::iter::once(&d.trigger).chain(
                 d.mtth
                     .iter()
@@ -2323,18 +2340,52 @@ impl Runner<'_> {
                     self.world
                         .revolution_event_trigger(tag, &d.id, province, self.date)
                 })
-                .unwrap_or_else(|| self.eval().eval_bool(&c, &d.trigger))
+                .unwrap_or_else(|| self.eval().eval_bool(c, &d.trigger))
                 || self.world.script_state.fired_unique_events.contains(&d.id))
         {
-            return Ok(());
+            return Ok(None);
         }
         let auto_resolve_on = self
             .date
             .checked_add_days(120)
             .ok_or(ScriptError::InvalidDate)?;
+        let next_instance_id = self
+            .world
+            .script_state
+            .next_event_instance_id
+            .checked_add(1)
+            .ok_or(ScriptError::StepLimit)?;
+        Ok(Some(EventStart {
+            relevant,
+            policy_relevant,
+            auto_resolve_on,
+            next_instance_id,
+        }))
+    }
+
+    fn fire(
+        &mut self,
+        d: &EventDef,
+        tag: &str,
+        province: Option<u32>,
+        from: Option<&str>,
+        event_targets: std::collections::BTreeMap<String, ScopeTarget>,
+        force: bool,
+    ) -> Result {
+        let mut c = context(province, tag, from);
+        c.event_targets = event_targets;
+        let Some(EventStart {
+            relevant,
+            policy_relevant,
+            auto_resolve_on,
+            next_instance_id,
+        }) = self.event_start(d, tag, province, &c, force)?
+        else {
+            return Ok(());
+        };
         let s = &mut self.world.script_state;
         let instance_id = s.next_event_instance_id;
-        s.next_event_instance_id = instance_id.checked_add(1).ok_or(ScriptError::StepLimit)?;
+        s.next_event_instance_id = next_instance_id;
         if d.fire_only_once {
             s.fired_unique_events.insert(d.id.clone());
         }
@@ -2555,6 +2606,37 @@ impl Runner<'_> {
         self.run(&mut p.context(), &d.after, 0)
     }
 
+    // For landed actors, active_trade_countries is the inverse of
+    // active_trade_nodes. Transpose complete rows in the evaluator's
+    // node-key order. Landless scopes must keep their direct query.
+    fn prepare_pulse_nodes(
+        world: &World,
+        activity: &super::cache::TradeActivity,
+        live: &[(usize, &ScopeContext)],
+    ) {
+        use crate::compute::{BatchSize, map_batch};
+
+        let nodes: Vec<_> = world.trade_graph().nodes().keys().collect();
+        let participants = map_batch(&nodes, 4, BatchSize::Heavy, |node| {
+            activity.countries(world, node)
+        });
+        let mut rows = vec![Vec::new(); live.len()];
+        for (node, tags) in nodes.into_iter().zip(participants) {
+            for tag in tags {
+                if let Ok(i) = live.binary_search_by(|(_, scope)| {
+                    scope.current.country().unwrap().cmp(tag.as_str())
+                }) {
+                    rows[i].push(node.clone());
+                }
+            }
+        }
+        for ((_, scope), nodes) in live.iter().zip(rows) {
+            if let Some(row) = activity.nodes(world, scope.current.country().unwrap()) {
+                let _ = row.set(nodes);
+            }
+        }
+    }
+
     /// 在同一版世界筛选 `catalog` 中的脉冲计划。只有有序提交阶段抽取随机数，零阈值也抽取。
     fn run_pulses(
         &mut self,
@@ -2565,6 +2647,11 @@ impl Runner<'_> {
         use super::index::PulseMissionBounds;
         use crate::compute::{BatchSize, map_batch};
 
+        let threshold = |days| {
+            (PULSE_DAYS as u64 * LN2_MILLIONTHS)
+                .checked_div(days)
+                .map(|chance| chance.min(SCALE))
+        };
         // Ownership may change during a pulse; the order of tags and land IDs cannot.
         let countries: Vec<_> = self
             .world
@@ -2578,18 +2665,21 @@ impl Runner<'_> {
         let mut cursor = 0;
         let mut resume = 0;
         let mut projections = ScriptProjections::default();
+        let mut nodes_ready = false;
         let mut rank = std::sync::OnceLock::new();
+        // Preserve original offsets across batches. A write can change ownership,
+        // so only the read-only interval shares these lists.
+        let mut live_countries = std::sync::OnceLock::new();
+        let mut live_land = std::sync::OnceLock::new();
         'prepare: while cursor < plans.len() {
             let world = &*self.world;
             let date = self.date;
             let humans = self.humans;
             let batch = &plans[cursor..(cursor + 64).min(plans.len())];
-            // 同一版世界只查一次有领土的国家和有主省份。保留原序号供提交后续跑。
-            let live_countries = std::sync::OnceLock::new();
-            let live_land = std::sync::OnceLock::new();
             let trials = map_batch(batch, 4, BatchSize::Heavy, |plan| {
                 let d = &catalog.events[&plan.id];
                 let mut eligible = Vec::new();
+                let mut pending = Vec::new();
                 if world.script_state.fired_unique_events.contains(&d.id)
                     || plan.subject_kind.is_some_and(|kind| {
                         !subject_kinds
@@ -2604,7 +2694,7 @@ impl Runner<'_> {
                             .contains(&kind)
                     })
                 {
-                    return eligible;
+                    return (eligible, pending);
                 }
                 let income = IncomeCache::for_pulses(ledger, &projections);
                 let cache = EvaluationCache::with_projections(&projections);
@@ -2615,17 +2705,17 @@ impl Runner<'_> {
                     ..Evaluator::new(world, date, humans)
                 };
                 let mut memo = PulseMemo::default();
-                if !plan.global_passes(eval, &mut memo) {
-                    return eligible;
+                if !plan.global_passes(eval) {
+                    return (eligible, pending);
                 }
                 let start = if plan.id == batch[0].id { resume } else { 0 };
                 let mtth = d.mtth.as_ref().expect("indexed MTTH event");
                 let mut evaluate = |index, scope: &ScopeContext, owner| {
                     if plan.local_passes(eval, scope, owner, &mut memo) {
-                        let days = eval.eval_mtth_days(scope, mtth);
-                        let chance = (PULSE_DAYS as u64 * LN2_MILLIONTHS).checked_div(days);
-                        if let Some(threshold) = chance {
-                            eligible.push((index, scope.current.province(), threshold.min(SCALE)));
+                        if plan.needs_target_pass() {
+                            pending.push((index, scope.current.province()));
+                        } else if let Some(chance) = threshold(eval.eval_mtth_days(scope, mtth)) {
+                            eligible.push((index, scope.current.province(), chance));
                         }
                     }
                 };
@@ -2661,10 +2751,30 @@ impl Runner<'_> {
                                     })
                                     .collect::<Vec<_>>()
                             });
-                            for &(i, scope) in &live[live.partition_point(|(i, _)| *i < start)..] {
-                                let tag = scope.current.country().unwrap();
-                                if mission_tags.is_none_or(|tags| tags.contains(tag)) {
-                                    evaluate(i, scope, tag);
+                            let suffix = &live[live.partition_point(|(i, _)| *i < start)..];
+                            // Narrow rosters and live countries are in tag order.
+                            // Keep the original offset for resuming after a write.
+                            let mut evaluate_tag = |tag: &str| {
+                                if let Ok(pos) = suffix.binary_search_by(|(_, scope)| {
+                                    scope.current.country().unwrap().cmp(tag)
+                                }) {
+                                    let (i, scope) = suffix[pos];
+                                    evaluate(i, scope, scope.current.country().unwrap());
+                                }
+                            };
+                            if plan.requires_hire {
+                                for tag in world.hired_advisor_tags() {
+                                    if mission_tags.is_none_or(|tags| tags.contains(tag)) {
+                                        evaluate_tag(tag);
+                                    }
+                                }
+                            } else if let Some(tags) = mission_tags {
+                                for tag in tags {
+                                    evaluate_tag(tag);
+                                }
+                            } else {
+                                for &(i, scope) in suffix {
+                                    evaluate(i, scope, scope.current.country().unwrap());
                                 }
                             }
                         }
@@ -2683,21 +2793,82 @@ impl Runner<'_> {
                             let live = live_land.get_or_init(|| {
                                 land.iter()
                                     .enumerate()
-                                    .filter_map(|(i, &p)| Some((i, p, owner(p)?)))
+                                    .filter_map(|(i, &p)| {
+                                        Some((
+                                            i,
+                                            ScopeContext::new(ScopeTarget::Province(p)),
+                                            owner(p)?.to_owned(),
+                                        ))
+                                    })
                                     .collect::<Vec<_>>()
                             });
-                            for &(i, p, tag) in &live[live.partition_point(|(i, ..)| *i < start)..]
+                            for (i, scope, tag) in
+                                &live[live.partition_point(|(i, ..)| *i < start)..]
                             {
-                                evaluate(i, &ScopeContext::new(ScopeTarget::Province(p)), tag);
+                                evaluate(*i, scope, tag.as_str());
                             }
                         }
                     }
                 }
-                eligible
+                (eligible, pending)
             });
-            for (plan, targets) in batch.iter().zip(trials) {
+            for (plan, (targets, pending)) in batch.iter().zip(trials) {
                 let d = &catalog.events[&plan.id];
-                for (offset, province, threshold) in targets {
+                // A preceding write discards the whole suffix. Only pay for a
+                // broad projection once its event reaches the ordered cursor.
+                // One plan uses one path, so concatenation preserves offset order.
+                let projected = if pending.is_empty() {
+                    Vec::new()
+                } else {
+                    let world = &*self.world;
+                    let prices = &*ledger;
+                    // Only pay for the inverse scan when every live country
+                    // is about to query its nodes. Sparse plans stay lazy.
+                    if !nodes_ready
+                        && d.kind == ScopeKind::Country
+                        && plan.tags.is_none()
+                        && plan.starts_with_trade_nodes()
+                        && let Some(live) = live_countries.get()
+                        && pending.len() == live.len()
+                        // Same minimum as the parallel target pass below.
+                        && pending.len() >= 4
+                    {
+                        Self::prepare_pulse_nodes(world, &projections.activity, live);
+                        nodes_ready = true;
+                    }
+                    map_batch(&pending, 4, BatchSize::Heavy, |&(offset, province)| {
+                        let owned;
+                        let scope = if let Some(p) = province {
+                            owned = ScopeContext::new(ScopeTarget::Province(p));
+                            &owned
+                        } else if let Some(tags) = &plan.tags {
+                            owned = ScopeContext::country(&tags[offset]);
+                            &owned
+                        } else {
+                            &countries[offset]
+                        };
+                        let income = IncomeCache::for_pulses(prices, &projections);
+                        let cache = EvaluationCache::with_projections(&projections);
+                        let eval = Evaluator {
+                            income: Some(&income),
+                            cache: Some(&cache),
+                            trade_rank: Some(&rank),
+                            ..Evaluator::new(world, date, humans)
+                        };
+                        if !plan.projected_passes(eval, scope) {
+                            return None;
+                        }
+                        let mtth = d.mtth.as_ref().expect("indexed MTTH event");
+                        Some((
+                            offset,
+                            province,
+                            threshold(eval.eval_mtth_days(scope, mtth))?,
+                        ))
+                    })
+                };
+                for (offset, province, threshold) in
+                    targets.into_iter().chain(projected.into_iter().flatten())
+                {
                     if self.roll() % SCALE >= threshold {
                         continue;
                     }
@@ -2720,8 +2891,11 @@ impl Runner<'_> {
                         resume = offset + 1;
                         *ledger = TradeLedger::default();
                         projections = ScriptProjections::default();
+                        nodes_ready = false;
                         rank = std::sync::OnceLock::new();
                         subject_kinds = std::sync::OnceLock::new();
+                        live_countries = std::sync::OnceLock::new();
+                        live_land = std::sync::OnceLock::new();
                         continue 'prepare;
                     }
                 }
@@ -2832,15 +3006,30 @@ impl Runner<'_> {
     ) {
         use crate::compute::{BatchSize, map_batch};
 
-        let eligible = |id: &str, eval: Evaluator<'_>, scope: &ScopeContext| {
-            index.eligible(id, &catalog.decisions[id], eval, scope)
-        };
+        // A worker releases its ledger borrow before any transaction can
+        // write. Only the consumed prefix can reattach the current ledger.
+        fn resume_income<'a>(
+            mut estimate: IncomeCache<'a>,
+            prices: &'a TradeLedger,
+        ) -> IncomeCache<'a> {
+            estimate.ledger = Some(prices);
+            estimate
+        }
+
         let mut projections = ScriptProjections::default();
         let mut start = 0;
         // 首批按最小并行组试探。写入密集时，避免第一次提交就作废几十国的收入预估。
         let mut window = 4;
+        // A previously ready actor may write again. Use its position only to
+        // bound speculation, never to skip a country or reuse its eligibility.
+        let mut stop_after = vec![false; tags.len()];
         while start < tags.len() {
-            let batch = &tags[start..(start + window).min(tags.len())];
+            let limit = (start + window).min(tags.len());
+            let end = stop_after[start..limit]
+                .iter()
+                .position(|&hit| hit)
+                .map_or(limit, |offset| start + offset + 1);
+            let batch = &tags[start..end];
             let world = &*self.world;
             let date = self.date;
             let humans = self.humans;
@@ -2859,21 +3048,46 @@ impl Runner<'_> {
                     ..eval
                 };
                 let scope = ScopeContext::country(tag);
-                let first = index.decisions(tag).find(|id| eligible(id, eval, &scope))?;
+                let first = index
+                    .decisions(tag)
+                    .find(|plan| plan.precheck(eval, &scope))?;
                 Some((first, income.into_transaction()))
             });
             let mut committed = false;
             let mut consumed = 0;
-            for (tag, first) in batch.iter().zip(candidates) {
+            let mut prepared = candidates.into_iter();
+            for (tag, first) in batch.iter().zip(&mut prepared) {
                 consumed += 1;
                 let Some((first, estimate)) = first else {
                     continue;
                 };
                 let scope = ScopeContext::country(tag);
+                let mut suffix = index.decisions(tag).skip_while(|plan| plan.id <= first.id);
+                // Only this country has reached the ordered cursor. If the
+                // veto fires, continue in the same view with the same income.
+                let (first, estimate) = if first.awaits_income() {
+                    let income = resume_income(estimate, ledger);
+                    let cache = EvaluationCache::with_projections(&projections);
+                    let eval = Evaluator {
+                        income: Some(&income),
+                        cache: Some(&cache),
+                        ..Evaluator::new(self.world, date, humans)
+                    };
+                    let accepted = if first.income_allows(eval, &scope) {
+                        first
+                    } else if let Some(next) = suffix.find(|plan| plan.eligible(eval, &scope)) {
+                        next
+                    } else {
+                        continue;
+                    };
+                    (accepted, income.into_transaction())
+                } else {
+                    (first, estimate)
+                };
                 let mut estimate = Some(estimate);
                 // Finish this country's suffix against the current world, even if
                 // the first action transferred its last province.
-                for id in index.decisions(tag).skip_while(|&id| id < first) {
+                for plan in std::iter::once(first).chain(suffix) {
                     let checked = if let Some(income) = estimate.take() {
                         income
                     } else {
@@ -2882,12 +3096,13 @@ impl Runner<'_> {
                             income: Some(&income),
                             ..self.eval()
                         };
-                        if !eligible(id, eval, &scope) {
+                        if !plan.eligible(eval, &scope) {
                             continue;
                         }
                         income.into_transaction()
                     };
-                    committed |= self.try_ai_decision(tag, &catalog.decisions[id], checked, ledger);
+                    committed |=
+                        self.try_ai_decision(tag, &catalog.decisions[&plan.id], checked, ledger);
                 }
                 if committed {
                     break;
@@ -2897,6 +3112,11 @@ impl Runner<'_> {
             // Any commit can change another country's eligibility. Limit the next
             // lookahead to the rate we just consumed; grow again as writes thin out.
             if committed {
+                // Drop every unconsumed plan and estimate. A failed or newly
+                // ineligible actor still advances the cursor in the next batch.
+                for (stop, candidate) in stop_after[start..end].iter_mut().zip(prepared) {
+                    *stop = candidate.is_some();
+                }
                 projections = ScriptProjections::default();
                 window = (consumed * 2).clamp(4, 128);
             } else {
@@ -2985,6 +3205,86 @@ impl Runner<'_> {
         }
     }
 
+    // Only reject a proven failure before the first effect write. Triggers and weights
+    // cannot inspect the queue, change log, event sink or instance counters. Native
+    // handlers and delayed recipient bindings must see the actual removal first.
+    fn check_due_prefix(&self, pos: usize) -> Result {
+        use EffectStmt::*;
+        let world = &*self.world;
+        let e = &world.script_state.scheduled_events[pos];
+        if world.revolution.history.delayed.contains_key(&e.sequence) {
+            return Ok(());
+        }
+        let d = world
+            .script_catalog
+            .events
+            .get(&e.event_id)
+            .ok_or(ScriptError::UnknownEvent)?;
+        if !matches!(
+            d.immediate.first(),
+            Some(Unsupported | UnsupportedNamed(_) | RandomList(_))
+        ) || world.revolution_event(&d.id)
+            || world
+                .company_event_trigger(&e.target_country, &d.id, self.date)
+                .is_some()
+        {
+            return Ok(());
+        }
+        let mut c = context(
+            e.target_province,
+            &e.target_country,
+            e.from_country.as_deref(),
+        );
+        c.event_targets.clone_from(&e.event_targets);
+        if self
+            .event_start(d, &e.target_country, e.target_province, &c, false)?
+            .is_none()
+        {
+            // A trigger miss or a previously fired unique event consumes the entry.
+            return Ok(());
+        }
+        // A fresh action starts at depth zero with the full step budget. Inspect
+        // at most the first instruction of the selected arm. Only the transaction
+        // can publish an advanced random stream.
+        let first = match d.immediate.first() {
+            Some(RandomList(items)) => {
+                let weights = self.list_weights(&c, items)?;
+                weighted(&mut world.script_state.rng.clone(), &weights)
+                    .and_then(|i| items[i].1.first())
+            }
+            stmt => stmt,
+        };
+        match first {
+            Some(Unsupported) => Err(ScriptError::Unavailable),
+            Some(UnsupportedNamed(key)) => Err(unsupported_effect(key)),
+            _ => Ok(()),
+        }
+    }
+
+    fn attempt_due(&mut self, pos: usize, catalog: &ScriptCatalog) -> Result {
+        self.world
+            .country_runner(self.date, self.humans, None)
+            .check_due_prefix(pos)?;
+        self.attempt_daily(|r| {
+            let e = r.world.script_state.scheduled_events.remove(pos);
+            r.world.change_log.mark(D::SCRIPT);
+            if !r.world.revolution_due(&e) {
+                return Ok(());
+            }
+            r.fire(
+                catalog
+                    .events
+                    .get(&e.event_id)
+                    .ok_or(ScriptError::UnknownEvent)?,
+                &e.target_country,
+                e.target_province,
+                e.from_country.as_deref(),
+                e.event_targets,
+                false,
+            )
+        })
+    }
+
     fn day(&mut self, decision_tags: &[String]) -> TradeLedger {
         let catalog = self.world.script_catalog.clone();
         // Only process the original batch once. Earlier actions may migrate or remove a target.
@@ -3005,24 +3305,7 @@ impl Runner<'_> {
             else {
                 continue;
             };
-            let result = self.attempt_daily(|r| {
-                let e = r.world.script_state.scheduled_events.remove(pos);
-                r.world.change_log.mark(D::SCRIPT);
-                if !r.world.revolution_due(&e) {
-                    return Ok(());
-                }
-                r.fire(
-                    catalog
-                        .events
-                        .get(&e.event_id)
-                        .ok_or(ScriptError::UnknownEvent)?,
-                    &e.target_country,
-                    e.target_province,
-                    e.from_country.as_deref(),
-                    e.event_targets,
-                    false,
-                )
-            });
+            let result = self.attempt_due(pos, &catalog);
             if let Err(error) = result {
                 let e = &self.world.script_state.scheduled_events[pos];
                 // A retry keeps the original due date. Report the failure only once.

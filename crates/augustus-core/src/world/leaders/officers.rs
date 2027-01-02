@@ -46,14 +46,28 @@ impl World {
     pub fn officer_counts(&self, tag: &str) -> [u32; 2] {
         let mut counts = [0; 2];
         for (&id, leader) in self.generals() {
-            if leader.country == tag
-                && leader.court_role().is_none()
-                && !self.is_mercenary_general(id)
-            {
+            if leader.country == tag && self.uses_officer_slot(id, leader) {
                 counts[usize::from(leader.is_naval())] += 1;
             }
         }
         counts
+    }
+
+    fn uses_officer_slot(&self, id: u32, leader: &Leader) -> bool {
+        leader.court_role().is_none() && !self.is_mercenary_general(id)
+    }
+
+    /// 按当期国家表行序归集陆海军名额，保留没有军官或领地的国家。
+    pub(in crate::world) fn monthly_officer_counts(&self) -> Vec<(&String, [u32; 2])> {
+        let mut rows: Vec<_> = self.country_tags().map(|tag| (tag, [0; 2])).collect();
+        for (&id, leader) in self.generals() {
+            if let Some(row) = self.country_offset(&leader.country)
+                && self.uses_officer_slot(id, leader)
+            {
+                rows[row].1[usize::from(leader.is_naval())] += 1;
+            }
+        }
+        rows
     }
 
     /// 返回国家指定军种的免维护名额；军种上限按每百单位的脚本系数折算。
@@ -71,7 +85,14 @@ impl World {
 
     /// 返回陆军每月军事点、海军每月外交点的维护费用。
     pub fn leader_upkeep(&self, tag: &str) -> [u32; 2] {
-        let counts = self.officer_counts(tag);
+        self.leader_upkeep_for_counts(tag, self.officer_counts(tag))
+    }
+
+    pub(in crate::world) fn leader_upkeep_for_counts(
+        &self,
+        tag: &str,
+        counts: [u32; 2],
+    ) -> [u32; 2] {
         std::array::from_fn(|index| {
             let count = counts[index];
             if count == 0 {

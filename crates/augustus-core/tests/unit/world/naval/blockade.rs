@@ -64,6 +64,85 @@ fn conflict_between(speed: u32, attacker: &str, defender: &str) -> World {
 }
 
 #[test]
+fn same_day_coast_changes_and_discarded_branches_reprice_blockades() {
+    let mut w = conflict(48);
+    let opening = w.recompute_blockades(|_| 0);
+    assert_eq!(
+        opening,
+        [(1, Money::new(5, 1)), (2, Money::new(5, 1))].into()
+    );
+
+    // 唯一世界原地写入。2 号港增加 8 点，全国 40 点中只能封锁 16 点。
+    w.provinces.get_mut(&2).unwrap().development.tax = Some(10);
+    assert_eq!(w.recompute_blockades(|_| 0)[&2], Money::new(4, 1));
+    let mut occupied = w.clone();
+    occupied.set_province_controller(2, "BBB");
+    assert_eq!(occupied.blockade_coverage(2), Money::ZERO);
+    assert_eq!(
+        occupied.total_blockaded("AAA").round_dp(6),
+        Money::new(4, 1)
+    );
+
+    // 放弃占领分支。相同日期、相同版本的另一分支改用只有一个港口的规则。
+    let mut single = w.clone();
+    single.naval_rules.ports.remove(&2);
+    assert_eq!(
+        single.recompute_blockades(|_| 0),
+        [(1, Money::from(16) / Money::from(23))].into()
+    );
+    assert_eq!(w.recompute_blockades(|_| 0)[&2], Money::new(4, 1));
+    w.provinces.get_mut(&2).unwrap().development.tax = Some(2);
+    assert_eq!(w.recompute_blockades(|_| 0), opening);
+}
+
+#[test]
+fn cloned_fleets_reprice_the_same_ports_before_monthly_settlement() {
+    let w = conflict(48);
+    let opening = w.recompute_blockades(|_| 0);
+    assert_eq!(w.blockade_coverage(1), opening[&1]);
+    let mut withdrawn = w.clone();
+    withdrawn.naval.fleets.get_mut(&10).unwrap().retreating = true;
+    assert!(withdrawn.recompute_blockades(|_| 0).is_empty());
+    assert_eq!(withdrawn.blockade_coverage(1), Money::ZERO);
+    assert_eq!(w.recompute_blockades(|_| 1)[&2], Money::new(55, 2));
+
+    let mut replay = w.clone();
+    assert_eq!(replay.recompute_blockades(|_| 0), opening);
+    replay.tick_capital_goals();
+    replay.settle_monthly_politics();
+    assert_eq!(replay.capture_blockades()[&1]["BBB"], Money::new(16, 3));
+    assert_eq!(replay.countries["AAA"].war_exhaustion_milli, 50);
+
+    // 读回既有贡献，撤退分支不能沿用另一世界的覆盖率或再记一笔贡献。
+    let saved = replay.capture_blockades();
+    withdrawn.restore_blockades(saved.clone());
+    withdrawn.tick_capital_goals();
+    withdrawn.settle_monthly_politics();
+    assert_eq!(withdrawn.capture_blockades(), saved);
+    assert_eq!(withdrawn.countries["AAA"].war_exhaustion_milli, 0);
+}
+
+#[test]
+fn same_day_war_replacement_books_the_current_war_only() {
+    let mut original = conflict(48);
+    assert_eq!(original.blockade_coverage(1), Money::new(5, 1));
+    let mut branch = original.clone();
+    branch.war_state.remove(1);
+    // 港口、舰队、双方及战争数量相同，但本次参与分必须记到新战争。
+    branch.war_state.insert(crate::War::new(
+        2,
+        "BBB",
+        "AAA",
+        date(),
+        CasusBelli::Covert(CovertWarGoal::BlockadePorts),
+    ));
+    branch.tick_capital_goals();
+    assert_eq!(branch.capture_blockades()[&2]["BBB"], Money::new(16, 3));
+    original.tick_capital_goals();
+    assert_eq!(original.capture_blockades()[&1]["BBB"], Money::new(16, 3));
+}
+
+#[test]
 fn shared_capacity_weights_both_ports_and_scores_only_the_goal() {
     let mut w = conflict(48);
     // 23 + 9 development share 16 capacity.
@@ -115,6 +194,68 @@ fn full_month_and_return_to_port() {
     assert_eq!(w.countries["AAA"].war_exhaustion_milli, 100);
     assert_eq!(w.recruitment_terms(1, UnitKind::Infantry).1, 1);
     assert_eq!(w.capture_blockades()[&1]["BBB"], Money::new(32, 3));
+}
+
+#[test]
+fn local_blockade_tracks_control_and_neutrality_before_pricing_the_coast() {
+    let mut w = conflict(48);
+    let key = ModifierKey::TradeValueModifier;
+    w.military_rules
+        .war_costs
+        .blockaded
+        .insert(key, ModifierValue::Permille(-101));
+    let check = |world: &World, expected: Money| {
+        let full = world.recompute_blockades(|id| world.fleet_siege(id));
+        assert_eq!(full.get(&1).copied().unwrap_or_default(), expected);
+        let result = world.province_modifier_breakdown(1, key).unwrap();
+        let entries = result
+            .entries
+            .iter()
+            .filter(|e| e.source == ModifierSource::Blockaded)
+            .map(|e| (e.scope, e.value))
+            .collect::<Vec<_>>();
+        if expected.is_zero() {
+            assert!(entries.is_empty());
+        } else {
+            assert_eq!(
+                entries,
+                [(ModifierScope::Province, ModifierValue::Permille(-50))]
+            );
+        }
+        assert_eq!(world.blockade_coverage(1), expected);
+    };
+    let mut unowned = w.clone();
+    let port = unowned.provinces.get_mut(&1).unwrap();
+    port.owner = None;
+    port.controller = None;
+    check(&unowned, Money::ZERO);
+    assert!(unowned.cached_blockades(|_| ()).is_none());
+
+    w.set_province_controller(1, crate::REBEL_TAG);
+    check(&w, Money::ZERO);
+    assert!(w.cached_blockades(|_| ()).is_none());
+    w.set_province_controller(1, "AAA");
+    check(&w, Money::new(5, 1));
+
+    // 同日结束原战争，世界仍有其他战争，省主不再参战。
+    w.war_state.remove(1);
+    w.war_state.insert(crate::War::new(
+        2,
+        "BBB",
+        crate::REBEL_TAG,
+        date(),
+        CasusBelli::Covert(CovertWarGoal::BlockadePorts),
+    ));
+    w.change_log.mark(D::BLOCKADES);
+    check(&w, Money::ZERO);
+    assert!(w.cached_blockades(|_| ()).is_none());
+
+    // 投影可缺少本地可见的敌国和舰队，仍以收到的覆盖率计算。
+    w.shadow_target = Some(crate::sync::SeatSyncTarget::Country("AAA".into()));
+    w.shadow_forces.blockade_coverage.insert(1, 50);
+    let mut out = ModifierAccumulator::new(key);
+    w.collect_blockaded(1, key, &mut out);
+    assert_eq!(out.finish().permille_total, -50);
 }
 
 #[test]
@@ -274,6 +415,16 @@ fn m7_admiral_siege_prize_and_post_battle_trait() {
     w.military.next_general_id = 3;
     w.naval.fleets.get_mut(&10).unwrap().admiral = Some(1);
     assert_eq!(w.blockade_coverage(1), Money::new(55, 2));
+    // 只改变将领表，不写舰队、海区或战争。同日分支重新读取围城点。
+    let mut promoted = w.clone();
+    promoted.military.generals.get_mut(&1).unwrap().siege = 3;
+    assert_eq!(promoted.blockade_coverage(1), Money::new(65, 2));
+    assert_eq!(
+        promoted.blockade_coverage(2),
+        promoted.recompute_blockades(|_| 3)[&2]
+    );
+    assert_eq!(w.clone().blockade_coverage(1), Money::new(55, 2));
+
     let mut defender = fleet("AAA", 21);
     defender.admiral = Some(2);
     defender.condition.insert(
@@ -851,4 +1002,65 @@ fn flagship_prize_keeps_origin_and_sinking_releases_the_slot() {
             (bonus > 0).then_some("AAA")
         );
     }
+}
+
+#[test]
+fn privateers_contest_the_sea_until_retreat_without_supplying_blockade_power() {
+    let original = conflict(48);
+    assert_eq!(original.blockade_coverage(1), Money::new(5, 1));
+    let mut w = original.clone();
+    let mut raider = fleet("AAA", 21);
+    raider.mission = Some(crate::FleetMission::Privateer {
+        node_id: "bay".into(),
+    });
+    w.naval.fleets.insert(20, raider);
+    assert!(w.fleet_engaged(10));
+    assert_eq!(w.blockade_coverage(1), Money::ZERO);
+    assert!(w.recompute_blockades(|_| unreachable!()).is_empty());
+
+    // 在同日试算中撤退，原局面仍在交战。
+    let mut trial = w.clone();
+    trial.naval.fleets.get_mut(&20).unwrap().retreating = true;
+    assert!(!trial.fleet_engaged(10));
+    assert_eq!(trial.blockade_coverage(1), Money::new(5, 1));
+    assert_eq!(trial.recompute_blockades(|_| 0)[&1], Money::new(5, 1));
+    assert!(w.recompute_blockades(|_| unreachable!()).is_empty());
+}
+
+#[test]
+fn shared_blockade_keeps_individual_pips_and_counts_every_ship() {
+    use std::cell::RefCell;
+
+    let mut w = conflict(24);
+    w.naval_rules.ships.get_mut("heavy").unwrap().speed = Money::from(48);
+    w.naval
+        .fleets
+        .get_mut(&10)
+        .unwrap()
+        .ships
+        .insert(11, "heavy".into());
+    let mut escort = fleet("BBB", 21);
+    escort.mission = Some(crate::FleetMission::ProtectTrade {
+        node_id: "bay".into(),
+    });
+    w.naval.fleets.insert(20, escort);
+    let visits = RefCell::new(Vec::new());
+    let pips = |id| {
+        visits.borrow_mut().push(id);
+        if id == 10 { 1 } else { 3 }
+    };
+    let coverage = w.recompute_blockades(pips);
+    assert_eq!(*visits.borrow(), [10, 20]);
+    // 不同舰速与提督加成逐舰队相乘，两个港口共同分摊。
+    assert_eq!(coverage[&1], Money::new(875, 3));
+    assert_eq!(coverage[&2], Money::new(875, 3));
+    w.tick_capital_goals();
+    assert_eq!(w.capture_blockades()[&1]["BBB"], Money::new(48, 3));
+
+    // 没有可分配的敌港时，公开查询仍按相同舰号顺序调用。
+    w.set_province_controller(1, "BBB");
+    w.set_province_controller(2, "BBB");
+    visits.borrow_mut().clear();
+    assert!(w.recompute_blockades(pips).is_empty());
+    assert_eq!(*visits.borrow(), [10, 20]);
 }

@@ -517,18 +517,42 @@ impl World {
                 .map(String::as_str)
                 .filter(|tag| !humans.contains(tag) && self.is_playable_country(tag))
                 .collect();
+            let plan = super::missions::MissionSeriesPlan::new(self);
             let rank = std::sync::OnceLock::new();
-            per_owner(
+            let world = &*self;
+            let parallel_at = 32;
+            let eligible = per_owner(
                 &owners,
-                32,
+                parallel_at,
                 BatchSize::Ordinary,
                 |_| 1,
                 |&tag| {
+                    let mut eval = Evaluator::new(world, date, Some(humans));
+                    eval.trade_rank = Some(&rank);
+                    (tag, eval.ai_mission_nodes(tag, &plan))
+                },
+            );
+            // Outside a worker, trade input preparation can use the whole pool.
+            if rank.get().is_none()
+                && eligible.iter().any(|(tag, nodes)| {
+                    nodes
+                        .iter()
+                        .any(|m| super::missions::starts_with_trade_rank(self, tag, m))
+                })
+            {
+                rank.get_or_init(|| self.highest_trade_node());
+            }
+            per_owner(
+                &eligible,
+                parallel_at,
+                BatchSize::Ordinary,
+                |_| 1,
+                |&(tag, ref nodes)| {
                     let discovery = OnceCell::new();
-                    let mut eval = crate::script::Evaluator::new(self, date, Some(humans));
+                    let mut eval = Evaluator::new(world, date, Some(humans));
                     eval.trade_rank = Some(&rank);
                     eval.discovery = Some(&discovery);
-                    let missions = eval.ai_mission_candidates(tag);
+                    let missions = eval.ai_mission_candidates(tag, nodes);
                     (!missions.is_empty()).then(|| (tag.to_owned(), missions))
                 },
             )
@@ -691,6 +715,7 @@ impl World {
                     self.choose_land_models(&mut decision);
                 }
                 // Add one siege gun to an existing army when the budget can sustain it.
+                let mut forecast = std::cell::OnceCell::new();
                 let bought_gun = count > 0
                     && count < limit
                     && !artillery.contains(&tag)
@@ -698,9 +723,19 @@ impl World {
                         .country_military(&tag)
                         .and_then(|military| military.unit(UnitKind::Artillery))
                         .is_some()
-                    && self.recruit_standing_army(&mut decision, UnitKind::Artillery, &budget);
+                    && self.recruit_standing_army(
+                        &mut decision,
+                        UnitKind::Artillery,
+                        &budget,
+                        &mut forecast,
+                    );
                 if !bought_gun && count < target {
-                    self.recruit_standing_army(&mut decision, UnitKind::Infantry, &budget);
+                    self.recruit_standing_army(
+                        &mut decision,
+                        UnitKind::Infantry,
+                        &budget,
+                        &mut forecast,
+                    );
                 }
                 if declared_war {
                     self.set_fiscal_posture(&mut decision, false);
@@ -1795,18 +1830,27 @@ impl World {
         decision: &mut PeaceAiDecision,
         kind: UnitKind,
         budget: &MonthlyBudget,
+        forecast: &mut std::cell::OnceCell<MonthlyBudget>,
     ) -> bool {
         let tag = &decision.country;
         let country = &self.countries[tag];
         if !country.finances.loans().is_empty() || budget.balance() <= Money::ZERO {
             return false;
         }
-        let Some(forecast) = self.forecast_country_monthly_budget(tag, decision.date) else {
-            return false;
-        };
         let best = self.owned_land[tag]
             .iter()
-            .filter_map(|&id| self.ai_regiment(tag, id, kind, decision.date, || &forecast, false))
+            .copied()
+            .filter_map(self.ai_regiment(
+                tag,
+                kind,
+                decision.date,
+                || {
+                    forecast.get_or_init(|| {
+                        self.forecast_with_trade(tag, decision.date, self.trade_income(tag))
+                    })
+                },
+                false,
+            ))
             .min_by_key(|q| {
                 (
                     q.class == super::revolution::guard::RegimentClass::Regular,
@@ -1816,6 +1860,8 @@ impl World {
                 )
             });
         if let Some(quote) = best {
+            // 一旦尝试下单，即使命令失败，后续步兵决策也重新读取世界。
+            forecast.take();
             let previous = decision.actions.len();
             decision.order(
                 self,
@@ -2190,7 +2236,6 @@ impl World {
             );
         }
         let scope = ScopeContext::country(tag);
-        let mut discovery = OnceCell::new();
         let mut rank = OnceLock::new();
         let mut candidates = Vec::new();
         for id in &ids {
@@ -2221,7 +2266,6 @@ impl World {
                         )
                         .is_ok()
                     {
-                        discovery = OnceCell::new();
                         rank = OnceLock::new();
                         break;
                     }
@@ -2239,15 +2283,14 @@ impl World {
             else {
                 continue;
             };
-            let influence = self
-                .estate_influence_milli(tag, id, date)
-                .unwrap_or_default();
+            // 已持有或王领不足的整组候选无需读取动态修正。
+            let influence = std::cell::LazyCell::new(|| {
+                self.estate_influence_milli(tag, id, date)
+                    .unwrap_or_default()
+            });
             ledger.sync(self);
-            // 同一阶层共用查询结果；成功授予后，下一阶层按新状态重新计算。
-            let mut eval = Evaluator::new(self, date, Some(humans));
-            eval.discovery = Some(&discovery);
-            eval.trade_rank = Some(&rank);
-            eval.with_trade_ledger(Some(ledger), |eval| {
+            // 只判定候选引用的任务槽。授予可能改变系列资格，下一阶层须重新选槽。
+            let assess = |eval: Evaluator<'_>| {
                 candidates.extend(
                     privileges
                         .iter()
@@ -2266,6 +2309,11 @@ impl World {
                                 .then_some((Reverse(score), &p.id))
                         }),
                 );
+            };
+            let mut eval = Evaluator::new(self, date, Some(humans));
+            eval.trade_rank = Some(&rank);
+            eval.with_trade_ledger(Some(ledger), |eval| {
+                eval.with_query_cache(assess);
             });
             candidates.sort_unstable();
             for (_, p) in candidates.drain(..) {
@@ -2278,7 +2326,6 @@ impl World {
                         out.push(event.date, event.kind);
                     }
                 }
-                discovery = OnceCell::new();
                 rank = OnceLock::new();
                 break;
             }
@@ -2314,7 +2361,7 @@ impl World {
         let mut events = EventSink::for_commit();
         let mut grant = |world: &mut World| {
             world
-                .execute_with_seats(
+                .execute_in_batch(
                     Command::GrantEstatePrivilege {
                         country: tag.into(),
                         estate_id: id.to_owned(),
@@ -2323,6 +2370,7 @@ impl World {
                     date,
                     Some(&mut events),
                     Some(humans),
+                    Some(ledger),
                 )
                 .is_ok()
                 && world.estates.countries[tag].crown_land_milli >= 15_000

@@ -89,6 +89,22 @@ pub enum TriggerSupport {
 }
 
 impl TriggerExpr {
+    /// 只处理无需建立作用域的浅层贸易政策旗标。其余表达式仍需完整求值。
+    pub(crate) fn eval_policy_flags(&self, has: impl Fn(&str) -> bool) -> Option<bool> {
+        use TriggerExpr::{HasCountryFlag, Not, Or};
+        match self {
+            HasCountryFlag(key) => Some(has(key)),
+            Not(inner) => match inner.as_ref() {
+                HasCountryFlag(key) => Some(!has(key)),
+                Or(items) if let [HasCountryFlag(a), HasCountryFlag(b)] = items.as_slice() => {
+                    Some(!has(a) && !has(b))
+                }
+                _ => None,
+            },
+            _ => None,
+        }
+    }
+
     /// Classify unsupported syntax separately from runtime truth. A NOT
     /// reverses which operands are mandatory, including inside nested groups.
     pub fn support_status(&self) -> TriggerSupport {
@@ -279,6 +295,63 @@ pub(super) fn known_tags<'a>(w: &'a World, tag: &'a str) -> impl Iterator<Item =
             && w.owned_land_provinces(other)
                 .any(|id| visible.get(id as usize).is_some_and(|v| *v > 0))
     })
+}
+
+/// 只有合取首项为已知假才能直接排除一省。进入成员作用域后，PREV 固定为
+/// 外层对象；THIS、Owner、Controller 等引用仍取决于正在访问的省份。
+fn required_province_owner(body: &TriggerExpr, depth: u8) -> Option<&ScopeRef> {
+    use ScopeRef::*;
+    use TriggerExpr::{And, OwnedBy};
+    let gate = match body {
+        And(terms) if depth + 2 <= MAX_SCOPE_DEPTH => terms.first()?,
+        OwnedBy(_) if depth < MAX_SCOPE_DEPTH => body,
+        _ => return None,
+    };
+    match gate {
+        OwnedBy(
+            r @ (Root | From | Prev | Emperor | CountryTag(_) | ProvinceId(_) | EventTarget(_)
+            | GlobalEventTarget(_)),
+        ) => Some(r),
+        _ => None,
+    }
+}
+
+/// 仅当无政策的国家必然得到 False 时才可用槽位枚举。宏展开可能多一层
+/// OR，所有叶子都必须读取同一 PREV，且不能因递归深度而变成 Unknown。
+fn requires_prev_policy(w: &World, c: &View<'_>, body: &TriggerExpr, depth: u8) -> bool {
+    use TriggerExpr::*;
+    let (terms, level) = match body {
+        And(terms) => (terms.as_slice(), depth + 2),
+        _ => (std::slice::from_ref(body), depth + 1),
+    };
+    if level > MAX_SCOPE_DEPTH {
+        return false;
+    }
+    let policy = |term: &TriggerExpr| {
+        matches!(
+            term,
+            TradingPolicyInNode {
+                node: ScopeRef::Prev,
+                ..
+            }
+        )
+    };
+    for term in terms {
+        match term {
+            // 仅越过只读、不会递归求值其他脚本的排除项。后缀仍由原合取短路。
+            Not(x)
+                if matches!(
+                    x.as_ref(),
+                    TagScope(ScopeRef::Root) | WarWith(ScopeRef::Root)
+                ) && level < MAX_SCOPE_DEPTH
+                    && c.resolve(w, &ScopeRef::Root)
+                        .and_then(Target::country)
+                        .is_some() => {}
+            Or(xs) => return level < MAX_SCOPE_DEPTH && !xs.is_empty() && xs.iter().all(policy),
+            _ => return policy(term),
+        }
+    }
+    false
 }
 
 pub(super) fn active_countries(w: &World) -> impl Iterator<Item = ScopeTarget> + '_ {
@@ -537,7 +610,7 @@ impl<'a> Evaluator<'a> {
         self.humans.is_some_and(|h| !h.contains(&t))
     }
 
-    fn trading_power(&self, node: &str) -> crate::trade::TradeNodePower {
+    fn trading_power<'b>(&'b self, node: &'b str) -> crate::trade::TradeNodePower<&'b str> {
         match self.income.and_then(|cache| cache.ledger) {
             Some(ledger) => ledger.node_power(self.world, node),
             None => self.world.trade_node_power(node),
@@ -549,6 +622,46 @@ impl<'a> Evaluator<'a> {
             Some(cache) => cache.node_power(self.world, province, tag),
             None => self.world.node_power(province, tag),
         }
+    }
+
+    /// 首项要求与观察国交战时，只查对方参战国，保留发现判断和完整条件。
+    fn indexed_known(
+        &self,
+        c: &View<'_>,
+        observer: &str,
+        body: &TriggerExpr,
+        depth: u8,
+    ) -> Option<TriBool> {
+        use TriggerExpr::*;
+        let cache = self.cache.filter(|cache| cache.in_read_batch())?;
+        let gate = match body {
+            And(terms) if depth + 2 <= MAX_SCOPE_DEPTH => terms.first()?,
+            _ if depth < MAX_SCOPE_DEPTH => body,
+            _ => return None,
+        };
+        let WarWith(ScopeRef::Prev) = gate else {
+            return None;
+        };
+        let member = c.enter(c.current)?;
+        let w = self.world;
+        let enemy_of = member.resolve(w, &ScopeRef::Prev)?.country()?;
+        let check = |other: &String| {
+            if other != observer
+                && w.owned_land_provinces(other)
+                    .any(|id| cache.discovered(w, observer, id) == Some(true))
+            {
+                c.enter(Target::Country(other))
+                    .map_or(TriBool::Unknown, |child| {
+                        self.evaluate_view(&child, Some(c), body, depth + 1)
+                    })
+            } else {
+                TriBool::False
+            }
+        };
+        Some(combine(
+            war_enemy_tags(w, enemy_of).into_iter().map(check),
+            false,
+        ))
     }
 
     pub(crate) fn has_mission(&self, tag: &str, id: &str, depth: u8) -> TriBool {
@@ -594,26 +707,10 @@ impl<'a> Evaluator<'a> {
         {
             return TriBool::Unknown;
         }
-        // 单一国家旗标不读取 ROOT、FROM 或事件目标，避免为每个商人分配三份标签。
-        if let TriggerExpr::Not(inner) = expr
-            && let TriggerExpr::Or(flags) = inner.as_ref()
-            && let [
-                TriggerExpr::HasCountryFlag(left),
-                TriggerExpr::HasCountryFlag(right),
-            ] = flags.as_slice()
+        if let Some(result) =
+            expr.eval_policy_flags(|key| self.world.script_state.has_country_flag(actor, key))
         {
-            let state = &self.world.script_state;
-            return (!state.has_country_flag(actor, left) && !state.has_country_flag(actor, right))
-                .into();
-        }
-        match expr {
-            TriggerExpr::HasCountryFlag(flag) => {
-                return self.world.script_state.has_country_flag(actor, flag).into();
-            }
-            TriggerExpr::Not(inner) if let TriggerExpr::HasCountryFlag(flag) = inner.as_ref() => {
-                return (!self.world.script_state.has_country_flag(actor, flag)).into();
-            }
-            _ => {}
+            return result.into();
         }
         let origin = ScopeContext::country(actor);
         let mut view = View::new(&origin);
@@ -796,22 +893,58 @@ impl<'a> Evaluator<'a> {
                 true,
             ),
             AnyActiveTradeNode(body) => c.current.country().map_or(TriBool::Unknown, |actor| {
-                combine(
+                let row = self
+                    .income
+                    .and_then(|cache| cache.activity)
+                    .and_then(|activity| activity.nodes(self.world, actor));
+                if let Some(nodes) = row.and_then(|row| row.get()) {
+                    return combine(
+                        nodes.iter().map(|n| nested(Target::TradeNode(n), body)),
+                        false,
+                    );
+                }
+                let owners = self
+                    .income
+                    .and_then(|income| income.weight_owner(self.world, actor));
+                let mut nodes = Vec::new();
+                let result = combine(
                     self.world
-                        .trade_graph()
-                        .nodes()
-                        .keys()
-                        .filter(|n| self.world.active_in_trade_node(actor, n))
-                        .map(|n| nested(Target::TradeNode(n), body)),
+                        .active_trade_nodes(actor, move |index, node, definition| {
+                            self.cache
+                                .and_then(|cache| cache.cached_node_owner(self.world, node, actor))
+                                .or_else(|| owners.as_ref().map(|owns| owns(index, definition)))
+                        })
+                        .map(|n| {
+                            if row.is_some() {
+                                nodes.push(n.clone());
+                            }
+                            nested(Target::TradeNode(n), body)
+                        }),
                     false,
-                )
+                );
+                // 短路为真时还有未访问的节点。递归条件或并行计划也可能先完成同一行。
+                if result != TriBool::True
+                    && let Some(row) = row
+                {
+                    let _ = row.set(nodes);
+                }
+                result
             }),
             AnyCountryActiveInNode(body) => {
                 c.current.node(self.world).map_or(TriBool::Unknown, |node| {
+                    if let Some(activity) = self.income.and_then(|cache| cache.activity) {
+                        return combine(
+                            activity
+                                .countries(self.world, node)
+                                .iter()
+                                .map(|tag| nested(Target::Country(tag), body)),
+                            false,
+                        );
+                    }
                     combine(
                         self.world
-                            .landed_country_tags()
-                            .filter(|tag| self.world.active_in_trade_node(tag, node))
+                            .active_trade_countries(node)
+                            .into_iter()
                             .map(|tag| nested(Target::Country(tag), body)),
                         false,
                     )
@@ -819,11 +952,24 @@ impl<'a> Evaluator<'a> {
             }
             AnyTradeNodeMemberProvince(body) | AllTradeNodeMemberProvince(body) => {
                 c.current.node(self.world).map_or(TriBool::Unknown, |node| {
+                    let members = &self.world.trade_graph().nodes()[node].members;
+                    if matches!(e, AnyTradeNodeMemberProvince(_))
+                        && let Some(cache) = self.cache
+                        && let Some(r) = required_province_owner(body, depth)
+                        && let Some(&first) = members.first()
+                        && let Some(member) = c.enter(Target::Province(first))
+                        && let Some(owner) = member
+                            .resolve(self.world, r)
+                            .and_then(|t| t.owner(self.world))
+                        && let Some(ids) = cache.owned_node_members(self.world, node, owner)
+                    {
+                        return combine(
+                            ids.iter().map(|&id| nested(Target::Province(id), body)),
+                            false,
+                        );
+                    }
                     combine(
-                        self.world.trade_graph().nodes()[node]
-                            .members
-                            .iter()
-                            .map(|&id| nested(Target::Province(id), body)),
+                        members.iter().map(|&id| nested(Target::Province(id), body)),
                         matches!(e, AllTradeNodeMemberProvince(_)),
                     )
                 })
@@ -899,10 +1045,12 @@ impl<'a> Evaluator<'a> {
                 false,
             ),
             AnyKnownCountry(x) => c.current.country().map_or(TriBool::Unknown, |t| {
-                combine(
-                    known_tags(self.world, t).map(|other| nested(Target::Country(other), x)),
-                    false,
-                )
+                self.indexed_known(c, t, x, depth).unwrap_or_else(|| {
+                    combine(
+                        known_tags(self.world, t).map(|other| nested(Target::Country(other), x)),
+                        false,
+                    )
+                })
             }),
             AnyAlly(x) => c.current.country().map_or(TriBool::Unknown, |t| {
                 combine(
@@ -913,16 +1061,44 @@ impl<'a> Evaluator<'a> {
                     false,
                 )
             }),
-            AnyProvince(x) => combine(
-                self.world
-                    .active_land()
-                    .map(|id| nested(Target::Province(id), x)),
-                false,
-            ),
-            AnyCountry(x) | AllCountry(x) => combine(
+            AnyProvince(body) => {
+                let w = self.world;
+                // 只读批次的省主索引与 active_land 同为升序有效陆地。沿原作用域
+                // 验证引用，保留整个条件的深度和短路；缺失引用可能为未知。
+                if self.cache.is_some_and(EvaluationCache::in_read_batch)
+                    && let Some(r) = required_province_owner(body, depth)
+                    && let Some(first) = w.active_land().next()
+                    && let Some(member) = c.enter(Target::Province(first))
+                    && let Some(owner) = member.resolve(w, r).and_then(|t| t.owner(w))
+                {
+                    return combine(
+                        w.owned_land_provinces(owner)
+                            .map(|id| nested(Target::Province(id), body)),
+                        false,
+                    );
+                }
+                combine(
+                    w.active_land().map(|id| nested(Target::Province(id), body)),
+                    false,
+                )
+            }
+            AnyCountry(body)
+                if let Target::TradeNode(node) = c.current
+                    && requires_prev_policy(self.world, c, body, depth)
+                    && c.enter(c.current).is_some()
+                    && self.world.trade_graph().nodes().contains_key(node) =>
+            {
+                combine(
+                    self.world
+                        .landed_policy_holders(node)
+                        .map(|tag| nested(Target::Country(tag), body)),
+                    false,
+                )
+            }
+            AnyCountry(body) | AllCountry(body) => combine(
                 self.world
                     .landed_country_tags()
-                    .map(|t| nested(Target::Country(t), x)),
+                    .map(|tag| nested(Target::Country(tag), body)),
                 matches!(e, AllCountry(_)),
             ),
             AnyNeighborCountry(x) | AllNeighborCountry(x) => {
@@ -1370,7 +1546,7 @@ impl<'a> Evaluator<'a> {
             IsReligionEnabled(id) => w.enabled_religions.contains(id),
             UsesFaithResource(kind) => faith_uses_authorized(w, tag?, *kind)?,
             HasAspect(id, true) => w
-                .script_state()
+                .script_state
                 .country_flags
                 .get(tag?)
                 .is_some_and(|flags| flags.contains(&crate::world::legacy_aspect_flag(id))),

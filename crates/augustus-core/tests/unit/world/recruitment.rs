@@ -71,8 +71,7 @@ fn recruitment_ai_uses_real_reserves() {
         assert_eq!(pool.available, if enabled { 1000 } else { 666 });
         let budget = w.country_monthly_budget("AAA").unwrap();
         assert_eq!(
-            w.ai_regiment("AAA", 1, Infantry, date(), || &budget, true)
-                .is_some(),
+            w.ai_regiment("AAA", Infantry, date(), || &budget, true)(1).is_some(),
             enabled
         );
         assert_eq!(
@@ -165,4 +164,127 @@ fn slackening_adds_recovery_once_without_changing_capacity() {
         w.country_manpower("AAA").unwrap().capacity,
         original.capacity
     );
+}
+
+#[test]
+fn monthly_recovery_matches_owner_forecasts_and_keeps_excess_refunds() {
+    use crate::UnitKind::Infantry;
+    // 两组有地国家间夹着无地国家和叛军，所有省都实际下单。
+    let mut countries = vec![Country::new("MID"), Country::new(REBEL_TAG)];
+    let mut provinces = BTreeMap::new();
+    let mut rules = common::military_rules();
+    rules.infantry_days = 2;
+    rules.manpower.per_development = u64::from(rules.manpower.recovery_months);
+    let ids = 1..=32;
+    for id in ids.clone() {
+        let prefix = if id % 2 == 0 { 'A' } else { 'Z' };
+        let tag = format!("{prefix}{id:02}");
+        let mut country = Country::new(&tag);
+        country.capital = Some(id);
+        country.finances.refund(rules.infantry_cost);
+        countries.push(country);
+        let mut p = Province::new(ProvinceKind::Land);
+        p.owner = Some(tag.clone());
+        p.controller = p.owner.clone();
+        p.cores.insert(tag);
+        p.development.tax = Some(1);
+        p.development.production = Some(1);
+        p.development.manpower = Some(id);
+        provinces.insert(id, p);
+    }
+    let world = World::new(countries, provinces, ids.clone(), [], rules, []).unwrap();
+    let mut w = source(
+        world,
+        ModifierKey::ManpowerRecoverySpeed,
+        ModifierValue::Permille(500),
+    );
+    toggle(&mut w, ScopeTarget::Country("Z01".into()), true);
+    for id in ids {
+        let tag = w.province_owner(id).unwrap().tag().to_owned();
+        w.start_recruitment(&tag, id, Infantry, date()).unwrap();
+    }
+    let before = w.clone();
+    w.recover_monthly_manpower();
+    for tag in before
+        .country_tags()
+        .filter(|tag| tag.as_str() != REBEL_TAG)
+    {
+        let pool = before.country_manpower(tag).unwrap();
+        assert_eq!(
+            w.country_manpower(tag).unwrap().available,
+            pool.available + pool.monthly_recovery,
+            "{tag}"
+        );
+    }
+    let order = w.recruitment(1).unwrap().id();
+    w.cancel_recruitment("Z01", 1, order, date().checked_add_days(1).unwrap())
+        .unwrap();
+    let refunded = w.country_manpower("Z01").unwrap();
+    assert!(refunded.available > refunded.capacity);
+    w.recover_monthly_manpower();
+    assert_eq!(w.country_manpower("Z01").unwrap(), refunded);
+}
+
+#[test]
+fn wartime_quotes_keep_local_prices_and_duration_then_reread_national_cost() {
+    use crate::{BuildingDefinition, RecruitmentError, UnitKind::Infantry};
+    let mut w = source(
+        war(),
+        ModifierKey::InfantryCost,
+        ModifierValue::Permille(-250),
+    );
+    w.disband_army("AAA", 1).unwrap();
+    let id = "local_discount";
+    w.buildings.definitions.insert(
+        id.into(),
+        BuildingDefinition {
+            id: id.into(),
+            cost: Money::ZERO,
+            months: 1,
+            modifiers: Default::default(),
+            local_regiment_cost: Money::new(-25, 2),
+            regiment_recruit_speed: Money::ONE,
+            fort_level: 0,
+            replaces: None,
+            constructible: true,
+        },
+    );
+    w.provinces.get_mut(&3).unwrap().buildings.insert(id.into());
+    let cash = w.recruitment_terms(1, Infantry).0 - Money::new(1, 3);
+    w.country_mut("AAA").unwrap().finances.refund(cash);
+    assert!(matches!(
+        w.quote_recruitment("AAA", 1, Infantry, date()),
+        Err(RecruitmentError::InsufficientFunds { .. })
+    ));
+    let cheap = w.quote_recruitment("AAA", 3, Infantry, date()).unwrap();
+    assert!(cheap.cost < cash);
+    let choose = |w: &World| {
+        let budget = w.forecast_country_monthly_budget("AAA", date()).unwrap();
+        [1, 3]
+            .into_iter()
+            .find_map(w.ai_regiment("AAA", Infantry, date(), || &budget, true))
+    };
+    let chosen = choose(&w).unwrap();
+    assert_eq!(chosen, cheap);
+    let men = w.country_manpower("AAA").unwrap().available;
+    w.start_quoted_regiment("AAA", &chosen, date()).unwrap();
+    assert_eq!(
+        w.country("AAA").unwrap().finances.treasury(),
+        cash - cheap.cost
+    );
+    assert_eq!(
+        w.country_manpower("AAA").unwrap().available,
+        men - cheap.manpower
+    );
+    let order_id = w.recruitment(3).unwrap().id();
+    w.cancel_recruitment("AAA", 3, order_id, date()).unwrap();
+    w.provinces.get_mut(&3).unwrap().buildings.remove(id);
+    assert!(choose(&w).is_none());
+    assert_eq!(w.country("AAA").unwrap().finances.treasury(), cash);
+    assert_eq!(w.country_manpower("AAA").unwrap().available, men);
+
+    toggle(&mut w, ScopeTarget::Country("AAA".into()), true);
+    let revised = w.quote_recruitment("AAA", 1, Infantry, date()).unwrap();
+    assert!(revised.completes_on < cheap.completes_on);
+    assert_eq!(choose(&w), Some(revised));
 }

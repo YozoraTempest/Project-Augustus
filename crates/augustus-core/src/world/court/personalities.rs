@@ -82,8 +82,20 @@ impl World {
             .filter_map(move |(_, d)| d.ai.get(key).map(String::as_str))
     }
     pub(crate) fn ruler_traits(&self, tag: &str) -> impl Iterator<Item = (&str, &Personality)> {
-        self.officeholder(tag, Role::Ruler)
-            .filter(|_| !self.has_regency(tag))
+        self.ruler_effects(tag).1
+    }
+
+    // 摄政只屏蔽特质，君主本人携带的限时修正仍由同一个在任者提供。
+    pub(in crate::world) fn ruler_effects(
+        &self,
+        tag: &str,
+    ) -> (Option<&Person>, impl Iterator<Item = (&str, &Personality)>) {
+        let household = self.court.households.get(tag);
+        let ruler = household
+            .and_then(|h| h.roles.get(&Role::Ruler))
+            .and_then(|&id| self.person(id));
+        let traits = ruler
+            .filter(|_| !household.is_some_and(|h| h.regency))
             .into_iter()
             .flat_map(|p| p.office.traits.keys())
             .filter_map(|k| {
@@ -91,7 +103,8 @@ impl World {
                     k.as_str(),
                     self.script_catalog.ruler_personalities.entries.get(k)?,
                 ))
-            })
+            });
+        (ruler, traits)
     }
     pub fn change_personality(
         &mut self,

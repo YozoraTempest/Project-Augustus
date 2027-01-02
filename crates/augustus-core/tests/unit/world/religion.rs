@@ -487,3 +487,238 @@ fn missionary_faith_uses_typed_fallback_only_when_the_modifier_is_absent() {
         Some((1, 0))
     );
 }
+
+fn market_with_garrison_and_tolerance_penalty() -> (World, GameDate) {
+    use crate::{
+        Army, RebelBehavior, RebelRules, RebelTypeDef, Regiment, UnitKind, script::WeightSpec,
+    };
+    let mut rules = RebelRules {
+        unrest_per_suppression: Some(-Money::ONE),
+        suppression: [4000; 3],
+        chance_per_point_bp: 10000,
+        ..Default::default()
+    };
+    rules.types.insert(
+        "locals".into(),
+        RebelTypeDef {
+            id: "locals".into(),
+            behavior: RebelBehavior::Peasant,
+            religion: None,
+            morale_permille: 1000,
+            infantry_pct: 100,
+            cavalry_pct: 0,
+            artillery_pct: 0,
+            general: false,
+            resilient: false,
+            can_negotiate: false,
+            defect_delay_months: 0,
+            spawn_weight: WeightSpec {
+                base_milli: 1000,
+                ..Default::default()
+            },
+            siege_won_effects: vec![],
+            demands_enforced_effects: vec![],
+        },
+    );
+    let mut world = market().with_rebel_rules(rules);
+    // 隔离容忍度与驻军，避免非核心领地的过度扩张额外增加动乱。
+    for tag in ["AAA", "BBB"] {
+        for id in world.owned_land_provinces(tag).collect::<Vec<_>>() {
+            world.set_province_core(id, tag, true);
+        }
+    }
+    let expiry = GameDate::new(1500, 1, 1).unwrap();
+    world
+        .rebels
+        .tolerance_penalty_until
+        .insert("AAA".into(), expiry);
+    world.military.armies.insert(
+        1,
+        Army {
+            id: 1,
+            country: "AAA".into(),
+            country_number: 1,
+            home_province: 2,
+            province: 2,
+            regiments: vec![Regiment::fresh(
+                UnitKind::Infantry,
+                crate::REGIMENT_STRENGTH,
+            )],
+            movement: None,
+            battle_id: None,
+            retreating: false,
+            landing: None,
+            retreat_shattered: None,
+            exiled: false,
+            retreat_previous: None,
+            retreat_return: None,
+            general: None,
+        },
+    );
+    (world, expiry)
+}
+
+#[test]
+fn monthly_factions_apply_expiring_tolerance_before_removal_and_recheck_garrisons() {
+    let (mut world, expiry) = market_with_garrison_and_tolerance_penalty();
+    assert_eq!(world.province_unrest(2, expiry), Some(Money::ZERO));
+    assert_eq!(world.province_unrest(3, expiry), Some(Money::from(4)));
+    world.settle_rebels(expiry, true, None, None);
+    let (&id, faction) = world.rebels().factions.first_key_value().unwrap();
+    assert_eq!(faction.provinces, [3, 5].into());
+    assert_eq!(faction.total_unrest_milli, 8000);
+    assert_eq!(faction.progress, 10000);
+
+    world.military.armies.get_mut(&1).unwrap().exiled = true;
+    let next = GameDate::new(1500, 2, 1).unwrap();
+    assert_eq!(world.province_unrest(2, next), Some(Money::from(3)));
+    world.settle_rebels(next, true, None, None);
+    let faction = &world.rebels().factions[&id];
+    assert_eq!(faction.provinces, [2, 3, 5].into());
+    assert_eq!(faction.total_unrest_milli, 9000);
+    assert_eq!(faction.progress, 20000);
+}
+
+#[test]
+fn faction_ids_follow_interleaved_provinces_after_transfer_and_before_uprising() {
+    let (mut w, date) = market_with_garrison_and_tolerance_penalty();
+    w.transfer_debug_province(2, "BBB", true, date, None);
+    for id in [2, 4] {
+        w.finish_conversion(id, None, "sky", date);
+    }
+    // The first eligible province belongs to BBB, despite AAA sorting first.
+    let mut tied = w.rebel_rules().types["locals"].clone();
+    tied.id = "farmers".into();
+    w.rebel_rules.types.insert(tied.id.clone(), tied.clone());
+    tied.id = "excluded".into();
+    tied.spawn_weight.modifiers.push(crate::script::Factor {
+        trigger: TriggerExpr::Unsupported,
+        factor_milli: 0,
+    });
+    w.rebel_rules.types.insert(tied.id.clone(), tied);
+    let mut rng = w.rebels().rng.clone();
+    let mut missing = w.clone().with_rebel_rules(Default::default());
+    missing.settle_rebels(date, true, None, None);
+    assert!(missing.rebels().factions.is_empty());
+    assert_eq!(missing.rebels().rng.count(), rng.count());
+
+    w.settle_rebels(date, true, None, None);
+    let first = &w.rebels().factions[&1];
+    let second = &w.rebels().factions[&2];
+    assert_eq!(first.owner_country, "BBB");
+    assert_eq!(first.provinces, [2, 4].into());
+    assert_eq!(first.total_unrest_milli, 6000);
+    assert_eq!(second.owner_country, "AAA");
+    assert_eq!(second.provinces, [3, 5].into());
+    assert_eq!(second.total_unrest_milli, 8000);
+    for f in [first, second] {
+        assert_eq!(f.kind, "farmers");
+        assert_eq!(f.progress, 10000);
+        rng.next_bounded(10000);
+    }
+    assert_eq!(w.rebels().rng.state(), rng.state());
+
+    let next = GameDate::new(1500, 2, 1).unwrap();
+    let mut landless = w.clone();
+    for id in [2, 4] {
+        landless.transfer_debug_province(id, "AAA", true, next, None);
+    }
+    landless.settle_rebels(next, true, None, None);
+    assert!(!landless.rebels().factions.contains_key(&1));
+    assert_eq!(landless.rebels().factions[&2].progress, 20000);
+    assert_eq!(landless.rebels().rng.count(), rng.count() + 1);
+
+    // Equal development selects the lower province ID. Keep the first army slot occupied.
+    w.military.next_army_id = 2;
+    w.rebels.factions.get_mut(&2).unwrap().progress = 90_000;
+    w.settle_rebels(next, true, None, None);
+    assert_eq!(w.rebels().factions[&1].progress, 20000);
+    assert_eq!(w.rebels().factions[&2].progress, 0);
+    assert_eq!(w.rebels().army_factions[&2], 2);
+    assert_eq!(w.army_rows()[&2].province, 3);
+    assert_eq!(w.rebels().rng.count(), rng.count() + 2);
+}
+
+#[test]
+fn occupied_tax_follows_owner_unrest_and_same_day_garrison_changes() {
+    use crate::{LocalYieldSource, ModifierKey, ModifierValue};
+    let (mut world, date) = market_with_garrison_and_tolerance_penalty();
+    world.modifier_date = Some(date);
+    world.set_province_controller(2, "BBB");
+    let mut rules = world.economy_rules().clone();
+    rules
+        .local_yields
+        .entry(LocalYieldSource::Unrest)
+        .or_default()
+        .insert(ModifierKey::LocalTaxModifier, ModifierValue::Permille(-100));
+    rules
+        .stability_modifiers
+        .insert(ModifierKey::GlobalUnrest, ModifierValue::Flat(-Money::ONE));
+    let mut world = world.with_economy_rules(rules);
+    // 2 省由 AAA 所有但 BBB 收税，4 省属于 BBB。两者不能共用同一组国家修正。
+    let tax = |w: &World, ids: &[u32]| {
+        let annual = ids.iter().fold(Money::ZERO, |sum, &id| {
+            sum + w.province_annual_tax(id).unwrap()
+        });
+        let income = w
+            .estimated_monthly_budget::<false>("BBB", || Money::ZERO)
+            .unwrap();
+        let full = w
+            .estimated_monthly_budget::<true>("BBB", || Money::ZERO)
+            .unwrap();
+        assert_eq!(income.tax, annual / Money::from(12));
+        assert_eq!(full.tax, income.tax);
+        assert_eq!(full.production, income.production);
+        let taxes: BTreeMap<_, _> = w.monthly_taxes(["AAA", "BBB"]).into_iter().collect();
+        assert_eq!(taxes["BBB"], annual / Money::from(12));
+        assert_eq!(
+            w.recruit_budgets(["BBB"])[0].1,
+            crate::world::economy::RecruitBudget::Available
+        );
+        let garrisons = Default::default();
+        assert!(w.recruitment_tax_covers("BBB", taxes["BBB"], &garrisons));
+        assert!(!w.recruitment_tax_covers("BBB", taxes["BBB"] + Money::new(1, 3), &garrisons));
+        assert_eq!(w.prepare_monthly_budgets().0["BBB"].tax, annual);
+        annual
+    };
+    let stationed = tax(&world, &[2, 4]);
+    world.military.armies.get_mut(&1).unwrap().exiled = true;
+    let exiled = tax(&world, &[2, 4]);
+    assert!(exiled < stationed);
+    let mut restored = world.clone();
+    restored.military.armies.get_mut(&1).unwrap().exiled = false;
+    assert_eq!(tax(&restored, &[2, 4]), stationed);
+
+    // 省主顺序 AAA、BBB、AAA。末省复用国家来源，驻军和宗教仍须单独读取。
+    restored.set_province_controller(5, "BBB");
+    let before = tax(&restored, &[2, 4, 5]);
+    restored.country_mut("AAA").unwrap().stability = -1;
+    assert!(tax(&restored, &[2, 4, 5]) < before);
+    restored.provinces.get_mut(&5).unwrap().religion = None;
+    assert_eq!(restored.province_tolerance(5), None);
+    tax(&restored, &[2, 4, 5]);
+    restored.transfer_debug_province(2, "BBB", true, date, None);
+    restored.set_province_controller(5, crate::REBEL_TAG);
+    assert_eq!(restored.province_tax_country(5), None);
+    tax(&restored, &[2, 4]);
+    assert!(
+        restored
+            .estimated_monthly_budget::<false>("ZZZ", || unreachable!())
+            .is_none()
+    );
+
+    let expected = world
+        .forecast_country_monthly_budget("BBB", date)
+        .unwrap()
+        .tax;
+    let budgets = world.prepare_monthly_budgets().0;
+    world.settle_prepared_monthly_finances(date, &budgets, vec![]);
+    assert_eq!(
+        world.countries["BBB"]
+            .finances
+            .last_settlement()
+            .unwrap()
+            .tax,
+        expected
+    );
+}

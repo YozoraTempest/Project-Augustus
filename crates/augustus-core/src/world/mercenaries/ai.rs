@@ -23,26 +23,30 @@ impl World {
         date: GameDate,
         balance: impl Fn(&World) -> Money,
     ) -> Option<u32> {
-        if self.script_catalog.mercenaries.is_empty()
+        if self.script_catalog.mercenaries.templates.is_empty()
             || self.wars_of(tag).next().is_none()
-            || self
-                .military
-                .mercenaries
-                .contracts
-                .values()
-                .any(|c| c.quote.employer == self.country_instance(tag))
         {
             return None;
         }
         let country = self.country(tag)?;
         let capital = country.capital?;
         let treasury = country.finances.treasury();
+        let employer = self.country_instance(tag);
+        if self
+            .military
+            .mercenaries
+            .contracts
+            .values()
+            .any(|c| c.quote.employer == employer)
+        {
+            return None;
+        }
+        // 征将脚本可在军号不变时转移归属。签约时重读实有陆军和载军。
         let fielded: u64 = self
             .all_armies()
             .filter(|a| a.country == tag && self.counted_army(a.id()))
             .map(|a| a.regiments.len() as u64)
             .sum();
-        let free = self.country_land_force_limit(tag)?.saturating_sub(fielded);
         let emergency = fielded == 0
             || self.owned_land_provinces(tag).any(|p| {
                 self.provinces[&p].controller.as_deref() != Some(tag)
@@ -52,6 +56,7 @@ impl World {
             return None;
         }
         // 只有紧急战线可以动用储备金，同时留出一年维护缺口。
+        let free = self.country_land_force_limit(tag)?.saturating_sub(fielded);
         let quote = self
             .script_catalog
             .mercenaries

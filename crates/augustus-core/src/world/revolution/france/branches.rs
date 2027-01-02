@@ -12,14 +12,13 @@ impl World {
                 self.is_revolutionary(tag) == Some(true)
             }
     }
+    pub(crate) fn is_revolution_mission_series(id: &str) -> bool {
+        id.strip_prefix("french_rev_missions_")
+            .and_then(|slot| slot.parse::<u8>().ok())
+            .is_some_and(|slot| (1..=5).contains(&slot))
+    }
     pub(crate) fn revolution_mission_series(&self, tag: &str, id: &str) -> Option<bool> {
-        let slot = id
-            .strip_prefix("french_rev_missions_")?
-            .parse::<u8>()
-            .ok()?;
-        (1..=5)
-            .contains(&slot)
-            .then(|| self.french_revolution_missions(tag))
+        Self::is_revolution_mission_series(id).then(|| self.french_revolution_missions(tag))
     }
     pub fn has_revolutionary_ideas(&self, tag: &str) -> bool {
         let ideas = &self.revolution.history.ideas;

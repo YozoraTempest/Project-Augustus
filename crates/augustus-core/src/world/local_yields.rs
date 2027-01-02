@@ -8,6 +8,12 @@ use crate::{
     ModifierScope, ModifierSource, ModifierValue, Money, politics::CoreGrade, script::LandStatus,
 };
 
+pub(super) struct YieldAdministration {
+    pub status: LandStatus,
+    pub grade: Option<CoreGrade>,
+    pub pasha: Option<bool>,
+}
+
 impl Source {
     pub(super) fn administration(status: LandStatus, grade: Option<CoreGrade>) -> Self {
         match (status, grade) {
@@ -23,9 +29,19 @@ impl Source {
 impl World {
     // Seats receive explicit levels only for their own classified cores.
     // The public core membership still applies on maps without areas.
-    pub(super) fn yield_grade(&self, owner: &str, id: u32) -> Option<CoreGrade> {
-        self.core_grade(owner, id).or_else(|| {
-            self.provinces[&id]
+    pub(super) fn yield_grade(
+        &self,
+        owner: &str,
+        id: u32,
+        province: &crate::Province,
+    ) -> Option<CoreGrade> {
+        let grade = if self.shadow_target.is_some() {
+            self.core_grade(owner, id)
+        } else {
+            province.core_grade(owner)
+        };
+        grade.or_else(|| {
+            province
                 .cores
                 .contains(owner)
                 .then_some(CoreGrade::LegacyUnclassified)
@@ -46,10 +62,12 @@ impl World {
 
     fn collect_site_rates(&self, id: u32, key: Key, out: &mut ModifierAccumulator) {
         let rules = &self.economy_rules.local_yields;
-        if rules.is_empty() || !self.is_city(id) {
+        if rules.is_empty() {
             return;
         }
-        let p = &self.provinces[&id];
+        let Some(p) = self.city_province(id, None) else {
+            return;
+        };
         let mut add = |source, units: i64| {
             if let Some(ModifierValue::Permille(rate)) =
                 rules.get(&source).and_then(|row| row.get(&key))
@@ -72,7 +90,7 @@ impl World {
             add(Source::Port, 1);
         }
         let owner = p.owner.as_deref().unwrap();
-        if self.land_status(owner, id) == LandStatus::State {
+        if self.owned_land_administration(owner, id).0 == LandStatus::State {
             add(Source::InState, 1);
             if self
                 .country(owner)
@@ -87,8 +105,14 @@ impl World {
 
     // The normal rate accumulator already starts at 100%. Replace only the
     // declared shares of that unit, leaving unrelated bonuses additive.
-    pub(super) fn collect_local_yields(&self, id: u32, key: Key, out: &mut ModifierAccumulator) {
-        self.collect_local_costs(id, key, out);
+    pub(super) fn collect_local_yields(
+        &self,
+        id: u32,
+        key: Key,
+        out: &mut ModifierAccumulator,
+        context: &super::LocalContext<'_>,
+    ) -> Option<YieldAdministration> {
+        self.collect_local_costs(id, key, out, context.unrest);
         if matches!(key, Key::LocalInstitutionSpread | Key::LocalUnrest)
             && self.provinces[&id].conversion.is_some()
             && let Some(&value) = self
@@ -107,21 +131,23 @@ impl World {
         }
         if matches!(key, Key::LocalInstitutionSpread | Key::BuildTime) {
             self.collect_site_rates(id, key, out);
-            return;
+            return None;
         }
         let base = match key {
             Key::LocalManpowerModifier => Some(Source::Land),
             Key::LocalTaxModifier | Key::LocalSailorsModifier => Some(Source::City),
             Key::GlobalMissionaryStrength | Key::MinLocalAutonomy => None,
-            _ => return,
+            _ => return None,
         };
         let rules = &self.economy_rules.local_yields;
-        if rules.is_empty() || !self.is_city(id) {
-            return;
+        if rules.is_empty() {
+            return None;
         }
-        let owner = self.provinces[&id].owner.as_deref().unwrap();
-        let grade = self.yield_grade(owner, id);
-        let admin = Source::administration(self.land_status(owner, id), grade);
+        let province = self.city_province(id, context.active_land)?;
+        let owner = province.owner.as_deref()?;
+        let grade = self.yield_grade(owner, id, province);
+        let (status, pasha) = self.owned_land_administration(owner, id);
+        let admin = Source::administration(status, grade);
         let mut replaced = 0;
         for source in base.into_iter().chain([admin]) {
             if let Some(&value) = rules.get(&source).and_then(|row| row.get(&key)) {
@@ -153,5 +179,10 @@ impl World {
                 value: ModifierValue::Permille(-replaced),
             });
         }
+        Some(YieldAdministration {
+            status,
+            grade,
+            pasha,
+        })
     }
 }

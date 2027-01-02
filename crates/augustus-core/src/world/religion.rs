@@ -133,16 +133,25 @@ impl super::World {
 
     /// 按当前国教查声明，改宗后立即使用新教派的数值。
     pub fn state_faith(&self, tag: &str) -> Option<&Faith> {
-        self.religion_rules
-            .faiths
-            .get(self.country(tag)?.religion.as_ref()?)
+        self.faith_for_country(self.country(tag)?)
+    }
+
+    fn faith_for_country(&self, country: &crate::Country) -> Option<&Faith> {
+        self.religion_rules.faiths.get(country.religion.as_ref()?)
     }
 
     /// 返回本国所属学派及其规则。跨宗教组改宗时不沿用原学派的修正。
     pub fn religious_school(&self, tag: &str) -> Option<(&str, &crate::ReligiousSchool)> {
-        let id = self.country(tag)?.religious_school.as_deref()?;
+        self.school_for_country(self.country(tag)?)
+    }
+
+    fn school_for_country<'a>(
+        &'a self,
+        country: &'a crate::Country,
+    ) -> Option<(&'a str, &'a crate::ReligiousSchool)> {
+        let id = country.religious_school.as_deref()?;
         let rule = self.religion_rules.schools.get(id)?;
-        (self.state_faith(tag)?.group == rule.group
+        (self.faith_for_country(country)?.group == rule.group
             && self
                 .script_catalog
                 .enabled_dlcs
@@ -191,12 +200,14 @@ impl super::World {
 
     pub(super) fn collect_faith_modifiers(
         &self,
-        tag: &str,
+        input: &super::ModifierCountry<'_>,
         key: crate::ModifierKey,
         into: &mut crate::ModifierAccumulator,
     ) {
         use crate::{ModifierEntry, ModifierKey::*, ModifierScope, ModifierSource, ModifierValue};
-        if let Some((id, school)) = self.religious_school(tag)
+        if let Some((id, school)) = input
+            .get()
+            .and_then(|country| self.school_for_country(country))
             && let Some(&value) = school.modifiers.get(&key)
         {
             into.push(ModifierEntry {
@@ -211,7 +222,7 @@ impl super::World {
             ToleranceHeathen => 2,
             GlobalMissionaryStrength => 3,
             _ => {
-                if let Some(id) = self.country(tag).and_then(|c| c.religion.as_ref())
+                if let Some(id) = input.get().and_then(|c| c.religion.as_ref())
                     && let Some(&value) = self
                         .religion_rules
                         .faiths
@@ -240,7 +251,7 @@ impl super::World {
             source: ModifierSource::BaseRule,
             value: value(rules.base_tolerance, rules.base_strength_permille),
         });
-        if let Some(id) = &self.countries[tag].religion
+        if let Some(id) = &input.required().religion
             && let Some(faith) = rules.faiths.get(id)
         {
             let bonus = value(faith.tolerance, faith.strength_permille);

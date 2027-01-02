@@ -42,6 +42,47 @@ fn world() -> World {
     w
 }
 #[test]
+fn directed_bonuses_keep_order_and_discard_the_replaced_identity() {
+    let mut w = world();
+    let mut before = BTreeMap::new();
+    let mut after = BTreeMap::new();
+    let tags = ["ZZZ", "DDD", "CCC", "BBB", "AAA"];
+    let renamed = |tag: &str| if tag == "AAA" { "ZZZ" } else { tag }.to_owned();
+    for actor in tags {
+        for target in tags {
+            if actor == target {
+                continue;
+            }
+            let value = before.len() as i32 + 1;
+            w.set_improve_relation_bonus(actor, target, value);
+            before.insert((actor.to_owned(), target.to_owned()), value);
+            if actor != "ZZZ" && target != "ZZZ" {
+                after.insert((renamed(actor), renamed(target)), value);
+            }
+        }
+    }
+    let original = w.clone();
+    for target in tags {
+        w.set_improve_relation_bonus("BBB", target, 0);
+    }
+    assert!(w.improve_relation_bonuses.keys().all(|(a, _)| a != "BBB"));
+    assert!(original.improve_relation_bonuses.iter().eq(before.iter()));
+    for ((actor, target), &value) in &before {
+        if actor == "BBB" {
+            w.set_improve_relation_bonus(actor, target, value);
+        }
+    }
+    assert_eq!(
+        w.change_tag_atomic("AAA", "CCC", date()),
+        Err(IdentityError::Occupied)
+    );
+    assert!(w.improve_relation_bonuses.iter().eq(before.iter()));
+    w.change_tag_atomic("AAA", "ZZZ", date()).unwrap();
+    assert!(w.improve_relation_bonuses.iter().eq(after.iter()));
+    assert!(original.improve_relation_bonuses.iter().eq(before.iter()));
+}
+
+#[test]
 fn complex_world_moves_live_references_once() {
     let mut w = world();
     let old = w.country_instance("AAA");

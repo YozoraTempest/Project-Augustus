@@ -436,7 +436,7 @@ impl SessionRead<'_> {
         } else if scope == "french_revolution" {
             let ev = crate::script::Evaluator::new(world, date, Some(self.player.as_slice()));
             for p in world
-                .script_state()
+                .script_state
                 .pending_events
                 .iter()
                 .filter(|p| p.target_country == country && world.revolution_event(&p.event_id))
@@ -504,7 +504,7 @@ impl SessionRead<'_> {
                 ));
             }
             for p in world
-                .script_state()
+                .script_state
                 .pending_events
                 .iter()
                 .filter(|p| p.target_country == country)

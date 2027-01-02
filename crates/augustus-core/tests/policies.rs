@@ -4522,6 +4522,81 @@ fn broken_policy_rules_skip_benefits_and_leave_a_diagnostic_without_mutation() {
 }
 
 #[test]
+fn idea_sources_follow_purchase_abandonment_and_rule_replacement() {
+    let key = ModifierKey::AdministrativeEfficiency;
+    let effect = |n| IdeaEffect {
+        key,
+        script_key: "administrative_efficiency".into(),
+        value: ModifierValue::Permille(n),
+    };
+    let mut ideas = idea_rules(vec![
+        ("study", MonarchPowerKind::Dip, &["a", "b", "c"]),
+        ("empty", MonarchPowerKind::Adm, &[]),
+    ]);
+    let group = ideas.groups.get_mut("study").unwrap();
+    group.ideas[0].effects = vec![effect(5), effect(-2)];
+    group.bonus.effects = vec![effect(7)];
+    ideas.groups.get_mut("empty").unwrap().bonus.effects = vec![effect(9)];
+    ideas.national.insert(
+        "AAA".into(),
+        NationalIdeaRules {
+            id: "home".into(),
+            ideas: vec![Idea {
+                id: "first".into(),
+                effects: vec![effect(10)],
+                ..Default::default()
+            }],
+            ambition: Idea {
+                effects: vec![effect(20)],
+                ..Default::default()
+            },
+            ..Default::default()
+        },
+    );
+    let mut catalog = ScriptCatalog::default();
+    catalog.enabled_dlcs.insert("Art of War".into());
+    let mut w = realm_catalog(Country::new("AAA"), catalog, ideas.clone());
+    let read = |world: &World| world.country_modifier_breakdown("AAA", key).unwrap();
+    // 别国传统使此键即便在无组时也完整读取本国理念，但不能改变本国任何分项。
+    let mut full = ideas.clone();
+    full.national.insert(
+        "BBB".into(),
+        NationalIdeaRules {
+            id: "foreign".into(),
+            traditions: vec![effect(1)],
+            ..Default::default()
+        },
+    );
+    let before = read(&w);
+    assert_eq!(before, read(&w.clone().with_idea_rules(full.clone())));
+    select_and_complete_group(&mut w, "study", &["a", "b", "c"]);
+    let active = read(&w);
+    assert_eq!(active.permille_total, 40);
+    assert_eq!(active.entries.len(), 5);
+    assert_eq!(active, read(&w.clone().with_idea_rules(full)));
+    let expected = Box::new(
+        w.quote_abandon_idea_group("AAA", "study", opening())
+            .unwrap(),
+    );
+    let cmd = Command::AbandonIdeaGroup {
+        country: "AAA".into(),
+        expected,
+    };
+    w.execute(cmd.clone(), opening()).unwrap();
+    assert!(w.execute(cmd, opening()).is_err());
+    assert_eq!(read(&w), before);
+    ideas
+        .national
+        .get_mut("AAA")
+        .unwrap()
+        .traditions
+        .push(effect(11));
+    assert_eq!(read(&w.clone().with_idea_rules(ideas)).permille_total, 11);
+    select_and_complete_group(&mut w, "empty", &[]);
+    assert_eq!(read(&w).permille_total, 9);
+}
+
+#[test]
 fn abandon_idea_group_requires_art_of_war_and_reconciles() {
     let mut ideas = idea_rules(vec![
         ("trade", MonarchPowerKind::Dip, &["a", "b"]),

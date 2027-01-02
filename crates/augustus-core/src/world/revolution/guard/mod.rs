@@ -342,7 +342,12 @@ impl World {
         }
     }
 
-    pub(in crate::world) fn strike_regiment(&self, tag: &str, unit: &Regiment) -> Combatant {
+    pub(in crate::world) fn strike_regiment(
+        &self,
+        tag: &str,
+        unit: &Regiment,
+        country_discipline: &mut Option<i64>,
+    ) -> Combatant {
         let rules = &self.military.guard_rules;
         let scoped = self.guard_modifiers(tag);
         let balance = rules.high(self.army_professionalism(tag));
@@ -357,7 +362,9 @@ impl World {
             drill: unit.drill.progress(),
             country: DamageModifiers {
                 dealt: phases(dealt),
-                discipline: self.country_factor(tag, crate::ModifierKey::Discipline) - 1000
+                discipline: *country_discipline.get_or_insert_with(|| {
+                    self.country_factor(tag, crate::ModifierKey::Discipline)
+                }) - 1000
                     + intrinsic.discipline,
                 received: phases([intrinsic.fire_received, intrinsic.shock_received]),
                 morale_damage_received: intrinsic.morale_received,
@@ -521,11 +528,16 @@ impl World {
     }
 
     pub fn army_march_speed(&self, army: &Army) -> Money {
+        self.army_march_speed_with_factor(
+            army,
+            self.country_factor(&army.country, crate::ModifierKey::MovementSpeed),
+        )
+    }
+
+    pub(in crate::world) fn army_march_speed_with_factor(&self, army: &Army, factor: i64) -> Money {
         army.march_speed(&self.military_rules)
             * Money::new(
-                (self.country_factor(&army.country, crate::ModifierKey::MovementSpeed)
-                    + self.leader_rate(army.general, "movement_speed"))
-                .max(1),
+                (factor + self.leader_rate(army.general, "movement_speed")).max(1),
                 3,
             )
             * drill::movement_factor(

@@ -258,8 +258,7 @@ fn rivalry_save_and_private_projection() {
     assert_eq!(view.ledger["test"], 600000);
 }
 
-#[test]
-fn rivalry_trade_node_value_and_forecast() {
+fn trade_market() -> World {
     use crate::{EconomyRules, TradeGraph, TradeNode};
     let graph = TradeGraph::new(
         [(
@@ -272,13 +271,65 @@ fn rivalry_trade_node_value_and_forecast() {
         .into(),
     )
     .unwrap();
-    let mut w = fixture()
+    fixture()
         .with_trade_graph(graph)
         .with_economy_rules(EconomyRules {
             goods_produced_per_dev: Money::ONE,
             default_trade_good_price: Money::from(12),
             ..Default::default()
+        })
+}
+
+#[test]
+fn script_power_rechecks_embargo_with_cached_and_borrowed_rows() {
+    use crate::script::{
+        CompareOp, Evaluator, Metric, ScopeContext, ScopeRef, ScopeTarget, TriBool, TriggerExpr,
+    };
+
+    let mut world = trade_market();
+    let mut ledger = crate::world::TradeLedger::default();
+    let province = ScopeContext::new(ScopeTarget::Province(1));
+    let target = ScopeRef::CountryTag("CCC".into());
+    let share = TriggerExpr::Compare(Metric::TradeShare(target.clone()), CompareOp::Ge, 1000 / 3);
+    let leader = TriggerExpr::StrongestTradePower(target);
+    let unknown = TriggerExpr::StrongestTradePower(ScopeRef::CountryTag("missing".into()));
+    let check = |world: &World, ledger: &crate::world::TradeLedger, expected| {
+        let eval = Evaluator::new(world, date(1500), None);
+        for (expr, result) in [
+            (&share, expected),
+            (&leader, expected),
+            (&unknown, TriBool::Unknown),
+        ] {
+            let from = TriggerExpr::Scope(ScopeRef::From, Box::new(expr.clone()));
+            assert_eq!(eval.eval_trading_policy("AAA", "bay", &from), result);
+            assert_eq!(
+                eval.with_trade_ledger(Some(ledger), |e| e
+                    .eval_trading_policy("AAA", "bay", &from)),
+                result
+            );
+            assert_eq!(eval.eval_tri(&province, expr), result);
+        }
+        eval.with_query_cache(|e| {
+            assert_eq!(e.eval_tri(&province, &share), expected);
+            assert_eq!(e.eval_tri(&province, &leader), expected);
         });
+    };
+    // Three equal powers. The last tag wins until the embargo lowers its share.
+    let opening = ledger.income(&world, "AAA");
+    check(&world, &ledger, TriBool::True);
+    for (on, expected) in [(true, TriBool::False), (false, TriBool::True)] {
+        order(&mut world, "AAA", "CCC", Action::Embargo(on), 1500);
+        check(&world, &ledger, expected);
+        ledger.sync(&world);
+        assert_eq!(ledger.income(&world, "AAA"), world.trade_income("AAA"));
+        check(&world, &ledger, expected);
+    }
+    assert_eq!(ledger.income(&world, "AAA"), opening);
+}
+
+#[test]
+fn rivalry_trade_node_value_and_forecast() {
+    let mut w = trade_market();
     // 保持禁运及其贸易力量转移不变，独立对照发起国效率的月账。
     let mut embargo = w.clone();
     order(&mut embargo, "AAA", "BBB", Action::Embargo(true), 1500);
@@ -332,6 +383,66 @@ fn rivalry_trade_node_value_and_forecast() {
         }
     }
     assert_eq!(w.trade_projection().nodes["bay"], before);
+}
+
+#[test]
+fn rivalry_lookup_preserves_generation_and_projected_identity() {
+    use crate::sync::{SeatFrame, SeatSyncTarget};
+
+    let opening = fixture();
+    let mut w = opening.clone();
+    assert!(w.rival_account("AAA").is_none());
+    order(&mut w, "AAA", "BBB", Action::Embargo(true), 1500);
+    let first = w.country_instance("AAA");
+    let prior = w.rival_account("AAA").unwrap().clone();
+    w.provinces.get_mut(&1).unwrap().owner = Some("CCC".into());
+    w.reindex_owned_land();
+    assert!(w.rival_account("AAA").is_none());
+    w.provinces.get_mut(&1).unwrap().owner = Some("AAA".into());
+    w.reindex_owned_land();
+    assert_eq!(w.country_instance("AAA").generation, 2);
+    w.add_power_projection("AAA", "test", 50000);
+    let (base, _) = w.extract_seat_baseline(
+        SeatSyncTarget::Country("AAA".into()),
+        &[0, 2, 2, 2],
+        SeatFrame {
+            date: date(1500),
+            humans: &["AAA"],
+            events: &[],
+        },
+    );
+    let mut shadow = opening.clone();
+    shadow
+        .apply_authoritative_baseline(&opening, &base)
+        .unwrap();
+    assert_eq!(shadow.projected_generation("AAA"), Some(2));
+
+    // 正常读档拒绝旧世代。只在查表对照中并置两代，避免仅按标签查询也能通过。
+    w.rivalry.accounts.insert(first, prior);
+    shadow.rivalry = w.rivalry.clone();
+    for view in [&w, &shadow] {
+        assert_eq!(view.rival_account("AAA").unwrap().ledger["test"], 600000);
+        assert!(view.rival_account("missing").is_none());
+        let mut power = BTreeMap::from([("AAA", 600), ("BBB", 400)]);
+        view.reduce_embargoes(&mut power);
+        assert_eq!(power["BBB"], 400);
+    }
+    // 查找不依赖国家名册。临时占位账户也与原有主键查询一致。
+    let placeholder = w.country_instance("missing");
+    assert_eq!(placeholder.generation, 1);
+    w.rivalry
+        .accounts
+        .insert(placeholder.clone(), Account::default());
+    assert_eq!(
+        w.rival_account("missing"),
+        w.rivalry.accounts.get(&placeholder)
+    );
+    // 投影未收到世代时按初始世代查，不能泄漏权威世界的第二代。
+    w.shadow_target = Some(SeatSyncTarget::Observer { focus: None });
+    assert_eq!(w.projected_generation("AAA"), None);
+    let mut power = BTreeMap::from([("AAA", 600), ("BBB", 400)]);
+    w.reduce_embargoes(&mut power);
+    assert_eq!(power["BBB"], 280);
 }
 
 #[test]

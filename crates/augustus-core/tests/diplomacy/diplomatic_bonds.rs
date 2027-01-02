@@ -101,6 +101,50 @@ fn saved_favors_and_trust_keep_direction_and_reject_invalid_entries() {
 }
 
 #[test]
+fn insult_expiry_preserves_the_reverse_casus_belli_after_restore() {
+    use augustus_core::{CommandError, DirtyDomains, SavedGame};
+
+    let start = GameDate::new(1450, 1, 2).unwrap();
+    let due = start.checked_add_days(2).unwrap();
+    let later = due.checked_add_days(1).unwrap();
+    let base = realm(DiplomacyState::default()).with_age_rules(common::age_rules(), start);
+    let diplomacy = serde_json::from_value(serde_json::json!({
+        "last_tributary_offer": 0,
+        "insult_cbs": [[["AAA", "BBB"], later], [["BBB", "AAA"], due]]
+    }))
+    .unwrap();
+    let mut world = base.clone().with_diplomacy(diplomacy);
+    let mut sim = Simulation::new(start);
+    sim.advance_days(&mut world, 1, None);
+    assert_eq!(world.diplomacy().insult_cb_until("BBB", "AAA"), Some(due));
+    let insult = mission("AAA", "BBB", A::SendInsult);
+    assert!(matches!(
+        world.execute(insult.clone(), sim.clock().date()),
+        Err(CommandError::Diplomacy(E::InsultCooldown { until })) if until == due
+    ));
+
+    let saved = SavedGame::capture(&world, &sim, "AAA");
+    let mut loaded = saved.restore(&base).unwrap();
+    for (world, sim) in [
+        (&mut world, &mut sim),
+        (&mut loaded.world, &mut loaded.simulation),
+    ] {
+        world.take_change_log();
+        sim.advance_days(world, 1, None);
+        let changes = world.take_change_log();
+        assert!(changes.domains.contains(DirtyDomains::DIPLOMACY));
+        assert!(changes.countries.contains("AAA") && changes.countries.contains("BBB"));
+        assert_eq!(world.diplomacy().insult_cb_until("BBB", "AAA"), None);
+        assert_eq!(world.diplomacy().insult_cb_until("AAA", "BBB"), Some(later));
+        world.execute(insult.clone(), due).unwrap();
+        sim.advance_days(world, 1, None);
+        assert_eq!(world.diplomacy().insult_cb_until("AAA", "BBB"), None);
+        assert!(world.diplomacy().insult_cb_until("BBB", "AAA").is_some());
+    }
+    assert_eq!(world.diplomacy(), loaded.world.diplomacy());
+}
+
+#[test]
 fn ai_bonds_update_only_the_respective_partners_and_direction() {
     let mut diplomacy = DiplomacyState::default();
     diplomacy.add_historical_friend("BBB", "AAA");

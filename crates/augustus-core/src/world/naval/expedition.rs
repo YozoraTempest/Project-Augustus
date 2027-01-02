@@ -3,6 +3,13 @@
 use super::*;
 use crate::naval::Expedition;
 
+#[derive(Default)]
+struct ExpeditionForces {
+    carriers: Vec<u32>,
+    armies: Vec<u32>,
+    seas: Vec<u32>,
+}
+
 impl World {
     pub(in crate::world) fn expedition_army(&self, tag: &str, army: u32) -> bool {
         self.naval
@@ -24,27 +31,37 @@ impl World {
             }
         }
         // One expedition per country. Finish returning cargo before finding another target.
-        let mut carriers = BTreeMap::<String, Vec<u32>>::new();
+        // 旧任务完成本日操作后再归集。新任务只会让本国军队登船或开始移动，
+        // 不会即时改变舰队所在海域或其他国家的军号。敌情包括玩家和已有任务的舰队。
+        let mut forces = BTreeMap::<String, ExpeditionForces>::new();
         for (&id, fleet) in self.fleets() {
-            let tag = fleet.country.as_str();
-            if humans.contains(&tag)
-                || active.contains_key(tag)
-                || !self.war_state.by_country.contains_key(tag)
-            {
+            if !self.war_state.by_country.contains_key(&fleet.country) {
                 continue;
             }
-            if let Some(ids) = carriers.get_mut(tag) {
-                ids.push(id);
-            } else {
-                carriers.insert(tag.to_owned(), vec![id]);
+            let units = forces.entry(fleet.country.clone()).or_default();
+            if !fleet.retreating && self.naval_rules.sea_edges.contains_key(&fleet.province) {
+                units.seas.push(fleet.province);
+            }
+            if !humans.contains(&fleet.country.as_str()) && !active.contains_key(&fleet.country) {
+                units.carriers.push(id);
             }
         }
-        // 只索引舰队归属和编号；各国下令前仍从当前局面读取舰队与军队。
-        for (tag, ids) in carriers {
-            if let Some(mut task) = self.choose_expedition(&tag, &ids, date)
-                && self.advance_expedition(&tag, &mut task, date)
+        if forces.values().all(|units| units.carriers.is_empty()) {
+            return;
+        }
+        for (&id, army) in self.army_rows().iter() {
+            if let Some(units) = forces.get_mut(&army.country)
+                && !units.carriers.is_empty()
             {
-                self.naval.expeditions.insert(tag, task);
+                units.armies.push(id);
+            }
+        }
+        for (tag, units) in &forces {
+            if !units.armies.is_empty()
+                && let Some(mut task) = self.choose_expedition(tag, units, &forces, date)
+                && self.advance_expedition(tag, &mut task, date)
+            {
+                self.naval.expeditions.insert(tag.clone(), task);
             }
         }
     }
@@ -73,8 +90,15 @@ impl World {
                 .is_none_or(|required| men >= required)
     }
 
-    fn choose_expedition(&self, tag: &str, carriers: &[u32], date: GameDate) -> Option<Expedition> {
-        let fleets: Vec<_> = carriers
+    fn choose_expedition(
+        &self,
+        tag: &str,
+        units: &ExpeditionForces,
+        forces: &BTreeMap<String, ExpeditionForces>,
+        date: GameDate,
+    ) -> Option<Expedition> {
+        let mut fleets: Vec<_> = units
+            .carriers
             .iter()
             .filter_map(|&id| {
                 let fleet = self.fleets().get(&id)?;
@@ -82,19 +106,35 @@ impl World {
                     return None;
                 }
                 let load = self.transport_load(id)?;
-                (load.capacity > 0 && load.loaded == 0 && !self.fleet_engaged(id)).then_some((
-                    id,
-                    fleet,
-                    load.capacity,
-                ))
+                (load.capacity > 0 && load.loaded == 0).then_some((id, fleet, load.capacity))
             })
             .collect();
+        if fleets.is_empty() {
+            return None;
+        }
+        let enemies: BTreeSet<_> = self
+            .wars_of(tag)
+            .flat_map(|war| {
+                war.participants(war.side_of(tag).unwrap().opposite())
+                    .keys()
+            })
+            .collect();
+        let threats: BTreeSet<_> = enemies
+            .iter()
+            .filter_map(|enemy| forces.get(*enemy))
+            .flat_map(|units| units.seas.iter().copied())
+            .collect();
+        // 仅未撤退舰队入选。同海域有敌舰即处于交战中，航线上也避开这些海域。
+        fleets.retain(|(_, fleet, _)| !threats.contains(&fleet.province));
         let max_capacity = fleets.iter().map(|&(_, _, capacity)| capacity).max()?;
-        let mut theater = None;
+        let mut ports = None;
         let mut morale = None;
         let mut crossing_lengths = BTreeMap::new();
         let mut carrier_lengths = BTreeMap::new();
-        for (id, army) in self.army_rows().iter() {
+        for id in &units.armies {
+            let Some(army) = self.army_rows().get(id) else {
+                continue;
+            };
             if army.country != tag
                 || army.regiments.len() > max_capacity
                 || army.movement.is_some()
@@ -113,25 +153,13 @@ impl World {
             if u64::from(army.average_morale(max_morale)) * 2 < u64::from(max_morale) {
                 continue;
             }
-            // 有军队能出征时才查港口、敌军所在海域和战争对手。
-            let (ports, threats, enemies) = theater.get_or_insert_with(|| {
-                let ports: Vec<_> = self.expedition_ports(tag).collect();
-                let threats = self.hostile_fleet_seas(tag);
-                let enemies: BTreeSet<_> = self
-                    .wars_of(tag)
-                    .flat_map(|war| {
-                        war.participants(war.side_of(tag).unwrap().opposite())
-                            .keys()
-                    })
-                    .collect();
-                (ports, threats, enemies)
-            });
+            let ports = ports.get_or_insert_with(|| self.expedition_ports(tag).collect::<Vec<_>>());
             if ports.is_empty() {
                 return None;
             }
             let mut best = None;
             let mut land_days = BTreeMap::new();
-            for enemy in enemies.iter() {
+            for enemy in &enemies {
                 for &target in self.owned_land.get(*enemy).into_iter().flatten() {
                     let seas = self.naval_rules.landing_coasts.get(&target);
                     let port_sea = self.port_sea(target);
@@ -224,12 +252,13 @@ impl World {
             return false;
         };
         let threats = self.hostile_fleet_seas(tag);
+        // 当前运输舰属于 tag。未撤退时，所在海域有敌舰即满足 fleet_engaged。
+        let unavailable = fleet.retreating || threats.contains(&fleet.province);
         let cargo = self
             .embarked_armies(task.carrier)
             .find(|army| army.id == task.army);
         if let Some(army) = cargo {
-            task.returning |= fleet.retreating
-                || self.fleet_engaged(task.carrier)
+            task.returning |= unavailable
                 || army.regiments.len() < task.regiments
                 || !self.expedition_target(tag, &task.enemy, task.target, army.strength())
                 || !self.controls_port(tag, task.port)
@@ -237,7 +266,7 @@ impl World {
                     .movement
                     .as_ref()
                     .is_some_and(|voyage| voyage.path.iter().any(|node| threats.contains(node)));
-            if fleet.retreating || self.fleet_engaged(task.carrier) {
+            if unavailable {
                 return true;
             }
             if let Some(l) = army.landing {
@@ -282,8 +311,7 @@ impl World {
             || army.battle_id().is_some()
             || army.is_exiled()
             || army.is_retreating()
-            || fleet.retreating
-            || self.fleet_engaged(task.carrier)
+            || unavailable
         {
             return false;
         }

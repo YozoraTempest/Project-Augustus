@@ -1,10 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
-use crate::DirtyDomains as D;
-
-use std::collections::BTreeMap;
-
-use crate::{ManpowerPool, ManpowerSummary, Money, ProvinceKind, WorldError};
+use crate::{
+    DirtyDomains as D, ManpowerPool, ManpowerSummary, Money, ProvinceKind, WorldError,
+    compute::{BatchSize, per_owner},
+};
 
 use super::World;
 
@@ -101,29 +100,29 @@ impl World {
 
     pub(crate) fn recover_monthly_manpower(&mut self) {
         self.stop_exhausted_recruitment();
-        let capacities: BTreeMap<_, _> = self
-            .country_tags()
-            .map(|tag| {
+        // 国家表在读写两段之间不变。保留叛军的输入槽，按相同键序写回。
+        let tags: Vec<_> = self.country_tags().collect();
+        let recoveries = per_owner(
+            &tags,
+            32,
+            BatchSize::Ordinary,
+            |tag| 1 + self.owned_land.get(*tag).map_or(0, |ids| ids.len()),
+            |tag| {
                 (
-                    tag.clone(),
-                    (
-                        self.manpower_capacity(tag),
-                        self.country_factor(tag, crate::ModifierKey::ManpowerRecoverySpeed) as u64,
-                    ),
+                    self.manpower_capacity(tag),
+                    self.country_factor(tag, crate::ModifierKey::ManpowerRecoverySpeed) as u64,
                 )
-            })
-            .collect();
-        for (tag, country) in &mut self.countries {
+            },
+        );
+        for ((tag, country), (capacity, factor)) in
+            (&mut self.countries).into_iter().zip(recoveries)
+        {
             if tag == crate::REBEL_TAG {
                 continue;
             }
             let pool = country.manpower.as_mut().expect("core_text");
             let before = pool.available;
-            pool.recover(
-                capacities[tag].0,
-                &self.military_rules.manpower,
-                capacities[tag].1,
-            );
+            pool.recover(capacity, &self.military_rules.manpower, factor);
             if before != pool.available {
                 self.change_log.country(D::MANPOWER, tag);
             }

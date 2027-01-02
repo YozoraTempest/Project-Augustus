@@ -266,10 +266,18 @@ impl World {
         }
         m.account(&mut self.trade_sites.independent_trade_ports);
         m.account(&mut self.node_siege);
-        for slots in self.trading_policies.slots.values_mut() {
-            m.account(slots)
-        }
-        m.networks(&mut self.trading_policies.pairs);
+        self.trading_policies.slots.retain(|_, slots| {
+            m.account(slots);
+            !slots.is_empty()
+        });
+        let pairs = &mut self.trading_policies.pairs;
+        m.account(pairs);
+        pairs.retain(|actor, row| {
+            if actor == b || row.keys().any(|key| &key.host == a || &key.host == b) {
+                m.networks(std::sync::Arc::make_mut(row));
+            }
+            !row.is_empty()
+        });
         m.account(&mut self.colonies.colonists);
         for x in self.colonies.active_colonies.values_mut() {
             m.tag(&mut x.owner)

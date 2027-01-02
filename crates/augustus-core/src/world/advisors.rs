@@ -189,6 +189,14 @@ fn years_since(from: GameDate, date: GameDate) -> u32 {
 }
 
 impl Catalog {
+    pub(super) fn modifier_keys(&self) -> impl Iterator<Item = ModifierKey> + '_ {
+        // 历史与脚本顾问也可使用不参与随机生成的类型。
+        self.rules
+            .types
+            .values()
+            .flat_map(|def| def.modifiers.keys().copied())
+    }
+
     fn seed(&self, tag: &str, i: usize) -> u64 {
         let day = self.rules.opening;
         let date = (day.year() as u64) << 16 | (day.month() as u64) << 8 | day.day() as u64;
@@ -400,6 +408,7 @@ impl World {
             }
         }
         self.advisors.catalog = Some(catalog.into());
+        self.modifier_keys.sources.take();
         self
     }
 
@@ -507,6 +516,17 @@ impl World {
                     .person(&quote.country, index(quote.power), quote.id)
                     .is_some_and(|person| person.historical.is_none())
             })
+    }
+
+    /// Ordered upper bound for positive employed-advisor requirements.
+    /// A slot may be expired or invalid, so callers must still run the trigger.
+    pub(crate) fn hired_advisor_tags(&self) -> impl Iterator<Item = &str> {
+        self.advisors
+            .accounts
+            .countries
+            .iter()
+            .filter(|(_, slots)| slots.iter().any(|slot| slot.hired.is_some()))
+            .map(|(tag, _)| tag.as_str())
     }
 
     /// Script triggers only need the roster. Prices, generated names and modifier

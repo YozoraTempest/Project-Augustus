@@ -91,10 +91,17 @@ fn f41_resume_preserves_exile_and_pending_event_instance() {
             started_on: date(),
         },
     );
+    let before = w.script_state().clone();
+    let original = w.clone();
     w.enact_disaster_revolution("FRA", date(), 5).unwrap();
     w.fire_revolution_event("FRA", "french_revolution.3", None, date(), None, None)
         .unwrap();
     choose(&mut w, "french_revolution.3", 0, date());
+    assert!(!w.script_state().scheduled_events.is_empty());
+    assert_eq!(
+        serde_json::json!(original.script_state()),
+        serde_json::json!(before)
+    );
     let envelope = SaveEnvelope {
         schema_version: SAVE_SCHEMA_VERSION,
         rules_selection: Default::default(),
@@ -111,10 +118,7 @@ fn f41_resume_preserves_exile_and_pending_event_instance() {
         v["revolution"],
         serde_json::to_value(w.capture_revolution()).unwrap()
     );
-    assert_eq!(
-        v["script"]["scheduled_events"],
-        serde_json::json!(w.script_state().scheduled_events)
-    );
+    assert_eq!(v["script"], serde_json::json!(w.script_state()));
 }
 #[test]
 fn f28_france_guard_authoritative_embrace_cannot_be_replayed() {

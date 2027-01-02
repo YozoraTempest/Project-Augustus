@@ -19,6 +19,7 @@ use crate::{
     ModifierAccumulator, ModifierBreakdown, ModifierEntry, ModifierKey, ModifierScope,
     ModifierSource, ModifierValue, Money, REBEL_TAG, ReformConditional, ReformDef, ReformFlags,
     World,
+    compute::{BatchSize, per_owner},
 };
 
 pub(super) struct CountryAutonomy {
@@ -1112,19 +1113,13 @@ pub(super) fn government_reform_layers<'a>(
     ordered_reform_layers(rules, government, definition, ReformLayerPurpose::Effects)
 }
 
-/// 按默认、基础、旧制和槽位顺序遍历有定义的改革；旧制占用首槽。
-/// 修正按已产出定义的 ID 去重；固定等级不读默认层，按引用键去重。
-fn ordered_reform_layers<'a>(
-    rules: &'a GovernmentRules,
+fn reform_layer_ids<'a>(
+    default: Option<&'a str>,
     government: &'a GovernmentPublic,
     definition: Option<&'a GovernmentDef>,
-    purpose: ReformLayerPurpose,
-) -> impl Iterator<Item = &'a ReformDef> {
+) -> impl Iterator<Item = &'a str> {
     let leading = [
-        match purpose {
-            ReformLayerPurpose::Effects => rules.default_reform.as_deref(),
-            ReformLayerPurpose::FixedRank => None,
-        },
+        default,
         definition.and_then(|def| def.basic_reform.as_deref()),
         government.legacy.as_deref(),
     ];
@@ -1133,31 +1128,55 @@ fn ordered_reform_layers<'a>(
         .iter()
         .skip(usize::from(government.legacy.is_some()))
         .map(Option::as_deref);
+    leading.into_iter().chain(slots).flatten()
+}
+
+impl GovernmentPublic {
+    /// 只排除没有声明的整组。相交时仍按原顺序解析全部层，保留定义 ID 去重语义。
+    pub(super) fn references_any_reform(
+        &self,
+        rules: &GovernmentRules,
+        definition: &GovernmentDef,
+        candidates: &BTreeSet<String>,
+    ) -> bool {
+        reform_layer_ids(rules.default_reform.as_deref(), self, Some(definition))
+            .any(|id| candidates.contains(id))
+    }
+}
+
+/// 按默认、基础、旧制和槽位顺序遍历有定义的改革；旧制占用首槽。
+/// 修正按已产出定义的 ID 去重；固定等级不读默认层，按引用键去重。
+fn ordered_reform_layers<'a>(
+    rules: &'a GovernmentRules,
+    government: &'a GovernmentPublic,
+    definition: Option<&'a GovernmentDef>,
+    purpose: ReformLayerPurpose,
+) -> impl Iterator<Item = &'a ReformDef> {
+    let default = match purpose {
+        ReformLayerPurpose::Effects => rules.default_reform.as_deref(),
+        ReformLayerPurpose::FixedRank => None,
+    };
     // 常见政体只需栈内记录；更多层仍按声明顺序完整遍历。
     let mut seen = [""; 8];
     let mut used = 0;
     let mut overflow = Vec::new();
-    leading
-        .into_iter()
-        .chain(slots)
-        .flatten()
-        .filter_map(move |id| {
-            if seen[..used].contains(&id) || overflow.contains(&id) {
-                return None;
-            }
-            let reform = rules.reform(id)?;
-            let seen_id = match purpose {
-                ReformLayerPurpose::Effects => reform.id.as_str(),
-                ReformLayerPurpose::FixedRank => id,
-            };
-            if let Some(entry) = seen.get_mut(used) {
-                *entry = seen_id;
-                used += 1;
-            } else {
-                overflow.push(seen_id);
-            }
-            Some(reform)
-        })
+    reform_layer_ids(default, government, definition).filter_map(move |id| {
+        if seen[..used].contains(&id) || overflow.contains(&id) {
+            return None;
+        }
+        let reform = rules.reform(id)?;
+        let seen_id = match purpose {
+            ReformLayerPurpose::Effects => reform.id.as_str(),
+            ReformLayerPurpose::FixedRank => id,
+        };
+        if let Some(entry) = seen.get_mut(used) {
+            *entry = seen_id;
+            used += 1;
+        } else {
+            overflow.push(seen_id);
+        }
+        Some(reform)
+    })
 }
 
 fn add_modifier_value(target: &mut Option<ModifierValue>, value: ModifierValue) {
@@ -1645,11 +1664,11 @@ impl World {
         date: GameDate,
         humans: Option<&[&str]>,
     ) -> Option<bool> {
-        self.country(tag)?;
+        let country = self.country(tag)?;
         if !self.has_government_content() {
             return Some(false);
         }
-        let Some(government) = self.government(tag) else {
+        let Some(government) = country.government.as_ref() else {
             return Some(false);
         };
         let rules = self.government_rules();
@@ -1765,7 +1784,6 @@ impl World {
         date: GameDate,
         humans: Option<&[&str]>,
     ) -> Option<bool> {
-        self.country(tag)?;
         if !self.has_government_content() {
             return None;
         }
@@ -1907,12 +1925,12 @@ impl World {
         date: GameDate,
         humans: Option<&[&str]>,
     ) -> Option<bool> {
-        self.country(tag)?;
+        let country = self.country(tag)?;
         ReformFlags::default().declared(key)?;
         if !self.has_government_content() {
             return None;
         }
-        let Some(government) = self.government(tag) else {
+        let Some(government) = country.government.as_ref() else {
             return Some(false);
         };
         let definition = self.government_rules().government(&government.kind)?;
@@ -2086,28 +2104,26 @@ impl World {
         Some(state)
     }
 
-    pub(crate) fn collect_government_modifiers(
+    pub(super) fn collect_government_modifiers(
         &self,
-        tag: &str,
+        input: &super::ModifierCountry<'_>,
         key: ModifierKey,
         out: &mut ModifierAccumulator,
     ) {
         let rules = self.government_rules();
-        let has_reform = self.script_index.reform_keys.contains(&key);
+        let reforms = self.script_index.modifier_reforms.get(&key);
         let has_rank = self.script_index.rank_keys.contains(&key);
-        if !has_reform && !has_rank {
+        if reforms.is_none() && !has_rank {
             return;
         }
-        let Some(government) = self
-            .country(tag)
-            .and_then(|country| country.government.as_ref())
-        else {
+        let Some(government) = input.get().and_then(|country| country.government.as_ref()) else {
             return;
         };
         let Some(definition) = rules.government(&government.kind) else {
             return;
         };
-        if has_reform {
+        if reforms.is_some_and(|ids| government.references_any_reform(rules, definition, ids)) {
+            let tag = input.tag;
             let date = self.government_eval_date();
             for reform in government_reform_layers(rules, government, Some(definition)) {
                 let mut value = None;
@@ -2858,11 +2874,15 @@ impl World {
             })
             .map(|(tag, _)| tag.clone())
             .collect();
-        let mut samples = Vec::with_capacity(tags.len());
-        for tag in &tags {
-            samples.push((tag.clone(), self.reform_progress_breakdown(tag)));
-        }
-        for (tag, sample) in samples {
+        // 条件可读取别国的改革进度。整批读完后才按原顺序落账或记录诊断。
+        let samples = per_owner(
+            &tags,
+            32,
+            BatchSize::Ordinary,
+            |tag| self.owned_land.get(tag).map_or(1, |ids| ids.len()),
+            |tag| self.reform_progress_breakdown(tag),
+        );
+        for (tag, sample) in tags.into_iter().zip(samples) {
             let breakdown = match sample {
                 Ok(breakdown) => breakdown,
                 Err(error) => {
