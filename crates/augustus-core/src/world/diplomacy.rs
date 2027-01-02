@@ -193,6 +193,19 @@ impl World {
         &self.diplomacy
     }
 
+    pub(in crate::world) fn transfer_subject_overlord(&mut self, subject: &str, overlord: &str) {
+        let diplomacy = &mut *self.diplomacy;
+        let tie = diplomacy.subjects.get_mut(subject).unwrap();
+        let previous = std::mem::replace(&mut tie.overlord, overlord.to_owned());
+        if !self.espionage.operations.is_empty() {
+            diplomacy
+                .transferred_subjects
+                .entry(subject.into())
+                .or_insert(previous);
+            self.spy_targets_need_review = true;
+        }
+    }
+
     /// 设置省份的地图像素坐标和外交官速度（每天千分之一像素），用于按两国首都计算返程。
     /// `positions` 的横坐标在 `0..map_width` 内；返回配置完成的世界。
     pub fn with_diplomat_travel(

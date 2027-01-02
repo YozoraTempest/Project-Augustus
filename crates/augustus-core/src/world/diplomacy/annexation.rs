@@ -484,7 +484,7 @@ impl World {
                 && !self.diplomacy.subject_group_contains(overlord, &subject)
             {
                 self.recall_officers(&subject);
-                self.diplomacy.subjects.get_mut(&subject).unwrap().overlord = overlord.to_owned();
+                self.transfer_subject_overlord(&subject, overlord);
                 if self.diplomacy.senior_union_with(overlord, &subject) {
                     self.bind_shared_monarch(overlord, &subject);
                 }

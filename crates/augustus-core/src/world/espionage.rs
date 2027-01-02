@@ -269,6 +269,9 @@ impl World {
             self.invalidate_covert_quotes(&tag);
         }
         self.end_invalidated_operations(date);
+        if !self.diplomacy.transferred_subjects.is_empty() {
+            self.diplomacy.transferred_subjects.clear();
+        }
     }
 
     pub(super) fn settle_monthly_espionage(&mut self, date: GameDate) {

@@ -1045,6 +1045,7 @@ impl World {
                     if !removed {
                         return Ok(());
                     }
+                    self.spy_targets_need_review |= !self.espionage.operations.is_empty();
                 } else {
                     if matches!(e, AddPermanentClaim(_)) {
                         self.diplomacy

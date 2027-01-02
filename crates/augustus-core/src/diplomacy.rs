@@ -520,6 +520,9 @@ pub struct DiplomacyState {
     pub(crate) scripted_trust_milli: BTreeMap<Pair, i32>,
     #[serde(default)]
     pub(crate) subjects: BTreeMap<String, SubjectRelation>,
+    // 仅在当前事务内记录随原关系转移的自由欲来自哪个宗主。
+    #[serde(skip)]
+    pub(crate) transferred_subjects: BTreeMap<String, String>,
     #[serde(default, with = "pair_entries")]
     pub(crate) opinions: BTreeMap<Pair, Vec<OpinionModifier>>,
     #[serde(
@@ -939,6 +942,7 @@ impl DiplomacyState {
         self.tributary_overlords.retain(|_, owner| owner != subject);
         self.tributary_offers
             .retain(|o| o.actor != subject && o.target != subject);
+        self.transferred_subjects.remove(subject);
         self.subjects.insert(
             subject.to_owned(),
             SubjectRelation {

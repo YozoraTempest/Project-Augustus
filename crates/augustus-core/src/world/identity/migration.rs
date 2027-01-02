@@ -112,6 +112,8 @@ impl World {
             new: &new_instance,
         };
         let mut next = self.clone();
+        // 在新身份接收宣称及宗属关系之前，按旧身份结清行动。
+        next.end_replaced_covert_operations(to_tag, date);
         next.migrate_country(&m);
         next.migrate_relations(&m);
         next.reindex_subject_upgrade_ties();
