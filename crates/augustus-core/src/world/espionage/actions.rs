@@ -987,11 +987,13 @@ impl World {
                     amount,
                     winding_down,
                 } => {
+                    let inherited = targets_changed
+                        && self.diplomacy.transferred_subjects.get(&op.target) == Some(&op.host);
                     if let Some(tie) = self
                         .diplomacy
                         .subjects
                         .get_mut(&op.target)
-                        .filter(|s| s.overlord == op.host)
+                        .filter(|s| inherited || s.overlord == op.host)
                     {
                         if !targets_changed && !retain && !*winding_down && *amount > 0 {
                             *winding_down = true;

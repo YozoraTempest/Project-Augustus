@@ -92,6 +92,12 @@ impl World {
             m.set(members)
         }
         m.account(&mut d.subjects);
+        m.account(&mut d.transferred_subjects);
+        d.transferred_subjects
+            .retain(|_, previous| previous != &m.new.tag);
+        for previous in d.transferred_subjects.values_mut() {
+            m.tag(previous);
+        }
         d.subjects.retain(|_, s| s.overlord != m.new.tag);
         for s in d.subjects.values_mut() {
             m.tag(&mut s.overlord)

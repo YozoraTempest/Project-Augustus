@@ -289,3 +289,47 @@ fn inherited_subject_keeps_only_the_unrelated_liberty_change() {
         control.diplomacy().subject("CCC")
     );
 }
+
+#[test]
+fn a_transfer_back_before_commit_keeps_the_agitation_and_original_total() {
+    let (_, mut active) = agitation_pair();
+    let before = active.capture_espionage();
+    active.transfer_subject_overlord("CCC", "DDD");
+    active.transfer_subject_overlord("CCC", "BBB");
+    active.reconcile_spy_targets(day(2));
+    assert_eq!(active.capture_espionage().operations, before.operations);
+    assert_eq!(active.diplomacy().subject("CCC").unwrap().liberty_delta, 8);
+    assert!(active.diplomacy().transferred_subjects.is_empty());
+}
+
+#[test]
+fn releasing_after_inheritance_does_not_charge_a_new_tie_or_a_failed_branch() {
+    let (_, active) = agitation_pair();
+    let subject = ScopeRef::CountryTag("CCC".into());
+    let mut effects = vec![
+        E::Inherit(ScopeRef::CountryTag("BBB".into())),
+        E::Scope(subject.clone(), vec![E::GrantIndependence]),
+        E::CreateVassal(subject.clone()),
+        E::Scope(subject, vec![E::AddLibertyDesire(9)]),
+    ];
+    let mut live = decision(&active, effects.clone());
+    let opening = live.clone();
+    effects.push(E::InvalidGovernmentEffect("late".into()));
+    let mut failed = decision(&active, effects);
+    assert!(failed.execute(enact("DDD"), day(2)).is_err());
+    assert_eq!(
+        failed.capture_espionage().operations,
+        active.capture_espionage().operations
+    );
+    assert_eq!(
+        failed.diplomacy().subject("CCC"),
+        active.diplomacy().subject("CCC")
+    );
+    live.execute(enact("DDD"), day(2)).unwrap();
+    assert!(!live.is_playable_country("BBB"));
+    assert!(live.capture_espionage().operations.is_empty());
+    let tie = live.diplomacy().subject("CCC").unwrap();
+    assert_eq!(tie.overlord, "DDD");
+    assert_eq!(tie.liberty_delta, 9);
+    check_restores(&live, &opening, "DDD", day(2));
+}

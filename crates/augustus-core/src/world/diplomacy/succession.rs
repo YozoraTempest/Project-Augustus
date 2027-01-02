@@ -280,7 +280,7 @@ impl World {
             .collect();
         for child in children {
             self.recall_officers(&child);
-            self.diplomacy.subjects.get_mut(&child).unwrap().overlord = a.into();
+            self.transfer_subject_overlord(&child, a);
             self.sync_shared_sight(b, &child);
             self.sync_shared_sight(a, &child);
             self.change_log
