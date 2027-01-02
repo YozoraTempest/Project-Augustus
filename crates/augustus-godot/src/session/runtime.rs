@@ -479,14 +479,14 @@ impl Runtime {
         )
     }
 
-    pub(super) fn notify(&self, action: impl FnOnce(&mut State) + Send + 'static) {
-        let _ = self.send(
+    pub(super) fn notify(&self, action: impl FnOnce(&mut State) + Send + 'static) -> bool {
+        self.send(
             false,
             Box::new(move |state| {
                 action(state);
                 Box::new(|_| {})
             }),
-        );
+        )
     }
 
     /// 兼容直接调用原生同步 API 的工具；日常帧从不调用此方法。

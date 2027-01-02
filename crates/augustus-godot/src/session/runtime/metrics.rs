@@ -31,7 +31,7 @@ struct Window {
     pauses: Duration,
 }
 
-#[derive(Clone, Default)]
+#[derive(Clone)]
 pub(super) struct Shared(Arc<Mutex<Window>>);
 
 pub(super) struct Recorder {
@@ -54,13 +54,7 @@ impl Runtime {
             shared,
             frame: None,
         });
-        if !self.send(
-            false,
-            Box::new(move |state| {
-                state.metrics = recorder;
-                Box::new(|_| {})
-            }),
-        ) {
+        if !self.notify(move |state| state.metrics = recorder) {
             return false;
         }
         self.metrics = shared;
