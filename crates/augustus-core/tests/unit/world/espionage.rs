@@ -1486,3 +1486,74 @@ fn landless_spies_leave_returning_and_reassigned_diplomats_alone() {
     assert_eq!(w.spy_slot("CCC", "AAA", Counterespionage), Some(reused));
     assert!(w.capture_espionage().networks.is_empty());
 }
+
+#[test]
+fn landless_spies_do_not_recreate_an_absorbed_diplomat_pool() {
+    let mut w = world();
+    w.start_spy_mission("AAA", "BBB", BuildSpyNetwork, day(1))
+        .unwrap();
+    let slot = w
+        .start_spy_mission("BBB", "AAA", Counterespionage, day(1))
+        .unwrap();
+    w.absorb_country_provinces("CCC", "AAA", crate::AbsorptionCause::Inheritance, day(1))
+        .unwrap();
+    assert!(!w.diplomacy.diplomats.contains_key("AAA"));
+    assert!(matches!(
+        w.diplomacy.diplomat_pool("BBB").tasks()[slot],
+        DiplomatTask::Returning { .. }
+    ));
+    assert!(w.capture_espionage().networks.is_empty());
+}
+
+#[test]
+fn landless_spies_restore_with_covert_rights_or_an_active_operation() {
+    for privileges in [false, true] {
+        let mut w = frontier();
+        if privileges {
+            w.set_covert_privileges(
+                "AAA",
+                CovertPrivileges {
+                    claim_states: true,
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        } else {
+            act(&mut w, K::InfiltrateAdministration, S::None);
+        }
+        w.restore_espionage(w.capture_espionage(), day(1)).unwrap();
+        w.absorb_country_provinces("CCC", "AAA", crate::AbsorptionCause::Inheritance, day(1))
+            .unwrap();
+        let snapshot = w.capture_espionage();
+        assert!(snapshot.networks.is_empty());
+        assert!(snapshot.assignments.is_empty());
+        assert_eq!(
+            w.restore_espionage(snapshot, day(1)),
+            Ok(()),
+            "privileges={privileges}"
+        );
+    }
+}
+
+#[test]
+fn landless_spies_cannot_leave_agitation_on_an_unrelated_subject() {
+    let mut w = frontier();
+    let mut diplomacy = w.diplomacy().clone();
+    diplomacy.add_subject("BBB", "CCC", crate::SubjectKind::Vassal);
+    w = w.with_diplomacy(diplomacy);
+    let order = w
+        .quote_covert("AAA", "CCC", K::AgitateForLiberty, S::None, day(1))
+        .unwrap();
+    w.execute_covert("AAA", &order, day(1), None).unwrap();
+    month_start(&mut w, 2);
+    let raised = w.diplomacy.subject("CCC").unwrap().liberty_delta;
+    let date = day(2).checked_add_days(1).unwrap();
+    w.restore_espionage(w.capture_espionage(), date).unwrap();
+    w.absorb_country_provinces("DDD", "AAA", crate::AbsorptionCause::Inheritance, date)
+        .unwrap();
+    w.restore_espionage(w.capture_espionage(), date).unwrap();
+    assert_eq!(
+        w.diplomacy.subject("CCC").unwrap().liberty_delta,
+        raised - 1
+    );
+}
