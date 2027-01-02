@@ -508,3 +508,37 @@ fn marriage_feeds_posted_diplomats_and_heir_rolls_until_death() {
         0
     );
 }
+
+#[test]
+fn union_transfer_settles_agitation_on_the_previous_overlord() {
+    use crate::espionage::{CovertKind, CovertSelection, NetworkKey};
+
+    let mut control = realm().with_visibility_map([(1, 2), (1, 3)], Default::default());
+    control.country_mut("AAA").unwrap().dip_tech = Some(30);
+    control.diplomacy.add_subject("BBB", "CCC", SubjectKind::Vassal);
+    control.adjust_spy_network(&NetworkKey::new("AAA", "BBB"), 100_000).unwrap();
+    let mut active = control.clone();
+    let order = active.quote_covert(
+        "AAA", "CCC", CovertKind::AgitateForLiberty, CovertSelection::None, day(1510),
+    ).unwrap();
+    active.execute_covert("AAA", &order, day(1510), None).unwrap();
+    active.settle_covert_operations(day(1510).checked_add_months(1).unwrap(), true);
+    assert_eq!(active.diplomacy().subject("CCC").unwrap().liberty_delta, 1);
+    for state in [&mut control, &mut active] {
+        state.diplomacy.add_historical_marriage("AAA", "BBB", day(1500));
+        act(state, "AAA", "BBB", A::ClaimThrone);
+        state.declare_war_order(
+            ["AAA", "BBB"],
+            Some(CasusBelli::ClaimThrone),
+            vec![],
+            None,
+            (day(1511), None, &[]),
+            None,
+        ).unwrap();
+        win(state, "AAA", "BBB");
+        assert!(state.diplomacy().senior_union_with("AAA", "BBB"));
+        assert_eq!(state.diplomacy().subject("CCC").unwrap().overlord, "AAA");
+        assert!(state.capture_espionage().operations.is_empty());
+    }
+    assert_eq!(active.diplomacy().subject("CCC"), control.diplomacy().subject("CCC"));
+}

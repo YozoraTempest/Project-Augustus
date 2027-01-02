@@ -411,3 +411,6 @@ fn agitation_replacement_uses_the_original_tie_and_rolls_back_with_the_decision(
     );
     migrated.restore_espionage(snapshot, day(2)).unwrap();
 }
+
+#[path = "espionage_closure.rs"]
+mod closure;
