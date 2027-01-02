@@ -60,6 +60,7 @@ fn advance_scheduled(w: &World, start: GameDate, effects: Vec<E>) -> World {
     assert_eq!(sim.clock().date(), start.checked_add_days(1).unwrap());
     assert!(live.script_state().scheduled_events.is_empty());
     assert!(live.script_state().fired_unique_events.contains(EVENT));
+    check_restores(&live, &opening, "DDD", sim.clock().date());
     live
 }
 
@@ -182,11 +183,13 @@ fn monthly_annexation_uses_the_same_transfer_settlement() {
         )
         .unwrap();
         assert!(w.diplomacy().annexations().contains_key("BBB"));
+        let opening = w.clone();
         let mut sim = Simulation::new(start);
         sim.advance_days(w, 1, None);
         assert_eq!(sim.clock().date(), day(3));
         assert!(!w.diplomacy().annexations().contains_key("BBB"));
         check_transfer(w);
+        check_restores(w, &opening, "DDD", day(3));
     }
     assert_eq!(
         active.diplomacy().subject("CCC"),
