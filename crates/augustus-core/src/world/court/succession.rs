@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-only
 use super::*;
-use crate::{SuccessionActorInput, SuccessionOutcome as Outcome, resolve_monarch_death_succession};
+use crate::{
+    SuccessionActorInput, SuccessionOutcome as Outcome, world::resolve_succession_in_transaction,
+};
 
 pub(super) struct DynasticSuccession<'a> {
     humans: &'a [&'a str],
@@ -26,7 +28,7 @@ impl SuccessionHooks for DynasticSuccession<'_> {
         date: GameDate,
     ) -> Option<PersonId> {
         let actor = self.actor.as_ref()?;
-        let plan = resolve_monarch_death_succession(w, actor, date).ok()?;
+        let plan = resolve_succession_in_transaction(w, actor, date).ok()?;
         for (junior, result) in plan.juniors {
             match result {
                 Outcome::Inherited(_) => {
