@@ -16,22 +16,37 @@ fn check_restores(w: &World, content: &World, player: &str, date: GameDate) {
         checkpoint.as_ref().err()
     );
     for restored in [&save.unwrap().world, &checkpoint.unwrap().0] {
-        assert_eq!(restored.capture_espionage().operations, w.capture_espionage().operations);
-        assert_eq!(restored.diplomacy().claims("CCC"), w.diplomacy().claims("CCC"));
-        assert_eq!(restored.diplomacy().claims("AAA"), w.diplomacy().claims("AAA"));
+        assert_eq!(
+            restored.capture_espionage().operations,
+            w.capture_espionage().operations
+        );
+        assert_eq!(
+            restored.diplomacy().claims("CCC"),
+            w.diplomacy().claims("CCC")
+        );
+        assert_eq!(
+            restored.diplomacy().claims("AAA"),
+            w.diplomacy().claims("AAA")
+        );
     }
 }
 
 fn paid_area(w: &mut World) {
     w.set_covert_privileges(
         "AAA",
-        CovertPrivileges { claim_states: true, ..Default::default() },
+        CovertPrivileges {
+            claim_states: true,
+            ..Default::default()
+        },
     )
     .unwrap();
     act(
         w,
         K::ClaimState,
-        S::Area { area: "plain".into(), beneficiary: "CCC".into() },
+        S::Area {
+            area: "plain".into(),
+            beneficiary: "CCC".into(),
+        },
     );
     for p in [2, 4] {
         assert!(w.diplomacy().has_claim("CCC", p));
@@ -50,7 +65,10 @@ fn paid_province() -> World {
     )
     .unwrap();
     assert!(w.diplomacy().has_claim("AAA", 2));
-    assert_eq!(w.spy_network(&NetworkKey::new("AAA", "BBB")).balance_milli, 80_000);
+    assert_eq!(
+        w.spy_network(&NetworkKey::new("AAA", "BBB")).balance_milli,
+        80_000
+    );
     w
 }
 
@@ -65,7 +83,10 @@ fn removing_the_last_paid_claim_restores_immediately_and_rejects_the_old_operati
     assert!(!live.diplomacy().has_claim("AAA", 2));
     check_restores(&live, &opening, "AAA", day(1));
     assert!(live.capture_espionage().operations.is_empty());
-    assert_eq!(live.restore_espionage(before, day(1)), Err(SpyError::InvalidState));
+    assert_eq!(
+        live.restore_espionage(before, day(1)),
+        Err(SpyError::InvalidState)
+    );
     assert!(live.capture_espionage().operations.is_empty());
 }
 
@@ -74,7 +95,9 @@ fn removing_one_area_claim_preserves_the_other_provinces_deadline_and_cost() {
     let mut w = subject_world("AAA", SubjectKind::Vassal);
     paid_area(&mut w);
     let mut expected = w.capture_espionage().operations;
-    let CovertEffect::Claims { provinces, .. } = &mut expected[0].effect else { unreachable!() };
+    let CovertEffect::Claims { provinces, .. } = &mut expected[0].effect else {
+        unreachable!()
+    };
     provinces.retain(|p| *p != 2);
     let mut live = decision(&w, vec![E::RemoveClaim(ScopeRef::ProvinceId(2))]);
     let opening = live.clone();
@@ -90,14 +113,23 @@ fn removing_one_area_claim_preserves_the_other_provinces_deadline_and_cost() {
 fn claim_removal_is_reviewed_after_the_complete_decision() {
     let w = paid_province();
     let remove = E::RemoveClaim(ScopeRef::ProvinceId(2));
-    let mut failed = decision(&w, vec![remove.clone(), E::InvalidGovernmentEffect("late".into())]);
+    let mut failed = decision(
+        &w,
+        vec![remove.clone(), E::InvalidGovernmentEffect("late".into())],
+    );
     assert!(failed.execute(enact("AAA"), day(1)).is_err());
     assert!(failed.diplomacy().has_claim("AAA", 2));
-    assert_eq!(failed.capture_espionage().operations, w.capture_espionage().operations);
+    assert_eq!(
+        failed.capture_espionage().operations,
+        w.capture_espionage().operations
+    );
     let mut restored = decision(&w, vec![remove, E::AddClaim(ScopeRef::ProvinceId(2))]);
     restored.execute(enact("AAA"), day(1)).unwrap();
     assert!(restored.diplomacy().has_claim("AAA", 2));
-    assert_eq!(restored.capture_espionage().operations, w.capture_espionage().operations);
+    assert_eq!(
+        restored.capture_espionage().operations,
+        w.capture_espionage().operations
+    );
 }
 
 #[test]
@@ -128,7 +160,8 @@ fn renouncing_paid_claims_in_a_treaty_closes_the_operation() {
             special_terms: vec!["po_give_up_claim".into()],
         },
         day(1),
-    ).unwrap();
+    )
+    .unwrap();
     assert!(!w.at_war("BBB", "AAA"));
     assert!(!w.diplomacy().has_claim("AAA", 2));
     check_restores(&w, &opening, "BBB", day(1));
@@ -165,7 +198,8 @@ fn separate_claim_host() -> World {
     let mut diplomacy = w.diplomacy().clone();
     diplomacy.add_subject("DDD", "BBB", SubjectKind::Vassal);
     w = w.with_diplomacy(diplomacy);
-    w.adjust_spy_network(&NetworkKey::new("AAA", "DDD"), 100_000).unwrap();
+    w.adjust_spy_network(&NetworkKey::new("AAA", "DDD"), 100_000)
+        .unwrap();
     paid_area(&mut w);
     assert_eq!(w.capture_espionage().operations[0].host, "DDD");
     w
@@ -187,18 +221,26 @@ fn replacing_a_claim_source_protects_permanent_and_overlapping_rights() {
     paid_area(&mut w);
     let mut snapshot = w.capture_espionage();
     let mut other = snapshot.operations[0].clone();
-    let CovertEffect::Claims { provinces, .. } = &mut other.effect else { unreachable!() };
+    let CovertEffect::Claims { provinces, .. } = &mut other.effect else {
+        unreachable!()
+    };
     provinces.retain(|p| *p == 2);
     snapshot.serial += 1;
     other.id = snapshot.serial;
     other.actor = "DDD".into();
     snapshot.operations.push(other);
     w.restore_espionage(snapshot, day(1)).unwrap();
-    let mut branch = decision(&w, vec![
-        E::Scope(ScopeRef::CountryTag("CCC".into()), vec![E::AddPermanentClaim(ScopeRef::ProvinceId(4))]),
-        cede(1, "DDD"),
-        E::ChangeTag("AAA".into()),
-    ]);
+    let mut branch = decision(
+        &w,
+        vec![
+            E::Scope(
+                ScopeRef::CountryTag("CCC".into()),
+                vec![E::AddPermanentClaim(ScopeRef::ProvinceId(4))],
+            ),
+            cede(1, "DDD"),
+            E::ChangeTag("AAA".into()),
+        ],
+    );
     branch.execute(enact("DDD"), day(1)).unwrap();
     assert!(branch.was_tag("AAA", "DDD"));
     assert!(branch.diplomacy().has_claim("CCC", 2));
@@ -216,12 +258,14 @@ fn agitation_pair() -> (World, World) {
     agitate(&mut active);
     month_start(&mut control, 2);
     for state in [&mut active, &mut control] {
-        state.script_change(
-            &crate::script::ScopeContext::country("CCC"),
-            &E::AddLibertyDesire(7),
-            day(2),
-            None,
-        ).unwrap();
+        state
+            .script_change(
+                &crate::script::ScopeContext::country("CCC"),
+                &E::AddLibertyDesire(7),
+                day(2),
+                None,
+            )
+            .unwrap();
     }
     assert_eq!(control.diplomacy().subject("CCC").unwrap().liberty_delta, 7);
     assert_eq!(active.diplomacy().subject("CCC").unwrap().liberty_delta, 8);
@@ -233,10 +277,15 @@ fn inherited_subject_keeps_only_the_unrelated_liberty_change() {
     let (mut control, mut active) = agitation_pair();
     let opening = active.clone();
     for state in [&mut control, &mut active] {
-        state.absorb_country_provinces("DDD", "BBB", crate::AbsorptionCause::Inheritance, day(2)).unwrap();
+        state
+            .absorb_country_provinces("DDD", "BBB", crate::AbsorptionCause::Inheritance, day(2))
+            .unwrap();
         assert_eq!(state.diplomacy().subject("CCC").unwrap().overlord, "DDD");
         assert!(state.capture_espionage().operations.is_empty());
         check_restores(state, &opening, "DDD", day(2));
     }
-    assert_eq!(active.diplomacy().subject("CCC"), control.diplomacy().subject("CCC"));
+    assert_eq!(
+        active.diplomacy().subject("CCC"),
+        control.diplomacy().subject("CCC")
+    );
 }
