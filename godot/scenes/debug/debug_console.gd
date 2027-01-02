@@ -276,9 +276,9 @@ func _performance(words: PackedStringArray) -> String:
 	if action == "off":
 		_stop_metrics()
 		return tr("AUG_PERF_OFF")
+	if action != "on" and _metrics == null:
+		return tr("AUG_PERF_NEED_ON")
 	if action == "export":
-		if _metrics == null:
-			return tr("AUG_PERF_NEED_ON")
 		var data: Dictionary = session_host.performance_metrics(true)
 		if not data.enabled:
 			return tr("AUG_PERF_WAIT")
@@ -287,8 +287,6 @@ func _performance(words: PackedStringArray) -> String:
 			return tr("AUG_PERF_FAILED") % error_string(result.error)
 		return tr("AUG_PERF_SAVED") % result.path
 	if action == "reset":
-		if _metrics == null:
-			return tr("AUG_PERF_NEED_ON")
 		_stop_metrics()
 	if _metrics == null:
 		var scene := get_tree().current_scene
