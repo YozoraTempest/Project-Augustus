@@ -133,6 +133,18 @@ func _display_date(date: String) -> String:
 	return template.format({"YYYY": parts[0], "MM": parts[1], "MONTH": month, "DD": parts[2]}, "$_$")
 
 
+## Only queried by the active local performance overlay. Text matching is not a draw timestamp.
+func shows_date(date: String) -> bool:
+	if view == null or date.is_empty():
+		return false
+	var label := view.get_control("DateText") if _original else view.get_control_any(["date", "CurrentDate"])
+	if label == null or not label.is_visible_in_tree() or not get_viewport_rect().intersects(label.get_global_rect()):
+		return false
+	if label is RichTextLabel:
+		return label.get_parsed_text() == _display_date(date)
+	return (label is Label or label is LineEdit) and label.text == _display_date(date)
+
+
 func _present_clock(change: Dictionary) -> void:
 	var clock: Dictionary = GameSession.session.get_clock_summary() if not change.has("is_started") else change
 	var date := _display_date(clock.date)
