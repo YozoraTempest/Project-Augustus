@@ -321,3 +321,65 @@ fn replacing_the_agitator_settles_only_the_old_identity() {
     assert!(branch.capture_espionage().operations.is_empty());
     assert_eq!(branch.diplomacy().subject("CCC").unwrap().liberty_delta, 0);
 }
+
+#[test]
+fn agitation_replacement_uses_the_original_tie_and_rolls_back_with_the_decision() {
+    let mut w = subject_world("BBB", SubjectKind::Vassal);
+    agitate(&mut w);
+    let subject = ScopeRef::CountryTag("CCC".into());
+    let change = E::ChangeTag("AAA".into());
+    let bonus = E::Scope(subject.clone(), vec![E::AddLibertyDesire(7)]);
+    let mut failed = decision(
+        &w,
+        vec![
+            cede(1, "DDD"),
+            change.clone(),
+            E::InvalidGovernmentEffect("late".into()),
+        ],
+    );
+    assert!(failed.execute(enact("DDD"), day(2)).is_err());
+    assert_eq!(
+        failed.capture_espionage().operations,
+        w.capture_espionage().operations
+    );
+    assert_eq!(
+        failed.diplomacy().subject("CCC"),
+        w.diplomacy().subject("CCC")
+    );
+    assert!(failed.identity_events().is_empty());
+
+    let mut other = decision(
+        &w,
+        vec![
+            E::Scope(subject.clone(), vec![E::GrantIndependence]),
+            E::CreateVassal(subject),
+            bonus.clone(),
+            cede(1, "DDD"),
+            change.clone(),
+        ],
+    );
+    other.execute(enact("DDD"), day(2)).unwrap();
+    let tie = other.diplomacy().subject("CCC").unwrap();
+    assert_eq!(tie.overlord, "AAA");
+    assert_eq!(tie.liberty_delta, 7);
+    assert!(other.capture_espionage().operations.is_empty());
+
+    let mut same = decision(&w, vec![bonus, cede(1, "DDD"), change]);
+    same.execute(enact("DDD"), day(2)).unwrap();
+    assert_eq!(same.diplomacy().subject("CCC").unwrap().liberty_delta, 7);
+    assert!(same.capture_espionage().operations.is_empty());
+
+    let mut migrated = decision(
+        &w,
+        vec![cede(7, "AAA"), cede(8, "AAA"), E::ChangeTag("DDD".into())],
+    );
+    migrated.execute(enact("AAA"), day(2)).unwrap();
+    let snapshot = migrated.capture_espionage();
+    assert_eq!(snapshot.operations.len(), 1);
+    assert_eq!(snapshot.operations[0].actor, "DDD");
+    assert_eq!(
+        migrated.diplomacy().subject("CCC").unwrap().liberty_delta,
+        1
+    );
+    migrated.restore_espionage(snapshot, day(2)).unwrap();
+}

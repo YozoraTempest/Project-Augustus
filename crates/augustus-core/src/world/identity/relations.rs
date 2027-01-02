@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 use super::Move;
 use crate::{
-    DiplomatTask, World,
+    DiplomatTask, DirtyDomains, World,
     espionage::{CovertEffect, NetworkKey},
 };
 use std::collections::{BTreeMap, BTreeSet};
@@ -91,6 +91,23 @@ impl World {
         for members in d.coalitions.values_mut() {
             m.set(members)
         }
+        // 先按迁移前的宗属关系结清被替换国的煽动，迁入国的行动随后随身份改号。
+        self.espionage.operations.retain(|_, o| {
+            if o.actor == m.new.tag {
+                if let CovertEffect::Agitation { amount, .. } = &o.effect
+                    && *amount > 0
+                    && let Some(tie) = d.subjects.get_mut(&o.target)
+                    && tie.overlord == o.host
+                {
+                    tie.adjust_liberty_delta(-i16::from(*amount));
+                    self.change_log.country(DirtyDomains::DIPLOMACY, &o.target);
+                }
+                return false;
+            }
+            o.target != m.new.tag
+                && o.host != m.new.tag
+                && !matches!(&o.effect, CovertEffect::Claims { beneficiary, .. } if beneficiary == &m.new.tag)
+        });
         m.account(&mut d.subjects);
         d.subjects.retain(|_, s| s.overlord != m.new.tag);
         for s in d.subjects.values_mut() {
@@ -157,12 +174,6 @@ impl World {
         m.account(&mut e.privileges);
         m.networks(&mut e.modifiers);
         m.networks(&mut e.networks);
-        e.operations.retain(|_, o| {
-            o.actor != m.new.tag
-                && o.target != m.new.tag
-                && o.host != m.new.tag
-                && !matches!(&o.effect, CovertEffect::Claims { beneficiary, .. } if beneficiary == &m.new.tag)
-        });
         for o in e.operations.values_mut() {
             m.tag(&mut o.actor);
             m.tag(&mut o.target);
