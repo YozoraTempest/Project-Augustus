@@ -1718,7 +1718,7 @@ fn landless_spies_remove_only_the_recorded_agitation_after_script_changes() {
 #[test]
 fn agitation_respects_script_bounds_on_growth_and_cancellation() {
     use crate::script::{EffectStmt, ScopeContext};
-    let mut w = frontier();
+    let w = frontier();
     let mut d = w.diplomacy().clone();
     d.add_subject("BBB", "CCC", crate::SubjectKind::Vassal);
     let opening = w.with_diplomacy(d);
