@@ -65,9 +65,28 @@ static func _exercise(tree: SceneTree, game: Node, console: Node, advance: Calla
 	await console._execute("perf export unexpected.csv")
 	if console._log.get_parsed_text().contains("metrics.csv"):
 		return "Performance export accepted a caller-supplied file name"
+	# Only the CI session owns a temporary profile and an exclusive blocker file.
+	var base := save_path.get_base_dir()
+	var user := OS.get_user_data_dir().replace("\\", "/")
+	if not user.begins_with(base + "/") or not base.get_file().begins_with("augustus-ci-"):
+		return "Performance export test requires an isolated CI profile"
+	var blocker := base.path_join("performance.blocker")
+	var folder := user.path_join("performance")
+	var directory := DirAccess.open(user)
+	if directory == null or directory.file_exists("performance") or directory.dir_exists("performance") or directory.is_link("performance"):
+		return "Expected a fresh performance directory"
+	if DirAccess.rename_absolute(blocker, folder) != OK:
+		return "Could not prepare failed export"
+	console._log.clear()
+	await console._execute("perf export")
+	var output: String = console._log.get_parsed_text()
+	var failure := console.tr("AUG_PERF_FAILED").get_slice("%s", 0)
+	if DirAccess.rename_absolute(folder, blocker) != OK or output.contains("metrics.csv") or failure.is_empty() or not output.contains(failure):
+		return "Blocked export lost the existing file or did not report failure"
 	await console._execute("perf export")
 	if not console._log.get_parsed_text().contains("metrics.csv") or game.session.is_debug_tainted():
 		return "Local performance export failed or tainted the session"
+	await console._execute("perf export")
 	# session_load uses this same entry without replacing the scene or clock.
 	if game.load_saved_game(save_path + ".old").is_empty() or console._metrics != panel:
 		return "Rejected load discarded the active performance panel"
