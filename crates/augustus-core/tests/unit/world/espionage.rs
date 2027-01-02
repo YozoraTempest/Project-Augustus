@@ -1768,3 +1768,6 @@ fn agitation_respects_script_bounds_on_growth_and_cancellation() {
         );
     }
 }
+
+#[path = "espionage_relations.rs"]
+mod relations;
