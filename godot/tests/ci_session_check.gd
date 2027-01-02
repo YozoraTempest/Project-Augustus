@@ -245,7 +245,7 @@ func _exercise(directory: String, path: String) -> String:
 	if not prices.is_empty():
 		return prices
 	print("Saved %s, advanced to %s, restored and resumed to %s" % [saved, later, game.get_clock_state().date])
-	var metrics: String = await load("res://tests/check_performance_metrics.gd").run(self, game, _advance)
+	var metrics: String = await load("res://tests/check_performance_metrics.gd").run(self, game, _advance, path)
 	if not metrics.is_empty():
 		return metrics
 	game.clear_game()

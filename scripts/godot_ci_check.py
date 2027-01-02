@@ -2,6 +2,7 @@
 """Import the project and check production resources with the built GDExtension."""
 
 import argparse
+import csv
 import gzip
 from collections import Counter
 import os
@@ -201,6 +202,28 @@ def run_step(name, command, env, expected=(), warning=None, expected_errors=()):
     print(f"Godot {name} passed in {elapsed:.2f}s", flush=True)
 
 
+def check_performance_exports(directory: Path) -> None:
+    files = list(directory.glob("**/performance/*/metrics.csv"))
+    if len(files) != 2 or (directory / "performance.blocker").read_bytes() != b"reserved":
+        raise SystemExit("Expected two distinct exports and an untouched directory blocker")
+    columns = (
+        "scope,start_date,end_date,days,elapsed_ms,paused_ms,total_ms,script_ms,domestic_ms,"
+        "war_ms,peace_ms,prepare_ms,other_ms,publish_ms,dispatch_ms,frame_intervals,"
+        "frame_p95_ms,frame_p99_ms,received_date,refreshed_date"
+    ).split(",")
+    for path in files:
+        if not path.resolve().is_relative_to(directory.resolve()):
+            raise SystemExit("CSV outside isolated session")
+        with path.open(encoding="utf-8", newline="") as stream:
+            header, window, *days, frontend = csv.reader(stream)
+        if (header != columns or window[0] != "window" or frontend[0] != "frontend"
+                or int(window[3]) != len(days) or len(days) < 2
+                or any(len(row) != len(columns) for row in [window, *days, frontend])
+                or any(row[0] != "day" or float(row[6]) <= 0 for row in days)
+                or days[-1][2] != window[2] or frontend[-2:] != [window[2], window[2]]):
+            raise SystemExit("Incomplete performance CSV or inconsistent final date")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--godot", required=True)
@@ -239,6 +262,7 @@ def main():
             warning="Menu music: maintheme",
         )
         session_root = Path(directory) / "session_game"
+        (Path(directory) / "performance.blocker").write_bytes(b"reserved")
         shutil.copytree(ROOT / "tests/fixtures/mini_eu4", session_root)
         modifiers = session_root / "common/static_modifiers/mini.txt"
         source = modifiers.read_text(encoding="utf-8")
@@ -275,6 +299,7 @@ def main():
             env,
             ["AUGUSTUS_CI_SESSION_CHECK_OK"],
         )
+        check_performance_exports(Path(directory))
         static_place = "ERROR: place_template 禁止搬移静态 .gui 子控件，仅允许动态模板或根窗口就地停靠：action"
         with tempfile.TemporaryDirectory(prefix="augustus-ui-") as ui:
             run_step(

@@ -158,7 +158,7 @@ func _document(stock := false) -> Dictionary:
 
 func update_badge() -> void:
 	if _metrics != null and (not session_host.is_started() or not session_host.session.is_debug_enabled()):
-		_stop_metrics()
+		stop_metrics()
 	runtime.view.set_visible("DebugBadge", session_host.session.is_debug_tainted())
 
 func _matches_commit(change: Dictionary) -> bool:
@@ -274,7 +274,7 @@ func _performance(words: PackedStringArray) -> String:
 	if words.size() > 2 or action not in ["on", "off", "reset", "export"]:
 		return tr("AUG_PERF_HELP")
 	if action == "off":
-		_stop_metrics()
+		stop_metrics()
 		return tr("AUG_PERF_OFF")
 	if action != "on" and _metrics == null:
 		return tr("AUG_PERF_NEED_ON")
@@ -287,7 +287,7 @@ func _performance(words: PackedStringArray) -> String:
 			return tr("AUG_PERF_FAILED") % error_string(result.error)
 		return tr("AUG_PERF_SAVED") % result.path
 	if action == "reset":
-		_stop_metrics()
+		stop_metrics()
 	if _metrics == null:
 		var scene := get_tree().current_scene
 		var clock := scene.get_node_or_null("%SpeedControlsBinder") as SpeedControlsBinder if scene != null else null
@@ -295,21 +295,22 @@ func _performance(words: PackedStringArray) -> String:
 			return tr("AUG_PERF_UNAVAILABLE")
 		_metrics = PerformancePanel.new()
 		_metrics.clock = clock
+		_metrics.debug_ended.connect(stop_metrics)
 		_metrics.z_index = -1
-		clock.tree_exiting.connect(_stop_metrics)
+		clock.tree_exiting.connect(stop_metrics)
 		add_child(_metrics)
 	return tr("AUG_PERF_RESET") if action == "reset" else tr("AUG_PERF_ON")
 
 
 func _exit_tree() -> void:
-	_stop_metrics()
+	stop_metrics()
 
 
-func _stop_metrics() -> void:
+func stop_metrics() -> void:
 	if _metrics == null:
 		return
 	session_host.set_performance_metrics_enabled(false)
-	_metrics.clock.tree_exiting.disconnect(_stop_metrics)
+	_metrics.clock.tree_exiting.disconnect(stop_metrics)
 	_metrics.hide()
 	_metrics.set_process(false)
 	_metrics.queue_free()
