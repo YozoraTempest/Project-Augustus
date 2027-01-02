@@ -261,6 +261,7 @@ impl World {
         Ok(())
     }
     pub(crate) fn form_union(&mut self, a: &str, b: &str, date: GameDate) {
+        self.spy_targets_need_review |= !self.espionage.operations.is_empty();
         let old = self.diplomacy.subject(b).map(|s| s.overlord.clone());
         if let Some(t) = old {
             self.diplomacy.annexations.remove(b);
@@ -527,6 +528,16 @@ pub fn resolve_monarch_death_succession(
     input: &SuccessionActorInput,
     date: GameDate,
 ) -> Result<SuccessionPlan, E> {
+    let plan = resolve_succession_in_transaction(w, input, date)?;
+    w.reconcile_spy_targets(date);
+    Ok(plan)
+}
+
+pub(in crate::world) fn resolve_succession_in_transaction(
+    w: &mut World,
+    input: &SuccessionActorInput,
+    date: GameDate,
+) -> Result<SuccessionPlan, E> {
     use SuccessionOutcome::*;
     let t = &input.country;
     if input.monarch.is_none()
@@ -570,6 +581,7 @@ pub fn resolve_monarch_death_succession(
                     .map_err(E::ScriptEffect)?;
                 next.recall_officers(b);
                 next.diplomacy.subjects.remove(b);
+                next.spy_targets_need_review |= !next.espionage.operations.is_empty();
                 next.sync_shared_sight(t, b);
                 if let Some(until) =
                     date.checked_add_months(w.diplomacy_rules.succession.restore_months)
@@ -581,7 +593,7 @@ pub fn resolve_monarch_death_succession(
                 }
             }
             Inherited(_) => {
-                next.absorb_country_provinces(t, b, AbsorptionCause::Inheritance, date)?
+                next.absorb_country_in_transaction(t, b, AbsorptionCause::Inheritance, date)?
             }
             _ => {}
         }
@@ -606,7 +618,9 @@ pub fn resolve_monarch_death_succession(
                 next.change_log.country(D::SUCCESSION | D::DIPLOMACY, b);
             }
         }
-        Inherited(a) => next.absorb_country_provinces(a, t, AbsorptionCause::Inheritance, date)?,
+        Inherited(a) => {
+            next.absorb_country_in_transaction(a, t, AbsorptionCause::Inheritance, date)?
+        }
         _ => {}
     }
     // C1 owns generation, election and the regency role. Existing heirs retain their

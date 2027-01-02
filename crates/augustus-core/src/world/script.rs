@@ -883,6 +883,7 @@ impl World {
                     self.mark_colonial_independence(subject);
                     self.recall_officers(subject);
                     self.diplomacy.subjects.remove(subject);
+                    self.spy_targets_need_review |= !self.espionage.operations.is_empty();
                     self.diplomacy.tributary_overlords.remove(subject);
                     self.diplomacy.annexations.remove(subject);
                     self.reconcile_subject_missionaries(subject);
@@ -1546,6 +1547,7 @@ impl World {
                 return Ok(());
             }
             if previous.is_some() {
+                self.spy_targets_need_review |= !self.espionage.operations.is_empty();
                 self.settle_armies_after_passage_loss([overlord, subject], date);
             }
         } else if let Some(rules) = self.diplomacy_rules.subject_types.get(type_id) {

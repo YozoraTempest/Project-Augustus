@@ -335,7 +335,8 @@ impl World {
         if &fresh != order {
             return Err(Error::Stale);
         }
-        let (candidate, mut staged) = transaction.ok_or(Error::InvalidState)?;
+        let (mut candidate, mut staged) = transaction.ok_or(Error::InvalidState)?;
+        candidate.reconcile_spy_targets(date);
         *self = candidate;
         if let Some(out) = sink {
             for event in staged.drain() {
@@ -912,6 +913,7 @@ impl World {
             return true;
         }
         match &op.effect {
+            E::Agitation { .. } => self.spy_host(&op.target) != op.host,
             E::Claims { beneficiary, .. } => !self.owned_land.contains_key(beneficiary),
             E::Infiltration { war: Some(id) } => self
                 .war_between(&op.actor, &op.target)

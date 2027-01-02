@@ -444,6 +444,7 @@ impl World {
                         .clear_subject_upgrade_effects(p, date, events.as_mut())
                         .map_err(|_| E::ReformPrerequisiteMissing)?;
                     candidate.diplomacy.add_subject(t, p, SubjectKind::Vassal);
+                    candidate.spy_targets_need_review |= !candidate.espionage.operations.is_empty();
                     candidate.reconcile_parliament(p, date, humans, events.as_mut());
                 } else {
                     for id in candidate.owned_land_provinces(p).collect::<Vec<_>>() {

@@ -1020,6 +1020,7 @@ impl World {
                     self.mark_colonial_independence(target);
                     self.recall_officers(target);
                     self.diplomacy.subjects.remove(target);
+                    self.spy_targets_need_review |= !self.espionage.operations.is_empty();
                     self.reconcile_subject_missionaries(target);
                     None
                 };

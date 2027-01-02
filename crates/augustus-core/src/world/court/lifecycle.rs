@@ -228,6 +228,7 @@ impl World {
             successor,
         };
         hooks.after_accession(self, &outcome, date);
+        self.reconcile_spy_targets(date);
         Some(outcome)
     }
 
