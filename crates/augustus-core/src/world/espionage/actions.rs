@@ -969,12 +969,7 @@ impl World {
                         }
                         if before != *amount {
                             let delta = i16::from(*amount) - i16::from(before);
-                            if land_loss {
-                                // 脚本可能已把合计写到下限，终止时仍须满足外交存档范围。
-                                tie.adjust_liberty_delta(delta);
-                            } else {
-                                tie.liberty_delta = tie.liberty_delta.saturating_add(delta);
-                            }
+                            tie.adjust_liberty_delta(delta);
                             self.change_log.country(D::DIPLOMACY, &op.target);
                         }
                     }
