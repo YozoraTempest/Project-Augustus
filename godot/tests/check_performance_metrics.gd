@@ -4,7 +4,7 @@ extends RefCounted
 const Capture := preload("res://scenes/debug/performance_capture.gd")
 
 
-static func run(tree: SceneTree, game: Node, advance: Callable) -> String:
+static func run(tree: SceneTree, game: Node, advance: Callable, save_path: String) -> String:
 	var panel := load("res://scenes/debug/performance_panel.gd") as GDScript
 	if panel._duration(0.0377) != "0.038" or panel._duration(0.0001) != "<0.001":
 		return "Short simulation days must not display as zero"
@@ -26,7 +26,7 @@ static func run(tree: SceneTree, game: Node, advance: Callable) -> String:
 	clock.owner = scene
 	clock.unique_name_in_owner = true
 	clock.setup(null, null)
-	var error := await _exercise(tree, game, console, advance)
+	var error := await _exercise(tree, game, console, advance, save_path)
 	scene.free()
 	if error.is_empty() and (console._metrics != null or not await _wait(tree, game, false)):
 		error = "Capture survived its clock"
@@ -34,7 +34,7 @@ static func run(tree: SceneTree, game: Node, advance: Callable) -> String:
 	return error
 
 
-static func _exercise(tree: SceneTree, game: Node, console: Node, advance: Callable) -> String:
+static func _exercise(tree: SceneTree, game: Node, console: Node, advance: Callable, save_path: String) -> String:
 	_toggle(tree)
 	if not console._line_edit.has_focus():
 		return "F10 did not focus the console"
@@ -68,6 +68,24 @@ static func _exercise(tree: SceneTree, game: Node, console: Node, advance: Calla
 	await console._execute("perf export")
 	if not console._log.get_parsed_text().contains("metrics.csv") or game.session.is_debug_tainted():
 		return "Local performance export failed or tainted the session"
+	# session_load uses this same entry without replacing the scene or clock.
+	if game.load_saved_game(save_path + ".old").is_empty() or console._metrics != panel:
+		return "Rejected load discarded the active performance panel"
+	if game.performance_metrics(false).get("days") != data.days:
+		return "Rejected load lost the current performance samples"
+	var load_error: String = game.load_saved_game(save_path)
+	if not load_error.is_empty() or console._metrics != null or game.performance_metrics(true).enabled:
+		return "Same-scene restore retained the previous performance window: " + load_error
+	console._log.clear()
+	await console._execute("perf export")
+	if console._log.get_parsed_text().contains("metrics.csv"):
+		return "A replaced session could still export stale samples"
+	await console._execute("perf on")
+	if console._metrics == null or not await _wait(tree, game, true):
+		return "Performance capture could not restart after same-scene restore"
+	panel = console._metrics
+	if not await advance.call(1) or game.performance_metrics(false).get("days", 0) == 0:
+		return "Restarted panel did not collect after restore"
 	await console._execute("perf reset")
 	if not await _wait(tree, game, true) or console._metrics == panel:
 		return "Performance reset kept old samples"

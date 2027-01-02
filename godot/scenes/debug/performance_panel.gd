@@ -1,6 +1,8 @@
 # SPDX-License-Identifier: GPL-3.0-only
 extends UiRuntime
 
+signal debug_ended
+
 const Capture := preload("res://scenes/debug/performance_capture.gd")
 const GROUPS := ["regular", "month_start", "new_year"]
 const COLUMNS := ["group", "days", "median", "p95", "peak", "date"]
@@ -90,6 +92,8 @@ func _process(_delta: float) -> void:
 		var data := GameSession.performance_metrics(false)
 		if data.enabled:
 			_display(data)
+		elif not GameSession.session.is_debug_enabled():
+			debug_ended.emit()
 
 
 func _display(data: Dictionary) -> void:
