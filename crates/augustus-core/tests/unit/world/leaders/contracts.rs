@@ -26,14 +26,18 @@ fn catalog() -> ScriptCatalog {
     );
     c
 }
-#[test]
-fn wartime_general_keeps_ties_and_spends_only_when_recruiting() {
+fn war_with_recruitment_prestige() -> World {
     let mut catalog = catalog();
     catalog.on_actions.insert(
         OnAction::LeaderRecruited.key().into(),
         vec![HookAction::Effects(vec![EffectStmt::AddPrestige(1)])],
     );
-    let mut w = war().with_script_catalog(catalog);
+    war().with_script_catalog(catalog)
+}
+
+#[test]
+fn wartime_general_keeps_ties_and_spends_only_when_recruiting() {
+    let mut w = war_with_recruitment_prestige();
     let second = w.split_army("AAA", 1, 3).unwrap();
     assert_eq!(
         w.army_rows()[&1].strength(),
@@ -130,12 +134,7 @@ fn admiral_fleet(country: &str, province: u32, ship: u32) -> Fleet {
 
 #[test]
 fn naval_ai_assigns_in_country_order_and_retries_unfunded_ports() {
-    let mut catalog = catalog();
-    catalog.on_actions.insert(
-        OnAction::LeaderRecruited.key().into(),
-        vec![HookAction::Effects(vec![EffectStmt::AddPrestige(1)])],
-    );
-    let mut w = war().with_script_catalog(catalog);
+    let mut w = war_with_recruitment_prestige();
     w.military_rules.officers.admiral_cost = Some(50);
     w.naval_rules.ships.insert("cutter".into(), cutter());
     w.naval_rules.ports.extend([(1, 5), (2, 5)]);
