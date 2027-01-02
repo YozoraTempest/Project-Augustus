@@ -10,6 +10,7 @@ var clock: SpeedControlsBinder
 var capture := Capture.new()
 var _next_read := 0
 var _card: Control
+var _font_sizes: Dictionary[String, int] = {}
 
 
 func _ready() -> void:
@@ -21,40 +22,55 @@ func _ready() -> void:
 	_card.set_anchors_and_offsets_preset(Control.PRESET_TOP_LEFT)
 	_card.minimum_size_changed.connect(_layout)
 	get_viewport().size_changed.connect(_layout)
-	AppSettings.gui_scale_changed.connect(_layout)
+	AppSettings.gui_scale_changed.connect(_scale_text)
 	GameSession.clock_changed.connect(_receive)
 	_receive()
-	_layout()
+	_scale_text()
+
+
+func _text(slot: String, props: Dictionary = {}) -> Dictionary:
+	_font_sizes[slot] = 0
+	return UiSpec.text(slot, props)
 
 
 func _document() -> Dictionary:
 	var cells := []
 	for column: String in COLUMNS:
-		cells.append(UiSpec.text("head_" + column, {"theme_token": "text.muted",
+		cells.append(_text("head_" + column, {"theme_token": "text.muted",
 			"text": tr("AUG_PERF_" + column.to_upper())}))
 	for group: String in GROUPS:
 		for column: String in COLUMNS:
-			cells.append(UiSpec.text(group + "_" + column, {
+			cells.append(_text(group + "_" + column, {
 				"text": tr("AUG_PERF_" + group.to_upper()) if column == "group" else EMPTY}))
 	return UiSpec.document("native://performance", [UiSpec.panel("metrics", {
 		"theme_token": "panel.card", "padding": [12, 16, 12, 16], "gap": 5, "pass_through": true}, [
-		UiSpec.text("rate", {"theme_token": "text.heading", "text": tr("AUG_PERF_WAIT")}),
-		UiSpec.text("window"),
-		UiSpec.text("dates", {"theme_token": "text.muted"}),
+		_text("rate", {"theme_token": "text.heading", "text": tr("AUG_PERF_WAIT")}),
+		_text("window"),
+		_text("dates", {"theme_token": "text.muted"}),
 		UiSpec.grid("groups", {"columns": COLUMNS.size(), "h_gap": 16, "v_gap": 3}, cells),
-		UiSpec.text("stages"),
-		UiSpec.text("slowest", {"theme_token": "text.muted"}),
-		UiSpec.text("frames", {"theme_token": "positive"}),
-		UiSpec.text("commands", {"text": tr("AUG_PERF_HINT"), "theme_token": "text.muted"}),
+		_text("stages"),
+		_text("slowest", {"theme_token": "text.muted"}),
+		_text("frames", {"theme_token": "positive"}),
+		_text("commands", {"text": tr("AUG_PERF_HINT"), "theme_token": "text.muted"}),
 	])])
+
+
+# Render glyphs at the target size. Only shrink the card if it cannot fit.
+func _scale_text() -> void:
+	for slot: String in _font_sizes:
+		var label := view.get_control(slot) as RichTextLabel
+		if _font_sizes[slot] == 0:
+			_font_sizes[slot] = label.get_theme_font_size("normal_font_size")
+		label.add_theme_font_size_override("normal_font_size", roundi(_font_sizes[slot] * AppSettings.gui_scale))
+	_layout()
 
 
 func _layout() -> void:
 	var viewport := get_viewport_rect().size
-	var extent := _card.get_combined_minimum_size().max(Vector2(540, 1))
+	var extent := _card.get_combined_minimum_size().max(Vector2(540 * AppSettings.gui_scale, 1))
 	var top := minf(92.0, viewport.y * 0.15)
 	var available := (viewport - Vector2(24, top + 12)).max(Vector2.ONE)
-	var factor := minf(AppSettings.gui_scale, minf(available.x / extent.x, available.y / extent.y))
+	var factor := minf(1.0, minf(available.x / extent.x, available.y / extent.y))
 	_card.size = extent
 	_card.scale = Vector2.ONE * factor
 	_card.position = Vector2(viewport.x - extent.x * factor - 12, top)
@@ -106,12 +122,18 @@ func _largest(stages: Dictionary, days: int) -> String:
 	keys.sort_custom(func(a: String, b: String) -> bool: return stages[a] > stages[b])
 	var names := PackedStringArray()
 	for key: String in keys.slice(0, 2):
-		names.append("%s %.1f" % [tr("AUG_PERF_" + key.to_upper()), stages[key]])
+		names.append("%s %s" % [tr("AUG_PERF_" + key.to_upper()), _duration(stages[key])])
 	return "  ·  ".join(names)
 
 
 static func _ms(row: Dictionary, field: String) -> String:
-	return "%.1f" % row[field] if row.days else EMPTY
+	return _duration(row[field]) if row.days else EMPTY
+
+
+static func _duration(ms: float) -> String:
+	if ms > 0.0 and ms < 0.001:
+		return "<0.001"
+	return "%.3f" % ms if ms < 1.0 else "%.1f" % ms
 
 
 static func _date(value: String) -> String:
