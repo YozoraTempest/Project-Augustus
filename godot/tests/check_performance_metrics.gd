@@ -5,6 +5,9 @@ const Capture := preload("res://scenes/debug/performance_capture.gd")
 
 
 static func run(tree: SceneTree, game: Node, advance: Callable) -> String:
+	var panel := load("res://scenes/debug/performance_panel.gd") as GDScript
+	if panel._duration(0.0377) != "0.038" or panel._duration(0.0001) != "<0.001":
+		return "Short simulation days must not display as zero"
 	if not _frames():
 		return "Frame percentiles included the first tick or stale intervals"
 	if game.performance_metrics(false).enabled or game.set_performance_metrics_enabled(true):
