@@ -712,10 +712,7 @@ impl World {
                 let t = c.current.country().ok_or(ScriptError::InvalidScope)?;
                 if let Some(tie) = self.diplomacy.subjects.get_mut(t) {
                     match e {
-                        AddLibertyDesire(n) => {
-                            tie.liberty_delta =
-                                tie.liberty_delta.saturating_add(*n).clamp(-100, 100)
-                        }
+                        AddLibertyDesire(n) => tie.adjust_liberty_delta(*n),
                         AddTariffValue(n) if tie.kind == crate::SubjectKind::Colony => {
                             let base =
                                 self.diplomacy_rules.colony_base_tariff_permille.min(1000) as i32;
@@ -886,6 +883,7 @@ impl World {
                     self.mark_colonial_independence(subject);
                     self.recall_officers(subject);
                     self.diplomacy.subjects.remove(subject);
+                    self.spy_targets_need_review |= !self.espionage.operations.is_empty();
                     self.diplomacy.tributary_overlords.remove(subject);
                     self.diplomacy.annexations.remove(subject);
                     self.reconcile_subject_missionaries(subject);
@@ -1047,6 +1045,7 @@ impl World {
                     if !removed {
                         return Ok(());
                     }
+                    self.spy_targets_need_review |= !self.espionage.operations.is_empty();
                 } else {
                     if matches!(e, AddPermanentClaim(_)) {
                         self.diplomacy
@@ -1549,6 +1548,7 @@ impl World {
                 return Ok(());
             }
             if previous.is_some() {
+                self.spy_targets_need_review |= !self.espionage.operations.is_empty();
                 self.settle_armies_after_passage_loss([overlord, subject], date);
             }
         } else if let Some(rules) = self.diplomacy_rules.subject_types.get(type_id) {

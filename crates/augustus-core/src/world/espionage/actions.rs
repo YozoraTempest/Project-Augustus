@@ -8,6 +8,13 @@ use crate::{
 };
 use std::{cell::LazyCell, collections::BTreeMap};
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum CovertReview {
+    Daily,
+    Monthly,
+    TargetChange,
+}
+
 impl From<crate::DiplomacyError> for SpyError {
     fn from(_: crate::DiplomacyError) -> Self {
         Self::Script
@@ -328,7 +335,8 @@ impl World {
         if &fresh != order {
             return Err(Error::Stale);
         }
-        let (candidate, mut staged) = transaction.ok_or(Error::InvalidState)?;
+        let (mut candidate, mut staged) = transaction.ok_or(Error::InvalidState)?;
+        candidate.reconcile_spy_targets(date);
         *self = candidate;
         if let Some(out) = sink {
             for event in staged.drain() {
@@ -882,19 +890,98 @@ impl World {
         }
     }
 
+    pub(super) fn end_invalidated_operations(&mut self, date: GameDate) {
+        self.review_covert_operations(date, CovertReview::TargetChange);
+    }
+
+    pub(in crate::world) fn end_replaced_covert_operations(&mut self, tag: &str, date: GameDate) {
+        let ended = self
+            .espionage
+            .operations
+            .extract_if(.., |_, op| {
+                op.actor == tag
+                    || op.target == tag
+                    || op.host == tag
+                    || matches!(&op.effect, E::Claims { beneficiary, .. } if beneficiary == tag)
+            })
+            .collect();
+        self.process_covert_operations(ended, date, CovertReview::TargetChange);
+    }
+
     pub(in crate::world) fn settle_covert_operations(&mut self, date: GameDate, monthly: bool) {
+        // 吞并和定时事件可能已移交宗属。常规结算删行前，先按原关系和存续宣称结清。
+        self.reconcile_spy_targets(date);
+        self.review_covert_operations(
+            date,
+            if monthly {
+                CovertReview::Monthly
+            } else {
+                CovertReview::Daily
+            },
+        );
+    }
+
+    fn prune_revoked_claims(&self, op: &mut CovertOperation) {
+        if let E::Claims {
+            beneficiary,
+            provinces,
+        } = &mut op.effect
+        {
+            provinces.retain(|&p| self.diplomacy.has_claim(beneficiary, p));
+        }
+    }
+
+    fn lost_covert_target(&self, op: &CovertOperation) -> bool {
+        if [&op.actor, &op.target, &op.host]
+            .into_iter()
+            .any(|tag| !self.owned_land.contains_key(tag))
+        {
+            return true;
+        }
+        match &op.effect {
+            E::Agitation { .. } => self.spy_host(&op.target) != op.host,
+            E::Claims {
+                beneficiary,
+                provinces,
+            } => provinces.is_empty() || !self.owned_land.contains_key(beneficiary),
+            E::Infiltration { war: Some(id) } => self
+                .war_between(&op.actor, &op.target)
+                .is_none_or(|war| war.id() != *id),
+            _ => false,
+        }
+    }
+
+    fn review_covert_operations(&mut self, date: GameDate, review: CovertReview) {
         if self.espionage.operations.is_empty() {
             return;
         }
-        let operations = std::mem::take(&mut self.espionage.operations);
+        let targets_changed = review == CovertReview::TargetChange;
+        let mut operations = std::mem::take(&mut self.espionage.operations);
+        if targets_changed {
+            // 只结清失去端点的行动，保留其他行动对同省宣称的引用。
+            let ended = operations
+                .extract_if(.., |_, op| {
+                    self.prune_revoked_claims(op);
+                    self.lost_covert_target(op)
+                })
+                .collect();
+            self.espionage.operations = operations;
+            operations = ended;
+        }
+        self.process_covert_operations(operations, date, review);
+    }
+
+    fn process_covert_operations(
+        &mut self,
+        operations: BTreeMap<u64, CovertOperation>,
+        date: GameDate,
+        review: CovertReview,
+    ) {
+        let targets_changed = review == CovertReview::TargetChange;
         let rules = self.espionage.rules;
         for (id, mut op) in operations {
-            if let E::Claims {
-                beneficiary,
-                provinces,
-            } = &mut op.effect
-            {
-                provinces.retain(|&p| self.diplomacy.has_claim(beneficiary, p));
+            if !targets_changed {
+                self.prune_revoked_claims(&mut op);
             }
             let mut retain = op.expires_on > date && self.valid_covert_operation(&op);
             match &mut op.effect {
@@ -902,13 +989,15 @@ impl World {
                     amount,
                     winding_down,
                 } => {
+                    let inherited = targets_changed
+                        && self.diplomacy.transferred_subjects.get(&op.target) == Some(&op.host);
                     if let Some(tie) = self
                         .diplomacy
                         .subjects
                         .get_mut(&op.target)
-                        .filter(|s| s.overlord == op.host)
+                        .filter(|s| inherited || s.overlord == op.host)
                     {
-                        if !retain && !*winding_down && *amount > 0 {
+                        if !targets_changed && !retain && !*winding_down && *amount > 0 {
                             *winding_down = true;
                             let months = amount.div_ceil(rules.agitation_per_month.max(1));
                             op.expires_on =
@@ -918,7 +1007,7 @@ impl World {
                         let before = *amount;
                         if !retain {
                             *amount = 0
-                        } else if monthly && date > op.started_on {
+                        } else if review == CovertReview::Monthly && date > op.started_on {
                             *amount = if *winding_down {
                                 amount.saturating_sub(rules.agitation_per_month.max(1))
                             } else {
@@ -929,9 +1018,8 @@ impl World {
                             retain = !*winding_down || *amount > 0;
                         }
                         if before != *amount {
-                            tie.liberty_delta = tie
-                                .liberty_delta
-                                .saturating_add(i16::from(*amount) - i16::from(before));
+                            let delta = i16::from(*amount) - i16::from(before);
+                            tie.adjust_liberty_delta(delta);
                             self.change_log.country(D::DIPLOMACY, &op.target);
                         }
                     }
@@ -941,6 +1029,14 @@ impl World {
                     provinces,
                 } if !retain => {
                     for &p in provinces.iter() {
+                        if targets_changed
+                            && self.espionage.operations.values().any(|other| {
+                                matches!(&other.effect, E::Claims { beneficiary: owner, provinces }
+                                    if owner == beneficiary && provinces.contains(&p))
+                            })
+                        {
+                            continue;
+                        }
                         if !self.diplomacy.has_permanent_claim(beneficiary, p)
                             && let Some(claims) = self.diplomacy.claims.get_mut(beneficiary)
                         {

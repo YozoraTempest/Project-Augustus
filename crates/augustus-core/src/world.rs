@@ -334,6 +334,7 @@ pub struct World {
     subject_upgrade_ties: BTreeMap<String, BTreeSet<String>>,
     next_opinion_expiry: Option<crate::GameDate>,
     pub(crate) espionage: Shared<crate::espionage::EspionageState>,
+    spy_targets_need_review: bool,
     improve_relation_bonuses: Shared<BTreeMap<(String, String), i32>>,
     diplomat_travel: Option<Shared<diplomacy::DiplomatTravel>>,
     // Debug-only runtime toggle. It is intentionally outside SavedGame so saves stay compatible.
@@ -700,6 +701,7 @@ impl World {
             subject_upgrade_ties: BTreeMap::new(),
             next_opinion_expiry: None,
             espionage: Shared::default(),
+            spy_targets_need_review: false,
             improve_relation_bonuses: Shared::default(),
             diplomat_travel: None,
             yesman: false,

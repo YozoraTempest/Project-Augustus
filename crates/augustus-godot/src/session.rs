@@ -344,10 +344,37 @@ impl AugustusSession {
         if enabled {
             self.debug_history.get_or_insert_with(Default::default);
         } else {
+            if let Some(runtime) = &mut self.runtime {
+                runtime.enable_metrics(false);
+            }
             self.stop_debug_ipc();
             self.debug_history = None;
             self.debug_country_event_cursor = 0;
         }
+    }
+
+    #[func]
+    fn set_performance_metrics_enabled(&mut self, enabled: bool) -> bool {
+        self.debug_enabled
+            && self.room.is_none()
+            && self
+                .runtime
+                .as_mut()
+                .is_some_and(|runtime| runtime.enable_metrics(enabled))
+    }
+
+    #[func]
+    fn performance_metrics(&self, include_samples: bool) -> VarDictionary {
+        if self.debug_enabled
+            && self.room.is_none()
+            && let Some(snapshot) = self
+                .runtime
+                .as_ref()
+                .and_then(|runtime| runtime.metrics_snapshot(include_samples))
+        {
+            return json_dict(&snapshot);
+        }
+        json_dict(&json!({"enabled":false}))
     }
 
     #[func]
@@ -1450,7 +1477,7 @@ impl AugustusSession {
                     && self.player_country.is_some()
                     && (paused || self.can_manage_time())
             {
-                runtime.notify(move |s| s.set_paused(paused))
+                runtime.notify(move |s| s.set_paused(paused));
             }
         }
     }
@@ -1845,7 +1872,7 @@ impl AugustusSession {
                     && self.player_country.is_some()
                     && (paused || self.can_manage_time())
             {
-                runtime.notify(move |state| state.set_paused(paused))
+                runtime.notify(move |state| state.set_paused(paused));
             }
             return;
         }

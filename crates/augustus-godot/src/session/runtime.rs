@@ -24,6 +24,7 @@ use crate::{
     save::SaveFile,
 };
 
+mod metrics;
 pub(super) mod network;
 use network::{Notices, Pending, RuntimeDriver};
 
@@ -47,6 +48,7 @@ pub(super) enum Receipt {
 }
 
 pub(super) struct State {
+    metrics: Option<metrics::Recorder>,
     pub world: OpeningWorld,
     pub simulation: Simulation,
     pub player: Option<String>,
@@ -86,6 +88,7 @@ impl State {
             failure: None,
             events: EventSink::for_commit(),
             debug_cursor,
+            metrics: None,
             manual_step: false,
         })
     }
@@ -114,16 +117,20 @@ impl State {
         if !Host::day_due(&self.simulation) {
             return Ok(0);
         }
-        Ok(host
-            .seal_local(
+        let mut seal = || {
+            host.seal_local(
                 self.world.state_mut(),
                 &mut self.simulation,
                 vec![],
                 true,
                 Some(&mut self.events),
-            )?
-            .1
-            .days)
+            )
+        };
+        let result = match &mut self.metrics {
+            Some(recorder) => recorder.seal(seal),
+            None => seal(),
+        };
+        Ok(result?.1.days)
     }
 
     pub(super) fn set_paused(&mut self, paused: bool) {
@@ -417,6 +424,7 @@ struct Work {
 
 /// 命令使用一条 FIFO，已提交结果在独立邮箱里合并；渲染线程只尝试领取邮箱。
 pub(super) struct Runtime {
+    metrics: Option<metrics::Shared>,
     sender: Sender<Work>,
     published: Arc<Mutex<Published>>,
     stop: Arc<AtomicBool>,
@@ -439,6 +447,7 @@ impl Runtime {
             sender,
             published,
             stop,
+            metrics: None,
             worker: Some(worker),
         })
     }
@@ -470,14 +479,14 @@ impl Runtime {
         )
     }
 
-    pub(super) fn notify(&self, action: impl FnOnce(&mut State) + Send + 'static) {
-        let _ = self.send(
+    pub(super) fn notify(&self, action: impl FnOnce(&mut State) + Send + 'static) -> bool {
+        self.send(
             false,
             Box::new(move |state| {
                 action(state);
                 Box::new(|_| {})
             }),
-        );
+        )
     }
 
     /// 兼容直接调用原生同步 API 的工具；日常帧从不调用此方法。
@@ -606,5 +615,8 @@ fn run(mut state: State, receiver: Receiver<Work>, output: &Mutex<Published>, st
             retired
         };
         drop(retired);
+        if let Some(recorder) = &mut state.metrics {
+            recorder.published(before.0, after.0, state.suspended || after.1);
+        }
     }
 }

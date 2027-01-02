@@ -121,6 +121,7 @@ impl World {
         }
         tie.upgrades.insert(id.into());
         candidate.mark_subject_upgrade_changed(overlord, subject);
+        candidate.reconcile_spy_targets(date);
         *self = candidate;
         if let Some(sink) = sink {
             for event in events.drain() {
@@ -166,7 +167,9 @@ impl World {
         sink: Option<&mut EventSink>,
     ) -> Result<(), SubjectUpgradeError> {
         self.quote_revoke_subject_upgrade(overlord, subject, id)?;
-        Ok(self.remove_subject_upgrades(subject, Some(id), date, humans, sink)?)
+        self.remove_subject_upgrades(subject, Some(id), date, humans, sink)?;
+        self.reconcile_spy_targets(date);
+        Ok(())
     }
 
     /// Runs removal effects while the old relationship still resolves both script scopes.
@@ -176,9 +179,12 @@ impl World {
         date: GameDate,
         sink: Option<&mut EventSink>,
     ) -> Result<(), SubjectUpgradeError> {
-        Ok(self.clear_subject_upgrade_effects(subject, date, sink)?)
+        self.clear_subject_upgrade_effects(subject, date, sink)?;
+        self.reconcile_spy_targets(date);
+        Ok(())
     }
 
+    // 外层条约、决议或继承还可能恢复原关系或宣称，由外层提交时复核。
     pub(in crate::world) fn clear_subject_upgrade_effects(
         &mut self,
         subject: &str,

@@ -87,6 +87,8 @@ godot --headless --path godot --editor --import
 godot --path godot -- --game-dir "<EU4_DIR>"
 ```
 
+单机调试时可在启动命令末尾加 `-- --debug`，进局后按 F10，输入 `perf` 查看日结、年度用时和帧间隔。已有 `--` 时只需在后面加 `--debug`。见[性能面板与 CSV 导出](docs/性能面板.md)。
+
 ### 无头 CLI 与独立专用服务端
 
 ```bash

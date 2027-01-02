@@ -894,7 +894,7 @@ impl World {
         ducats_loans: u32,
         date: GameDate,
     ) -> Result<GameDate, TreatyError> {
-        self.make_peace_observed(
+        let truce_until = self.make_peace_observed(
             None,
             (offerer, target),
             &[],
@@ -905,7 +905,9 @@ impl World {
             },
             (date, None),
             None,
-        )
+        )?;
+        self.reconcile_spy_targets(date);
+        Ok(truce_until)
     }
 
     /// 返回当前世界内发给指定国家的待答复条款。客户端只持有自己收到的提议。
@@ -2015,6 +2017,8 @@ impl World {
             self.war_state.remove(scope.war_id);
             self.naval.blockade_participation.remove(&scope.war_id);
         }
+        // 白和也可能使战时渗透失效。等条约及其钩子完成后按最终参战关系判断。
+        self.spy_targets_need_review |= !self.espionage.operations.is_empty();
         self.prune_defender_calls(date);
         self.settle_port_stocks(stocks);
         // 历史战争中的宗属双方可能都没有签字；另和时只恢复退出组与敌方的共享视野。

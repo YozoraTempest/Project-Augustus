@@ -20,6 +20,7 @@ pub(super) struct Batch {
     pub(super) patrols: TradePatrols,
     nodes: Vec<Node>,
     accounts: Vec<Account>,
+    subject_inputs: BTreeSet<usize>,
     pub(super) regions: crate::world::trade_companies::RegionCache,
 }
 
@@ -86,6 +87,7 @@ impl Batch {
             revision: world.change_log.revision,
             regions: crate::world::trade_companies::RegionCache::new(world),
             patrols: world.trade_patrols_by_node(),
+            subject_inputs: world.conditional_subject_traders(),
             nodes,
             accounts: (0..world.countries.keys().len())
                 .map(|_| Account::default())
@@ -191,9 +193,10 @@ impl Batch {
     }
 
     fn scripted(&self, world: &World, actor: usize) -> bool {
-        *self.accounts[actor]
-            .scripted
-            .get_or_init(|| world.has_scripted_trade_inputs(world.countries.at(actor).tag()))
+        *self.accounts[actor].scripted.get_or_init(|| {
+            self.subject_inputs.contains(&actor)
+                || world.has_scripted_trade_inputs(world.countries.at(actor).tag())
+        })
     }
 
     fn source(&self, world: &World, id: &str, local: bool) -> &Source {
@@ -416,7 +419,11 @@ impl Batch {
     ) -> BTreeSet<usize> {
         let graph = world.trade_graph();
         let mut affected = BTreeSet::new();
-        if let Some(actor) = country {
+        // 公司分母还可能读取本批未单独报价的其他节点省份。
+        for actor in country
+            .into_iter()
+            .chain(self.subject_inputs.iter().copied())
+        {
             regions.extend(
                 world
                     .companies
@@ -477,6 +484,10 @@ impl Batch {
         let mut affected = self.affected_sources(world, country, &mut regions);
         affected.extend(direct);
         if let Some(actor) = country {
+            self.accounts[actor] = Account::default();
+        }
+        // 份额查询可以只读护航国的全国倍率，不一定留下该国的省权或报价。
+        for &actor in &self.subject_inputs {
             self.accounts[actor] = Account::default();
         }
         for region in regions {
@@ -861,12 +872,70 @@ fn trade_key(key: ModifierKey) -> bool {
             | PlacedMerchantPowerModifier
             | CaravanPower
             | TradeSteering
+            | EmbargoEfficiency
             | PrivateerEfficiency
             | GlobalShipTradePower
     )
 }
 
 impl World {
+    /// 属国奖励在属国作用域求值，FROM 为宗主。只登记可能受益的国家，
+    /// 不用当前条件真假推断下一次提交后是否仍能复用。
+    fn conditional_subject_traders(&self) -> BTreeSet<usize> {
+        use crate::script::TriggerExpr;
+        let mut actors = BTreeSet::new();
+        let mut blockade = false;
+        let mut record = |tag: &str, key: ModifierKey, conditions: &[TriggerExpr]| {
+            if conditions.is_empty() || conditions.contains(&TriggerExpr::Always(true)) {
+                return;
+            }
+            if trade_key(key) {
+                actors.extend(self.countries.offset(tag));
+            } else if key == ModifierKey::BlockadeEfficiency
+                && self.war_state.by_country.contains_key(tag)
+            {
+                blockade = true;
+            }
+        };
+        let ties = self
+            .diplomacy
+            .subjects
+            .iter()
+            .map(|(tag, tie)| (tag, &tie.overlord, tie.script_type_id()))
+            .chain(
+                self.diplomacy
+                    .tributary_overlords
+                    .iter()
+                    .map(|(tag, owner)| (tag, owner, "tributary_state")),
+            );
+        for (subject, owner, ty) in ties {
+            if let Some(pair) = self.economy_rules.subject_benefits.get(ty) {
+                for (tag, side) in [(subject, &pair.subject), (owner, &pair.overlord)] {
+                    for bonus in side.values().filter(|b| b.unconditional == 0) {
+                        for &key in bonus.values.keys() {
+                            record(tag, key, &bonus.conditions);
+                        }
+                    }
+                }
+            }
+            if let Some(conditions) = self.economy_rules.subject_nation_by_type.get(ty) {
+                for &(key, _) in &self.colony_rules.subject_nation_modifiers {
+                    record(subject, key, conditions);
+                }
+            }
+        }
+        // 封锁预算在同海区敌对港口间分配，受影响的省主可以是其他参战国。
+        if blockade {
+            actors.extend(
+                self.war_state
+                    .by_country
+                    .keys()
+                    .filter_map(|tag| self.countries.offset(tag)),
+            );
+        }
+        actors
+    }
+
     /// 改革和特权的条件可引用其他国家。存在这类输入时，每次提交均重估所在节点。
     fn has_scripted_trade_inputs(&self, tag: &str) -> bool {
         if let Some(government) = self.government(tag)
@@ -921,3 +990,7 @@ impl World {
         })
     }
 }
+
+#[cfg(test)]
+#[path = "../../../tests/unit/world/trade/subject.rs"]
+mod tests;

@@ -458,6 +458,13 @@ def check_orphan_gameplay_scripts(errors: list[str]) -> int:
 
 # These uses are local platform integration, Steam metadata, or project files.
 LOCAL_FILE_ACCESS = {
+    ("godot/scenes/debug/performance_capture.gd", "export_csv"): (
+        # One new project-owned directory per export, never a caller-supplied path.
+        'var path := "user://performance/%s-%d" % [Time.get_datetime_string_from_system().replace(":", "-"), Time.get_ticks_usec()] '
+        'error = DirAccess.make_dir_absolute(path) if error != OK: return {"error": error} '
+        'var file_name := path.path_join("metrics.csv") var file := FileAccess.open(file_name, FileAccess.WRITE) '
+        'if file == null: error = FileAccess.get_open_error()',
+    ),
     ("godot/autoload/game_session.gd", "game_directory"): (
         # Windows native window icon, not an in-game asset.
         'var icon := value.path_join("assets/icon.ico") '
@@ -553,6 +560,18 @@ def file_access_violations(relative: str, text: str) -> Iterable[tuple[int, str]
 
 
 def check_file_access(errors: list[str]) -> int:
+    # This narrow write permit must reject path substitution, reads and reuse.
+    export = "godot/scenes/debug/performance_capture.gd"
+    permit, = LOCAL_FILE_ACCESS[export, "export_csv"]
+    for unsafe in (
+        permit.replace("user://performance/", "user://"),
+        permit.replace("FileAccess.WRITE", "FileAccess.READ"),
+        permit.replace("FileAccess.open(file_name,", "FileAccess.open(input,"),
+        permit.replace("DirAccess.make_dir_absolute(path)", "OK"),
+        permit + "\n    " + permit,
+    ):
+        if not any(file_access_violations(export, "func export_csv(input):\n    " + unsafe)):
+            errors.append(f"{export}: performance CSV permit accepted an unsafe write or read")
     files = iter_files("godot", {".gd"})
     for path in files:
         relative = rel(path)

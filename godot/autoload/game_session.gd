@@ -310,7 +310,7 @@ func _poll_simulation() -> void:
 			print(event.message)
 			if event.get("terminal", false):
 				room_error = event.message
-				_cancel_runtime_receipts()
+				_clear_runtime_bindings()
 			if is_started():
 				if multiplayer_notice.has_connections():
 					multiplayer_notice.emit(event)
@@ -333,7 +333,10 @@ func _await_runtime(queued: Dictionary) -> Dictionary:
 	return {}
 
 
-func _cancel_runtime_receipts() -> void:
+func _clear_runtime_bindings() -> void:
+	# A successful session load can replace the runtime without replacing the HUD.
+	if _debug_console != null:
+		_debug_console.stop_metrics()
 	_runtime_replied.emit(-1, {
 		"ok": false, "code": "session.closed", "error_code": "session.closed",
 		"message": tr("AUG_SESSION_ENDED"), "outcome": {},
@@ -744,7 +747,7 @@ func finish_opening(directory: String) -> String:
 
 func _complete_opening(directory: String, error: String) -> String:
 	if error.is_empty():
-		_cancel_runtime_receipts()
+		_clear_runtime_bindings()
 		_loaded = true
 		game_directory = directory
 		active_mods = session.get_active_mods()
@@ -767,7 +770,7 @@ func save_game(path: String, compressed := false) -> String:
 func load_saved_game(path: String) -> String:
 	var error := session.load_saved_game(ProjectSettings.globalize_path(path))
 	if error.is_empty():
-		_cancel_runtime_receipts()
+		_clear_runtime_bindings()
 		_scene_suspended = get_tree().paused
 		error = backend.start_simulation_runtime(_scene_suspended)
 		if not error.is_empty():
@@ -999,7 +1002,7 @@ func clear_game() -> void:
 		bookmark_index = -1
 		applied_bookmark = -1
 		requested_date = ""
-	_cancel_runtime_receipts()
+	_clear_runtime_bindings()
 	if _debug_console != null:
 		_debug_console.update_badge()
 	_refresh_forest_ownership()
@@ -1029,6 +1032,18 @@ func mount_debug_console() -> CanvasLayer:
 		_debug_console.session_host = self
 		add_child(_debug_console)
 	return _debug_console
+
+
+func set_performance_metrics_enabled(enabled: bool) -> bool:
+	if not is_started() or not session.is_debug_enabled() or session.is_network_game():
+		return false
+	return session.set_performance_metrics_enabled(enabled)
+
+
+func performance_metrics(include_samples: bool) -> Dictionary:
+	if not is_started() or not session.is_debug_enabled() or session.is_network_game():
+		return {"enabled": false}
+	return session.performance_metrics(include_samples)
 
 
 func exec_debug_line(line: String) -> Dictionary:

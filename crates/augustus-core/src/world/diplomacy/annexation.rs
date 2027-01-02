@@ -56,6 +56,18 @@ impl World {
         cause: AbsorptionCause,
         date: GameDate,
     ) -> Result<(), E> {
+        self.absorb_country_in_transaction(overlord, subject, cause, date)?;
+        self.reconcile_spy_targets(date);
+        Ok(())
+    }
+
+    pub(crate) fn absorb_country_in_transaction(
+        &mut self,
+        overlord: &str,
+        subject: &str,
+        cause: AbsorptionCause,
+        date: GameDate,
+    ) -> Result<(), E> {
         if overlord == subject
             || self.owned_land_provinces(overlord).next().is_none()
             || self.owned_land_provinces(subject).next().is_none()
@@ -472,7 +484,7 @@ impl World {
                 && !self.diplomacy.subject_group_contains(overlord, &subject)
             {
                 self.recall_officers(&subject);
-                self.diplomacy.subjects.get_mut(&subject).unwrap().overlord = overlord.to_owned();
+                self.transfer_subject_overlord(&subject, overlord);
                 if self.diplomacy.senior_union_with(overlord, &subject) {
                     self.bind_shared_monarch(overlord, &subject);
                 }

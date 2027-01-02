@@ -677,3 +677,117 @@ msgstr "Shift-click to assault the breach for {cost} military power. Infantry wi
 
 msgid "AUG_ASSAULT_ACTIVE"
 msgstr "Infantry are assaulting the fort."
+
+msgid "AUG_PERF_BUTTON"
+msgstr "Perf"
+
+msgid "AUG_PERF_HELP"
+msgstr "perf toggles the panel. Commands: perf on, perf off, perf reset, perf export."
+
+msgid "AUG_PERF_ON"
+msgstr "Performance panel on. Close the console to play. Use perf reset or perf export."
+
+msgid "AUG_PERF_OFF"
+msgstr "Performance panel off. Samples cleared."
+
+msgid "AUG_PERF_RESET"
+msgstr "Performance capture restarting with an empty window."
+
+msgid "AUG_PERF_NEED_ON"
+msgstr "Run perf on before resetting or exporting."
+
+msgid "AUG_PERF_UNAVAILABLE"
+msgstr "Start a local debug game and wait for the clock to appear."
+
+msgid "AUG_PERF_FAILED"
+msgstr "Could not write performance CSV (%s)."
+
+msgid "AUG_PERF_SAVED"
+msgstr "Saved performance CSV to %s"
+
+msgid "AUG_PERF_WAIT"
+msgstr "Waiting for performance capture…"
+
+msgid "AUG_PERF_WAIT_FRAMES"
+msgstr "Waiting for frame intervals…"
+
+msgid "AUG_PERF_RATE"
+msgstr "%s days/s    ·    %d days    ·    %s"
+
+msgid "AUG_PERF_PAUSED"
+msgstr "Paused"
+
+msgid "AUG_PERF_RUNNING"
+msgstr "Running"
+
+msgid "AUG_PERF_PARTIAL"
+msgstr "Under 365 days"
+
+msgid "AUG_PERF_YEAR"
+msgstr "Last 365 days"
+
+msgid "AUG_PERF_WINDOW"
+msgstr "%s    %.3f s elapsed    ·    %.2f s paused"
+
+msgid "AUG_PERF_DATES"
+msgstr "Published %s    Received %s    HUD %s"
+
+msgid "AUG_PERF_GROUP"
+msgstr "Day (ms)"
+
+msgid "AUG_PERF_DAYS"
+msgstr "Count"
+
+msgid "AUG_PERF_MEDIAN"
+msgstr "Median"
+
+msgid "AUG_PERF_P95"
+msgstr "P95"
+
+msgid "AUG_PERF_PEAK"
+msgstr "Max"
+
+msgid "AUG_PERF_DATE"
+msgstr "Peak date"
+
+msgid "AUG_PERF_REGULAR"
+msgstr "Regular"
+
+msgid "AUG_PERF_MONTH_START"
+msgstr "Month start"
+
+msgid "AUG_PERF_NEW_YEAR"
+msgstr "Jan 1"
+
+msgid "AUG_PERF_TOTAL"
+msgstr "Top stages (ms)    %s"
+
+msgid "AUG_PERF_SLOW"
+msgstr "Peak %s (ms)    %s"
+
+msgid "AUG_PERF_SCRIPT"
+msgstr "Script"
+
+msgid "AUG_PERF_DOMESTIC"
+msgstr "Domestic"
+
+msgid "AUG_PERF_WAR"
+msgstr "War"
+
+msgid "AUG_PERF_PEACE"
+msgstr "Peace"
+
+msgid "AUG_PERF_PREPARE"
+msgstr "Prepare"
+
+msgid "AUG_PERF_OTHER"
+msgstr "Other"
+
+msgid "AUG_PERF_PUBLISH"
+msgstr "Publish"
+
+msgid "AUG_PERF_FRAMES"
+msgstr "Frame gaps (%d)    P95 %.2f ms    P99 %.2f ms"
+
+msgid "AUG_PERF_HINT"
+msgstr "HUD text only, not GPU time    ·    perf reset / perf export"
