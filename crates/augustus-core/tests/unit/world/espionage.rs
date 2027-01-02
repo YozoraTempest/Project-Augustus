@@ -1324,3 +1324,165 @@ fn discontent_debits_only_the_active_government_asset() {
         assert_eq!(w.country("BBB").unwrap().legitimacy_milli, legitimacy);
     }
 }
+
+fn espionage_decisions() -> World {
+    use crate::script::{DecisionDef, EffectStmt as E, ScopeRef, ScriptCatalog, TriggerExpr};
+    let mut catalog = ScriptCatalog::default();
+    let cede = |tag: &str| {
+        E::Scope(
+            ScopeRef::ProvinceId(2),
+            vec![E::CedeProvince(ScopeRef::CountryTag(tag.into()))],
+        )
+    };
+    let form = E::ChangeTag("BBB".into());
+    for (id, effect) in [
+        ("lose", vec![cede("AAA")]),
+        ("revive", vec![cede("BBB")]),
+        ("round_trip", vec![cede("AAA"), cede("BBB")]),
+        ("form", vec![cede("AAA"), form.clone()]),
+        (
+            "fail",
+            vec![
+                cede("AAA"),
+                form,
+                E::InvalidGovernmentEffect("broken".into()),
+            ],
+        ),
+    ] {
+        catalog.decisions.insert(
+            id.into(),
+            DecisionDef {
+                id: id.into(),
+                title_key: String::new(),
+                desc_key: String::new(),
+                major: false,
+                potential: TriggerExpr::Always(true),
+                allow: TriggerExpr::Always(true),
+                effect,
+                ai_will_do: Default::default(),
+            },
+        );
+    }
+    world().with_script_catalog(catalog)
+}
+
+fn decide(id: &str) -> Command {
+    Command::EnactDecision {
+        country: "CCC".into(),
+        decision_id: id.into(),
+    }
+}
+
+#[test]
+fn landless_spies_only_retire_at_a_successful_command_boundary() {
+    let opening = espionage_decisions();
+    let mut w = opening.clone();
+    let date = day(1).checked_add_days(2).unwrap();
+    let ab = NetworkKey::new("AAA", "BBB");
+    w.adjust_spy_network(&ab, 12345).unwrap();
+    let slot = w
+        .start_spy_mission("AAA", "BBB", BuildSpyNetwork, day(1))
+        .unwrap();
+    let before = w.clone();
+    let mut same = w.clone();
+    same.execute(decide("round_trip"), date).unwrap();
+    assert!(same.is_playable_country("BBB"));
+    assert_eq!(same.spy_network(&ab), before.spy_network(&ab));
+    assert_eq!(same.spy_slot("AAA", "BBB", BuildSpyNetwork), Some(slot));
+    assert_eq!(same.covert_revision("AAA"), before.covert_revision("AAA"));
+
+    w.execute(decide("lose"), date).unwrap();
+    assert!(!w.is_playable_country("BBB"));
+    let sim = Simulation::new(date);
+    let mut resumed = crate::SavedGame::capture(&w, &sim, "AAA")
+        .restore(&opening)
+        .unwrap()
+        .world;
+    for state in [&mut w, &mut resumed] {
+        state.execute(decide("revive"), date).unwrap();
+        assert!(state.is_playable_country("BBB"));
+        assert_ne!(
+            state.country_instance("BBB"),
+            before.country_instance("BBB")
+        );
+        assert!(state.capture_espionage().networks.is_empty());
+        assert_eq!(state.spy_slot("AAA", "BBB", BuildSpyNetwork), None);
+        assert_eq!(
+            state.covert_revision("AAA"),
+            before.covert_revision("AAA") + 2
+        );
+        assert_eq!(
+            state.diplomacy.diplomat_pool("AAA").tasks()[slot],
+            DiplomatTask::Returning {
+                arrives_on: date.checked_add_days(crate::DIPLOMAT_RETURN_DAYS).unwrap(),
+            }
+        );
+    }
+    assert_eq!(before.spy_network(&ab).balance_milli, 12345);
+}
+
+#[test]
+fn landless_spies_follow_the_surviving_identity_and_roll_back_with_effects() {
+    let mut w = espionage_decisions();
+    let date = day(1);
+    for (actor, target, value) in [
+        ("AAA", "BBB", 1000),
+        ("BBB", "AAA", 2000),
+        ("AAA", "CCC", 3000),
+        ("CCC", "AAA", 4000),
+    ] {
+        w.adjust_spy_network(&NetworkKey::new(actor, target), value)
+            .unwrap();
+        w.start_spy_mission(actor, target, BuildSpyNetwork, date)
+            .unwrap();
+    }
+    let before = serde_json::to_value(w.capture_espionage()).unwrap();
+    assert!(w.execute(decide("fail"), date).is_err());
+    assert_eq!(serde_json::to_value(w.capture_espionage()).unwrap(), before);
+    assert!(w.is_playable_country("BBB"));
+    assert!(w.identity_events().is_empty());
+    w.execute(decide("form"), date).unwrap();
+    assert!(w.was_tag("BBB", "CCC"));
+    assert_eq!(w.capture_espionage().networks.len(), 2);
+    assert_eq!(w.capture_espionage().assignments.len(), 2);
+    for (actor, target, value) in [("AAA", "BBB", 3000), ("BBB", "AAA", 4000)] {
+        assert_eq!(
+            w.spy_network(&NetworkKey::new(actor, target)).balance_milli,
+            value
+        );
+        assert!(w.spy_slot(actor, target, BuildSpyNetwork).is_some());
+    }
+}
+
+#[test]
+fn landless_spies_leave_returning_and_reassigned_diplomats_alone() {
+    let mut w = espionage_decisions();
+    let mut slots = Vec::new();
+    for actor in ["AAA", "CCC"] {
+        let slot = w
+            .start_spy_mission(actor, "BBB", BuildSpyNetwork, day(1))
+            .unwrap();
+        let arrival = w
+            .recall_spy_mission(actor, "BBB", BuildSpyNetwork, day(1))
+            .unwrap();
+        slots.push((slot, arrival));
+    }
+    let mut early = w.clone();
+    early
+        .execute(decide("lose"), day(1).checked_add_days(1).unwrap())
+        .unwrap();
+    assert_eq!(
+        early.diplomacy.diplomat_pool("AAA").tasks()[slots[0].0],
+        DiplomatTask::Returning {
+            arrives_on: slots[0].1
+        }
+    );
+    let date = slots[1].1;
+    let reused = w
+        .start_spy_mission("CCC", "AAA", Counterespionage, date)
+        .unwrap();
+    assert_eq!(reused, slots[1].0);
+    w.execute(decide("lose"), date).unwrap();
+    assert_eq!(w.spy_slot("CCC", "AAA", Counterespionage), Some(reused));
+    assert!(w.capture_espionage().networks.is_empty());
+}
