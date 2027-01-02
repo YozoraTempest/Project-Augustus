@@ -1459,7 +1459,7 @@ impl World {
             }
         }
         if outcome.is_ok() {
-            self.reconcile_landless_spies(date);
+            self.reconcile_spy_targets(date);
         }
         self.refresh_player_visibility();
         outcome

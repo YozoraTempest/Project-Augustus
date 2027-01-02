@@ -405,3 +405,81 @@ fn landless_spies_require_final_ownership_and_a_successful_treaty() {
     assert!(direct.capture_espionage().networks.is_empty());
     assert!(direct.capture_espionage().assignments.is_empty());
 }
+
+#[test]
+fn peace_ends_only_infiltration_bound_to_departing_enemies() {
+    use crate::{
+        SavedGame, Simulation,
+        espionage::{CovertKind, CovertSelection, NetworkKey, SpyError},
+    };
+    let mut opening = war().with_visibility_map([(1, 2), (1, 4), (2, 4)], BTreeMap::new());
+    for tag in ["AAA", "BBB"] {
+        opening.country_mut(tag).unwrap().dip_tech = Some(30);
+    }
+    let mut w = opening.clone();
+    let mut ids = Vec::new();
+    for (actor, target) in [("AAA", "BBB"), ("AAA", "CCC"), ("BBB", "CCC")] {
+        w.adjust_spy_network(&NetworkKey::new(actor, target), 100_000)
+            .unwrap();
+        let order = w
+            .quote_covert(
+                actor,
+                target,
+                CovertKind::InfiltrateAdministration,
+                CovertSelection::None,
+                date(),
+            )
+            .unwrap();
+        ids.push(w.execute_covert(actor, &order, date(), None).unwrap());
+    }
+    let before = w.capture_espionage();
+    let mut fail = w.clone();
+    std::sync::Arc::make_mut(&mut fail.script_catalog)
+        .on_actions
+        .insert(
+            OnAction::SeparateWarLost.key().into(),
+            vec![A::Effects(vec![E::InvalidGovernmentEffect(
+                "broken".into(),
+            )])],
+        );
+    assert!(fail.make_peace("AAA", "CCC", &[4], date()).is_err());
+    assert_eq!(fail.capture_espionage().operations, before.operations);
+    assert!(fail.at_war("AAA", "CCC"));
+
+    let restore = |state: &World| {
+        SavedGame::capture(state, &Simulation::new(date()), "AAA")
+            .restore(&opening)
+            .unwrap()
+            .world
+    };
+    let active = |state: &World| {
+        state
+            .capture_espionage()
+            .operations
+            .into_iter()
+            .map(|op| op.id)
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(active(&restore(&w)), ids);
+    let mut white = w.clone();
+    white.make_peace("AAA", "BBB", &[], date()).unwrap();
+    assert_eq!(active(&restore(&white)), vec![ids[2]]);
+    assert_eq!(
+        white.restore_espionage(before, date()),
+        Err(SpyError::InvalidState)
+    );
+    w.make_peace("AAA", "CCC", &[4], date()).unwrap();
+    assert!(w.at_war("AAA", "BBB"));
+    assert!(!w.at_war("AAA", "CCC"));
+    assert_eq!(active(&restore(&w)), vec![ids[0], ids[2]]);
+    w.make_peace(
+        "AAA",
+        "BBB",
+        &[],
+        date()
+            .checked_add_days(crate::DIPLOMAT_RETURN_DAYS)
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(active(&w), vec![ids[2]]);
+}
