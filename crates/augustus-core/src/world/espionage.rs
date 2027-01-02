@@ -242,7 +242,7 @@ impl World {
         self.invalidate_covert_quotes(&key.actor);
     }
 
-    pub(crate) fn reconcile_landless_spies(&mut self, date: GameDate) {
+    pub(crate) fn reconcile_spy_targets(&mut self, date: GameDate) {
         if !std::mem::take(&mut self.spy_targets_need_review) {
             return;
         }
@@ -268,7 +268,7 @@ impl World {
             self.espionage.privileges.remove(&tag);
             self.invalidate_covert_quotes(&tag);
         }
-        self.end_landless_operations(date);
+        self.end_invalidated_operations(date);
     }
 
     pub(super) fn settle_monthly_espionage(&mut self, date: GameDate) {

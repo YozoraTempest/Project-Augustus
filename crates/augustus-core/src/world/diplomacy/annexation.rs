@@ -57,7 +57,7 @@ impl World {
         date: GameDate,
     ) -> Result<(), E> {
         self.absorb_country_in_transaction(overlord, subject, cause, date)?;
-        self.reconcile_landless_spies(date);
+        self.reconcile_spy_targets(date);
         Ok(())
     }
 

@@ -1699,7 +1699,7 @@ fn landless_spies_remove_only_the_recorded_agitation_after_script_changes() {
         assert_eq!(state.operations.len(), 1);
         assert_eq!(state.operations[0].actor, "DDD");
         branch.restore_espionage(state, date).unwrap();
-        branch.reconcile_landless_spies(date);
+        branch.reconcile_spy_targets(date);
         let restored = crate::SavedGame::capture(&branch, &Simulation::new(date), "DDD")
             .restore(&w)
             .unwrap();

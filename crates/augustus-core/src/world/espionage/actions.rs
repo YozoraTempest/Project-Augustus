@@ -12,7 +12,7 @@ use std::{cell::LazyCell, collections::BTreeMap};
 enum CovertReview {
     Daily,
     Monthly,
-    LandLoss,
+    TargetChange,
 }
 
 impl From<crate::DiplomacyError> for SpyError {
@@ -889,8 +889,8 @@ impl World {
         }
     }
 
-    pub(super) fn end_landless_operations(&mut self, date: GameDate) {
-        self.review_covert_operations(date, CovertReview::LandLoss);
+    pub(super) fn end_invalidated_operations(&mut self, date: GameDate) {
+        self.review_covert_operations(date, CovertReview::TargetChange);
     }
 
     pub(in crate::world) fn settle_covert_operations(&mut self, date: GameDate, monthly: bool) {
@@ -904,28 +904,36 @@ impl World {
         );
     }
 
+    fn lost_covert_target(&self, op: &CovertOperation) -> bool {
+        if [&op.actor, &op.target, &op.host]
+            .into_iter()
+            .any(|tag| !self.owned_land.contains_key(tag))
+        {
+            return true;
+        }
+        match &op.effect {
+            E::Claims { beneficiary, .. } => !self.owned_land.contains_key(beneficiary),
+            E::Infiltration { war: Some(id) } => self
+                .war_between(&op.actor, &op.target)
+                .is_none_or(|war| war.id() != *id),
+            _ => false,
+        }
+    }
+
     fn review_covert_operations(&mut self, date: GameDate, review: CovertReview) {
         if self.espionage.operations.is_empty() {
             return;
         }
-        let land_loss = review == CovertReview::LandLoss;
-        let operations = if land_loss {
-            // 先取出本次灭国使之失效的行动，保留其他行动对同省宣称的引用。
-            let land = &self.owned_land;
-            self.espionage
-                .operations
-                .extract_if(.., |_, op| {
-                    let lost_beneficiary = matches!(&op.effect,
-                        E::Claims { beneficiary, .. } if !land.contains_key(beneficiary));
-                    lost_beneficiary
-                        || [&op.actor, &op.target, &op.host]
-                            .into_iter()
-                            .any(|tag| !land.contains_key(tag))
-                })
-                .collect()
-        } else {
-            std::mem::take(&mut self.espionage.operations)
-        };
+        let targets_changed = review == CovertReview::TargetChange;
+        let mut operations = std::mem::take(&mut self.espionage.operations);
+        if targets_changed {
+            // 只结清失去端点的行动，保留其他行动对同省宣称的引用。
+            let ended = operations
+                .extract_if(.., |_, op| self.lost_covert_target(op))
+                .collect();
+            self.espionage.operations = operations;
+            operations = ended;
+        }
         let rules = self.espionage.rules;
         for (id, mut op) in operations {
             if let E::Claims {
@@ -947,7 +955,7 @@ impl World {
                         .get_mut(&op.target)
                         .filter(|s| s.overlord == op.host)
                     {
-                        if !land_loss && !retain && !*winding_down && *amount > 0 {
+                        if !targets_changed && !retain && !*winding_down && *amount > 0 {
                             *winding_down = true;
                             let months = amount.div_ceil(rules.agitation_per_month.max(1));
                             op.expires_on =
@@ -979,7 +987,7 @@ impl World {
                     provinces,
                 } if !retain => {
                     for &p in provinces.iter() {
-                        if land_loss
+                        if targets_changed
                             && self.espionage.operations.values().any(|other| {
                                 matches!(&other.effect, E::Claims { beneficiary: owner, provinces }
                                     if owner == beneficiary && provinces.contains(&p))
