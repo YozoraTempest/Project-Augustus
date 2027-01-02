@@ -157,8 +157,12 @@ impl World {
         m.account(&mut e.privileges);
         m.networks(&mut e.modifiers);
         m.networks(&mut e.networks);
-        e.operations
-            .retain(|_, o| o.actor != m.new.tag && o.target != m.new.tag && o.host != m.new.tag);
+        e.operations.retain(|_, o| {
+            o.actor != m.new.tag
+                && o.target != m.new.tag
+                && o.host != m.new.tag
+                && !matches!(&o.effect, CovertEffect::Claims { beneficiary, .. } if beneficiary == &m.new.tag)
+        });
         for o in e.operations.values_mut() {
             m.tag(&mut o.actor);
             m.tag(&mut o.target);
