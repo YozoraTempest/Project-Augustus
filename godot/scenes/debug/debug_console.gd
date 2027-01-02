@@ -1,6 +1,9 @@
 # SPDX-License-Identifier: GPL-3.0-only
 extends CanvasLayer
 
+const PerformancePanel := preload("res://scenes/debug/performance_panel.gd")
+
+var _metrics: PerformancePanel
 var session_host: Node
 var runtime: UiRuntime
 var _open := false
@@ -59,6 +62,9 @@ func _ready() -> void:
 	runtime.view.bind_button("step_year", _execute.bind("advance 365"))
 	runtime.view.bind_button("pause", session_host.toggle_pause)
 	runtime.view.bind_button("dump_ui", _dump_ui)
+	runtime.view.bind_button("perf", _execute.bind("perf"))
+	runtime.view.get_control("perf").focus_mode = Control.FOCUS_NONE
+	runtime.view.set_tooltip("perf", tr("AUG_PERF_HELP"))
 	runtime.view.note_read_source("get_clock_state / world_committed", ["pause"])
 	runtime.view.note_read_source("is_debug_tainted", ["DebugBadge"])
 	_refresh_id = GameSession.ui_refresh.register(self, [_panel], _matches_commit, _update_pause)
@@ -133,12 +139,13 @@ func _mount_stock() -> void:
 	AppSettings.gui_scale_changed.connect(fit)
 	_stock.hide()
 
-static func _document(stock := false) -> Dictionary:
+func _document(stock := false) -> Dictionary:
 	var controls := [UiSpec.row("shortcuts", {"gap": 6}, [
 		UiSpec.button("step_day", {"text": "+1d", "min_size": Vector2(48, 0)}),
 		UiSpec.button("step_month", {"text": "+30d", "min_size": Vector2(56, 0)}),
 		UiSpec.button("step_year", {"text": "+1y", "min_size": Vector2(48, 0)}),
 		UiSpec.button("pause", {"min_size": Vector2(80, 0)}),
+		UiSpec.button("perf", {"text": tr("AUG_PERF_BUTTON"), "min_size": Vector2(52, 0)}),
 		UiSpec.button("dump_ui", {"text": "Dump UI Diagnostics", "min_size": Vector2(172, 0)}),
 	])]
 	if not stock:
@@ -150,6 +157,8 @@ static func _document(stock := false) -> Dictionary:
 	])
 
 func update_badge() -> void:
+	if _metrics != null and (not session_host.is_started() or not session_host.session.is_debug_enabled()):
+		_stop_metrics()
 	runtime.view.set_visible("DebugBadge", session_host.session.is_debug_tainted())
 
 func _matches_commit(change: Dictionary) -> bool:
@@ -168,6 +177,8 @@ func _input(event: InputEvent) -> void:
 		if _open:
 			GameSession.ui_refresh.request(_refresh_id)
 			_line_edit.grab_focus()
+		elif _line_edit.has_focus():
+			_line_edit.release_focus()
 		get_viewport().set_input_as_handled()
 
 func _command_key(event: InputEvent) -> void:
@@ -192,6 +203,8 @@ func _complete_command() -> void:
 	if prefix.contains(" ") or prefix.contains("\t"):
 		return
 	var matches: PackedStringArray = session_host.session.complete_debug_command(prefix)
+	if "perf".begins_with(prefix) and not matches.has("perf"):
+		matches.append("perf")
 	if matches.size() == 1:
 		_set_input(matches[0] + " ")
 	elif not matches.is_empty():
@@ -225,6 +238,11 @@ func _submit(line: String) -> Dictionary:
 	if _log.get_paragraph_count() > 200:
 		_log.clear()
 	_log.add_text("> %s\n" % line)
+	var words := line.to_lower().replace("\t", " ").split(" ", false)
+	if words[0] == "perf":
+		var message := _performance(words)
+		_log.add_text(message + "\n")
+		return {"ok": true}
 	var reply: Dictionary = await session_host.exec_debug_line(line)
 	if not reply.ok:
 		return {"ok": false, "code": reply.error_code, "message": reply.message}
@@ -248,3 +266,53 @@ func _show_error(code: String, message: String) -> void:
 	_log.push_color(Color("ff806f"))
 	_log.add_text("%s · %s\n" % [code, message])
 	_log.pop()
+
+func _performance(words: PackedStringArray) -> String:
+	var action := "off" if _metrics != null else "on"
+	if words.size() > 1:
+		action = words[1]
+	if words.size() > 2 or action not in ["on", "off", "reset", "export"]:
+		return tr("AUG_PERF_HELP")
+	if action == "off":
+		_stop_metrics()
+		return tr("AUG_PERF_OFF")
+	if action == "export":
+		if _metrics == null:
+			return tr("AUG_PERF_NEED_ON")
+		var data: Dictionary = session_host.performance_metrics(true)
+		if not data.enabled:
+			return tr("AUG_PERF_WAIT")
+		var result := _metrics.capture.export_csv(data)
+		if result.error != OK:
+			return tr("AUG_PERF_FAILED") % error_string(result.error)
+		return tr("AUG_PERF_SAVED") % result.path
+	if action == "reset":
+		if _metrics == null:
+			return tr("AUG_PERF_NEED_ON")
+		_stop_metrics()
+	if _metrics == null:
+		var scene := get_tree().current_scene
+		var clock := scene.get_node_or_null("%SpeedControlsBinder") as SpeedControlsBinder if scene != null else null
+		if clock == null or clock.view == null or not session_host.set_performance_metrics_enabled(true):
+			return tr("AUG_PERF_UNAVAILABLE")
+		_metrics = PerformancePanel.new()
+		_metrics.clock = clock
+		_metrics.z_index = -1
+		clock.tree_exiting.connect(_stop_metrics)
+		add_child(_metrics)
+	return tr("AUG_PERF_RESET") if action == "reset" else tr("AUG_PERF_ON")
+
+
+func _exit_tree() -> void:
+	_stop_metrics()
+
+
+func _stop_metrics() -> void:
+	if _metrics == null:
+		return
+	session_host.set_performance_metrics_enabled(false)
+	_metrics.clock.tree_exiting.disconnect(_stop_metrics)
+	_metrics.hide()
+	_metrics.set_process(false)
+	_metrics.queue_free()
+	_metrics = null

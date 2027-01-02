@@ -1031,6 +1031,18 @@ func mount_debug_console() -> CanvasLayer:
 	return _debug_console
 
 
+func set_performance_metrics_enabled(enabled: bool) -> bool:
+	if not is_started() or not session.is_debug_enabled() or session.is_network_game():
+		return false
+	return session.set_performance_metrics_enabled(enabled)
+
+
+func performance_metrics(include_samples: bool) -> Dictionary:
+	if not is_started() or not session.is_debug_enabled() or session.is_network_game():
+		return {"enabled": false}
+	return session.performance_metrics(include_samples)
+
+
 func exec_debug_line(line: String) -> Dictionary:
 	var result: Dictionary
 	if is_started():

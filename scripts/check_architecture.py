@@ -458,6 +458,13 @@ def check_orphan_gameplay_scripts(errors: list[str]) -> int:
 
 # These uses are local platform integration, Steam metadata, or project files.
 LOCAL_FILE_ACCESS = {
+    ("godot/scenes/debug/performance_capture.gd", "export_csv"): (
+        # One new project-owned directory per export, never a caller-supplied path.
+        'var path := "user://performance/%s-%d" % [Time.get_datetime_string_from_system().replace(":", "-"), Time.get_ticks_usec()] '
+        'error = DirAccess.make_dir_absolute(path) if error != OK: return {"error": error} '
+        'var file_name := path.path_join("metrics.csv") var file := FileAccess.open(file_name, FileAccess.WRITE) '
+        'if file == null: error = FileAccess.get_open_error()',
+    ),
     ("godot/autoload/game_session.gd", "game_directory"): (
         # Windows native window icon, not an in-game asset.
         'var icon := value.path_join("assets/icon.ico") '
