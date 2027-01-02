@@ -1714,3 +1714,57 @@ fn landless_spies_remove_only_the_recorded_agitation_after_script_changes() {
         );
     }
 }
+
+#[test]
+fn agitation_respects_script_bounds_on_growth_and_cancellation() {
+    use crate::script::{EffectStmt, ScopeContext};
+    let mut w = frontier();
+    let mut d = w.diplomacy().clone();
+    d.add_subject("BBB", "CCC", crate::SubjectKind::Vassal);
+    let opening = w.with_diplomacy(d);
+    let mut w = opening.clone();
+    let order = w
+        .quote_covert("AAA", "CCC", K::AgitateForLiberty, S::None, day(1))
+        .unwrap();
+    let id = w.execute_covert("AAA", &order, day(1), None).unwrap();
+    month_start(&mut w, 2);
+    for (cancel, delta, expected) in [
+        (false, 100, 100),
+        (true, -110, -100),
+        (false, 7, 9),
+        (true, 7, 7),
+    ] {
+        let mut branch = w.clone();
+        if cancel {
+            let order = branch
+                .quote_covert("AAA", "CCC", K::Cancel, S::Operation(id), day(2))
+                .unwrap();
+            branch.execute_covert("AAA", &order, day(2), None).unwrap();
+        }
+        branch
+            .script_change(
+                &ScopeContext::country("CCC"),
+                &EffectStmt::AddLibertyDesire(delta),
+                day(2),
+                None,
+            )
+            .unwrap();
+        month_start(&mut branch, 3);
+        let restored = crate::SavedGame::capture(&branch, &Simulation::new(day(3)), "AAA")
+            .restore(&opening)
+            .unwrap();
+        assert_eq!(
+            restored
+                .world
+                .diplomacy
+                .subject("CCC")
+                .unwrap()
+                .liberty_delta,
+            expected
+        );
+        assert_eq!(
+            restored.world.capture_espionage().operations.is_empty(),
+            cancel
+        );
+    }
+}
