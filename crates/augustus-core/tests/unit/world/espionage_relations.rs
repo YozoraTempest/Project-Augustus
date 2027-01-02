@@ -65,8 +65,13 @@ fn release_subject_restores_both_saves_before_advancing() {
     let balance = w.spy_network(&key);
     let mut sim = Simulation::new(day(2));
     let mut host = Host::local(&mut w, 1, Some("BBB")).unwrap();
-    SavedGame::capture(&w, &sim, "BBB").restore(&opening).unwrap();
-    host.checkpoint(&w, &sim).unwrap().restore(&opening, 8).unwrap();
+    SavedGame::capture(&w, &sim, "BBB")
+        .restore(&opening)
+        .unwrap();
+    host.checkpoint(&w, &sim)
+        .unwrap()
+        .restore(&opening, 8)
+        .unwrap();
     host.submit(
         1,
         Proposal {
@@ -86,7 +91,11 @@ fn release_subject_restores_both_saves_before_advancing() {
     assert_eq!(frame.days, 0);
     assert!(frame.receipts[0].result.is_ok(), "{frame:?}");
     assert!(w.diplomacy().subject("CCC").is_none());
-    assert!(["AAA", "BBB", "CCC"].into_iter().all(|t| w.is_playable_country(t)));
+    assert!(
+        ["AAA", "BBB", "CCC"]
+            .into_iter()
+            .all(|t| w.is_playable_country(t))
+    );
     let save = SavedGame::capture(&w, &sim, "BBB").restore(&opening);
     let checkpoint = host.checkpoint(&w, &sim).unwrap().restore(&opening, 8);
     assert!(
@@ -99,7 +108,10 @@ fn release_subject_restores_both_saves_before_advancing() {
         assert_eq!(state.spy_network(&key), balance);
         assert!(state.capture_espionage().operations.is_empty());
     }
-    assert_eq!(w.restore_espionage(previous, day(2)), Err(SpyError::InvalidState));
+    assert_eq!(
+        w.restore_espionage(previous, day(2)),
+        Err(SpyError::InvalidState)
+    );
 }
 
 #[test]
@@ -108,10 +120,19 @@ fn agitation_checks_the_final_overlord_without_charging_a_new_tie() {
     agitate(&mut w);
     let subject = ScopeRef::CountryTag("CCC".into());
     let release = E::Scope(subject.clone(), vec![E::GrantIndependence]);
-    let mut failed = decision(&w, vec![release.clone(), E::InvalidGovernmentEffect("bad".into())]);
+    let mut failed = decision(
+        &w,
+        vec![release.clone(), E::InvalidGovernmentEffect("bad".into())],
+    );
     assert!(failed.execute(enact("BBB"), day(2)).is_err());
-    assert_eq!(failed.capture_espionage().operations, w.capture_espionage().operations);
-    assert_eq!(failed.diplomacy().subject("CCC"), w.diplomacy().subject("CCC"));
+    assert_eq!(
+        failed.capture_espionage().operations,
+        w.capture_espionage().operations
+    );
+    assert_eq!(
+        failed.diplomacy().subject("CCC"),
+        w.diplomacy().subject("CCC")
+    );
     for ruler in ["BBB", "DDD"] {
         let mut branch = decision(
             &w,
@@ -154,25 +175,37 @@ fn covert_effects_publish_the_same_land_changes_as_the_command() {
             "AAA",
             "BBB",
             K::FabricateClaim,
-            S::Province { province: 2, beneficiary: "AAA".into() },
+            S::Province {
+                province: 2,
+                beneficiary: "AAA".into(),
+            },
             day(1),
         )
         .unwrap();
     let mut wrapped = opening.clone();
-    wrapped.execute(Command::CovertOrder {
-        country: "AAA".into(),
-        expected: order.confirmation(),
-    }, day(1)).unwrap();
+    wrapped
+        .execute(
+            Command::CovertOrder {
+                country: "AAA".into(),
+                expected: order.confirmation(),
+            },
+            day(1),
+        )
+        .unwrap();
     let mut direct = opening.clone();
     direct.execute_covert("AAA", &order, day(1), None).unwrap();
     for state in [&wrapped, &direct] {
         assert!(!state.is_playable_country("CCC"));
         assert!(state.diplomacy().has_claim("AAA", 2));
-        SavedGame::capture(state, &Simulation::new(day(1)), "AAA").restore(&opening).unwrap();
+        SavedGame::capture(state, &Simulation::new(day(1)), "AAA")
+            .restore(&opening)
+            .unwrap();
         assert_eq!(state.spy_network(&key), SpyNetwork::default());
     }
-    assert_eq!(serde_json::to_value(wrapped.capture_espionage()).unwrap(),
-        serde_json::to_value(direct.capture_espionage()).unwrap());
+    assert_eq!(
+        serde_json::to_value(wrapped.capture_espionage()).unwrap(),
+        serde_json::to_value(direct.capture_espionage()).unwrap()
+    );
 }
 
 #[test]
@@ -199,7 +232,9 @@ fn independence_treaty_ends_agitation_but_white_peace_keeps_it() {
     w.execute_covert("AAA", &order, day(1), None).unwrap();
     let before = w.capture_espionage();
     let sim = Simulation::new(day(1));
-    SavedGame::capture(&w, &sim, "CCC").restore(&opening).unwrap();
+    SavedGame::capture(&w, &sim, "CCC")
+        .restore(&opening)
+        .unwrap();
     let mut white = w.clone();
     white.make_peace("CCC", "BBB", &[], day(1)).unwrap();
     assert_eq!(white.capture_espionage().operations, before.operations);
@@ -213,7 +248,9 @@ fn independence_treaty_ends_agitation_but_white_peace_keeps_it() {
     .unwrap();
     assert!(w.diplomacy().subject("CCC").is_none());
     assert!(!w.at_war("CCC", "BBB"));
-    SavedGame::capture(&w, &sim, "CCC").restore(&opening).unwrap();
+    SavedGame::capture(&w, &sim, "CCC")
+        .restore(&opening)
+        .unwrap();
     assert!(w.capture_espionage().operations.is_empty());
 }
 
@@ -228,13 +265,19 @@ fn replacing_a_claim_beneficiary_keeps_the_incoming_identity_claims() {
         }
         w.set_covert_privileges(
             "AAA",
-            CovertPrivileges { claim_states: true, ..Default::default() },
+            CovertPrivileges {
+                claim_states: true,
+                ..Default::default()
+            },
         )
         .unwrap();
         act(
             &mut w,
             K::ClaimState,
-            S::Area { area: "plain".into(), beneficiary: "CCC".into() },
+            S::Area {
+                area: "plain".into(),
+                beneficiary: "CCC".into(),
+            },
         );
         assert!(w.diplomacy().has_claim("CCC", 2));
         assert!(w.diplomacy().has_claim("CCC", 4));
@@ -244,12 +287,16 @@ fn replacing_a_claim_beneficiary_keeps_the_incoming_identity_claims() {
         );
         let opening = branch.clone();
         let sim = Simulation::new(day(1));
-        SavedGame::capture(&branch, &sim, "DDD").restore(&opening).unwrap();
+        SavedGame::capture(&branch, &sim, "DDD")
+            .restore(&opening)
+            .unwrap();
         branch.execute(enact("DDD"), day(1)).unwrap();
         assert!(branch.was_tag("CCC", "DDD"));
         assert_eq!(branch.diplomacy().has_claim("CCC", 2), overlap);
         assert!(!branch.diplomacy().has_claim("CCC", 4));
-        SavedGame::capture(&branch, &sim, "CCC").restore(&opening).unwrap();
+        SavedGame::capture(&branch, &sim, "CCC")
+            .restore(&opening)
+            .unwrap();
         assert!(branch.capture_espionage().operations.is_empty());
     }
 }
@@ -260,8 +307,14 @@ fn replacing_the_agitator_settles_only_the_old_identity() {
     agitate(&mut w);
     let mut temporary = decision(&w, vec![cede(1, "DDD"), cede(1, "AAA")]);
     temporary.execute(enact("DDD"), day(2)).unwrap();
-    assert_eq!(temporary.capture_espionage().operations, w.capture_espionage().operations);
-    assert_eq!(temporary.diplomacy().subject("CCC").unwrap().liberty_delta, 1);
+    assert_eq!(
+        temporary.capture_espionage().operations,
+        w.capture_espionage().operations
+    );
+    assert_eq!(
+        temporary.diplomacy().subject("CCC").unwrap().liberty_delta,
+        1
+    );
     let mut branch = decision(&w, vec![cede(1, "DDD"), E::ChangeTag("AAA".into())]);
     branch.execute(enact("DDD"), day(2)).unwrap();
     assert!(branch.was_tag("AAA", "DDD"));
