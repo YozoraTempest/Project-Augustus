@@ -6,6 +6,7 @@ use crate::EventSink;
 use crate::{GameClock, GameDate, GameSpeed, PeaceAiDecision, WarAiDecision, World};
 
 mod stages;
+pub mod timing;
 use stages::run_day;
 
 /// 按游戏日推进的结果。决定只供调试读取，不进入世界或存档。

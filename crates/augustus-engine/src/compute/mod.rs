@@ -7,6 +7,8 @@ use std::{ops::Range, sync::OnceLock, thread};
 use rayon::{ThreadPool, ThreadPoolBuilder, prelude::*};
 
 pub mod adaptive;
+mod timing;
+pub use timing::measure_dispatch;
 
 static POOL: OnceLock<ThreadPool> = OnceLock::new();
 static WORKERS: OnceLock<usize> = OnceLock::new();
@@ -57,10 +59,10 @@ pub fn map_batch<T: Sync, U: Send>(
         return items.iter().map(calculate).collect();
     }
     if workers == items.len() {
-        return shared_pool().install(|| items.par_iter().map(calculate).collect());
+        return timing::install(shared_pool(), || items.par_iter().map(calculate).collect());
     }
     // 每段内部串行；段数限定实际并发，池大小不随批次变化。
-    shared_pool().install(|| {
+    timing::install(shared_pool(), || {
         (0..workers)
             .into_par_iter()
             .flat_map_iter(|lane| {
@@ -89,7 +91,7 @@ pub fn per_owner<T: Sync, U: Send>(
         return items.iter().map(calculate).collect();
     }
     if workers == items.len() {
-        return shared_pool().install(|| items.par_iter().map(calculate).collect());
+        return timing::install(shared_pool(), || items.par_iter().map(calculate).collect());
     }
     fixed_blocks(
         shared_pool(),
@@ -105,7 +107,7 @@ fn fixed_blocks<T: Sync, U: Send>(
     blocks: Vec<Range<usize>>,
     calculate: &(impl Fn(&T) -> U + Send + Sync),
 ) -> Vec<U> {
-    pool.install(|| {
+    timing::install(pool, || {
         blocks
             .into_par_iter()
             .flat_map_iter(|block| items[block].iter().map(calculate))
