@@ -227,7 +227,9 @@ impl World {
         )?;
         let accepted = !order.rule.require_acceptance || order.ai_accepts.unwrap_or(accepted);
         let dispatch = order.dispatch;
-        self.commit_scripted_choice(parties, date, humans, sink, accepted, dispatch)
+        self.commit_scripted_choice(parties, date, humans, sink, accepted, dispatch)?;
+        self.reconcile_spy_targets(date);
+        Ok(())
     }
 
     fn run_scripted_choice(
