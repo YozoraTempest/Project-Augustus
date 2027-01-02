@@ -220,7 +220,7 @@ impl World {
         self.invalidate_covert_quotes(actor);
     }
 
-    pub(super) fn settle_monthly_espionage(&mut self, date: GameDate) {
+    fn recall_invalid_spies(&mut self, date: GameDate) {
         let mut ended = Vec::new();
         for (actor, pool) in &self.diplomacy.diplomats {
             for (&slot, task) in pool.spy_tasks() {
@@ -235,11 +235,36 @@ impl World {
         for (actor, slot, arrival) in ended {
             self.return_spy(&actor, slot, arrival);
         }
+    }
+
+    fn remove_spy_network(&mut self, key: &NetworkKey) {
+        self.espionage.networks.remove(key);
+        self.invalidate_covert_quotes(&key.actor);
+    }
+
+    pub(crate) fn reconcile_landless_spies(&mut self, date: GameDate) {
+        if !std::mem::take(&mut self.spy_targets_need_review) {
+            return;
+        }
+        self.recall_invalid_spies(date);
+        let invalid: Vec<_> = self
+            .espionage
+            .networks
+            .keys()
+            .filter(|key| !self.spy_pair_exists(&key.actor, &key.host))
+            .cloned()
+            .collect();
+        for key in invalid {
+            self.remove_spy_network(&key);
+        }
+    }
+
+    pub(super) fn settle_monthly_espionage(&mut self, date: GameDate) {
+        self.recall_invalid_spies(date);
         let keys: Vec<_> = self.espionage.networks.keys().cloned().collect();
         for key in keys {
             if !self.spy_pair_exists(&key.actor, &key.host) {
-                self.espionage.networks.remove(&key);
-                self.invalidate_covert_quotes(&key.actor);
+                self.remove_spy_network(&key);
                 continue;
             }
             let slot = self.spy_slot(&key.actor, &key.host, SpyMission::BuildSpyNetwork);

@@ -56,6 +56,18 @@ impl World {
         cause: AbsorptionCause,
         date: GameDate,
     ) -> Result<(), E> {
+        self.absorb_country_in_transaction(overlord, subject, cause, date)?;
+        self.reconcile_landless_spies(date);
+        Ok(())
+    }
+
+    pub(crate) fn absorb_country_in_transaction(
+        &mut self,
+        overlord: &str,
+        subject: &str,
+        cause: AbsorptionCause,
+        date: GameDate,
+    ) -> Result<(), E> {
         if overlord == subject
             || self.owned_land_provinces(overlord).next().is_none()
             || self.owned_land_provinces(subject).next().is_none()

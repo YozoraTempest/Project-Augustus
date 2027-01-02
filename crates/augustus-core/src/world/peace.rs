@@ -894,7 +894,7 @@ impl World {
         ducats_loans: u32,
         date: GameDate,
     ) -> Result<GameDate, TreatyError> {
-        self.make_peace_observed(
+        let truce_until = self.make_peace_observed(
             None,
             (offerer, target),
             &[],
@@ -905,7 +905,9 @@ impl World {
             },
             (date, None),
             None,
-        )
+        )?;
+        self.reconcile_landless_spies(date);
+        Ok(truce_until)
     }
 
     /// 返回当前世界内发给指定国家的待答复条款。客户端只持有自己收到的提议。

@@ -534,6 +534,7 @@ pub(super) fn run_day(
             CompanyClose => {
                 world.reconcile_company_day(date);
                 world.reconcile_trading_policies(date);
+                world.reconcile_landless_spies(date);
             }
             Visibility => world.refresh_player_visibility(),
         }

@@ -455,7 +455,15 @@ impl World {
     }
 
     pub(in crate::world) fn apply_land_changes(&mut self, changes: LandChangeSet) {
-        if self.shadow_target.is_some() || self.companies.settling {
+        if self.shadow_target.is_some() {
+            return;
+        }
+        // 同一条约或脚本还可能再次转让领土，等整笔操作成功后再核对间谍任务。
+        self.spy_targets_need_review |= changes.owners.values().any(|(old, _)| {
+            old.as_ref()
+                .is_some_and(|tag| !self.owned_land.contains_key(tag))
+        });
+        if self.companies.settling {
             return;
         }
         let tags: std::collections::BTreeSet<_> = changes
