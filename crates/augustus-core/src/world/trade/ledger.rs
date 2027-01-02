@@ -186,11 +186,7 @@ impl Account {
         if local.entries().is_empty() {
             return *input.flat.get_or_init(|| base.clone().finish().flat_total);
         }
-        let mut combined = base.clone();
-        for entry in local.entries() {
-            combined.push(entry.clone());
-        }
-        combined.finish().flat_total
+        base.finish_with_local(&local).flat_total
     }
 
     /// 只缓存省份计算的国家部分，给每个省追加建筑、历史修正后再按来源顺序合计。

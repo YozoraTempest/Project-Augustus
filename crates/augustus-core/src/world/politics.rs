@@ -847,7 +847,7 @@ impl World {
     ) -> (Money, bool) {
         let declared =
             |entry: &ModifierEntry| matches!(entry.source, ModifierSource::LocalYield { .. });
-        let combined = if let Some(base) = national.filter(|base| !base.entries().is_empty()) {
+        let values = if let Some(base) = national.filter(|base| !base.entries().is_empty()) {
             // 只有实际收集完地方项后才能判断。单项无需复制排序，显式零仍携带来源。
             if local.entries().is_empty()
                 && let [entry] = base.entries()
@@ -858,15 +858,10 @@ impl World {
                 };
                 return (flat, declared(entry));
             }
-            let mut combined = base.clone();
-            for entry in local.entries() {
-                combined.push(entry.clone());
-            }
-            combined
+            base.finish_with_local(&local)
         } else {
-            local
+            local.finish()
         };
-        let values = combined.finish();
         (values.flat_total, values.entries.iter().any(declared))
     }
 
