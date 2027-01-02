@@ -894,6 +894,20 @@ impl World {
         self.review_covert_operations(date, CovertReview::TargetChange);
     }
 
+    pub(in crate::world) fn end_replaced_covert_operations(&mut self, tag: &str, date: GameDate) {
+        let ended = self
+            .espionage
+            .operations
+            .extract_if(.., |_, op| {
+                op.actor == tag
+                    || op.target == tag
+                    || op.host == tag
+                    || matches!(&op.effect, E::Claims { beneficiary, .. } if beneficiary == tag)
+            })
+            .collect();
+        self.process_covert_operations(ended, date, CovertReview::TargetChange);
+    }
+
     pub(in crate::world) fn settle_covert_operations(&mut self, date: GameDate, monthly: bool) {
         self.review_covert_operations(
             date,
@@ -906,7 +920,11 @@ impl World {
     }
 
     fn prune_revoked_claims(&self, op: &mut CovertOperation) {
-        if let E::Claims { beneficiary, provinces } = &mut op.effect {
+        if let E::Claims {
+            beneficiary,
+            provinces,
+        } = &mut op.effect
+        {
             provinces.retain(|&p| self.diplomacy.has_claim(beneficiary, p));
         }
     }
@@ -920,9 +938,10 @@ impl World {
         }
         match &op.effect {
             E::Agitation { .. } => self.spy_host(&op.target) != op.host,
-            E::Claims { beneficiary, provinces } => {
-                provinces.is_empty() || !self.owned_land.contains_key(beneficiary)
-            }
+            E::Claims {
+                beneficiary,
+                provinces,
+            } => provinces.is_empty() || !self.owned_land.contains_key(beneficiary),
             E::Infiltration { war: Some(id) } => self
                 .war_between(&op.actor, &op.target)
                 .is_none_or(|war| war.id() != *id),
@@ -947,6 +966,16 @@ impl World {
             self.espionage.operations = operations;
             operations = ended;
         }
+        self.process_covert_operations(operations, date, review);
+    }
+
+    fn process_covert_operations(
+        &mut self,
+        operations: BTreeMap<u64, CovertOperation>,
+        date: GameDate,
+        review: CovertReview,
+    ) {
+        let targets_changed = review == CovertReview::TargetChange;
         let rules = self.espionage.rules;
         for (id, mut op) in operations {
             if !targets_changed {
