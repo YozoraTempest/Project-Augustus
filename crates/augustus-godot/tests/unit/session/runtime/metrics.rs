@@ -44,6 +44,7 @@ fn performance_metrics_roll_over_without_losing_pauses_or_counting_dispatch_twic
     assert_eq!(view["new_year"]["days"], 1);
     assert_eq!(view["elapsed_ms"], 1195.0);
     assert_eq!(view["simulation_ms"], 1095.0);
+    assert_eq!(view["slowest_date"], "1445.12.31");
     assert_eq!(view["paused_ms"], 100.0);
     assert_eq!(view["all"]["dispatch_ms"], 365.0);
     let samples = view["samples"].as_array().unwrap();
