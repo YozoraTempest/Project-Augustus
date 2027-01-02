@@ -909,6 +909,8 @@ impl World {
     }
 
     pub(in crate::world) fn settle_covert_operations(&mut self, date: GameDate, monthly: bool) {
+        // 吞并和定时事件可能已移交宗属。常规结算删行前，先按原关系和存续宣称结清。
+        self.reconcile_spy_targets(date);
         self.review_covert_operations(
             date,
             if monthly {

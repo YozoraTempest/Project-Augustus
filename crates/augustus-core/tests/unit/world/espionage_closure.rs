@@ -333,3 +333,6 @@ fn releasing_after_inheritance_does_not_charge_a_new_tie_or_a_failed_branch() {
     assert_eq!(tie.liberty_delta, 9);
     check_restores(&live, &opening, "DDD", day(2));
 }
+
+#[path = "espionage_daily.rs"]
+mod daily;
