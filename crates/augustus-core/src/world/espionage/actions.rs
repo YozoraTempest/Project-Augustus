@@ -905,6 +905,12 @@ impl World {
         );
     }
 
+    fn prune_revoked_claims(&self, op: &mut CovertOperation) {
+        if let E::Claims { beneficiary, provinces } = &mut op.effect {
+            provinces.retain(|&p| self.diplomacy.has_claim(beneficiary, p));
+        }
+    }
+
     fn lost_covert_target(&self, op: &CovertOperation) -> bool {
         if [&op.actor, &op.target, &op.host]
             .into_iter()
@@ -914,7 +920,9 @@ impl World {
         }
         match &op.effect {
             E::Agitation { .. } => self.spy_host(&op.target) != op.host,
-            E::Claims { beneficiary, .. } => !self.owned_land.contains_key(beneficiary),
+            E::Claims { beneficiary, provinces } => {
+                provinces.is_empty() || !self.owned_land.contains_key(beneficiary)
+            }
             E::Infiltration { war: Some(id) } => self
                 .war_between(&op.actor, &op.target)
                 .is_none_or(|war| war.id() != *id),
@@ -931,19 +939,18 @@ impl World {
         if targets_changed {
             // 只结清失去端点的行动，保留其他行动对同省宣称的引用。
             let ended = operations
-                .extract_if(.., |_, op| self.lost_covert_target(op))
+                .extract_if(.., |_, op| {
+                    self.prune_revoked_claims(op);
+                    self.lost_covert_target(op)
+                })
                 .collect();
             self.espionage.operations = operations;
             operations = ended;
         }
         let rules = self.espionage.rules;
         for (id, mut op) in operations {
-            if let E::Claims {
-                beneficiary,
-                provinces,
-            } = &mut op.effect
-            {
-                provinces.retain(|&p| self.diplomacy.has_claim(beneficiary, p));
+            if !targets_changed {
+                self.prune_revoked_claims(&mut op);
             }
             let mut retain = op.expires_on > date && self.valid_covert_operation(&op);
             match &mut op.effect {
