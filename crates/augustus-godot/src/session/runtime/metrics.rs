@@ -31,7 +31,7 @@ struct Window {
     pauses: Duration,
 }
 
-#[derive(Clone, Default)]
+#[derive(Clone)]
 pub(super) struct Shared(Arc<Mutex<Window>>);
 
 pub(super) struct Recorder {
@@ -54,13 +54,7 @@ impl Runtime {
             shared,
             frame: None,
         });
-        if !self.send(
-            false,
-            Box::new(move |state| {
-                state.metrics = recorder;
-                Box::new(|_| {})
-            }),
-        ) {
+        if !self.notify(move |state| state.metrics = recorder) {
             return false;
         }
         self.metrics = shared;
@@ -148,19 +142,18 @@ impl Window {
         let (elapsed, pauses) = first.zip(last).map_or(Default::default(), |(a, b)| {
             (b.end - a.start, b.pauses - a.pauses)
         });
-        let all = group(self.days.iter());
-        let slow = self.days.iter().max_by_key(|d| d.end - d.start);
+        let (all, slow) = group(self.days.iter());
         let mut result = json!({
             "enabled":true,"paused":self.paused_since.is_some(),
             "days":self.days.len(),"full_year":self.days.len()==YEAR,
             "start_date":date_text(first),"end_date":date_text(last),
             "elapsed_ms":ms(elapsed),"paused_ms":ms(pauses),"simulation_ms":all["total_ms"],
-            "slowest_date":date_text(slow),
+            "slowest_date":all["slowest_date"],
             "slowest_stages_ms":stages(slow.map_or(Default::default(),|d|d.stages)),
             "slowest_dispatch_ms":ms(slow.map_or(Default::default(),|d|d.dispatch)),
-            "regular":group(self.days.iter().filter(|d|d.date.day()!=1)),
-            "month_start":group(self.days.iter().filter(|d|d.date.day()==1 && d.date.month()!=1)),
-            "new_year":group(self.days.iter().filter(|d|d.date.day()==1 && d.date.month()==1)),
+            "regular":group(self.days.iter().filter(|d|d.date.day()!=1)).0,
+            "month_start":group(self.days.iter().filter(|d|d.date.day()==1 && d.date.month()!=1)).0,
+            "new_year":group(self.days.iter().filter(|d|d.date.day()==1 && d.date.month()==1)).0,
             "all":all,
         });
         if samples {
@@ -191,8 +184,8 @@ fn stages(times: [Duration; 7]) -> Value {
     json!({"script":script,"domestic":domestic,"war":war,"peace":peace,"prepare":prepare,"other":other,"publish":publish})
 }
 
-fn group<'a>(days: impl Iterator<Item = &'a Day>) -> Value {
-    let mut times = Vec::new();
+fn group<'a>(days: impl Iterator<Item = &'a Day>) -> (Value, Option<&'a Day>) {
+    let mut times = Vec::with_capacity(days.size_hint().0);
     let mut totals = [Duration::ZERO; 7];
     let mut dispatch = Duration::ZERO;
     let mut slow = None;
@@ -219,8 +212,9 @@ fn group<'a>(days: impl Iterator<Item = &'a Day>) -> Value {
             ms(times[(95 * n).div_ceil(100) - 1]),
         )
     };
-    json!({"days":n,"total_ms":ms(times.iter().sum()),"median_ms":median,"p95_ms":p95,
-        "max_ms":ms(max),"slowest_date":date_text(slow),"stages_ms":stages(totals),"dispatch_ms":ms(dispatch)})
+    let summary = json!({"days":n,"total_ms":ms(times.iter().sum()),"median_ms":median,"p95_ms":p95,
+        "max_ms":ms(max),"slowest_date":date_text(slow),"stages_ms":stages(totals),"dispatch_ms":ms(dispatch)});
+    (summary, slow)
 }
 
 #[cfg(test)]

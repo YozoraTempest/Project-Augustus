@@ -1477,7 +1477,7 @@ impl AugustusSession {
                     && self.player_country.is_some()
                     && (paused || self.can_manage_time())
             {
-                runtime.notify(move |s| s.set_paused(paused))
+                runtime.notify(move |s| s.set_paused(paused));
             }
         }
     }
@@ -1872,7 +1872,7 @@ impl AugustusSession {
                     && self.player_country.is_some()
                     && (paused || self.can_manage_time())
             {
-                runtime.notify(move |state| state.set_paused(paused))
+                runtime.notify(move |state| state.set_paused(paused));
             }
             return;
         }
