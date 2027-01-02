@@ -1458,6 +1458,9 @@ impl World {
                 ledger.land_committed(self, previous, &ids);
             }
         }
+        if outcome.is_ok() {
+            self.reconcile_landless_spies(date);
+        }
         self.refresh_player_visibility();
         outcome
     }

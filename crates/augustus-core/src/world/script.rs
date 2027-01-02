@@ -712,10 +712,7 @@ impl World {
                 let t = c.current.country().ok_or(ScriptError::InvalidScope)?;
                 if let Some(tie) = self.diplomacy.subjects.get_mut(t) {
                     match e {
-                        AddLibertyDesire(n) => {
-                            tie.liberty_delta =
-                                tie.liberty_delta.saturating_add(*n).clamp(-100, 100)
-                        }
+                        AddLibertyDesire(n) => tie.adjust_liberty_delta(*n),
                         AddTariffValue(n) if tie.kind == crate::SubjectKind::Colony => {
                             let base =
                                 self.diplomacy_rules.colony_base_tariff_permille.min(1000) as i32;

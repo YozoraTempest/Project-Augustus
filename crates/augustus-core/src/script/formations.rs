@@ -78,7 +78,7 @@ impl Runner<'_> {
                 let Some(ScopeTarget::Country(other)) = c.resolve(w, r) else {
                     return Err(ScriptError::InvalidScope);
                 };
-                w.absorb_country_provinces(
+                w.absorb_country_in_transaction(
                     &t,
                     &other,
                     crate::AbsorptionCause::Inheritance,

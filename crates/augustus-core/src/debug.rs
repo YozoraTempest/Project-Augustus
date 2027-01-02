@@ -743,6 +743,7 @@ pub fn execute_debug(
             white_peace: false, ..
         } => return Err(DebugError::NotImplemented),
     };
+    world.reconcile_landless_spies(date);
     world.refresh_player_visibility();
     *ctx.debug_tainted = true;
     Ok(outcome)

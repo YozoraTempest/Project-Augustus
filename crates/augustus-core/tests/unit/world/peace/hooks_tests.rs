@@ -244,3 +244,164 @@ fn unknown_owner_condition_neither_blocks_cession_nor_pays_the_else_arm() {
     w.make_peace("AAA", "BBB", &[2], date()).unwrap();
     assert!(!w.script_state.province_flags[&2].contains("fallback"));
 }
+
+#[test]
+fn landless_spies_restore_immediately_after_a_zero_day_peace_frame() {
+    use crate::{
+        Command, DiplomatTask, SavedGame, Simulation,
+        SpyMission::{BuildSpyNetwork, Counterespionage},
+        espionage::{NetworkKey, SpyError},
+        lockstep::{Host, Proposal},
+    };
+
+    let opening = war().with_visibility_map([(1, 2), (1, 3), (2, 4), (3, 5)], BTreeMap::new());
+    let mut w = opening.clone();
+    let mut sim = Simulation::new(date());
+    let mut host = Host::local(&mut w, 1, Some("AAA")).unwrap();
+    let mut posted = Vec::new();
+    for (actor, target, mission) in [
+        ("AAA", "BBB", BuildSpyNetwork),
+        ("BBB", "AAA", BuildSpyNetwork),
+        ("CCC", "BBB", Counterespionage),
+    ] {
+        let slot = w.start_spy_mission(actor, target, mission, date()).unwrap();
+        posted.push((actor, slot));
+    }
+    let other = NetworkKey::new("CCC", "AAA");
+    w.adjust_spy_network(&other, 8000).unwrap();
+    w.adjust_spy_network(&NetworkKey::new("BBB", "CCC"), 5000)
+        .unwrap();
+    let before = w.capture_espionage();
+    let old = w.clone();
+    SavedGame::capture(&w, &sim, "AAA")
+        .restore(&opening)
+        .unwrap();
+    host.submit(
+        1,
+        Proposal {
+            seat: 1,
+            generation: 1,
+            sequence: 1,
+            command: Command::MakePeace {
+                proposer: "AAA".into(),
+                target: "BBB".into(),
+                provinces: vec![2, 3],
+            },
+        },
+    )
+    .unwrap();
+    let (_, out) = host
+        .seal_local(&mut w, &mut sim, vec![], false, None)
+        .unwrap();
+    assert_eq!(out.days, 0);
+    assert!(out.receipts[0].result.is_ok(), "{out:?}");
+    assert!(!w.is_playable_country("BBB"));
+    let save = SavedGame::capture(&w, &sim, "AAA").restore(&opening);
+    let checkpoint = host.checkpoint(&w, &sim).unwrap().restore(&opening, 8);
+    assert!(
+        save.is_ok() && checkpoint.is_ok(),
+        "save={:?}, checkpoint={:?}",
+        save.as_ref().err(),
+        checkpoint.as_ref().err()
+    );
+    let (mut replica, mut replay, _) = checkpoint.unwrap();
+    let mut resumed = save.unwrap();
+    for state in [&w, &resumed.world, &replica] {
+        let after = state.capture_espionage();
+        assert_eq!(after.networks.len(), 1);
+        assert_eq!(after.networks[0].key, other);
+        assert_eq!(state.spy_network(&other), old.spy_network(&other));
+        assert!(after.assignments.is_empty());
+        assert_eq!(
+            serde_json::to_value(after.streams).unwrap(),
+            serde_json::to_value(&before.streams).unwrap()
+        );
+        for &(actor, slot) in &posted {
+            assert_eq!(
+                state.diplomacy.diplomat_pool(actor).tasks()[slot],
+                DiplomatTask::Returning {
+                    arrives_on: date()
+                        .checked_add_days(crate::DIPLOMAT_RETURN_DAYS)
+                        .unwrap(),
+                }
+            );
+        }
+    }
+    assert_eq!(old.capture_espionage().assignments.len(), 3);
+    let mut only_assignment = before.clone();
+    only_assignment.networks.clear();
+    only_assignment
+        .assignments
+        .retain(|row| row.assignment.mission == Counterespionage);
+    only_assignment.assignments[0].slot = 1;
+    assert_eq!(
+        w.restore_espionage(only_assignment, date()),
+        Err(SpyError::InvalidState)
+    );
+    assert_eq!(
+        w.restore_espionage(before, date()),
+        Err(SpyError::InvalidState)
+    );
+    let mut expected = None;
+    for (state, clock) in [
+        (&mut w, &mut sim),
+        (&mut replica, &mut replay),
+        (&mut resumed.world, &mut resumed.simulation),
+    ] {
+        clock.advance_days(state, 31, None);
+        assert_eq!(clock.clock().date(), date().checked_add_months(1).unwrap());
+        for &(actor, slot) in &posted {
+            assert_eq!(
+                state.diplomacy.diplomat_pool(actor).tasks()[slot],
+                DiplomatTask::Idle
+            );
+        }
+        let espionage = serde_json::to_value(state.capture_espionage()).unwrap();
+        assert_eq!(
+            expected.get_or_insert_with(|| espionage.clone()),
+            &espionage
+        );
+        SavedGame::capture(state, clock, "AAA")
+            .restore(&opening)
+            .unwrap();
+    }
+}
+
+#[test]
+fn landless_spies_require_final_ownership_and_a_successful_treaty() {
+    use crate::{SpyMission::BuildSpyNetwork, espionage::NetworkKey};
+    let mut w = war().with_visibility_map([(1, 2), (1, 3)], BTreeMap::new());
+    let key = NetworkKey::new("AAA", "BBB");
+    w.start_spy_mission("AAA", "BBB", BuildSpyNetwork, date())
+        .unwrap();
+    w.adjust_spy_network(&key, 15000).unwrap();
+    let before = serde_json::to_value(w.capture_espionage()).unwrap();
+    w.set_province_controller(2, "BBB");
+    w.set_province_controller(2, "AAA");
+    assert_eq!(serde_json::to_value(w.capture_espionage()).unwrap(), before);
+    let mut partial = w.clone();
+    partial.make_peace("AAA", "BBB", &[2], date()).unwrap();
+    assert_eq!(
+        serde_json::to_value(partial.capture_espionage()).unwrap(),
+        before
+    );
+    let mut failed = w.clone();
+    std::sync::Arc::make_mut(&mut failed.script_catalog)
+        .on_actions
+        .insert(
+            OnAction::WarLost.key().into(),
+            vec![A::Effects(vec![E::InvalidGovernmentEffect(
+                "broken".into(),
+            )])],
+        );
+    assert!(failed.make_peace("AAA", "BBB", &[2, 3], date()).is_err());
+    assert_eq!(failed.province(3).unwrap().owner.as_deref(), Some("BBB"));
+    assert_eq!(
+        serde_json::to_value(failed.capture_espionage()).unwrap(),
+        before
+    );
+    let mut direct = w.with_script_catalog(ScriptCatalog::default());
+    direct.make_peace("AAA", "BBB", &[2, 3], date()).unwrap();
+    assert!(direct.capture_espionage().networks.is_empty());
+    assert!(direct.capture_espionage().assignments.is_empty());
+}

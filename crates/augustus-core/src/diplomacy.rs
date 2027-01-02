@@ -282,6 +282,10 @@ impl<'de> Deserialize<'de> for SubjectRelation {
 }
 
 impl SubjectRelation {
+    pub(crate) fn adjust_liberty_delta(&mut self, delta: i16) {
+        self.liberty_delta = self.liberty_delta.saturating_add(delta).clamp(-100, 100);
+    }
+
     /// The exact script ID, or the canonical ID for older relations without one.
     pub fn script_type_id(&self) -> &str {
         if self.type_id.is_empty() {
