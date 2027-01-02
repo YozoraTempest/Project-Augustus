@@ -10,24 +10,111 @@ use std::{
 /// Expensive projections shared by workers borrowing the same immutable world.
 #[derive(Default)]
 pub(super) struct ScriptProjections {
+    pub(super) activity: TradeActivity,
+    first_sight: OnceLock<(String, Vec<u8>)>,
+    node_members: OnceLock<Vec<NodeMembers>>,
     sight_sources: OnceLock<BTreeMap<String, Vec<u32>>>,
     pulse_income: OnceLock<Vec<OnceLock<Money>>>,
 }
 
-/// Reuses income estimates between balance changes.
-///
-/// 所有缓存项都带 `WorldChangeLog::revision` 戳；任何资源、宗教、焦点、政府、
-/// 君主、属国或动态国家写入都会推进修订号，下一次读取立即丢弃旧估值。
+type NodeMembers = OnceLock<Option<MembersByOwner>>;
+type MembersByOwner = BTreeMap<String, Vec<u32>>;
+
+/// 只读区间内按访问方向保存有序名单，条件仍在调用者的当前作用域中求值。
+#[derive(Default)]
+pub(super) struct TradeActivity {
+    first: OnceLock<(String, ActivityRow)>,
+    by_country: OnceLock<Vec<ActivityRow>>,
+    by_node: OnceLock<Vec<ActivityRow>>,
+}
+
+type ActivityRow = OnceLock<Vec<String>>;
+
+impl TradeActivity {
+    pub(super) fn nodes(&self, world: &World, actor: &str) -> Option<&ActivityRow> {
+        // 随机表通常只有一个根国家，等到进入其他国家作用域再分配行表。
+        let (first, row) = self
+            .first
+            .get_or_init(|| (actor.to_owned(), OnceLock::new()));
+        if first == actor {
+            return Some(row);
+        }
+        let i = world.country_offset(actor)?;
+        let rows = self
+            .by_country
+            .get_or_init(|| world.country_tags().map(|_| OnceLock::new()).collect());
+        Some(&rows[i])
+    }
+
+    pub(super) fn countries(&self, world: &World, node: &str) -> &[String] {
+        let graph = world.trade_graph();
+        let rows = self
+            .by_node
+            .get_or_init(|| graph.order.iter().map(|_| OnceLock::new()).collect());
+        rows[graph.position[node]].get_or_init(|| {
+            world
+                .active_trade_countries(node)
+                .into_iter()
+                .map(str::to_owned)
+                .collect()
+        })
+    }
+}
+
+/// 仅借给单张随机表。下标对应 active_trade_nodes 的节点键序，不是贸易结算序。
+type WeightOwners = OnceLock<Vec<OnceLock<BTreeSet<usize>>>>;
+
+/// 共享行仅供同一只读批次使用。其余估值按世界修订号失效。
 #[derive(Default)]
 pub(super) struct IncomeCache<'a> {
     per_country: bool,
     pub(super) ledger: Option<&'a crate::world::TradeLedger>,
     pulse: Option<&'a ScriptProjections>,
+    pub(super) activity: Option<&'a TradeActivity>,
+    weight_owners: Option<&'a WeightOwners>,
     trade: RefCell<Option<(u64, BTreeMap<String, Money>)>>,
     income: RefCell<(u64, BTreeMap<String, Money>)>,
 }
 
 impl<'a> IncomeCache<'a> {
+    pub(super) fn for_weights(
+        ledger: Option<&'a crate::world::TradeLedger>,
+        activity: &'a TradeActivity,
+        owners: &'a WeightOwners,
+    ) -> Self {
+        Self {
+            activity: Some(activity),
+            weight_owners: Some(owners),
+            ..Self::with_ledger(ledger)
+        }
+    }
+
+    pub(super) fn weight_owner<'w>(
+        &'w self,
+        world: &'w World,
+        actor: &str,
+    ) -> Option<impl Fn(usize, &crate::TradeNode) -> bool + 'w> {
+        let rows = self.weight_owners?;
+        // nodes 遇到第二个不同国家才分配 by_country。无法定位的标签仍逐省比较。
+        self.activity?.by_country.get()?;
+        let actor = world.country_offset(actor)?;
+        Some(move |index: usize, definition: &crate::TradeNode| {
+            let rows = rows.get_or_init(|| {
+                (0..world.trade_graph().nodes().len())
+                    .map(|_| OnceLock::new())
+                    .collect()
+            });
+            rows[index]
+                .get_or_init(|| {
+                    world
+                        .trade_node_owners(definition)
+                        .filter_map(|tag| world.country_offset(tag))
+                        .collect()
+                })
+                .contains(&actor)
+        })
+    }
+
     /// A short read usually queries one country. Skip collecting every country's
     /// trade breakdown while still caching each distinct scope by tag.
     pub(super) fn per_country() -> Self {
@@ -49,6 +136,7 @@ impl<'a> IncomeCache<'a> {
     ) -> Self {
         Self {
             pulse: Some(pulse),
+            activity: Some(&pulse.activity),
             ..Self::with_ledger(Some(ledger))
         }
     }
@@ -75,6 +163,7 @@ impl<'a> IncomeCache<'a> {
             let rows = pulse
                 .pulse_income
                 .get_or_init(|| world.country_tags().map(|_| OnceLock::new()).collect());
+            // 初始化仅借用世界和账本，不把携带本行的求值器传入修正脚本。
             return Some(*rows[i].get_or_init(|| {
                 world
                     .estimated_monthly_budget::<false>(tag, || ledger.income(world, tag))
@@ -128,7 +217,7 @@ pub(super) struct EvaluationCache<'a> {
     revision: Cell<u64>,
     sight_sources: RefCell<Option<BTreeMap<String, Vec<u32>>>>,
     discovery: RefCell<BTreeMap<String, Vec<u8>>>,
-    node_power: RefCell<BTreeMap<String, TradeNodePower>>,
+    node_power: RefCell<BTreeMap<String, TradeNodePower<String>>>,
     winners: RefCell<BTreeMap<u8, BTreeMap<String, MissionWinners>>>,
 }
 
@@ -215,6 +304,10 @@ impl<'a> EvaluationCache<'a> {
         winner
     }
 
+    pub(super) fn in_read_batch(&self) -> bool {
+        self.projections.is_some()
+    }
+
     pub(super) fn with_projections(projections: &'a ScriptProjections) -> Self {
         Self {
             projections: Some(projections),
@@ -235,12 +328,55 @@ impl<'a> EvaluationCache<'a> {
         revision
     }
 
+    /// 不为单国活动检查建立全图索引。没有已完成的分组或有缺失成员时，
+    /// 仍由原始成员表逐项查找，不能将不完整的结果视为无主。
+    pub(super) fn cached_node_owner(&self, world: &World, node: &str, tag: &str) -> Option<bool> {
+        let rows = self.projections?.node_members.get()?;
+        let owners = rows[world.trade_graph().position[node]].get()?.as_ref()?;
+        Some(owners.contains_key(tag))
+    }
+
+    /// 只在批内首次遇到该节点时归组。使用节点的原始成员顺序，含非活跃省。
+    /// 缺失的省份会令 owned_by 为未知，交回原解释器逐项求值。
+    pub(super) fn owned_node_members(
+        &self,
+        world: &World,
+        node: &str,
+        owner: &str,
+    ) -> Option<&[u32]> {
+        let projections = self.projections?;
+        let graph = world.trade_graph();
+        let nodes = projections
+            .node_members
+            .get_or_init(|| graph.order.iter().map(|_| OnceLock::new()).collect());
+        let owners = nodes[graph.position[node]]
+            .get_or_init(|| {
+                let mut owners = MembersByOwner::new();
+                for &id in &graph.nodes()[node].members {
+                    if let Some(tag) = &world.province(id)?.owner {
+                        owners.entry(tag.clone()).or_default().push(id);
+                    }
+                }
+                Some(owners)
+            })
+            .as_ref()?;
+        Some(owners.get(owner).map(Vec::as_slice).unwrap_or_default())
+    }
+
     pub(super) fn discovered(&self, world: &World, tag: &str, province: u32) -> Option<bool> {
         self.sync(world);
         if let Some(levels) = self.discovery.borrow().get(tag) {
             return levels.get(province as usize).map(|&level| level > 0);
         }
         let levels = if let Some(projections) = self.projections {
+            // 单个观察国无需遍历全世界构造来源表。普通舰队只点亮已知省，
+            // 所以直接投影与索引投影的「是否已发现」相同。
+            let (first, levels) = projections
+                .first_sight
+                .get_or_init(|| (tag.to_owned(), world.visibility_for(Some(tag))));
+            if first == tag {
+                return levels.get(province as usize).map(|&level| level > 0);
+            }
             let sources = projections
                 .sight_sources
                 .get_or_init(|| world.sight_sources_by_country());
@@ -269,7 +405,7 @@ impl<'a> EvaluationCache<'a> {
         if let Some(power) = self.node_power.borrow().get(node) {
             return power.for_country(tag);
         }
-        let power = world.trade_node_power(node);
+        let power = world.trade_node_power(node).into_owned();
         let result = power.for_country(tag);
         self.node_power.borrow_mut().insert(node.to_owned(), power);
         result

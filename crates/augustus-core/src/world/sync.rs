@@ -3037,6 +3037,7 @@ impl World {
         fresh.faction_accounts = Default::default();
         fresh.traditions = Default::default();
         fresh.espionage = Default::default();
+        fresh.trading_policy_date = None;
         fresh.trading_policies = Default::default();
         fresh.merchant_arrivals.clear();
         fresh.node_siege.clear();

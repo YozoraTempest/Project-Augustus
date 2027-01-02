@@ -142,8 +142,8 @@ impl World {
             if priority <= score {
                 break;
             }
-            let Ok(order) =
-                self.quote_visible_covert(actor, &target, kind, selection, date, &sight)
+            let Some(order) =
+                self.covert_candidate([actor, &target], kind, selection, date, &sight)
             else {
                 continue;
             };

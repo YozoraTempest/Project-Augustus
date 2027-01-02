@@ -192,16 +192,6 @@ impl World {
         Ok(self)
     }
 
-    /// National and province-specific adjustments, excluding the capital and inflation.
-    fn state_maintenance_modifier_permille(&self, tag: &str, province: u32) -> (i64, i64) {
-        use crate::ModifierKey::*;
-        (
-            self.country_rate(tag, StateMaintenanceModifier),
-            self.province_modifier_breakdown(province, LocalStateMaintenanceModifier)
-                .map_or(0, |b| b.permille_total),
-        )
-    }
-
     pub fn state_maintenance_breakdown(&self, tag: &str) -> Option<StateMaintenanceBreakdown> {
         let finances = &self.country(tag)?.finances;
         let mut result = StateMaintenanceBreakdown::default();
@@ -252,6 +242,7 @@ impl World {
         tag: &str,
         mut emit: impl FnMut(&str, &AreaCache, Money),
     ) -> Money {
+        use crate::ModifierKey::{LocalStateMaintenanceModifier, StateMaintenanceModifier};
         let Some(map) = &self.state_maintenance else {
             return Money::ZERO;
         };
@@ -281,6 +272,7 @@ impl World {
             cache.areas.clear();
         }
         let OwnerCache { pixels, areas, .. } = &mut *cache;
+        let mut national_rate = None;
         for id in self.owned_state_provinces(tag) {
             let area = self.area_of(id).expect("state province has an area");
             let input = ChargeInput {
@@ -294,7 +286,12 @@ impl World {
                     .zip(continent(id))
                     .is_some_and(|(a, b)| a != b),
                 capital_area: Some(area) == capital_area,
-                modifiers: self.state_maintenance_modifier_permille(tag, id),
+                modifiers: (
+                    *national_rate
+                        .get_or_insert_with(|| self.country_rate(tag, StateMaintenanceModifier)),
+                    self.province_modifier_breakdown(id, LocalStateMaintenanceModifier)
+                        .map_or(0, |b| b.permille_total),
+                ),
             };
             let state = match areas.get_mut(area) {
                 Some(state) => state,

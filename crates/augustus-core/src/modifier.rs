@@ -809,6 +809,10 @@ impl ModifierAccumulator {
         Self(modifier::ModifierAccumulator::new(key))
     }
 
+    pub(crate) fn entries(&self) -> &[ModifierEntry] {
+        self.0.entries()
+    }
+
     pub fn push(&mut self, entry: ModifierEntry) {
         self.0.push(entry);
     }

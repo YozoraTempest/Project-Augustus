@@ -199,7 +199,7 @@ impl View<'_> {
         );
         let mut capacity_sources = Vec::new();
         if province.is_none() && area.is_none() {
-            let active = w.script_state().country_modifiers.get(tag);
+            let active = w.script_state.country_modifiers.get(tag);
             for entry in report
                 .flat
                 .entries

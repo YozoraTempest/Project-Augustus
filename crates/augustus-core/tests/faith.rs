@@ -700,6 +700,39 @@ fn faith_resource_views_defaults_and_blocks_without_mutating() {
 }
 
 #[test]
+fn conflicting_switches_keep_the_unique_declaration_but_block_default_karma_modifiers() {
+    use FaithResourceKind::{ChurchPower, Karma};
+    let discipline = |world: &World| {
+        world
+            .country_modifier_breakdown("AAA", ModifierKey::Discipline)
+            .unwrap()
+            .permille_total
+    };
+    let mut rules = base_rules();
+    let feature = rules.features.get_mut("buddhist").unwrap();
+    feature.switches.retain(|kind, _| *kind == Karma);
+    assert_eq!(discipline(&faith_world("buddhist", rules.clone())), 50);
+    for duplicate in [false, true] {
+        let mut rules = rules.clone();
+        let feature = rules.features.get_mut("buddhist").unwrap();
+        if duplicate {
+            feature.duplicate_switches.insert(Karma);
+        } else {
+            feature
+                .switches
+                .insert(ChurchPower, FaithSwitchState::Invalid);
+        }
+        assert_eq!(feature.active_resource(), Some(Karma));
+        let world = faith_world("buddhist", rules);
+        assert_eq!(
+            world.faith_resource("AAA", Karma),
+            Err(FaithBlock::UnsupportedRule)
+        );
+        assert_eq!(discipline(&world), 0);
+    }
+}
+
+#[test]
 fn faith_state_save_restore_accepts_valid_sparse_rows_and_roundtrips() {
     let rules = base_rules();
     let simulation = Simulation::new(opening());
@@ -4048,6 +4081,81 @@ fn ruler_change_scales_piety_and_restores_karma_only_on_natural_death() {
         .unwrap();
     assert_eq!(view.value_micro, 40_000_000);
     assert_eq!(view.revision, 0);
+}
+
+#[test]
+fn country_and_province_sources_follow_same_day_focus_and_school_changes() {
+    let key = ModifierKey::TradeEfficiency;
+    let mut religions = religion_rules();
+    let faith = religions.faiths.get_mut("reformed").unwrap();
+    faith.group = "coast".into();
+    faith.modifiers.insert(key, ModifierValue::Permille(25));
+    religions.schools.insert(
+        "harbor".into(),
+        augustus_core::ReligiousSchool {
+            group: "coast".into(),
+            picture: String::new(),
+            show_modifier: true,
+            modifiers: [(key, ModifierValue::Permille(-7))].into(),
+        },
+    );
+    let mut ideas = IdeaRules::default();
+    ideas.national.insert(
+        "AAA".into(),
+        NationalIdeaRules {
+            id: "coastal".into(),
+            traditions: vec![IdeaEffect {
+                key,
+                script_key: "trade_efficiency".into(),
+                value: ModifierValue::Permille(12),
+            }],
+            ..Default::default()
+        },
+    );
+    let landless =
+        rules_world("reformed", base_rules(), true, false).with_idea_rules(ideas.clone());
+    assert_eq!(landless.country_modifier_breakdown("unknown", key), None);
+    assert_eq!(
+        landless
+            .country_modifier_breakdown("AAA", key)
+            .unwrap()
+            .permille_total,
+        12
+    );
+    let mut world = configured_faith_world_with_religions(
+        "reformed",
+        base_rules(),
+        religions,
+        |country| country.religious_school = Some("harbor".into()),
+        |_| {},
+    )
+    .with_idea_rules(ideas);
+    let mut catalog = world.script_catalog().clone();
+    catalog.enabled_dlcs.insert("Cradle of Civilization".into());
+    world = world.with_script_catalog(catalog);
+    seed_fervor_starting_balance(&mut world, "reformed", 7_000_000);
+    let read = |w: &World| {
+        let country = w.country_modifier_breakdown("AAA", key).unwrap();
+        assert_eq!(w.province_modifier_breakdown(1, key).unwrap(), country);
+        country
+    };
+    assert_eq!(read(&world).permille_total, 30);
+    enable_focus(&mut world, "AAA", "fervor_trade", opening());
+    let active = read(&world);
+    assert_eq!(active.permille_total, 130);
+    let original = world.clone();
+    let convert = |w: &mut World, target: &str| {
+        w.change_state_religion("AAA", target, opening(), FaithChangeOrigin::Manual, None)
+    };
+    assert_eq!(
+        convert(&mut world, "unknown"),
+        Err(FaithBlock::UnknownReligion)
+    );
+    assert_eq!(read(&world), active);
+    convert(&mut world, "sunni").unwrap();
+    assert!(world.religious_school("AAA").is_none());
+    assert_eq!(read(&world).permille_total, 12);
+    assert_eq!(read(&original), active);
 }
 
 #[test]

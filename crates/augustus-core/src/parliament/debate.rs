@@ -186,7 +186,7 @@ fn success_counter<'a>(eval: Evaluator<'a>, scope: &ScopeContext) -> Result<Opti
                             && *delta > 0 =>
                     {
                         eval.world
-                            .script_state()
+                            .script_state
                             .variable(&scope.current, key)
                             .checked_add(*delta)
                             .ok_or(Overflow)?;
@@ -714,9 +714,7 @@ impl World {
             until,
             reward: reward.clone(),
             actual_reward,
-            issues_passed_milli: self
-                .script_state()
-                .variable(&scope.current, "issues_passed"),
+            issues_passed_milli: self.script_state.variable(&scope.current, "issues_passed"),
         };
         let row = &mut self.country_mut(tag).ok_or(Ineligible)?.parliament;
         row.revision = revision;

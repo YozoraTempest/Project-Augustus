@@ -22,6 +22,10 @@ fn opening() -> GameDate {
     GameDate::new(1450, 1, 1).unwrap()
 }
 fn world() -> World {
+    world_with_countries(["AAA", "BBB", "CCC"].map(Country::new))
+}
+
+fn world_with_countries(countries: [Country; 3]) -> World {
     let mut land = Province::new(ProvinceKind::Land);
     land.owner = Some("AAA".into());
     land.controller = land.owner.clone();
@@ -35,7 +39,7 @@ fn world() -> World {
     unused.religion = Some("shadow".into());
     land.religion = Some("light".into());
     World::new(
-        ["AAA", "BBB", "CCC"].map(Country::new),
+        countries,
         [(1, land), (2, other), (3, unused)].into(),
         [1, 2],
         [],
@@ -939,6 +943,190 @@ fn base_reform_hooks_block_cross_government_switch() {
     );
     assert_eq!(world.change_log().revision, revision);
     assert_eq!(sink.drain().count(), 0);
+}
+
+fn trade_scope_world() -> World {
+    use augustus_core::{MerchantAssignment, TradeGraph, TradeNode};
+
+    let mut countries = ["AAA", "BBB", "CCC"].map(Country::new);
+    for country in &mut countries[1..] {
+        country
+            .merchants
+            .insert("port".into(), MerchantAssignment::Collect);
+    }
+    let node = TradeNode {
+        members: [1].into(),
+        ..Default::default()
+    };
+    world_with_countries(countries)
+        .with_trade_graph(TradeGraph::new([("port".into(), node)].into()).unwrap())
+}
+
+#[test]
+fn active_trade_scope_requires_land_and_observes_merchant_recall() {
+    let mut w = trade_scope_world();
+    let active = |world: &World, id, tag: &str| {
+        Evaluator::new(world, opening(), None).eval_tri(
+            &ScopeContext::new(ScopeTarget::Province(id)),
+            &T::AnyCountryActiveInNode(Box::new(T::Tag(tag.into()))),
+        )
+    };
+    assert_eq!(active(&w, 2, "AAA"), TriBool::Unknown);
+    assert_eq!(active(&w, 1, "AAA"), TriBool::True);
+    assert_eq!(active(&w, 1, "BBB"), TriBool::False);
+    assert_eq!(active(&w, 1, "CCC"), TriBool::True);
+    let before = w.clone();
+    w.execute(
+        Command::SetMerchant {
+            country: "CCC".into(),
+            node: "port".into(),
+            assignment: None,
+        },
+        opening(),
+    )
+    .unwrap();
+    assert_eq!(active(&w, 1, "CCC"), TriBool::False);
+    assert_eq!(active(&before, 1, "CCC"), TriBool::True);
+}
+
+#[test]
+fn annual_tables_observe_commits_and_roll_back_failed_subscribers() {
+    use augustus_core::script::{HookAction, OnAction};
+
+    let mut catalog = ScriptCatalog::default();
+    let mut first = scheduled_event("first", vec![], vec![], true);
+    first.fire_only_once = true;
+    first.immediate = vec![E::SetCountryFlag("opened".into())];
+    let mut next = scheduled_event("next", vec![], vec![], true);
+    next.trigger = T::And(vec![
+        T::AnyActiveTradeNode(Box::new(T::AnyCountryActiveInNode(Box::new(
+            T::HasCountryFlag("opened".into()),
+        )))),
+        T::Scope(ScopeRef::From, Box::new(T::Tag("CCC".into()))),
+        // CCC 先由商人命中，转入 AAA 后必须按省主命中。抽中后在新作用域重查。
+        T::Scope(
+            ScopeRef::CountryTag("AAA".into()),
+            Box::new(T::AnyActiveTradeNode(Box::new(T::Always(true)))),
+        ),
+    ]);
+    next.immediate = vec![E::SetCountryFlag("accepted".into())];
+    let mut failed = scheduled_event("failed", vec![], vec![], true);
+    failed.fire_only_once = true;
+    failed.immediate = vec![E::SetGlobalFlag("discard".into())];
+    for mut def in [first, next, failed] {
+        def.is_triggered_only = true;
+        catalog.events.insert(def.id.clone(), def);
+    }
+    catalog.on_actions.insert(
+        OnAction::FiveYearPulse.key().into(),
+        vec![
+            HookAction::RandomEvents(vec![(1, "failed".into())]),
+            HookAction::Effects(vec![E::Unsupported]),
+        ],
+    );
+    catalog.on_actions.insert(
+        OnAction::FiveYearPulse2.key().into(),
+        vec![
+            HookAction::RandomEvents(vec![(1, "first".into()), (1, "next".into())]),
+            HookAction::Events(vec!["first".into()]),
+        ],
+    );
+    let date = GameDate::new(1449, 12, 31).unwrap();
+    let mut w = trade_scope_world()
+        .with_age_rules(common::age_rules(), date)
+        .with_script_catalog(catalog);
+    let mut sink = EventSink::for_commit();
+    let before = w.script_state().rng.count();
+    Simulation::new(date).advance_days_with_events(&mut w, 1, None, Some(&mut sink));
+    let fired: Vec<_> = sink
+        .drain()
+        .filter_map(|event| match event.kind {
+            EventKind::ScriptEventFired {
+                country,
+                event_id,
+                instance_id,
+                ..
+            } => Some((country, event_id, instance_id)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        fired,
+        [
+            ("AAA".into(), "first".into(), 1),
+            ("CCC".into(), "next".into(), 2),
+        ]
+    );
+    assert_eq!(w.script_state().rng.count(), before + 2);
+    assert!(!w.script_state().global_flags.contains("discard"));
+    assert!(!w.script_state().fired_unique_events.contains("failed"));
+    assert!(Evaluator::new(&w, opening(), None).eval_bool(
+        &ScopeContext::country("CCC"),
+        &T::HasCountryFlag("accepted".into()),
+    ));
+}
+
+#[test]
+fn annual_tables_recheck_node_owners_after_fixed_cession() {
+    use augustus_core::{
+        TradeGraph, TradeNode,
+        script::{HookAction, OnAction},
+    };
+
+    let mut cede = scheduled_event("cede", vec![], vec![], true);
+    cede.trigger = T::Tag("AAA".into());
+    cede.immediate = vec![E::Scope(
+        ScopeRef::ProvinceId(2),
+        vec![E::CedeProvince(ScopeRef::CountryTag("AAA".into()))],
+    )];
+    let mut watch = scheduled_event("watch", vec![], vec![], true);
+    let active = |body| T::AnyActiveTradeNode(Box::new(body));
+    watch.trigger = T::And(vec![
+        T::Tag("AAA".into()),
+        // 无地国先查。回到根国后第一次查省主，真短路后再用同一行核对成员。
+        T::Scope(
+            ScopeRef::CountryTag("BBB".into()),
+            Box::new(T::Not(Box::new(active(T::Always(true))))),
+        ),
+        active(T::Always(true)),
+        active(T::AnyTradeNodeMemberProvince(Box::new(T::ProvinceId(2)))),
+    ]);
+    let mut catalog = ScriptCatalog::default();
+    for mut event in [cede, watch] {
+        event.is_triggered_only = true;
+        catalog.events.insert(event.id.clone(), event);
+    }
+    let table = HookAction::RandomEvents(vec![(1, "watch".into())]);
+    catalog.on_actions.insert(
+        OnAction::FiveYearPulse.key().into(),
+        vec![
+            table.clone(),
+            HookAction::Events(vec!["cede".into()]),
+            table,
+        ],
+    );
+    let node = TradeNode {
+        members: [2].into(),
+        ..Default::default()
+    };
+    let date = GameDate::new(1449, 12, 31).unwrap();
+    let mut w = world()
+        .with_trade_graph(TradeGraph::new([("port".into(), node)].into()).unwrap())
+        .with_age_rules(common::age_rules(), date)
+        .with_script_catalog(catalog);
+    let mut sink = EventSink::for_commit();
+    let before = w.script_state().rng.count();
+    Simulation::new(date).advance_days_with_events(&mut w, 1, None, Some(&mut sink));
+    let fired: Vec<_> = sink
+        .drain()
+        .filter_map(|event| match event.kind {
+            EventKind::ScriptEventFired { event_id, .. } => Some(event_id),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(fired, ["cede", "watch"]);
+    assert_eq!(w.province(2).unwrap().owner.as_deref(), Some("AAA"));
+    assert_eq!(w.script_state().rng.count(), before + 1);
 }
 
 #[test]
@@ -4929,6 +5117,389 @@ fn government_mechanics_support_audits_policy_triggers_and_companion_writes() {
 }
 
 #[test]
+fn known_country_pulses_recheck_same_day_relations_and_keep_observer_scope() {
+    use augustus_core::{DiplomacyRules, OpinionRule};
+    let mut rules = DiplomacyRules::default();
+    rules.opinions.insert(
+        "contact".into(),
+        OpinionRule {
+            value_milli: Some(1000),
+            ..Default::default()
+        },
+    );
+    let run = |explicit: bool| {
+        let mut catalog = ScriptCatalog::default();
+        let mut pulse = |id: &str, kind, trigger, effects| {
+            let mut event = policy_test_event(id, trigger, effects, vec![], vec![]);
+            event.kind = kind;
+            event.is_triggered_only = false;
+            event.fire_only_once = true;
+            event.hidden = true;
+            event.mtth = Some(MtthSpec {
+                base_days_milli: 1,
+                modifiers: vec![],
+            });
+            catalog.events.insert(id.into(), event);
+        };
+        // Both subsequent searches start empty. The same pulse creates a
+        // target and a directional relation before either search is consumed.
+        pulse(
+            "contact.a",
+            ScopeKind::Country,
+            T::Tag("CCC".into()),
+            vec![
+                E::SetCountryFlag("ready".into()),
+                E::AddNamedOpinion {
+                    who: ScopeRef::CountryTag("AAA".into()),
+                    id: "contact".into(),
+                    months: None,
+                    reverse: false,
+                },
+            ],
+        );
+        let known = |who| {
+            T::AnyKnownCountry(Box::new(T::And(vec![
+                T::HasCountryFlag("ready".into()),
+                T::HasNamedOpinion {
+                    who,
+                    id: "contact".into(),
+                    value: None,
+                },
+            ])))
+        };
+        pulse(
+            "contact.b",
+            ScopeKind::Country,
+            if explicit {
+                T::Tag("AAA".into())
+            } else {
+                known(ScopeRef::Root)
+            },
+            vec![E::SetCountryFlag("met".into())],
+        );
+        pulse(
+            "contact.c",
+            ScopeKind::Province,
+            if explicit {
+                T::ProvinceId(2)
+            } else {
+                T::Scope(ScopeRef::Owner, Box::new(known(ScopeRef::Prev)))
+            },
+            vec![E::SetProvinceFlag("met_owner".into())],
+        );
+        // No witness exists for this branch. Its sibling still qualifies.
+        pulse(
+            "contact.d",
+            ScopeKind::Country,
+            if explicit {
+                T::Tag("CCC".into())
+            } else {
+                T::Or(vec![
+                    T::AnyKnownCountry(Box::new(T::HasCountryFlag("absent".into()))),
+                    T::Tag("CCC".into()),
+                ])
+            },
+            vec![E::SetCountryFlag("alternative".into())],
+        );
+        // The known country's new flag must turn Unknown OR False into
+        // Unknown OR True before the observing country's draw.
+        pulse(
+            "contact.e",
+            ScopeKind::Country,
+            if explicit {
+                T::Tag("AAA".into())
+            } else {
+                T::AnyKnownCountry(Box::new(T::Or(vec![
+                    T::Unsupported,
+                    T::HasCountryFlag("alternative".into()),
+                ])))
+            },
+            vec![E::SetCountryFlag("observed".into())],
+        );
+        let mut w = script_campaign(catalog)
+            .with_diplomacy_rules(rules.clone())
+            .with_visibility_map([], [("AAA".into(), vec![1])].into());
+        let mut sink = EventSink::for_commit();
+        Simulation::new(opening()).advance_days_with_events(&mut w, 21, None, Some(&mut sink));
+        let events = sink.drain().collect::<Vec<_>>();
+        (events, serde_json::to_value(w.script_state()).unwrap())
+    };
+    let actual = run(false);
+    assert_eq!(actual, run(true));
+    let fired: Vec<_> = actual
+        .0
+        .iter()
+        .filter_map(|e| match &e.kind {
+            EventKind::ScriptEventFired { event_id, .. } if event_id.starts_with("contact.") => {
+                Some(event_id.as_str())
+            }
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        fired,
+        [
+            "contact.a",
+            "contact.b",
+            "contact.c",
+            "contact.d",
+            "contact.e"
+        ]
+    );
+}
+
+#[test]
+fn pulse_scope_bounds_preserve_empty_nodes_owner_writes_and_distinct_roots() {
+    use augustus_core::{MerchantAssignment, TradeGraph, TradeNode};
+    let land = |owner: &str| {
+        let mut p = Province::new(ProvinceKind::Land);
+        p.owner = Some(owner.into());
+        p.controller = p.owner.clone();
+        p.cores.insert(owner.into());
+        p.development.tax = Some(1);
+        p.development.production = Some(1);
+        p.development.manpower = Some(1);
+        p
+    };
+    let mut merchant = Country::new("CCC");
+    merchant
+        .merchants
+        .insert("port".into(), MerchantAssignment::Collect);
+    let mut other = Country::new("BBB");
+    other.capital = Some(3);
+    let node = TradeNode {
+        members: [1].into(),
+        ..Default::default()
+    };
+    let base = World::new(
+        [
+            Country::new("AAA"),
+            other,
+            merchant,
+            Country::new("DDD"),
+            Country::new("EEE"),
+        ],
+        [
+            (1, land("AAA")),
+            (2, land("AAA")),
+            (3, land("BBB")),
+            (4, land("DDD")),
+            (5, land("EEE")),
+        ]
+        .into(),
+        1..=5,
+        [],
+        common::military_rules(),
+        [],
+    )
+    .unwrap()
+    .with_visibility_map([], [("AAA".into(), vec![3])].into())
+    .with_trade_graph(TradeGraph::new([("port".into(), node)].into()).unwrap());
+    let active = |body| T::AnyActiveTradeNode(Box::new(body));
+    let owned = T::OwnedBy(ScopeRef::Root);
+    let capital = |body| {
+        T::Scope(
+            ScopeRef::Owner,
+            Box::new(T::AnyKnownCountry(Box::new(T::Scope(
+                ScopeRef::Capital,
+                Box::new(body),
+            )))),
+        )
+    };
+    let run = |explicit: bool| {
+        let mut catalog = ScriptCatalog::default();
+        let mut pulse = |id: &str, kind, trigger, reference, effect| {
+            let mut event = policy_test_event(
+                id,
+                if explicit { reference } else { trigger },
+                vec![effect],
+                vec![],
+                vec![],
+            );
+            event.kind = kind;
+            event.hidden = true;
+            event.is_triggered_only = false;
+            event.mtth = Some(MtthSpec {
+                base_days_milli: 1,
+                modifiers: vec![],
+            });
+            catalog.events.insert(id.into(), event);
+        };
+        // At a node OwnedBy is Unknown. An empty search is False, and
+        // moving to a member province restores the original owner test.
+        pulse(
+            "scope.a",
+            ScopeKind::Country,
+            active(owned.clone()),
+            T::Always(false),
+            E::SetCountryFlag("never".into()),
+        );
+        pulse(
+            "scope.b",
+            ScopeKind::Country,
+            T::Not(Box::new(active(owned.clone()))),
+            T::Not(Box::new(T::Tag("AAA".into()))),
+            E::SetCountryFlag("empty".into()),
+        );
+        pulse(
+            "scope.c",
+            ScopeKind::Country,
+            T::And(vec![
+                active(T::Or(vec![
+                    owned.clone(),
+                    T::AnyTradeNodeMemberProvince(Box::new(owned.clone())),
+                ])),
+                // A landless merchant still sees the node in its own scope.
+                T::Scope(
+                    ScopeRef::CountryTag("CCC".into()),
+                    Box::new(active(T::Always(true))),
+                ),
+            ]),
+            T::Tag("AAA".into()),
+            E::SetCountryFlag("member".into()),
+        );
+        // Province 1 changes the known capital. Province 2 must read it
+        // again and must keep its own ROOT for the next event.
+        pulse(
+            "scope.d",
+            ScopeKind::Province,
+            capital(T::And(vec![
+                T::ProvinceId(3),
+                T::Not(Box::new(T::HasProvinceFlag("taken".into()))),
+            ])),
+            T::ProvinceId(1),
+            E::Scope(
+                ScopeRef::ProvinceId(3),
+                vec![E::SetProvinceFlag("taken".into())],
+            ),
+        );
+        pulse(
+            "scope.e",
+            ScopeKind::Province,
+            capital(T::Scope(ScopeRef::Root, Box::new(T::ProvinceId(2)))),
+            T::ProvinceId(2),
+            E::SetProvinceFlag("second".into()),
+        );
+        // The new owner was inactive when the first roster was assembled.
+        // Re-read both directions of membership after the same-day cession.
+        pulse(
+            "scope.f",
+            ScopeKind::Country,
+            active(T::AnyTradeNodeMemberProvince(Box::new(T::OwnedBy(
+                ScopeRef::CountryTag("AAA".into()),
+            )))),
+            T::Tag("AAA".into()),
+            E::Scope(
+                ScopeRef::ProvinceId(1),
+                vec![E::CedeProvince(ScopeRef::CountryTag("BBB".into()))],
+            ),
+        );
+        pulse(
+            "scope.g",
+            ScopeKind::Country,
+            active(T::AnyCountryActiveInNode(Box::new(T::Tag("BBB".into())))),
+            T::Tag("BBB".into()),
+            E::SetCountryFlag("new_member".into()),
+        );
+        let mut w = base.clone().with_script_catalog(catalog);
+        let mut sink = EventSink::for_commit();
+        Simulation::new(opening()).advance_days_with_events(&mut w, 20, None, Some(&mut sink));
+        let events = sink.drain().collect::<Vec<_>>();
+        (events, serde_json::to_value(w.script_state()).unwrap())
+    };
+    let actual = run(false);
+    assert_eq!(actual, run(true));
+    let fired: Vec<_> = actual
+        .0
+        .iter()
+        .filter_map(|event| match &event.kind {
+            EventKind::ScriptEventFired { event_id, .. } => Some(event_id.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        fired,
+        [
+            "scope.b", "scope.b", "scope.b", "scope.c", "scope.d", "scope.e", "scope.f", "scope.g"
+        ]
+    );
+}
+
+#[test]
+fn pulse_projection_rechecks_remaining_targets_without_extra_draws() {
+    use augustus_core::script::CompareOp;
+    let mut land = Province::new(ProvinceKind::Land);
+    land.owner = Some("AAA".into());
+    // 六省均为本国核心，避免开局过度扩张先触发全局动乱条件。
+    land.cores.insert("AAA".into());
+    land.controller = land.owner.clone();
+    land.development.tax = Some(1);
+    land.development.production = Some(1);
+    land.development.manpower = Some(1);
+    let base = World::new(
+        [Country::new("AAA")],
+        (1..=6).map(|id| (id, land.clone())).collect(),
+        1..=6,
+        [],
+        common::military_rules(),
+        [],
+    )
+    .unwrap();
+    assert_eq!(
+        base.province_unrest(3, opening()),
+        Some(augustus_core::Money::ZERO)
+    );
+    let run = |trigger| {
+        let mut event = policy_test_event(
+            "pulse.claim",
+            trigger,
+            vec![E::AddUnrest(1000), E::SetProvinceFlag("claimed".into())],
+            vec![],
+            vec![],
+        );
+        event.kind = ScopeKind::Province;
+        event.is_triggered_only = false;
+        event.hidden = true;
+        event.mtth = Some(MtthSpec {
+            base_days_milli: 1,
+            modifiers: vec![
+                Factor {
+                    trigger: T::ProvinceId(1),
+                    factor_milli: 0,
+                },
+                Factor {
+                    trigger: T::ProvinceId(2),
+                    factor_milli: u64::MAX,
+                },
+            ],
+        });
+        let mut world = base.clone().with_script_catalog(ScriptCatalog {
+            events: [(event.id.clone(), event)].into(),
+            ..Default::default()
+        });
+        let mut sink = EventSink::for_commit();
+        Simulation::new(opening()).advance_days_with_events(&mut world, 21, None, Some(&mut sink));
+        let events = sink.drain().collect::<Vec<_>>();
+        (events, serde_json::to_value(world.script_state()).unwrap())
+    };
+    // Zero days skip the first draw. A zero threshold still draws for
+    // province 2. Province 3 wins and invalidates the remaining targets.
+    let unrest = T::Compare(Metric::Unrest, CompareOp::Ge, 1000);
+    let actual = run(T::Not(Box::new(T::AnyProvince(Box::new(unrest)))));
+    let explicit = run(T::And(vec![
+        T::Or(vec![T::ProvinceId(2), T::ProvinceId(3)]),
+        T::Scope(
+            ScopeRef::ProvinceId(3),
+            Box::new(T::Not(Box::new(T::HasProvinceFlag("claimed".into())))),
+        ),
+    ]));
+    assert_eq!(actual, explicit);
+    assert!(actual.0.iter().any(|event| matches!(&event.kind,
+        EventKind::ScriptEventFired { event_id, province: Some(3), .. } if event_id == "pulse.claim"
+    )));
+}
+
+#[test]
 fn policy_pulse_plan_evaluates_per_owner_and_rejects_province_scope() {
     use augustus_core::EventKind as Kind;
     let mut catalog = ScriptCatalog {
@@ -4972,13 +5543,66 @@ fn policy_pulse_plan_evaluates_per_owner_and_rejects_province_scope() {
             "province_policy_hit",
         ),
     );
-    let mut world = policy_trigger_world(catalog.policy_rules.clone(), &[("AAA", "usable_act")]);
-    world = world.with_script_catalog(catalog);
+    // Recheck a previously ineligible event after the owner-policy event writes.
+    // Its fixed province scope still reads the changing event root.
+    catalog.events.insert(
+        "pulse.recheck_root".into(),
+        pulse(
+            "pulse.recheck_root",
+            T::And(vec![
+                T::AnyProvince(Box::new(T::HasProvinceFlag("owner_policy_hit".into()))),
+                T::Scope(
+                    ScopeRef::ProvinceId(2),
+                    Box::new(T::OwnedBy(ScopeRef::Root)),
+                ),
+            ]),
+            "matching_owner",
+        ),
+    );
+    // After province 1 writes, province 2 must not even consume a draw.
+    catalog.events.insert(
+        "pulse.first".into(),
+        pulse(
+            "pulse.first",
+            T::Not(Box::new(T::AnyProvince(Box::new(T::HasProvinceFlag(
+                "first_hit".into(),
+            ))))),
+            "first_hit",
+        ),
+    );
+    let base = policy_trigger_world(catalog.policy_rules.clone(), &[("AAA", "usable_act")]);
+    let mut world = base.clone().with_script_catalog(catalog.clone());
     let mut simulation = Simulation::new(opening());
     let mut sink = EventSink::for_commit();
     simulation.advance_days_with_events(&mut world, 21, None, Some(&mut sink));
-    let fired: Vec<_> = sink
-        .drain()
+
+    // The explicit targets are equivalent in this two-owner world. Compare
+    // the whole script state, including the random stream and event sequence.
+    catalog.events.get_mut("pulse.first").unwrap().trigger = T::And(vec![
+        T::ProvinceId(1),
+        T::Not(Box::new(T::HasProvinceFlag("first_hit".into()))),
+    ]);
+    catalog
+        .events
+        .get_mut("pulse.recheck_root")
+        .unwrap()
+        .trigger = T::ProvinceId(2);
+    let mut reference = base.with_script_catalog(catalog);
+    let mut reference_sink = EventSink::for_commit();
+    Simulation::new(opening()).advance_days_with_events(
+        &mut reference,
+        21,
+        None,
+        Some(&mut reference_sink),
+    );
+    assert_eq!(
+        serde_json::to_value(world.script_state()).unwrap(),
+        serde_json::to_value(reference.script_state()).unwrap()
+    );
+    let events = sink.drain().collect::<Vec<_>>();
+    assert_eq!(events, reference_sink.drain().collect::<Vec<_>>());
+    let fired: Vec<_> = events
+        .into_iter()
         .filter_map(|event| match event.kind {
             Kind::ScriptEventFired {
                 event_id, province, ..
@@ -4986,6 +5610,13 @@ fn policy_pulse_plan_evaluates_per_owner_and_rejects_province_scope() {
             _ => None,
         })
         .collect();
+    let marked = world
+        .script_state()
+        .province_flags
+        .iter()
+        .filter_map(|(&id, flags)| flags.contains("matching_owner").then_some(id))
+        .collect::<Vec<_>>();
+    assert_eq!(marked, [2]);
     assert_eq!(fired, vec![Some(2)]);
     assert!(
         world
@@ -6288,6 +6919,80 @@ fn enact_claim(id: &str) -> Command {
 }
 
 #[test]
+fn country_flag_dates_follow_reapplication_and_rollback_after_restore() {
+    use augustus_core::SavedGame;
+
+    let mut catalog = ScriptCatalog::default();
+    let set = E::SetCountryFlag("ready".into());
+    let clear = E::ClrCountryFlag("ready".into());
+    for (id, effects) in [
+        ("set", vec![set]),
+        ("clear", vec![clear.clone()]),
+        ("fail", vec![clear, E::Unsupported]),
+    ] {
+        let scope = E::Scope(ScopeRef::CountryTag("CCC".into()), effects);
+        catalog
+            .decisions
+            .insert(id.into(), decision(id, vec![scope]));
+    }
+    let base = script_campaign(catalog);
+    let start = opening();
+    let mut sim = Simulation::new(start);
+    let mut world = base
+        .clone()
+        .with_initial_country_flags([("CCC".into(), ["ready".into()].into())].into());
+    world.execute(enact_claim("set"), start).unwrap();
+    assert_eq!(
+        world.script_state().country_flag_dates["CCC"]["ready"],
+        start
+    );
+    world.take_change_log();
+    world.execute(enact_claim("set"), start).unwrap();
+    assert!(world.take_change_log().countries.contains("CCC"));
+
+    sim.advance_days(&mut world, 1, None);
+    let today = sim.clock().date();
+    world.execute(enact_claim("set"), today).unwrap();
+    assert_eq!(
+        world.script_state().country_flag_dates["CCC"]["ready"],
+        today
+    );
+    let saved = SavedGame::capture(&world, &sim, "AAA");
+    let mut empty = serde_json::to_value(&saved).unwrap();
+    let mut restored = saved.restore(&base).unwrap().world;
+    let before = serde_json::to_value(restored.script_state()).unwrap();
+    assert!(restored.execute(enact_claim("fail"), today).is_err());
+    assert_eq!(
+        serde_json::to_value(restored.script_state()).unwrap(),
+        before
+    );
+    restored.execute(enact_claim("clear"), today).unwrap();
+    assert!(!restored.script_state().country_flags.contains_key("CCC"));
+    assert!(
+        !restored
+            .script_state()
+            .country_flag_dates
+            .contains_key("CCC")
+    );
+
+    empty["script"]["country_flags"]["CCC"] = serde_json::json!([]);
+    empty["script"]["country_flag_dates"]["CCC"] = serde_json::json!({});
+    let mut other = serde_json::from_value::<SavedGame>(empty)
+        .unwrap()
+        .restore(&base)
+        .unwrap()
+        .world;
+    other.execute(enact_claim("clear"), today).unwrap();
+    other.take_change_log();
+    other.execute(enact_claim("clear"), today).unwrap();
+    assert!(other.take_change_log().countries.contains("CCC"));
+    assert_eq!(
+        serde_json::to_value(other.script_state()).unwrap(),
+        serde_json::to_value(restored.script_state()).unwrap()
+    );
+}
+
+#[test]
 fn transaction_reward_and_decision_match_live_execution() {
     use augustus_core::MissionStatus;
     for action in [
@@ -6396,6 +7101,210 @@ fn transaction_hidden_queue_retries_once_per_day() {
 }
 
 #[test]
+fn scheduled_events_isolate_branches_and_keep_the_first_failure_after_a_draw() {
+    use augustus_core::{
+        CommandError, SavedGame,
+        debug::protocol::SessionRead,
+        script::{ScheduledEvent, ScriptError, ScriptState},
+    };
+
+    let schedule = |id: &str, random| E::ScheduleEvent {
+        kind: ScopeKind::Country,
+        id: id.into(),
+        days: 1,
+        random,
+    };
+    let mut catalog = ScriptCatalog::default();
+    for id in ["first", "left", "right"] {
+        catalog
+            .events
+            .insert(id.into(), scheduled_event(id, vec![], vec![], true));
+        catalog
+            .decisions
+            .insert(id.into(), decision(id, vec![schedule(id, 0)]));
+    }
+    for (id, errors) in [
+        ("missing", [schedule("absent", 0), E::Unsupported]),
+        ("unsupported", [E::Unsupported, schedule("absent", 0)]),
+    ] {
+        let mut effects = vec![schedule("left", 1)];
+        effects.extend(errors);
+        catalog.decisions.insert(id.into(), decision(id, effects));
+    }
+    let mut world = script_campaign(catalog);
+    world.execute(enact_claim("first"), opening()).unwrap();
+    let left = world.clone();
+    let original: &ScriptState = world.script_state();
+    let right = world.clone();
+    let sim = Simulation::new(opening());
+    for (mut branch, id, bad, expected) in [
+        (left, "left", "missing", ScriptError::UnknownEvent),
+        (right, "right", "unsupported", ScriptError::Unavailable),
+    ] {
+        let mut sink = EventSink::for_commit();
+        assert!(matches!(
+            branch.execute_with_events(enact_claim(bad), opening(), Some(&mut sink)),
+            Err(CommandError::Script(error)) if error == expected
+        ));
+        assert_eq!(sink.drain().count(), 0);
+        assert_eq!(
+            serde_json::json!(branch.script_state()),
+            serde_json::json!(original)
+        );
+        branch.execute(enact_claim(id), opening()).unwrap();
+        let state = branch.script_state();
+        let mut owned = state.clone();
+        let mut events: Vec<ScheduledEvent> = owned.scheduled_events;
+        assert_eq!(events.pop().unwrap().event_id, id);
+        owned.scheduled_events = events;
+        assert_eq!(owned.scheduled_events, original.scheduled_events);
+        assert_eq!(state.scheduled_events.len(), 2);
+        assert_eq!(
+            serde_json::json!(state.rng),
+            serde_json::json!(original.rng)
+        );
+        let debug = SessionRead {
+            world: &branch,
+            simulation: &sim,
+            player: Some("AAA"),
+            events: None,
+            status: serde_json::Value::Null,
+            country_name: &str::to_owned,
+            province_name: &|id| id.to_string(),
+        }
+        .query("script_state", &serde_json::Map::new())
+        .unwrap();
+        assert_eq!(debug, serde_json::json!(state));
+        assert_eq!(
+            serde_json::json!(SavedGame::capture(&branch, &sim, "AAA"))["script"],
+            debug
+        );
+    }
+    // 最后一个分支独占版本时，非队列写入也必须刷新先前借过的公开视图。
+    let world = world.with_initial_country_flags([("AAA".into(), ["new".into()].into())].into());
+    assert!(world.script_state().country_flags["AAA"].contains("new"));
+    assert_eq!(world.script_state().scheduled_events.len(), 1);
+}
+
+#[test]
+fn transaction_due_retry_observes_same_day_writes_and_preserves_draws_across_save() {
+    let play = |wrap: bool| {
+        let schedule = |id: &str, days| E::ScheduleEvent {
+            kind: ScopeKind::Country,
+            id: id.into(),
+            days,
+            random: 0,
+        };
+        let mut catalog = ScriptCatalog::default();
+        let mut queue = decision(
+            "queue",
+            vec![
+                E::SaveEventTargetAs("sender".into()),
+                schedule("offer", 1),
+                schedule("open", 1),
+                schedule("offer", 1),
+            ],
+        );
+        queue.ai_will_do.base_milli = 0;
+        catalog.decisions.insert(queue.id.clone(), queue);
+        let mut open = scheduled_event("open", vec![], vec![], true);
+        open.immediate = vec![E::SetCountryFlag("ready".into())];
+        let mut offer = scheduled_event("offer", vec![], vec![], true);
+        offer.fire_only_once = true;
+        offer.trigger = T::And(vec![
+            T::TagScope(ScopeRef::From),
+            T::HasSavedEventTarget("sender".into()),
+        ]);
+        let disable = |trigger| WeightSpec {
+            base_milli: 1000,
+            modifiers: vec![Factor {
+                trigger,
+                factor_milli: 0,
+            }],
+        };
+        let ready = T::HasCountryFlag("ready".into());
+        let draw = E::RandomList(vec![
+            (
+                disable(ready.clone()),
+                vec![E::UnsupportedNamed("unavailable".into())],
+            ),
+            (
+                disable(T::Not(Box::new(ready))),
+                vec![E::AddTreasury(5000), schedule("child", 0)],
+            ),
+        ]);
+        // The equivalent wrapped body always runs in the full transaction.
+        offer.immediate = if wrap {
+            vec![E::If {
+                branches: vec![(T::Always(true), vec![draw])],
+                otherwise: vec![],
+            }]
+        } else {
+            vec![draw]
+        };
+        let child = scheduled_event(
+            "child",
+            vec![],
+            vec![E::SetCountryFlag("done".into())],
+            true,
+        );
+        for event in [offer, open, child] {
+            catalog.events.insert(event.id.clone(), event);
+        }
+        let base = script_campaign(catalog);
+        let mut w = base.clone();
+        let mut sim = Simulation::new(opening());
+        w.execute(enact_claim("queue"), opening()).unwrap();
+        let first = w.script_state().scheduled_events[0].clone();
+        let balance = w.country("AAA").unwrap().finances.treasury();
+        let mut rng = w.script_state().rng.clone();
+        rng.next_u64();
+        let advance = |w: &mut World, sim: &mut Simulation| {
+            let mut sink = EventSink::for_commit();
+            sim.advance_days_with_events(w, 1, None, Some(&mut sink));
+            sink.drain()
+                .filter_map(|e| match e.kind {
+                    EventKind::ScriptEventFired {
+                        event_id,
+                        instance_id,
+                        ..
+                    } => Some((event_id, instance_id)),
+                    _ => None,
+                })
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            advance(&mut w, &mut sim),
+            [("open".into(), 1), ("offer".into(), 2)]
+        );
+        let state = w.script_state();
+        assert_eq!(serde_json::json!(state.rng), serde_json::json!(rng));
+        assert_eq!(state.scheduled_events.len(), 2);
+        assert_eq!(state.scheduled_events[0], first);
+        assert_eq!(state.scheduled_events[1].event_id, "child");
+        assert_eq!(state.scheduled_events[1].fire_on, sim.clock().date());
+        assert_eq!(
+            w.country("AAA").unwrap().finances.treasury(),
+            balance + Money::new(5, 0)
+        );
+        let saved = augustus_core::SavedGame::capture(&w, &sim, "AAA");
+        let bytes = serde_json::to_vec(&saved).unwrap();
+        let loaded: augustus_core::SavedGame = serde_json::from_slice(&bytes).unwrap();
+        let mut restored = loaded.restore(&base).unwrap();
+        assert_eq!(
+            advance(&mut restored.world, &mut restored.simulation),
+            [("child".into(), 3)]
+        );
+        let state = restored.world.script_state();
+        assert!(state.scheduled_events.is_empty());
+        assert!(state.country_flags["AAA"].contains("done"));
+        assert_eq!(serde_json::json!(state.rng), serde_json::json!(rng));
+        (bytes, serde_json::json!(state))
+    };
+    assert_eq!(play(false), play(true));
+}
+
+#[test]
 fn transaction_ai_skips_failing_option_without_charging_it() {
     let mut w = transaction_world(false);
     let mut catalog = w.script_catalog().clone();
@@ -6420,6 +7329,92 @@ fn transaction_ai_skips_failing_option_without_charging_it() {
     let flags = &w.script_state().country_flags["AAA"];
     assert!(flags.contains("done"));
     assert!(!flags.contains("paid"));
+}
+
+#[test]
+fn monthly_ai_missions_recheck_displaced_slots_and_replay_after_switching_seats() {
+    use augustus_core::{MissionCatalog, MissionDef, MissionSeriesDef, PeaceAiAction, SavedGame};
+
+    let mut catalog = MissionCatalog::default();
+    let mut add = |id: &str, position, ai, potential| {
+        catalog.series.push(MissionSeriesDef {
+            id: id.into(),
+            slot: 1,
+            generic: false,
+            ai,
+            has_country_shield: false,
+            potential,
+            mission_ids: vec![id.into()],
+        });
+        catalog.missions.insert(
+            id.into(),
+            MissionDef {
+                id: id.into(),
+                series_id: id.into(),
+                slot: 1,
+                position,
+                art_key: String::new(),
+                required_missions: vec![],
+                provinces_to_highlight: None,
+                trigger: T::Always(true),
+                effect: vec![E::SetCountryFlag(id.into())],
+            },
+        );
+    };
+    let aaa = || T::Tag("AAA".into());
+    let ccc = || T::Tag("CCC".into());
+    // A foreign tag inside a scope cannot restrict the original owner.
+    add(
+        "open",
+        1,
+        true,
+        T::Or(vec![
+            ccc(),
+            T::Scope(ScopeRef::CountryTag("CCC".into()), Box::new(ccc())),
+        ]),
+    );
+    add("stale", 2, true, T::Or(vec![aaa(), ccc()]));
+    add("replacement", 2, false, T::HasCountryFlag("open".into()));
+    add("fallback", 3, true, T::Always(true));
+    add("manual", 3, false, T::And(vec![aaa(), T::Always(true)]));
+    add("next", 4, true, aaa());
+    catalog
+        .missions
+        .get_mut("next")
+        .unwrap()
+        .required_missions
+        .push("open".into());
+    let base = script_campaign(ScriptCatalog::default()).with_mission_catalog(catalog);
+    let mut w = base.clone();
+    let mut sim = Simulation::new(GameDate::new(1450, 1, 31).unwrap());
+    let advance = |w: &mut World, sim: &mut Simulation, days, player: &str| {
+        sim.advance_days(w, days, Some(player))
+            .peace_decisions
+            .into_iter()
+            .flat_map(|d| d.actions)
+            .filter_map(|a| match a {
+                PeaceAiAction::CompleteMission { mission_id } => Some(mission_id),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(advance(&mut w, &mut sim, 1, "CCC"), ["open"]);
+    assert!(!w.script_state().country_flags["AAA"].contains("stale"));
+    assert!(!w.missions().contains("CCC", "open"));
+    let mut replay = SavedGame::capture(&w, &sim, "CCC").restore(&base).unwrap();
+    for (world, clock) in [
+        (&mut w, &mut sim),
+        (&mut replay.world, &mut replay.simulation),
+    ] {
+        assert_eq!(advance(world, clock, 28, "AAA"), ["open", "fallback"]);
+        assert!(world.missions().contains("CCC", "fallback"));
+        assert_eq!(advance(world, clock, 31, "CCC"), ["next"]);
+        assert!(world.script_state().country_flags["AAA"].contains("next"));
+    }
+    assert_eq!(
+        serde_json::json!(w.script_state()),
+        serde_json::json!(replay.world.script_state())
+    );
 }
 
 #[test]
@@ -6638,6 +7633,25 @@ fn nested_formation_follows_selected_entities_but_keeps_literal_tags() {
         mark(CountryTag("CCC".into()), "literal"),
     ];
     let mut catalog = ScriptCatalog::default();
+    catalog.events.insert(
+        "later".into(),
+        scheduled_event("later", vec![], vec![], true),
+    );
+    catalog.decisions.insert(
+        "queue".into(),
+        decision(
+            "queue",
+            vec![
+                E::SaveEventTargetAs("source".into()),
+                E::ScheduleEvent {
+                    kind: ScopeKind::Country,
+                    id: "later".into(),
+                    days: 1,
+                    random: 0,
+                },
+            ],
+        ),
+    );
     catalog.custom_guis.insert(
         "journey".into(),
         CustomGuiDef {
@@ -6655,6 +7669,22 @@ fn nested_formation_follows_selected_entities_but_keeps_literal_tags() {
     let mut w = world()
         .with_age_rules(common::age_rules(), opening())
         .with_script_catalog(catalog);
+    // FROM 是发起国 CCC，ROOT 是选中的 AAA。两条事件同日到期，只有前者随改号迁移。
+    for country in ["CCC", "AAA"] {
+        w.execute(
+            Command::EnactDecision {
+                country: country.into(),
+                decision_id: "queue".into(),
+            },
+            opening(),
+        )
+        .unwrap();
+    }
+    let queued = &w.script_state().scheduled_events;
+    assert_eq!(queued[0].target_country, "CCC");
+    assert_eq!(queued[1].target_country, "AAA");
+    let control = queued[1].clone();
+    let before = w.clone();
     w.execute(
         Command::TriggerCustomGui {
             country: "CCC".into(),
@@ -6666,6 +7696,18 @@ fn nested_formation_follows_selected_entities_but_keeps_literal_tags() {
     )
     .unwrap();
     assert_eq!(w.province(2).unwrap().owner.as_deref(), Some("BBB"));
+    for (branch, tag) in [(&w, "BBB"), (&before, "CCC")] {
+        let queue = &branch.script_state().scheduled_events;
+        assert_eq!(queue.len(), 2);
+        assert_eq!(queue[1], control);
+        let event = &queue[0];
+        assert_eq!(event.target_country, tag);
+        assert_eq!(event.from_country.as_deref(), Some(tag));
+        assert_eq!(
+            event.event_targets["source"],
+            ScopeTarget::Country(tag.into())
+        );
+    }
     for (tag, expected) in [
         ("AAA", &["outside", "previous", "root"][..]),
         ("BBB", &["from", "global", "inside", "later", "local"][..]),

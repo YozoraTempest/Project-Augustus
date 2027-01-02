@@ -60,7 +60,10 @@ impl World {
         let court = self.revolution.history.courts.get_mut(&id).unwrap();
         let c = self.countries.get_mut(tag).unwrap();
         let regency = c.monarch.is_none();
-        for role in EXILE.exile(court, &mut self.script_state, regency, date, instance) {
+        let moved = self
+            .script_state
+            .with_public_mut(|script| EXILE.exile(court, script, regency, date, instance));
+        for role in moved {
             self.exile_person(
                 tag,
                 match role {
@@ -85,7 +88,9 @@ impl World {
         if slot.is_some() {
             return None;
         }
-        let person = EXILE.restore(court, &mut self.script_state, role, date)?;
+        let person = self
+            .script_state
+            .with_public_mut(|script| EXILE.restore(court, script, role, date))?;
         let profile = court.active(role)?.court.clone();
         self.restore_exile(tag, if heir { Role::Heir } else { Role::Ruler }, profile);
         self.change_log.country(D::SCRIPT | D::GOVERNMENT, tag);
@@ -100,7 +105,8 @@ impl World {
         let Some(court) = self.revolution.history.courts.get_mut(&id) else {
             return false;
         };
-        EXILE.begin_trial(court, &mut self.script_state, instance)
+        self.script_state
+            .with_public_mut(|script| EXILE.begin_trial(court, script, instance))
     }
     pub(in crate::world::revolution) fn resolve_french_trial(
         &mut self,

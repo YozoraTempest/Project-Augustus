@@ -35,6 +35,7 @@ impl World {
         )?
         .with_script_geography(geography);
         preview.modifier_keys.faith.take();
+        preview.modifier_keys.sources.take();
         preview.script_catalog = self.script_catalog.clone();
         preview.script_index = self.script_index.clone();
         preview.culture_groups = self.culture_groups.clone();

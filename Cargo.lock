@@ -102,6 +102,7 @@ name = "augustus-core"
 version = "0.1.0"
 dependencies = [
  "augustus-engine",
+ "indexmap",
  "pathfinding",
  "rayon",
  "rust_decimal",

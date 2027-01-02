@@ -479,7 +479,7 @@ impl<'a> TradeForecast<'a> {
             }
         }
         self.world
-            .apply_merchant_factors(id, &mut powers, &missions);
+            .apply_merchant_factors(id, &mut powers, &missions, None);
         self.batch
             .weights(self.world, id, &powers, |tag| missions(tag).get(id))
     }
@@ -502,7 +502,7 @@ impl<'a> TradeForecast<'a> {
                 .entry(self.world.countries.at(actor).tag())
                 .or_default() += bonus;
         }
-        world.apply_merchant_factors(id, &mut powers, |tag| &world.countries[tag].merchants);
+        world.apply_merchant_factors(id, &mut powers, |tag| &world.countries[tag].merchants, None);
         powers
     }
 

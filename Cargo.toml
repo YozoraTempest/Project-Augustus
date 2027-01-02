@@ -27,6 +27,7 @@ csv = "1.4"
 flate2 = { version = "1", default-features = false, features = ["rust_backend"] }
 godot = { version = "0.5.5", features = ["api-4-7"] }
 image = { version = "0.25", default-features = false, features = ["bmp"] }
+indexmap = "2.14"
 jomini = { version = "0.37", default-features = false }
 pathfinding = "4.16"
 rayon = "1.11"

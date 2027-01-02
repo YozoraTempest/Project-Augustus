@@ -68,9 +68,21 @@ impl World {
         &self.colonies
     }
     pub fn is_city(&self, id: u32) -> bool {
-        self.is_active_land(id)
-            && self.provinces[&id].owner.is_some()
-            && !self.colonies.active_colonies.contains_key(&id)
+        self.city_province(id, None).is_some()
+    }
+
+    pub(super) fn city_province<'a>(
+        &'a self,
+        id: u32,
+        active_land: Option<&'a crate::Province>,
+    ) -> Option<&'a crate::Province> {
+        let province = active_land.or_else(|| {
+            self.province(id).filter(|p| {
+                p.kind == crate::ProvinceKind::Land && self.active_provinces.contains(&id)
+            })
+        })?;
+        (province.owner.is_some() && !self.colonies.active_colonies.contains_key(&id))
+            .then_some(province)
     }
     pub fn colonist_capacity(&self, tag: &str) -> u32 {
         u32::try_from(self.country_flat(tag, K::Colonists).trunc()).unwrap_or_default()

@@ -1007,6 +1007,7 @@ impl World {
         restored.rebel_rules = self.rebel_rules.clone();
         restored.government_progress_rules = self.government_progress_rules;
         restored.modifier_keys.faith.take();
+        restored.modifier_keys.sources.take();
         restored.script_catalog = self.script_catalog.clone();
         restored.script_index = self.script_index.clone();
         restored.diplomacy_rules = diplomacy

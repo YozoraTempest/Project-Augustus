@@ -499,6 +499,55 @@ fn zero_capacity_distinguishes_capital_only_and_detects_circular_conditions() {
             .unwrap()
             .cyclic_dependency
     );
+    // 零基数也可能经行政效率反查容量。只有移除惩罚声明才切断本例的环。
+    let w = w.with_politics_rules(PoliticsRules {
+        overextension_per_dev_permille: 0,
+        ..Default::default()
+    });
+    assert_eq!(w.country_overextension_permille("AAA"), Some(0));
+    assert!(
+        w.administration_assessment("AAA")
+            .unwrap()
+            .cyclic_dependency
+    );
+    let w = w.with_administration_rules(AdministrationRules::default());
+    assert!(
+        !w.administration_assessment("AAA")
+            .unwrap()
+            .cyclic_dependency
+    );
+}
+
+#[test]
+fn zero_overextension_does_not_disable_capacity_penalties_or_freeze_core_prices() {
+    let mut w = penalty_world(200).with_politics_rules(PoliticsRules {
+        overextension_per_dev_permille: 0,
+        ..Default::default()
+    });
+    assert_eq!(w.country_overextension_permille("unknown"), None);
+    assert_eq!(w.country_overextension_permille("CCC"), Some(0));
+    assert_eq!(w.country_overextension_permille("AAA"), Some(0));
+    let efficiency = w
+        .country_modifier_breakdown("AAA", K::AdministrativeEfficiency)
+        .unwrap();
+    assert_eq!(efficiency.permille_total, -500);
+    let report = w.administration_assessment("AAA").unwrap();
+    assert_eq!(efficiency.entries.len(), 1);
+    assert_eq!(
+        efficiency.entries[0],
+        report.penalties[&K::AdministrativeEfficiency]
+    );
+    w.start_coring("AAA", 3, date()).unwrap();
+    assert_eq!(w.country("AAA").unwrap().monarch_power.adm, 650);
+    assert!(w.start_coring("AAA", 3, date()).is_err());
+    assert_eq!(w.country("AAA").unwrap().monarch_power.adm, 650);
+    let w = w.with_politics_rules(PoliticsRules::default());
+    assert_eq!(w.country_overextension_permille("AAA"), Some(600));
+    let w = w.with_politics_rules(PoliticsRules {
+        overextension_per_dev_permille: u32::MAX,
+        ..Default::default()
+    });
+    assert_eq!(w.country_overextension_permille("AAA"), Some(u32::MAX));
 }
 
 #[test]

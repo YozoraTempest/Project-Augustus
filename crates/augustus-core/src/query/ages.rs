@@ -192,7 +192,7 @@ fn objective_progress(
             Some((current / units, 1 + (required - 1) / units))
         }
         CheckVariable(name, op, rhs) => {
-            let script = world.script_state();
+            let script = &world.script_state;
             let required = threshold(*op, script.operand(&scope.current, rhs))?;
             Some((
                 script.variable(&scope.current, name) / 1000,

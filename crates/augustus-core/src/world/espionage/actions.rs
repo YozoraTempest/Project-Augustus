@@ -8,6 +8,12 @@ use crate::{
 };
 use std::{cell::LazyCell, collections::BTreeMap};
 
+enum CovertMode {
+    Quote,
+    Plan,
+    Commit,
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum CovertReview {
     Daily,
@@ -306,7 +312,27 @@ impl World {
         date: GameDate,
         sight: &[u8],
     ) -> Result<CovertOrder, Error> {
-        self.prepare_covert([actor, target], kind, selection, date, sight, false)
+        self.prepare_covert(
+            [actor, target],
+            kind,
+            selection,
+            date,
+            sight,
+            CovertMode::Quote,
+        )
+        .map(|(order, _)| order)
+    }
+
+    pub(super) fn covert_candidate(
+        &self,
+        parties: [&str; 2],
+        kind: K,
+        selection: S,
+        date: GameDate,
+        sight: &[u8],
+    ) -> Option<CovertOrder> {
+        self.prepare_covert(parties, kind, selection, date, sight, CovertMode::Plan)
+            .ok()
             .map(|(order, _)| order)
     }
 
@@ -330,7 +356,7 @@ impl World {
             order.selection.clone(),
             date,
             &self.visibility_for(Some(controller)),
-            true,
+            CovertMode::Commit,
         )?;
         if &fresh != order {
             return Err(Error::Stale);
@@ -353,7 +379,7 @@ impl World {
         selection: S,
         date: GameDate,
         sight: &[u8],
-        commit: bool,
+        mode: CovertMode,
     ) -> Result<(CovertOrder, Option<(World, EventSink)>), Error> {
         use crate::SpyMission::{BuildSpyNetwork, Counterespionage};
         let recall = matches!(kind, K::RecallNetwork | K::RecallCounterespionage);
@@ -410,6 +436,10 @@ impl World {
         let mut candidate = None;
         let mut staged = EventSink::for_commit();
         let privileges = LazyCell::new(|| self.covert_action_privileges(actor));
+        let discounted = |base: u32| {
+            let multiplier = (1000 + i64::from(privileges.action_cost_permille)).max(0);
+            i64::from(base) * multiplier / 1000
+        };
         let mut effect = None;
         let mut until = None;
         let mut posting = None;
@@ -499,6 +529,14 @@ impl World {
                     })
                 {
                     return Err(Error::Unavailable);
+                }
+                // Only planning discards the rejection reason. Quotes and commits must
+                // still report an invalid share before insufficient network balance.
+                if matches!(mode, CovertMode::Plan)
+                    && price != 0
+                    && discounted(price) > i64::from(network.balance_milli)
+                {
+                    return Err(Error::InsufficientBalance);
                 }
                 let power = self.trade_node_power(node);
                 if power
@@ -621,8 +659,6 @@ impl World {
                 until = Some(rules.expires_on(&kind, date).ok_or(Error::Calendar)?);
             }
             if price != 0 {
-                let multiplier = (1000 + i64::from(privileges.action_cost_permille)).max(0);
-                let discounted = |base: u32| i64::from(base) * multiplier / 1000;
                 if let Some(E::Claims { beneficiary, .. }) = &effect {
                     // 最低价也要先套折扣，零余额仍可执行免费的宣称。
                     if discounted(self.rounded_claim_cost_milli(0))
@@ -652,7 +688,7 @@ impl World {
         let script = native_script
             .and_then(|id| self.script_catalog.diplomatic_action_scripts.get(id))
             .filter(|rule| !rule.pre_effect.is_empty() || !rule.effect.is_empty());
-        if !commit
+        if !matches!(mode, CovertMode::Commit)
             && candidate.is_none()
             && !matches!(order.expected.effect, Some(E::Modifier(_)))
             && script.is_none_or(|rule| {
@@ -740,18 +776,16 @@ impl World {
             }
             Some(E::Modifier(id)) => {
                 if !self.script_catalog.modifiers.contains_key(id) {
-                    std::sync::Arc::make_mut(&mut self.script_catalog)
-                        .modifiers
-                        .insert(
-                            id.clone(),
-                            ModifierDef {
-                                id: id.clone(),
-                                values: kind.modifier_values(),
-                                power_values: vec![],
-                                unsupported_keys: vec![],
-                                invalid_keys: vec![],
-                            },
-                        );
+                    self.modifier_definitions_mut().insert(
+                        id.clone(),
+                        ModifierDef {
+                            id: id.clone(),
+                            values: kind.modifier_values(),
+                            power_values: vec![],
+                            unsupported_keys: vec![],
+                            invalid_keys: vec![],
+                        },
+                    );
                 }
                 let def = &self.script_catalog.modifiers[id];
                 if !def.invalid_keys.is_empty() || def.values.is_empty() {

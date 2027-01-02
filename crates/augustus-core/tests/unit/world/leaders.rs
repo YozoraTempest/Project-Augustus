@@ -158,8 +158,19 @@ fn officer_prices_use_the_right_pool_and_royal_commands_follow_succession() {
     assert_eq!(world.dismiss_officer("AAA", 3), Err(LeaderError::Royal));
     assert_eq!(world.officer_counts("AAA"), [1, 1]);
     assert_eq!(world.leader_upkeep("AAA"), [2, 2]);
+    // 先封顶再扣维护。君主和继承人不占陆军名额，解雇后下一批不再扣海军费用。
+    let points = &mut world.country_mut("AAA").unwrap().monarch_power;
+    let cap = points.cap;
+    points.mil = cap;
+    points.dip = cap;
+    world.settle_monthly_politics();
+    let points = &world.country("AAA").unwrap().monarch_power;
+    assert_eq!((points.mil, points.dip), (cap - 2, cap - 2));
     world.dismiss_officer("AAA", 2).unwrap();
     assert_eq!(world.leader_upkeep("AAA"), [2, 0]);
+    world.settle_monthly_politics();
+    let points = &world.country("AAA").unwrap().monarch_power;
+    assert_eq!((points.mil, points.dip), (cap - 2, cap));
     let owner = world.country_mut("AAA").unwrap();
     owner.monarch = owner.heir.take();
     world.succeed_court_officers("AAA");
@@ -168,4 +179,38 @@ fn officer_prices_use_the_right_pool_and_royal_commands_follow_succession() {
     world
         .restore_military(world.military.clone(), date)
         .unwrap();
+}
+
+#[test]
+fn monthly_officer_charges_match_single_country_quotes_across_country_rows() {
+    use crate::world::trade::test_fixtures::military_rules;
+
+    let countries = (0..40)
+        .rev()
+        .map(|i| crate::Country::new(format!("A{i:02}")));
+    let mut rules = military_rules();
+    rules.officers.general_cost = 0;
+    rules.officers.admiral_cost = Some(0);
+    rules.officers.maintenance = 1;
+    let mut world = World::new(countries, BTreeMap::new(), [], [], rules, []).unwrap();
+    for tag in ["A39", "A00", "A39"] {
+        world.recruit_general(tag).unwrap();
+    }
+    world
+        .recruit_officer("A19", LeaderKind::Admiral, coast::date())
+        .unwrap();
+    let expected: Vec<_> = world
+        .country_tags()
+        .map(|tag| {
+            (
+                tag.clone(),
+                world.monthly_power_before_policies(tag).unwrap(),
+            )
+        })
+        .collect();
+    world.settle_monthly_politics();
+    for (tag, net) in expected {
+        let pool = &world.country(&tag).unwrap().monarch_power;
+        assert_eq!([pool.adm, pool.dip, pool.mil].map(i64::from), net, "{tag}");
+    }
 }

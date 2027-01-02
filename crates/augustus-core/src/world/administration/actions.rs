@@ -524,6 +524,7 @@ impl World {
         id: u32,
         owner: Option<&str>,
         key: K,
+        known_pasha: Option<bool>,
         out: &mut ModifierAccumulator,
     ) {
         if !matches!(
@@ -536,24 +537,28 @@ impl World {
         ) {
             return;
         }
-        let (Some(tag), Some(area)) = (owner, self.area_of(id)) else {
-            return;
-        };
-        let Some(s) = self.action_state(tag, area) else {
-            return;
-        };
-        if key == K::LocalStateMaintenanceModifier
-            && let Some(value) = self.centralized_effect(tag, area, key)
-        {
-            out.push(ModifierEntry {
-                scope: ModifierScope::Province,
-                source: ModifierSource::CentralizedState,
-                value,
-            });
-        }
-        if s.pasha
-            && let Some(&value) = self.economy_rules.pasha.get(&key)
-        {
+        let pasha =
+            if let Some(pasha) = known_pasha.filter(|_| key != K::LocalStateMaintenanceModifier) {
+                pasha
+            } else {
+                let (Some(tag), Some(area)) = (owner, self.area_of(id)) else {
+                    return;
+                };
+                let Some(s) = self.action_state(tag, area) else {
+                    return;
+                };
+                if key == K::LocalStateMaintenanceModifier
+                    && let Some(value) = self.centralized_effect(tag, area, key)
+                {
+                    out.push(ModifierEntry {
+                        scope: ModifierScope::Province,
+                        source: ModifierSource::CentralizedState,
+                        value,
+                    });
+                }
+                s.pasha
+            };
+        if pasha && let Some(&value) = self.economy_rules.pasha.get(&key) {
             out.push(ModifierEntry {
                 scope: ModifierScope::Province,
                 source: ModifierSource::Pasha,

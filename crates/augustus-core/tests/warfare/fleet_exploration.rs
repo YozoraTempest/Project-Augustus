@@ -1080,11 +1080,21 @@ fn marine_orders_bind_the_sailor_payment_and_refund_only_the_original_pool() {
         .unwrap()
         .restore(&content)
         .unwrap();
+    // 零余额必须随存档保留，退款也只能影响取消招募的分支。
+    assert_eq!(pool(&loaded.world), (0, before.1, before.2 - cost));
     let mut cancel = loaded.world.clone();
     let refund = cancel.cancel_recruitment(tag, 1, id, date).unwrap();
     assert_eq!((refund.sailors, refund.manpower), (1000, 0));
     assert!(cancel.cancel_recruitment(tag, 1, id, date).is_err());
     assert_eq!(pool(&cancel), before);
+    assert_eq!(loaded.world.sailors(tag).0, 0);
+    assert!(
+        loaded
+            .world
+            .quote_ship(tag, 1, ShipKind::Galley, date)
+            .is_err()
+    );
+    assert!(cancel.quote_ship(tag, 1, ShipKind::Galley, date).is_ok());
     loaded
         .simulation
         .advance_days(&mut loaded.world, 2, Some(tag));

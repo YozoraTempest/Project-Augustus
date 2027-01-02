@@ -3,7 +3,7 @@
 use super::*;
 use crate::world::trade::test_fixtures::military_rules;
 use crate::{
-    Country, DiplomacyState, FaithGroupDef, Province, ProvinceKind, SubjectKind,
+    Country, DiplomacyState, FaithGroupDef, FaithSwitchState, Province, ProvinceKind, SubjectKind,
     script::ScriptCatalog,
 };
 

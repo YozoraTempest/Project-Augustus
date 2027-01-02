@@ -27,6 +27,53 @@ fn catalog() -> ScriptCatalog {
     c
 }
 #[test]
+fn wartime_general_keeps_ties_and_spends_only_when_recruiting() {
+    let mut catalog = catalog();
+    catalog.on_actions.insert(
+        OnAction::LeaderRecruited.key().into(),
+        vec![HookAction::Effects(vec![EffectStmt::AddPrestige(1)])],
+    );
+    let mut w = war().with_script_catalog(catalog);
+    let second = w.split_army("AAA", 1, 3).unwrap();
+    assert_eq!(
+        w.army_rows()[&1].strength(),
+        w.army_rows()[&second].strength()
+    );
+    let before = w.country("AAA").unwrap().monarch_power.mil;
+    let cost = w.quote_general("AAA").unwrap();
+    w.commission_wartime_general("AAA", date(), &[1, second]);
+    let general = w.army_rows()[&1].general_id().unwrap();
+    assert_eq!(w.army_rows()[&second].general_id(), None);
+    assert_eq!(w.country("AAA").unwrap().monarch_power.mil, before - cost);
+    w.assign_general("AAA", 1, None).unwrap();
+    let draws = w.military.general_random.count();
+    w.commission_wartime_general("AAA", date(), &[1, second]);
+    assert_eq!(w.army_rows()[&1].general_id(), Some(general));
+    assert_eq!(w.military.general_random.count(), draws);
+    assert_eq!(w.country("AAA").unwrap().monarch_power.mil, before - cost);
+    assert_eq!(w.country("AAA").unwrap().prestige_milli, 1);
+}
+
+#[test]
+fn wartime_drill_stops_for_ai_and_preserves_the_human_order() {
+    let mut w = war();
+    w.guard_rules_mut().cradle = true;
+    for (tag, id) in [("AAA", 1), ("BBB", 2)] {
+        w.create_general(tag, 0);
+        w.assign_general(tag, id, Some(id)).unwrap();
+        let expected = w.quote_army_drill(tag, id, true, date()).unwrap();
+        w.set_army_drill(tag, id, true, expected, date()).unwrap();
+    }
+    let player = w.army_drill(2);
+    let decisions = w.direct_war_ai_observed(&["BBB"], date(), None);
+    assert_eq!(decisions.len(), 1);
+    assert_eq!(decisions[0].country, "AAA");
+    assert!(!w.army_drill(1).drilling());
+    assert!(player.drilling());
+    assert_eq!(w.army_drill(2), player);
+}
+
+#[test]
 fn leader_local_march_follows_assignment() {
     let mut w = world().with_script_catalog(catalog());
     let second = w.split_army("AAA", 1, 3).unwrap();
@@ -65,27 +112,71 @@ fn leader_rights_and_single_trait_no_reroll() {
     assert_eq!(w.grant_battle_trait(&ctx, gain), None);
     assert_eq!(w.military.general_random.count(), after);
 }
+
+fn admiral_fleet(country: &str, province: u32, ship: u32) -> Fleet {
+    Fleet {
+        flagships: Default::default(),
+        country: country.into(),
+        province,
+        mission: None,
+        admiral: None,
+        explorer: false,
+        ships: BTreeMap::from([(ship, "cutter".into())]),
+        movement: None,
+        condition: Default::default(),
+        retreating: false,
+    }
+}
+
+#[test]
+fn naval_ai_assigns_in_country_order_and_retries_unfunded_ports() {
+    let mut catalog = catalog();
+    catalog.on_actions.insert(
+        OnAction::LeaderRecruited.key().into(),
+        vec![HookAction::Effects(vec![EffectStmt::AddPrestige(1)])],
+    );
+    let mut w = war().with_script_catalog(catalog);
+    w.military_rules.officers.admiral_cost = Some(50);
+    w.naval_rules.ships.insert("cutter".into(), cutter());
+    w.naval_rules.ports.extend([(1, 5), (2, 5)]);
+    w.country_mut("AAA").unwrap().monarch_power.dip = 50;
+    w.country_mut("BBB").unwrap().monarch_power.dip = 50;
+    w.naval.fleets.insert(1, admiral_fleet("BBB", 2, 2));
+    w.naval.fleets.insert(3, admiral_fleet("AAA", 1, 4));
+    w.naval.fleets.insert(5, admiral_fleet("AAA", 1, 6));
+    w.naval.last_id = 6;
+
+    // 先检查同日招募失败与玩家席位，不消耗外交点或随机数。
+    let mut poor = w.clone();
+    poor.country_mut("BBB").unwrap().monarch_power.dip = 49;
+    let draws = poor.military.general_random.count();
+    poor.direct_admirals(&["AAA"], date());
+    assert!(poor.generals().is_empty());
+    assert_eq!(poor.country("BBB").unwrap().monarch_power.dip, 49);
+    assert_eq!(poor.military.general_random.count(), draws);
+    poor.country_mut("BBB").unwrap().monarch_power.dip = 50;
+    poor.direct_admirals(&["AAA"], date());
+    assert!(poor.fleet_admiral(1).is_some());
+    assert_eq!(poor.country("AAA").unwrap().monarch_power.dip, 50);
+
+    w.direct_admirals(&[], date());
+    assert_eq!(w.fleets()[&3].admiral, None);
+    let first = w.fleets()[&5].admiral.unwrap();
+    let second = w.fleets()[&1].admiral.unwrap();
+    assert!(first < second);
+    for tag in ["AAA", "BBB"] {
+        assert_eq!(w.country(tag).unwrap().prestige_milli, 1);
+        assert_eq!(w.country(tag).unwrap().monarch_power.dip, 0);
+    }
+}
+
 #[test]
 fn admiral_leader_commands_and_pips() {
     let mut w = world();
     w.military_rules.officers.admiral_cost = Some(50);
     w.country_mut("AAA").unwrap().monarch_power.dip = 100;
     w.naval_rules.ports.insert(1, 5);
-    w.naval.fleets.insert(
-        7,
-        Fleet {
-            flagships: Default::default(),
-            country: "AAA".into(),
-            province: 1,
-            mission: None,
-            admiral: None,
-            explorer: false,
-            ships: BTreeMap::from([(8, "cutter".into())]),
-            movement: None,
-            condition: Default::default(),
-            retreating: false,
-        },
-    );
+    w.naval.fleets.insert(7, admiral_fleet("AAA", 1, 8));
     let country = "AAA".to_string();
     w.execute(
         Command::RecruitAdmiral {

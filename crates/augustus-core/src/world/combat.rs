@@ -248,7 +248,15 @@ impl World {
         // 按军队编号遍历。当天轮到的这支军队是进攻方，原驻敌军是防守方。
         // 接战只锁定军队；部队离开或损失发生在下面的正式结算。
         let stationed = ArmiesByProvince::collect(self);
-        let army_ids: Vec<u32> = self.military.armies.keys().copied().collect();
+        // 单独驻扎且没有旧战斗时不存在对手。接战期间只锁军，不移动、不增删。
+        // 省内仍逐军检查当前资格，跨省恢复全局军号顺序以保留战斗编号和掷骰顺序。
+        let mut army_ids: Vec<_> = stationed
+            .groups()
+            .filter(|group| group.len() > 1 || self.battle_in_province(group[0].0).is_some())
+            .flatten()
+            .map(|&(_, id)| id)
+            .collect();
+        army_ids.sort_unstable();
         for id in army_ids {
             let Some(army) = self.military.armies.get(&id) else {
                 continue;
@@ -519,9 +527,13 @@ impl World {
     }
 
     fn combatant_max(&self, unit: &CombatantRef) -> u32 {
+        self.regiment_morale_cap(unit, self.army_morale_milli(unit.army_id))
+    }
+
+    fn regiment_morale_cap(&self, unit: &CombatantRef, max: u32) -> u32 {
         self.guard_rules().unit_effects.morale_cap(
             self.army_rows()[&unit.army_id].regiments[unit.index].class,
-            self.army_morale_milli(unit.army_id),
+            max,
         )
     }
 
@@ -532,17 +544,13 @@ impl World {
     /// 伤害系数用所属国家的当前科技。团保存了点数时只覆盖点数。
     fn combatant_unit(&self, unit: &CombatantRef) -> UnitCombat {
         let Some((country, kind, pips)) = self.army_rows().get(&unit.army_id).and_then(|army| {
-            army.regiments.get(unit.index).map(|regiment| {
-                (
-                    self.military_tag(army.id()).to_owned(),
-                    regiment.kind,
-                    regiment.pips,
-                )
-            })
+            army.regiments
+                .get(unit.index)
+                .map(|regiment| (self.military_tag(army.id()), regiment.kind, regiment.pips))
         }) else {
             return self.military_rules.combat.infantry.clone();
         };
-        self.unit_from_parts(&country, kind, pips)
+        self.unit_from_parts(country, kind, pips)
     }
 
     fn unit_from_parts(&self, country: &str, kind: UnitKind, pips: Option<UnitPips>) -> UnitCombat {
@@ -1344,6 +1352,8 @@ impl World {
         });
         let terrain = i32::try_from(battle.terrain_penalty).unwrap_or(i32::MAX);
         let river = i32::from(battle.river_penalty && generals[1].1 <= generals[0].1);
+        // 本战本日仅累加待扣损失，军队修正到 apply_pending 前不变。按实际出击或受击取值。
+        let mut rates = BTreeMap::new();
         for attacker_side in 0..2 {
             let defender_side = 1 - attacker_side;
             let leadership = i32::from(generals[attacker_side].0)
@@ -1373,17 +1383,20 @@ impl World {
                 for (attacker, rear) in std::iter::once((unit, false))
                     .chain(rears[attacker_side][slot].iter().map(|gun| (gun, true)))
                 {
-                    self.queue_strike(PendingStrike {
-                        attacker,
-                        rear,
-                        support: rears[defender_side][target_slot].as_ref(),
-                        defender: &target,
-                        phase,
-                        die,
-                        elapsed,
-                        formation: formations[defender_side],
-                        same_column_empty,
-                    });
+                    self.queue_strike(
+                        PendingStrike {
+                            attacker,
+                            rear,
+                            support: rears[defender_side][target_slot].as_ref(),
+                            defender: &target,
+                            phase,
+                            die,
+                            elapsed,
+                            formation: formations[defender_side],
+                            same_column_empty,
+                        },
+                        &mut rates,
+                    );
                 }
             }
             for unit in fronts[attacker_side].iter().flatten() {
@@ -1399,7 +1412,7 @@ impl World {
         }
     }
 
-    fn queue_strike(&mut self, strike: PendingStrike<'_>) {
+    fn queue_strike(&mut self, strike: PendingStrike<'_>, rates: &mut BTreeMap<u32, StrikeRates>) {
         let PendingStrike {
             attacker,
             rear,
@@ -1411,7 +1424,11 @@ impl World {
             formation,
             same_column_empty,
         } = strike;
-        let attacker_max = self.combatant_max(attacker);
+        let attack_rates = rates.entry(attacker.army_id).or_default();
+        let max = *attack_rates
+            .morale
+            .get_or_insert_with(|| self.army_morale_milli(attacker.army_id));
+        let attacker_max = self.regiment_morale_cap(attacker, max);
         let Some(attacker_regiment) = self.regiment_snapshot(attacker) else {
             return;
         };
@@ -1443,10 +1460,15 @@ impl World {
             attacker: self.strike_regiment(
                 tag,
                 &self.army_rows()[&attacker.army_id].regiments[attacker.index],
+                &mut attack_rates.country_discipline,
             ),
             defender: self.strike_regiment(
                 &self.army_rows()[&defender.army_id].country,
                 &self.army_rows()[&defender.army_id].regiments[defender.index],
+                &mut rates
+                    .entry(defender.army_id)
+                    .or_default()
+                    .country_discipline,
             ),
         };
         let intrinsic = self.regiment_effects(strikes.attacker.class);
@@ -1456,16 +1478,45 @@ impl World {
         let attack = |key| self.combat_unit_rate(attacker.army_id, key);
         let defend = |key| self.combat_unit_rate(defender.army_id, key);
         let discipline = (strikes.attacker.discipline() + attack("discipline")).max(0);
-        let ability = attack(
-            ["infantry_power", "cavalry_power", "artillery_power"][attacker_regiment.kind as usize],
-        ) + self.country_factor(
-            tag,
-            match attacker_regiment.kind {
-                UnitKind::Infantry => crate::ModifierKey::InfantryPower,
-                UnitKind::Cavalry => crate::ModifierKey::CavalryPower,
-                UnitKind::Artillery => crate::ModifierKey::ArtilleryPower,
-            },
-        );
+        let attack_rates = rates.get_mut(&attacker.army_id).unwrap();
+        let ability =
+            *attack_rates.power[attacker_regiment.kind as usize].get_or_insert_with(|| {
+                let (key, local) = match attacker_regiment.kind {
+                    UnitKind::Infantry => (crate::ModifierKey::InfantryPower, "infantry_power"),
+                    UnitKind::Cavalry => (crate::ModifierKey::CavalryPower, "cavalry_power"),
+                    UnitKind::Artillery => (crate::ModifierKey::ArtilleryPower, "artillery_power"),
+                };
+                attack(local) + self.country_factor(tag, key)
+            });
+        let (dealt, morale_dealt) = *attack_rates.dealt.get_or_insert_with(|| {
+            let (key, local) = match phase {
+                PhaseKind::Fire => (crate::ModifierKey::FireDamage, "fire_damage"),
+                PhaseKind::Shock => (crate::ModifierKey::ShockDamage, "shock_damage"),
+            };
+            (
+                self.country_rate(tag, key) + attack(local),
+                self.country_rate(tag, crate::ModifierKey::MoraleDamage),
+            )
+        });
+        let defend_rates = rates.entry(defender.army_id).or_default();
+        let (received, morale_received) = *defend_rates.received.get_or_insert_with(|| {
+            let owner = &self.army_rows()[&defender.army_id].country;
+            let (key, local) = match phase {
+                PhaseKind::Fire => (
+                    crate::ModifierKey::FireDamageReceived,
+                    "fire_damage_received",
+                ),
+                PhaseKind::Shock => (
+                    crate::ModifierKey::ShockDamageReceived,
+                    "shock_damage_received",
+                ),
+            };
+            (
+                self.country_rate(owner, key) + defend(local),
+                defend("morale_damage_received")
+                    + self.country_rate(owner, crate::ModifierKey::MoraleDamageReceived),
+            )
+        });
         let defense = (strikes.defender.discipline() + defend("discipline")).max(0);
         let cavalry = defender_regiment.kind == UnitKind::Cavalry;
         let defender_penalty = if cavalry {
@@ -1493,26 +1544,8 @@ impl World {
                 defender_tactics: tactics,
                 tech_multiplier: tech,
                 ability,
-                defender_received: self.country_rate(
-                    &self.army_rows()[&defender.army_id].country,
-                    match phase {
-                        PhaseKind::Fire => crate::ModifierKey::FireDamageReceived,
-                        PhaseKind::Shock => crate::ModifierKey::ShockDamageReceived,
-                    },
-                ) + defend(match phase {
-                    PhaseKind::Fire => "fire_damage_received",
-                    PhaseKind::Shock => "shock_damage_received",
-                }),
-                attacker_dealt: self.country_rate(
-                    tag,
-                    match phase {
-                        PhaseKind::Fire => crate::ModifierKey::FireDamage,
-                        PhaseKind::Shock => crate::ModifierKey::ShockDamage,
-                    },
-                ) + attack(match phase {
-                    PhaseKind::Fire => "fire_damage",
-                    PhaseKind::Shock => "shock_damage",
-                }),
+                defender_received: received,
+                attacker_dealt: dealt,
                 elapsed_days: elapsed,
                 same_column_empty,
                 quarter: strength_quarter(attacker_regiment.strength, REGIMENT_STRENGTH),
@@ -1531,14 +1564,8 @@ impl World {
             ability,
             tech_multiplier: tech,
             elapsed_days: elapsed,
-            defender_received: defend("morale_damage_received")
-                + self.country_rate(
-                    &self.army_rows()[&defender.army_id].country,
-                    crate::ModifierKey::MoraleDamageReceived,
-                ),
-            attacker_dealt: attack("morale_damage")
-                + intrinsic.morale_damage
-                + self.country_rate(tag, crate::ModifierKey::MoraleDamage),
+            defender_received: morale_received,
+            attacker_dealt: attack("morale_damage") + intrinsic.morale_damage + morale_dealt,
         }));
         self.add_pending(defender, men * exposure, morale * exposure);
     }
@@ -1702,12 +1729,7 @@ impl World {
             let Some(regiment) = self.regiment_snapshot(&unit) else {
                 continue;
             };
-            let max = self.combatant_max(&unit);
-            let morale = if regiment.morale == UNSET_MORALE {
-                max
-            } else {
-                regiment.morale
-            };
+            let morale = resolved_morale(regiment.morale, || self.combatant_max(&unit));
             if regiment.strength > 0 && morale >= 10 {
                 total += u64::from(morale);
                 count += 1;
@@ -2405,45 +2427,33 @@ impl World {
     }
 
     fn side_fightable(&self, battle_id: u32, side: usize) -> bool {
-        let ids = self.military.battles[&battle_id].side_armies(side).to_vec();
-        ids.iter().any(|id| {
-            let Some(rows) = self.army_rows().get(id).map(|army| {
-                let rows: Vec<(u32, u32)> = army
-                    .regiments
+        self.military.battles[&battle_id]
+            .side_armies(side)
+            .iter()
+            .any(|&id| {
+                let Some(army) = self.army_rows().get(&id) else {
+                    return false;
+                };
+                let max = std::cell::LazyCell::new(|| self.army_morale_milli(id));
+                army.regiments
                     .iter()
-                    .map(|regiment| (regiment.strength, regiment.morale))
-                    .collect();
-                rows
-            }) else {
-                return false;
-            };
-            let max = self.army_morale_milli(*id);
-            rows.iter()
-                .any(|(strength, morale)| *strength > 0 && resolved_morale(*morale, max) >= 10)
-        })
+                    .any(|r| r.strength > 0 && resolved_morale(r.morale, || *max) >= 10)
+            })
     }
 
     fn side_morale(&self, battle_id: u32, side: usize) -> u32 {
-        let ids = self.military.battles[&battle_id].side_armies(side).to_vec();
         let mut total = 0_u64;
         let mut count = 0_u64;
-        for army_id in ids {
-            let Some(rows) = self.army_rows().get(&army_id).map(|army| {
-                let rows: Vec<(u32, u32)> = army
-                    .regiments
-                    .iter()
-                    .map(|regiment| (regiment.strength, regiment.morale))
-                    .collect();
-                rows
-            }) else {
+        for &army_id in self.military.battles[&battle_id].side_armies(side) {
+            let Some(army) = self.army_rows().get(&army_id) else {
                 continue;
             };
-            let max = self.army_morale_milli(army_id);
-            for (strength, morale) in rows {
-                if strength == 0 {
+            let max = std::cell::LazyCell::new(|| self.army_morale_milli(army_id));
+            for regiment in &army.regiments {
+                if regiment.strength == 0 {
                     continue;
                 }
-                total += u64::from(resolved_morale(morale, max));
+                total += u64::from(resolved_morale(regiment.morale, || *max));
                 count += 1;
             }
         }
@@ -2648,28 +2658,13 @@ impl World {
         let mut armies = self.military.battles[&battle_id].side_armies(side).to_vec();
         armies.sort_unstable();
         for army_id in armies {
-            let Some(rows) = self.army_rows().get(&army_id).map(|army| {
-                let rows: Vec<_> = army
-                    .regiments
-                    .iter()
-                    .enumerate()
-                    .map(|(index, regiment)| {
-                        (
-                            index,
-                            regiment.kind,
-                            regiment.strength,
-                            regiment.morale,
-                            regiment.pips,
-                        )
-                    })
-                    .collect();
-                rows
-            }) else {
+            let Some(army) = self.army_rows().get(&army_id) else {
                 continue;
             };
-            let max = self.army_morale_milli(army_id);
-            for (index, kind, strength, morale, pips) in rows {
-                let morale = resolved_morale(morale, max);
+            let max = std::cell::LazyCell::new(|| self.army_morale_milli(army_id));
+            for (index, regiment) in army.regiments.iter().enumerate() {
+                let (kind, strength, pips) = (regiment.kind, regiment.strength, regiment.pips);
+                let morale = resolved_morale(regiment.morale, || *max);
                 if strength == 0 || morale < 10 {
                     continue;
                 }
@@ -2739,21 +2734,16 @@ impl World {
         {
             return false;
         }
-        let max = self.army_morale_milli(unit.army_id);
-        regiment
-            .is_some_and(|(strength, morale)| strength > 0 && resolved_morale(morale, max) >= 10)
+        regiment.is_some_and(|(strength, morale)| {
+            strength > 0 && resolved_morale(morale, || self.army_morale_milli(unit.army_id)) >= 10
+        })
     }
 
     fn regiment_fightable(&self, unit: &CombatantRef) -> bool {
         let Some(regiment) = self.regiment_snapshot(unit) else {
             return false;
         };
-        let max = self.combatant_max(unit);
-        let morale = if regiment.morale == UNSET_MORALE {
-            max
-        } else {
-            regiment.morale
-        };
+        let morale = resolved_morale(regiment.morale, || self.combatant_max(unit));
         regiment.strength > 0 && morale >= 10
     }
 
@@ -2895,6 +2885,17 @@ impl World {
     }
 }
 
+#[derive(Default)]
+struct StrikeRates {
+    // 同一轮攻守共用实际所属国的纪律系数，团和近卫加成仍逐次叠加。
+    country_discipline: Option<i64>,
+    morale: Option<u32>,
+    power: [Option<i64>; UnitKind::ALL.len()],
+    // 分别存兵力和士气修正。团类型、操练、点数和所受支援仍逐次计算。
+    dealt: Option<(i64, i64)>,
+    received: Option<(i64, i64)>,
+}
+
 struct PendingStrike<'a> {
     attacker: &'a CombatantRef,
     rear: bool,
@@ -2929,8 +2930,13 @@ fn side_name(side: usize) -> &'static str {
     if side == 0 { "attacker" } else { "defender" }
 }
 
-fn resolved_morale(morale: u32, max: u32) -> u32 {
-    if morale == UNSET_MORALE { max } else { morale }
+// 只有未初始化的团才需要查询当前上限，已有士气可以高于当前上限。
+fn resolved_morale(morale: u32, max: impl FnOnce() -> u32) -> u32 {
+    if morale == UNSET_MORALE {
+        max()
+    } else {
+        morale
+    }
 }
 
 fn format_morale(current: u32, max: u32) -> String {

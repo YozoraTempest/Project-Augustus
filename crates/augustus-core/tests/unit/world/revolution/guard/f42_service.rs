@@ -306,23 +306,120 @@ fn combat_guard_changes_real_losses_only_on_receiving_side() {
 }
 
 #[test]
+fn ai_guard_quotes_keep_local_queue_tails_and_expire_when_another_province_orders() {
+    let mut w = world();
+    w.start_recruitment(TAG, 1, Infantry, day(1)).unwrap();
+    let mut budget = w.country_monthly_budget(TAG).unwrap();
+    budget.tax = Money::from(50);
+    let (queued, immediate) = {
+        let mut choose = w.ai_regiment(TAG, Infantry, day(1), || &budget, false);
+        let queued = choose(1).unwrap();
+        assert!(choose(3).is_none());
+        (queued, choose(2).unwrap())
+    };
+    assert_eq!(
+        queued,
+        w.quote_guard_recruitment(TAG, 1, Infantry, day(1)).unwrap()
+    );
+    assert_eq!(
+        immediate,
+        w.quote_guard_recruitment(TAG, 2, Infantry, day(1)).unwrap()
+    );
+    assert!(queued.completes_on > immediate.completes_on);
+    w.start_quoted_regiment(TAG, &immediate, day(1)).unwrap();
+    let cash = w.countries[TAG].finances.treasury();
+    assert_eq!(
+        w.start_quoted_regiment(TAG, &queued, day(1)),
+        Err(RecruitmentError::GuardFull)
+    );
+    assert_eq!(w.countries[TAG].finances.treasury(), cash);
+    assert_eq!(
+        w.ai_regiment(TAG, Infantry, day(1), || &budget, false)(1).unwrap(),
+        w.quote_recruitment(TAG, 1, Infantry, day(1)).unwrap()
+    );
+}
+
+#[test]
+fn wartime_cash_covers_full_reinforcement_and_reprices_after_cancellation() {
+    use crate::world::economy::RecruitBudget;
+    let mut w = world();
+    recruit(&mut w);
+    w.military.armies.get_mut(&1).unwrap().regiments[0].strength = 900;
+    // 现役卫队月费为 0.75025，结算时只扣 0.750，新增军费必须与后者相减。
+    w.guard_rules_mut().maintenance = Money::new(3001, 3);
+    // 原场景两个非首都省的实收不足。让驻军省成为首都，先满足战时税收条件。
+    assert_eq!(
+        w.recruit_budgets([TAG])[0].1,
+        RecruitBudget::MaintenanceExceedsTax
+    );
+    w.country_mut(TAG).unwrap().capital = Some(1);
+    assert_eq!(w.recruit_budgets([TAG])[0].1, RecruitBudget::Available);
+    let date = day(3);
+    let order = w.quote_recruitment(TAG, 2, Infantry, date).unwrap();
+    let monthly = w.projected_army_maintenance(TAG, Some((Infantry, RegimentClass::Regular)), None);
+    let forecast = w.forecast_country_monthly_budget(TAG, date).unwrap();
+    let extra = monthly - forecast.army_maintenance;
+    assert!(forecast.balance() < extra);
+    assert_eq!(forecast.army_reinforcement, Money::new(24, 1));
+    let cash = order.cost + extra * Money::from(12) + forecast.army_reinforcement;
+    let finances = &mut w.country_mut(TAG).unwrap().finances;
+    let step = Money::new(1, 3);
+    finances.spend(finances.treasury() - cash + step);
+    let short = w.forecast_country_monthly_budget(TAG, date).unwrap();
+    assert!(w.ai_regiment(TAG, Infantry, date, || &short, true)(2).is_none());
+    w.country_mut(TAG).unwrap().finances.refund(step);
+    let men = w.country_manpower(TAG).unwrap().available;
+    let chosen = w.ai_regiment(
+        TAG,
+        Infantry,
+        date,
+        || panic!("cash covers the entire bill"),
+        true,
+    )(2)
+    .unwrap();
+    assert_eq!(chosen, order);
+    w.start_quoted_regiment(TAG, &chosen, date).unwrap();
+    assert_eq!(w.countries[TAG].finances.treasury(), cash - order.cost);
+    assert_eq!(
+        w.country_manpower(TAG).unwrap().available,
+        men - order.manpower
+    );
+    assert_eq!(w.recruit_budgets([TAG])[0].1, RecruitBudget::Pending);
+    let id = w.recruitment(2).unwrap().id();
+    w.cancel_recruitment(TAG, 2, id, date).unwrap();
+    assert_eq!(w.countries[TAG].finances.treasury(), cash);
+    assert_eq!(w.country_manpower(TAG).unwrap().available, men);
+    assert_eq!(w.recruit_budgets([TAG])[0].1, RecruitBudget::Available);
+    w.guard_rules_mut().reinforcement = Money::from(5);
+    let revised = w.forecast_country_monthly_budget(TAG, date).unwrap();
+    assert!(revised.army_reinforcement > forecast.army_reinforcement);
+    assert!(w.ai_regiment(TAG, Infantry, date, || &revised, true)(2).is_none());
+    // 超出现金条件时仍可由月收支通过，不能按上界直接拒绝。
+    let surplus = w.forecast_with_trade(TAG, date, Money::from(10));
+    assert!(surplus.balance() >= extra);
+    assert_eq!(
+        w.ai_regiment(TAG, Infantry, date, || &surplus, true)(2),
+        Some(order)
+    );
+}
+
+#[test]
 fn f42_ai_reserves_all_queued_upkeep_and_falls_back_to_regular() {
     let mut w = world();
     assert!(
         w.ai_regiment(
             TAG,
-            3,
             Infantry,
             day(1),
             || panic!("foreign province has no quote"),
             true
-        )
+        )(3)
         .is_none()
     );
     let mut budget = w.country_monthly_budget(TAG).unwrap();
     budget.tax = Money::from(5);
     assert_eq!(
-        w.ai_regiment(TAG, 2, Infantry, day(1), || &budget, false)
+        w.ai_regiment(TAG, Infantry, day(1), || &budget, false)(2)
             .unwrap()
             .class,
         RegimentClass::RevolutionaryGuard
@@ -330,16 +427,13 @@ fn f42_ai_reserves_all_queued_upkeep_and_falls_back_to_regular() {
     w.start_recruitment(TAG, 1, Infantry, day(1)).unwrap();
     budget.tax = Money::new(8, 1);
     assert_eq!(
-        w.ai_regiment(TAG, 2, Infantry, day(1), || &budget, false)
+        w.ai_regiment(TAG, Infantry, day(1), || &budget, false)(2)
             .unwrap()
             .class,
         RegimentClass::Regular
     );
     budget.tax = Money::new(4, 1);
-    assert!(
-        w.ai_regiment(TAG, 2, Infantry, day(1), || &budget, false)
-            .is_none()
-    );
+    assert!(w.ai_regiment(TAG, Infantry, day(1), || &budget, false)(2).is_none());
 }
 
 #[test]
@@ -353,10 +447,7 @@ fn inflation_changes_guard_affordability_and_preserves_paid_refunds() {
     w.country_mut(TAG).unwrap().finances.spend(Money::from(473));
     let mut budget = w.country_monthly_budget(TAG).unwrap();
     budget.tax = Money::from(5);
-    let choose = |w: &World| {
-        w.ai_regiment(TAG, 2, Infantry, day(1), || &budget, false)
-            .unwrap()
-    };
+    let choose = |w: &World| w.ai_regiment(TAG, Infantry, day(1), || &budget, false)(2).unwrap();
     let guard = choose(&w);
     assert_eq!(guard.class, RegimentClass::RevolutionaryGuard);
     assert_eq!(guard.cost, Money::from(24));
@@ -398,10 +489,7 @@ fn exhaustion_reprices_guard_dates_for_ai_without_spending_a_stale_quote() {
     let mut w = w.with_economy_rules(rules);
     let mut budget = w.country_monthly_budget(TAG).unwrap();
     budget.tax = Money::from(5);
-    let choose = |w: &World| {
-        w.ai_regiment(TAG, 2, Infantry, day(1), || &budget, false)
-            .unwrap()
-    };
+    let choose = |w: &World| w.ai_regiment(TAG, Infantry, day(1), || &budget, false)(2).unwrap();
     let old = choose(&w);
     assert_eq!(old.class, RegimentClass::RevolutionaryGuard);
     w.country_mut(TAG).unwrap().war_exhaustion_milli = 5000;
@@ -482,10 +570,7 @@ fn special_regiment_quota_reserves_once_refunds_and_never_inherits_guard_costs()
     ai.guard_rules_mut().emperor = false;
     let mut budget = ai.country_monthly_budget(TAG).unwrap();
     budget.tax = Money::from(5);
-    let choice = |w: &World| {
-        w.ai_regiment(TAG, 2, Infantry, day(1), || &budget, false)
-            .unwrap()
-    };
+    let choice = |w: &World| w.ai_regiment(TAG, Infantry, day(1), || &budget, false)(2).unwrap();
     let first = choice(&ai);
     assert_eq!(first.class, class);
     ai.start_quoted_regiment(TAG, &first, day(1)).unwrap();

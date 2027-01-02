@@ -208,6 +208,16 @@ impl World {
         }
     }
     pub(in crate::world) fn reduce_embargoes(&self, power: &mut BTreeMap<&str, i128>) {
+        self.reduce_embargoes_with(power, |tag| {
+            self.country_rate(tag, ModifierKey::EmbargoEfficiency)
+        });
+    }
+
+    pub(in crate::world) fn reduce_embargoes_with(
+        &self,
+        power: &mut BTreeMap<&str, i128>,
+        rate: impl Fn(&str) -> i64,
+    ) {
         if self.rivalry.accounts.is_empty() {
             return;
         }
@@ -227,10 +237,7 @@ impl World {
                 .trunc()
                 .try_into()
                 .unwrap_or_default();
-            let efficiency = (1000
-                + i128::from(self.country_rate(a, ModifierKey::EmbargoEfficiency))
-                + merc * bonus / 10000)
-                .max(0);
+            let efficiency = (1000 + i128::from(rate(a)) + merc * bonus / 10000).max(0);
             for e in &r.embargoes {
                 *cuts.entry(e.to.tag.as_str()).or_insert(0i128) +=
                     weight * i128::from(self.rivalry.rules.base) * efficiency / total;

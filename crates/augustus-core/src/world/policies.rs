@@ -4,7 +4,7 @@
 
 mod military;
 
-use super::World;
+use super::{ModifierCountry, World};
 use crate::events::emit;
 use crate::policy::{
     POLICY_SLOT_MODIFIER_KEYS, PolicyParamField, PolicyParamState, PolicyParams,
@@ -1801,11 +1801,24 @@ impl World {
         key: ModifierKey,
         out: &mut ModifierAccumulator,
     ) {
-        let Some(country) = self.country(tag) else {
+        self.collect_policy_entries(&ModifierCountry::new(self, tag), key, out);
+    }
+
+    pub(super) fn collect_policy_entries(
+        &self,
+        input: &ModifierCountry<'_>,
+        key: ModifierKey,
+        out: &mut ModifierAccumulator,
+    ) {
+        if !crate::policy_modifier_is_supported(key) {
+            return;
+        }
+        let Some(country) = input.get() else {
             return;
         };
+        let tag = input.tag;
         let state = country.policies();
-        if state.active().is_empty() || !crate::policy_modifier_is_supported(key) {
+        if state.active().is_empty() {
             return;
         }
         if self

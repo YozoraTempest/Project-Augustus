@@ -257,21 +257,27 @@ impl FaithFeatures {
 
     /// 唯一有效的本期资源；零个或多个 yes 时返回 `None`。
     pub fn active_resource(&self) -> Option<FaithResourceKind> {
-        let mut declared = self.declared_resources();
-        if declared.len() == 1 {
-            declared.pop()
-        } else {
-            None
-        }
+        self.resource_switches().0
     }
 
     /// 是否存在非法、重复或多资源同时为真。
     pub fn has_switch_conflict(&self) -> bool {
-        !self.duplicate_switches.is_empty()
-            || FaithResourceKind::ALL
-                .into_iter()
-                .any(|kind| self.switch_state(kind) == FaithSwitchState::Invalid)
-            || self.declared_resources().len() > 1
+        self.resource_switches().1
+    }
+
+    /// 即使其他开关非法，声明查询仍可看到唯一的 yes。缺失键等价于 Missing。
+    pub(crate) fn resource_switches(&self) -> (Option<FaithResourceKind>, bool) {
+        let mut active = None;
+        let mut conflict = !self.duplicate_switches.is_empty();
+        for (&kind, &state) in &self.switches {
+            match state {
+                FaithSwitchState::Yes if active.is_some() => return (None, true),
+                FaithSwitchState::Yes => active = Some(kind),
+                FaithSwitchState::Invalid => conflict = true,
+                FaithSwitchState::Missing | FaithSwitchState::No => {}
+            }
+        }
+        (active, conflict)
     }
 }
 

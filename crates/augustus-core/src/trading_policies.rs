@@ -5,7 +5,11 @@
 
 use crate::{GameDate, NodeSiegeModifiers, espionage::NetworkKey, script::TriggerExpr};
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeMap;
+use std::{
+    collections::BTreeMap,
+    ops::{Deref, DerefMut},
+    sync::{Arc, OnceLock},
+};
 
 #[derive(Clone, Debug, Default, Serialize)]
 pub struct TradingPolicyRules {
@@ -83,9 +87,70 @@ pub struct TradingPolicyQuote {
 /// Node -> country -> order. Cooldowns survive a recall and a default switch.
 pub type TradingPolicySnapshot = BTreeMap<String, BTreeMap<String, TradingPolicySlot>>;
 
+// 每行只含同一行动国的有向键，保留完整键供间谍表直接查找。
+pub(crate) type PostingRows = BTreeMap<String, Arc<BTreeMap<NetworkKey, (i32, i32)>>>;
+
 #[derive(Clone, Debug, Default)]
 pub(crate) struct TradingPolicies {
-    pub slots: TradingPolicySnapshot,
-    pub pairs: BTreeMap<NetworkKey, (i32, i32)>,
-    pub date: Option<GameDate>,
+    pub slots: PolicyOrders,
+    pub pairs: PostingRows,
+}
+
+/// 只索引订单本身。所有写入口（包括国家改号与读档）先丢弃旧顺序。
+#[derive(Clone, Debug, Default)]
+pub(crate) struct PolicyOrders {
+    orders: TradingPolicySnapshot,
+    index: OnceLock<Arc<OrderIndex>>,
+}
+
+impl Deref for PolicyOrders {
+    type Target = TradingPolicySnapshot;
+    fn deref(&self) -> &Self::Target {
+        &self.orders
+    }
+}
+
+impl DerefMut for PolicyOrders {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        self.index.take();
+        &mut self.orders
+    }
+}
+
+#[derive(Debug, Default)]
+pub(crate) struct OrderIndex {
+    // 节点序号取自订单表键序，不依赖贸易图或国家表的行号。
+    pub postings: BTreeMap<String, Vec<(usize, Option<usize>)>>,
+    pub policies: Vec<String>,
+    pub earliest: Vec<Option<GameDate>>,
+}
+
+impl PolicyOrders {
+    pub fn by_country(&self) -> &OrderIndex {
+        self.index.get_or_init(|| {
+            let mut index = OrderIndex::default();
+            let mut ids = BTreeMap::new();
+            for (node, slots) in self.orders.values().enumerate() {
+                let mut earliest: Option<GameDate> = None;
+                for (tag, slot) in slots {
+                    if let Some(until) = slot.cooldown_until {
+                        earliest = Some(earliest.map_or(until, |old| old.min(until)));
+                    }
+                    let policy = slot.policy.as_deref().map(|id| {
+                        *ids.entry(id).or_insert_with(|| {
+                            index.policies.push(id.to_owned());
+                            index.policies.len() - 1
+                        })
+                    });
+                    index
+                        .postings
+                        .entry(tag.clone())
+                        .or_default()
+                        .push((node, policy));
+                }
+                index.earliest.push(earliest);
+            }
+            Arc::new(index)
+        })
+    }
 }

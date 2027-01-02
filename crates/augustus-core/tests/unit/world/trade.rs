@@ -263,6 +263,79 @@ fn merchant_world() -> World {
 }
 
 #[test]
+fn income_uses_actual_steering_and_reopens_the_branch_after_reassignment() {
+    let mut world = merchant_world();
+    let steer = |target: &str| {
+        Some(MerchantAssignment::Steer {
+            target: target.into(),
+        })
+    };
+    world
+        .set_merchant("AAA", "branch_a".into(), steer("home"))
+        .unwrap();
+    let check_scope = |w: &World, quoted: &[&str]| {
+        let batch = ledger::Batch::new(w);
+        let scope = || batch.income_nodes(w, w.trade_collectors("BBB"));
+        // 连续两次选点都不能产生报价，即使所有商人都指向另一个出口。
+        for _ in 0..2 {
+            assert_eq!(scope(), ["source", "branch_a", "outside"]);
+        }
+        batch.price(w, w.trade_graph().position["branch_a"]);
+        assert_eq!(scope(), quoted);
+        let full = w.trade_projection();
+        for tag in ["BBB", "AAA", "BBB"] {
+            assert_eq!(
+                batch.settled_income(w, tag, w.trade_collectors(tag)),
+                full.income[tag]
+            );
+        }
+        // 即使转运恢复均分，结算后也可直接取上游已分好的流出量。
+        assert_eq!(scope(), ["outside"]);
+    };
+    check_scope(&world, &["outside"]);
+    let mut ledger = TradeLedger::default();
+    let before = world.trade_projection();
+    assert_eq!(ledger.income(&world, "BBB"), before.income["BBB"]);
+    // 一份账本只读 BBB，另一份交替读两国，改派后都要重算。
+    let mut shared_ledger = TradeLedger::default();
+    for tag in ["BBB", "AAA", "BBB"] {
+        assert_eq!(shared_ledger.income(&world, tag), before.income[tag]);
+    }
+
+    // 同一条命令在转运权重为零时不能作为裁剪依据，分支会回到均分。
+    let mut rules = world.economy_rules().clone();
+    rules.base_modifiers.insert(
+        ModifierKey::TradeSteering,
+        crate::ModifierValue::Permille(-1000),
+    );
+    let neutral = world.clone().with_economy_rules(rules);
+    check_scope(&neutral, &["source", "branch_a", "outside"]);
+    let shared = neutral.trade_projection();
+    assert!(shared.nodes["outside"].incoming > Money::ZERO);
+    assert_eq!(neutral.trade_income("BBB"), shared.income["BBB"]);
+
+    let previous = world.change_log().revision;
+    assert!(
+        world
+            .set_merchant("AAA", "branch_a".into(), steer("remote"))
+            .is_err()
+    );
+    assert_eq!(ledger.income(&world, "BBB"), before.income["BBB"]);
+    world
+        .set_merchant("AAA", "branch_a".into(), steer("outside"))
+        .unwrap();
+    ledger.merchant_committed(&world, previous, "AAA", "branch_a");
+    shared_ledger.merchant_committed(&world, previous, "AAA", "branch_a");
+    let after = world.trade_projection();
+    assert!(after.income["BBB"] > before.income["BBB"]);
+    for tag in ["BBB", "AAA"] {
+        assert_eq!(ledger.income(&world, tag), after.income[tag]);
+        assert_eq!(shared_ledger.income(&world, tag), after.income[tag]);
+        assert_eq!(world.trade_income(tag), after.income[tag]);
+    }
+}
+
+#[test]
 fn visible_route_ranking_matches_projection_before_and_after_steering() {
     let mut world = merchant_world();
     let nodes = BTreeSet::from(["source", "branch_b", "missing"]);
@@ -517,6 +590,93 @@ fn scripted_province_power_reaches_the_node_and_monthly_forecast() {
 }
 
 #[test]
+fn income_promotes_downstream_power_to_goods_and_reprices_after_a_foreign_change() {
+    let mut world = confluence();
+    let mut rules = world.economy_rules().clone();
+    rules.trade_propagate_divider = Money::ONE;
+    rules.trade_propagate_threshold = Money::ZERO;
+    rules.trade_power_per_dev = Some(Money::ONE);
+    world = world.with_economy_rules(rules);
+
+    // 西支只需要本埠的反向省权。随后 AAA 收集本埠时，需要补齐货值和东支汇流。
+    let mut ledger = TradeLedger::default();
+    let check = |world: &World, ledger: &TradeLedger| {
+        let full = world.trade_projection();
+        for tag in ["BBB", "AAA", "CCC"] {
+            assert_eq!(ledger.income(world, tag), full.income[tag]);
+            assert_eq!(world.trade_income(tag), full.income[tag]);
+        }
+        full
+    };
+    let before = check(&world, &ledger);
+    let previous = world.change_log().revision;
+    world.provinces.get_mut(&7).unwrap().development.production = Some(17);
+    world
+        .change_log
+        .province(DirtyDomains::TRADE, 7, Some("BBB"));
+    // 尚未通知账本时走直接收入，提交后两条上游和本地货值都必须刷新。
+    assert_eq!(
+        ledger.income(&world, "AAA"),
+        world.trade_projection().income["AAA"]
+    );
+    ledger.land_committed(&world, previous, &[7]);
+    let after = check(&world, &ledger);
+    for id in ["west", "east"] {
+        assert_ne!(
+            before.nodes[id].powers["BBB"],
+            after.nodes[id].powers["BBB"]
+        );
+    }
+    assert_ne!(before.nodes["home"].local, after.nodes["home"].local);
+    assert_ne!(before.income["AAA"], after.income["AAA"]);
+}
+
+#[test]
+fn single_country_income_reprices_upstream_goods_in_same_revision_branches() {
+    use crate::script::{EffectStmt, ScopeContext};
+
+    let mut world = confluence();
+    for id in [2, 5, 7] {
+        world.provinces.get_mut(&id).unwrap().trade_good = Some("cloth".into());
+    }
+    let date = coast::date();
+    let opening = world.trade_projection().income;
+    let reprice = |delta| {
+        let mut branch = world.clone();
+        branch
+            .script_change(
+                &ScopeContext::country("BBB"),
+                &EffectStmt::ChangePrice {
+                    good: "cloth".into(),
+                    key: "supply".into(),
+                    delta,
+                    days: 1,
+                },
+                date,
+                None,
+            )
+            .unwrap();
+        branch
+    };
+    let cheaper = reprice(-Money::new(25, 2));
+    let mut dearer = reprice(Money::new(25, 2));
+    assert_eq!(cheaper.change_log().revision, dearer.change_log().revision);
+    let check = |branch: &World| {
+        let projected = branch.trade_projection().income;
+        assert_eq!(projected, branch.trade_incomes());
+        for tag in ["AAA", "BBB", "CCC"] {
+            assert_eq!(branch.trade_income(tag), projected[tag]);
+        }
+        projected["AAA"]
+    };
+    assert!(check(&cheaper) < opening["AAA"]);
+    assert!(check(&dearer) > opening["AAA"]);
+    assert_eq!(check(&world), opening["AAA"]);
+    dearer.expire_script_modifiers(date.checked_add_days(1).unwrap(), None);
+    assert_eq!(check(&dearer), opening["AAA"]);
+}
+
+#[test]
 fn province_power_excludes_merchants_and_foreign_patrols() {
     let mut world = confluence();
     open_markets(&mut world, &[2]);
@@ -534,6 +694,7 @@ fn province_power_excludes_merchants_and_foreign_patrols() {
         &mut BTreeMap::new(),
         None,
         &RegionCache::new(&world),
+        None,
     );
     assert_eq!(goods, Money::from(72));
     assert_eq!(power, [("AAA", 3508), ("BBB", 2000)].into());
@@ -804,6 +965,574 @@ fn subject_upgrade_separates_domestic_and_placed_merchant_power_in_forecasts() {
     assert_eq!(restored.nodes["home"].powers["BBB"], Money::from(5));
 }
 
+fn two_collection_markets() -> World {
+    use crate::{Country, EconomyRules, Province, script::ScriptCatalog, world::rivalry};
+
+    // 两个节点的成员总数达到 prepare 的并行阈值。两国都在两处收集。
+    let mut a = Country::new("AAA");
+    a.capital = Some(1);
+    let mut b = Country::new("BBB");
+    b.capital = Some(2);
+    let provinces = (1..=256)
+        .map(|i| {
+            let mut p = Province::new(ProvinceKind::Land);
+            let owner = if i % 2 == 1 { "AAA" } else { "BBB" };
+            p.owner = Some(owner.into());
+            p.controller = p.owner.clone();
+            p.cores.insert(owner.into());
+            p.development.tax = Some(1);
+            p.development.production = Some(2);
+            p.development.manpower = Some(1);
+            (i, p)
+        })
+        .collect();
+    let graph = TradeGraph::new(
+        [
+            (
+                "port".into(),
+                TradeNode {
+                    members: (1..=128).collect(),
+                    ..Default::default()
+                },
+            ),
+            (
+                "inland".into(),
+                TradeNode {
+                    members: (129..=256).collect(),
+                    ..Default::default()
+                },
+            ),
+        ]
+        .into(),
+    )
+    .unwrap()
+    .with_inland_nodes(["inland".into()].into());
+    let mut catalog = ScriptCatalog::default();
+    catalog.enabled_dlcs.insert("Wealth of Nations".into());
+    let mut world = World::new([a, b], provinces, 1..=256, [], military_rules(), [])
+        .unwrap()
+        .with_trade_graph(graph)
+        .with_script_catalog(catalog)
+        .with_visibility_map(
+            [],
+            [("AAA".into(), vec![1, 2]), ("BBB".into(), vec![1, 2])].into(),
+        )
+        .with_rivalry(rivalry::Rules {
+            slots: 1,
+            base: 500,
+            ..Default::default()
+        })
+        .with_economy_rules(EconomyRules {
+            base_merchants: 2,
+            merchant_power: Money::ZERO,
+            caravan_factor: Money::ONE,
+            caravan_power_max: Money::from(5),
+            trade_non_capital_office: Some(Money::ZERO),
+            ..Default::default()
+        });
+    world
+        .trade_sites
+        .independent_trade_ports
+        .insert("AAA".into(), 129);
+    assert_eq!(world.main_trade_node("AAA"), Some("inland"));
+    for tag in ["AAA", "BBB"] {
+        for id in ["inland", "port"] {
+            world
+                .set_merchant(tag, id.into(), Some(MerchantAssignment::Collect))
+                .unwrap();
+        }
+    }
+    world
+}
+
+#[test]
+fn many_upstreams_share_downstream_sources_and_reprice_after_recall() {
+    let mut world = two_collection_markets();
+    let mut graph = BTreeMap::new();
+    for first in (1..=256).step_by(4) {
+        let (id, outgoing) = match first {
+            1 => ("port".into(), BTreeSet::new()),
+            129 => ("inland".into(), BTreeSet::new()),
+            _ => (
+                format!("source_{first}"),
+                ["port".into(), "inland".into()].into(),
+            ),
+        };
+        graph.insert(
+            id,
+            TradeNode {
+                members: (first..first + 4).collect(),
+                outgoing,
+            },
+        );
+    }
+    let mut rules = world.economy_rules().clone();
+    rules.trade_propagate_divider = Money::TWO;
+    world = world
+        .with_trade_graph(
+            TradeGraph::new(graph)
+                .unwrap()
+                .with_inland_nodes(["inland".into()].into()),
+        )
+        .with_economy_rules(rules);
+    let mut ledger = TradeLedger::default();
+    let check = |w: &World, ledger: &TradeLedger| {
+        let full = w.trade_projection();
+        for id in ["port", "inland"] {
+            assert!(full.nodes[id].incoming > Money::ZERO);
+            assert!(!full.nodes[id].propagating.is_empty());
+        }
+        let mut paid = w.clone();
+        let budgets = paid.prepare_monthly_budgets().0;
+        paid.settle_prepared_monthly_finances(coast::date(), &budgets, vec![]);
+        for tag in ["AAA", "BBB", "AAA"] {
+            let actual = paid
+                .country(tag)
+                .unwrap()
+                .finances
+                .last_settlement()
+                .unwrap()
+                .trade;
+            assert_eq!(ledger.income(w, tag), actual);
+            assert_eq!(w.trade_income(tag), actual);
+            assert_eq!(full.income[tag], actual);
+        }
+        full.income["AAA"]
+    };
+    let opening = world.clone();
+    let before = check(&world, &ledger);
+    let previous = world.change_log().revision;
+    world.set_merchant("AAA", "port".into(), None).unwrap();
+    ledger.merchant_committed(&world, previous, "AAA", "port");
+    let after = check(&world, &ledger);
+    assert!(after < before);
+
+    // 月初作业本身就在共享池内。两个只读世界共享静态图，但撤回后的收入必须独立结算。
+    let settled =
+        crate::compute::map_batch(&[&opening, &world], 2, BatchSize::Ordinary, |&snapshot| {
+            check(snapshot, &TradeLedger::default())
+        });
+    assert_eq!(settled, [before, after]);
+
+    // 同日重新插入行号较小的商人。热账本、全图和月结应同时恢复。
+    let previous = world.change_log().revision;
+    world
+        .set_merchant("AAA", "port".into(), Some(MerchantAssignment::Collect))
+        .unwrap();
+    ledger.merchant_committed(&world, previous, "AAA", "port");
+    assert_eq!(check(&world, &ledger), before);
+}
+
+#[test]
+fn trade_rank_modifiers_follow_the_second_owner_and_same_day_rule_changes() {
+    use crate::script::{EffectStmt, ScopeContext, TriggerExpr};
+    use crate::{
+        GovernmentDef, GovernmentPublic, GovernmentRankDef, GovernmentRules, ModifierValue,
+    };
+
+    let mut world = confluence();
+    // west 的首省归无政体的 AAA。第二个省主 BBB 才能命中等级项。
+    world.countries.get_mut("BBB").unwrap().government = Some(GovernmentPublic {
+        kind: "court".into(),
+        base_rank: 1,
+        slots: vec![],
+        legacy: None,
+    });
+    let mut rules = GovernmentRules::default();
+    rules.governments.insert(
+        "court".into(),
+        GovernmentDef {
+            id: "court".into(),
+            ..Default::default()
+        },
+    );
+    let opening = world.with_government_rules(rules.clone());
+    let check = |world: &World, local: i64| {
+        let projection = world.trade_projection();
+        assert_eq!(projection.nodes["west"].local, Money::from(local));
+        let ledger = TradeLedger::default();
+        for tag in ["AAA", "BBB"] {
+            assert_eq!(ledger.income(world, tag), projection.income[tag]);
+        }
+    };
+    check(&opening, 5);
+    rules.ranks.insert(
+        1,
+        GovernmentRankDef {
+            rank: 1,
+            modifiers: vec![
+                (
+                    ModifierKey::GoodsProducedFlat,
+                    ModifierValue::Flat(Money::ONE),
+                ),
+                (
+                    ModifierKey::TradeValueModifier,
+                    ModifierValue::Permille(1000),
+                ),
+            ],
+            power_values: vec![],
+            unsupported_modifiers: vec![],
+        },
+    );
+    let changed = opening.clone().with_government_rules(rules.clone());
+    // 仅 BBB 的三点产量加一再翻倍，AAA 仍贡献两点。
+    check(&changed, 10);
+    rules.ranks.clear();
+    check(&changed.clone().with_government_rules(rules), 5);
+    check(&changed, 10);
+    check(&opening, 5);
+
+    // 固定产量键没有声明，只有 BBB 的奉献度影响产量倍率，机制影响货值倍率。
+    let mut catalog = opening.script_catalog().clone();
+    catalog.government_rules = serde_json::from_value(serde_json::json!({
+        "governments": {"theocracy": {"id":"theocracy", "basic_reform":"court"}},
+        "reforms": {"court": {"id":"court", "government_abilities":["port"]}},
+        "mechanics": {"port": {"id":"port", "declared_available":true,
+            "available": TriggerExpr::HasCountryFlag("open".into()),
+            "powers":[{"id":"traffic", "max":100_000, "default":100_000, "modifiers":[{
+                "kind":"scaled", "values":[[ModifierKey::TradeValueModifier, ModifierValue::Permille(2000)]]
+            }]}]}}
+    })).unwrap();
+    catalog.faith_rules.passive.insert(
+        "devotion".into(),
+        serde_json::from_value(serde_json::json!({
+            "id":"devotion", "declared":true,
+            "support": crate::FaithSupport::new(crate::FaithSupportScope::PassiveComponent),
+            "modifiers":[[ModifierKey::GoodsProducedModifier, ModifierValue::Permille(2000)]]
+        }))
+        .unwrap(),
+    );
+    let mut branch = opening.clone().with_script_catalog(catalog);
+    let owner = branch.country_mut("BBB").unwrap();
+    owner.government.as_mut().unwrap().kind = "theocracy".into();
+    let mut ledger = TradeLedger::default();
+    let date = coast::date().checked_add_days(32).unwrap();
+    let before = ledger.income(&branch, "BBB");
+    let original = branch.clone();
+    for (effect, local) in [
+        (EffectStmt::SetCountryFlag("open".into()), 20),
+        (EffectStmt::AddDevotion(-50_000), 11),
+        (EffectStmt::ClrCountryFlag("open".into()), 5),
+        (EffectStmt::AddDevotion(50_000), 8),
+    ] {
+        let earlier = branch.take_change_log();
+        branch
+            .script_change(&ScopeContext::country("BBB"), &effect, date, None)
+            .unwrap();
+        ledger.transaction_committed(&branch, earlier.revision, "BBB", &[effect]);
+        branch.commit_change_log(earlier, Some(&mut ledger));
+        check(&branch, local);
+        assert_eq!(
+            branch.province_goods_output(3).unwrap().1,
+            Money::from((local - 2) * 12)
+        );
+        assert_eq!(
+            ledger.income(&branch, "BBB"),
+            branch.country_monthly_budget("BBB").unwrap().trade
+        );
+        check(&original, 8);
+    }
+    assert_eq!(ledger.income(&branch, "BBB"), before);
+}
+
+#[test]
+fn trade_country_rows_follow_same_day_removal_and_regrant() {
+    use crate::{
+        ModifierValue,
+        script::{EffectStmt, ModifierDef, ScopeContext, ScriptCatalog},
+    };
+    let mut catalog = ScriptCatalog::default();
+    let port = "port";
+    catalog.modifiers.insert(
+        port.into(),
+        ModifierDef {
+            id: port.into(),
+            values: [
+                (
+                    ModifierKey::MinLocalAutonomy,
+                    ModifierValue::Flat(Money::from(95)),
+                ),
+                (
+                    ModifierKey::PlacedMerchantPower,
+                    ModifierValue::Flat(Money::ONE),
+                ),
+                (
+                    ModifierKey::PlacedMerchantPowerModifier,
+                    ModifierValue::Permille(-250),
+                ),
+                (
+                    ModifierKey::ProvinceTradePowerValue,
+                    ModifierValue::Flat(Money::ONE),
+                ),
+                (
+                    ModifierKey::ProvinceTradePowerModifier,
+                    ModifierValue::Permille(125),
+                ),
+            ]
+            .into(),
+            power_values: vec![],
+            unsupported_keys: vec![],
+            invalid_keys: vec![],
+        },
+    );
+    // 单独切换自治下限，避免商人和省权加成掩盖失效的自治折算。
+    let mut floor = catalog.modifiers[port].clone();
+    floor.id = "floor".into();
+    floor
+        .values
+        .retain(|&key, _| key == ModifierKey::MinLocalAutonomy);
+    catalog.modifiers.insert(floor.id.clone(), floor);
+    let mut w = confluence()
+        .with_trade_company_rules(crate::TradeCompanyRules::default())
+        .with_script_catalog(catalog);
+    let mut ledger = TradeLedger::default();
+    let date = coast::date().checked_add_days(32).unwrap();
+    let opening = w.trade_projection().income;
+    let initial_power = w.province_trade_power(2).unwrap().weight;
+    let mut raised = None;
+    for (id, tag, on) in [
+        ("floor", "AAA", true),
+        ("floor", "AAA", false),
+        ("floor", "AAA", true),
+        ("floor", "AAA", false),
+        (port, "AAA", true),
+        (port, "BBB", true),
+        (port, "AAA", false),
+        (port, "AAA", true),
+        (port, "BBB", false),
+        (port, "AAA", false),
+    ] {
+        let effect = if on {
+            EffectStmt::AddModifier {
+                id: id.into(),
+                duration: None,
+                hidden: false,
+            }
+        } else {
+            EffectStmt::RemoveModifier(id.into())
+        };
+        w.script_change(&ScopeContext::country(tag), &effect, date, None)
+            .unwrap();
+        ledger.sync(&w);
+        if tag == "AAA" {
+            assert_eq!(
+                w.province_trade_power(2).unwrap().effective_autonomy_milli,
+                if on { 95_000 } else { 80_000 }
+            );
+        }
+        assert_eq!(
+            w.province_trade_power(3).unwrap().effective_autonomy_milli,
+            0
+        );
+        let full = w.trade_projection();
+        let (_, power) = w.trade_province_inputs::<false, true>(
+            "west",
+            &mut BTreeMap::new(),
+            None,
+            &RegionCache::new(&w),
+            None,
+        );
+        let mut paid = w.clone();
+        let budgets = paid.prepare_monthly_budgets().0;
+        paid.settle_prepared_monthly_finances(date, &budgets, vec![]);
+        for (owner, province) in [("AAA", 2), ("BBB", 3)] {
+            let base = w.economy_rules().merchant_power
+                + w.country_flat(owner, ModifierKey::PlacedMerchantPower);
+            assert_eq!(
+                w.merchant_base(owner),
+                base * Money::new(
+                    w.country_factor(owner, ModifierKey::PlacedMerchantPowerModifier),
+                    3
+                )
+            );
+            assert_eq!(
+                power[owner],
+                w.province_trade_power(province).unwrap().weight
+            );
+            let actual = paid
+                .country(owner)
+                .unwrap()
+                .finances
+                .last_settlement()
+                .unwrap()
+                .trade;
+            assert_eq!(actual, full.income[owner]);
+            assert_eq!(ledger.income(&w, owner), full.income[owner]);
+        }
+        if id == "floor" {
+            assert_eq!(w.merchant_base(tag), Money::ONE);
+            let income = w.trade_income(tag);
+            assert_eq!(income, full.income[tag]);
+            assert_eq!(ledger.income(&w, tag), income);
+            assert_eq!(
+                ledger.node_power(&w, "west").for_country(tag),
+                w.trade_node_power("west").for_country(tag)
+            );
+            let current = (power[tag], income);
+            if on {
+                assert!(power[tag] < initial_power);
+                assert_ne!(income, opening[tag]);
+                if let Some(first) = raised.replace(current) {
+                    assert_eq!(current, first);
+                }
+            } else {
+                assert_eq!(current, (initial_power, opening[tag]));
+            }
+        } else {
+            assert_eq!(
+                w.merchant_base(tag),
+                if on { Money::new(15, 1) } else { Money::ONE }
+            );
+        }
+    }
+    assert_eq!(w.trade_projection().income, opening);
+}
+
+#[test]
+fn parallel_quotes_keep_home_caravan_and_embargo_effects_separate() {
+    use crate::{ModifierValue, world::rivalry};
+
+    let world = two_collection_markets();
+    let date = coast::date();
+    let mut rules = world.economy_rules().clone();
+    rules.base_modifiers.extend([
+        (
+            ModifierKey::GlobalOwnTradePower,
+            ModifierValue::Permille(500),
+        ),
+        (
+            ModifierKey::PlacedMerchantPower,
+            ModifierValue::Flat(Money::TWO),
+        ),
+        (
+            ModifierKey::PlacedMerchantPowerModifier,
+            ModifierValue::Permille(250),
+        ),
+        (ModifierKey::EmbargoEfficiency, ModifierValue::Permille(300)),
+        (ModifierKey::Discipline, ModifierValue::Permille(25)),
+    ]);
+    let boosted = world.clone().with_economy_rules(rules);
+    assert_eq!(world.change_log().revision, boosted.change_log().revision);
+    let mut results = Vec::new();
+    for (mut branch, expected) in [(world, [0, 10_000]), (boosted, [5_000, 22_500])] {
+        // 省份以外的内部权重为两倍千分值。商队只加在内陆，本埠倍率只加在贸易主港。
+        let batch = ledger::Batch::new(&branch);
+        let actor = branch.countries.offset("AAA").unwrap();
+        for (id, bonus) in ["port", "inland"].into_iter().zip(expected) {
+            let price = batch.price(&branch, branch.trade_graph().position[id]);
+            assert_eq!(
+                price
+                    .bonuses
+                    .iter()
+                    .find(|(a, _)| *a == actor)
+                    .map_or(0, |&(_, n)| n),
+                bonus
+            );
+        }
+        let mut ledger = TradeLedger::default();
+        let opening = branch.trade_projection();
+        let discipline = branch
+            .country_modifier_breakdown("AAA", ModifierKey::Discipline)
+            .unwrap()
+            .entries;
+        for on in [true, false] {
+            let quote = branch
+                .quote_rivalry("AAA", "BBB", rivalry::Action::Embargo(on), date)
+                .unwrap();
+            branch.apply_rivalry("AAA", quote, date).unwrap();
+            let full = branch.trade_projection();
+            assert_eq!(ledger.income(&branch, "BBB"), full.income["BBB"]);
+            ledger.sync(&branch);
+            // 一个批次先串行报价，另一个从两节点冷收入进入 prepare，再交替热读。
+            let serial = ledger::Batch::new(&branch);
+            let prepared = ledger::Batch::new(&branch);
+            for id in ["port", "inland"] {
+                serial.price(&branch, branch.trade_graph().position[id]);
+            }
+            assert_eq!(
+                prepared.settled_income(&branch, "AAA", branch.trade_collectors("AAA")),
+                full.income["AAA"]
+            );
+            let merchants = branch.trade_merchants(|_| true);
+            for id in ["port", "inland"] {
+                let index = branch.trade_graph().position[id];
+                let first = serial.price(&branch, index);
+                let warm = prepared.price(&branch, index);
+                let ordered: Vec<_> = merchants
+                    .get(id)
+                    .into_iter()
+                    .flatten()
+                    .map(|(&tag, &bonus)| (branch.countries.offset(tag).unwrap(), bonus))
+                    .collect();
+                assert_eq!(first.bonuses, ordered);
+                assert_eq!(warm.bonuses, first.bonuses);
+                assert_eq!(warm.power, first.power);
+                let mut base = branch.base_node_power(
+                    id,
+                    &RegionCache::new(&branch),
+                    &branch.province_sources(),
+                );
+                branch.apply_node_trade_power_factors_with(id, &mut base, |tag| {
+                    branch.national_power(
+                        tag,
+                        id,
+                        branch.country_rate(tag, ModifierKey::GlobalTradePower),
+                    )
+                });
+                let raw: Vec<_> = base
+                    .into_iter()
+                    .map(|(tag, p)| (branch.countries.offset(tag).unwrap(), p))
+                    .collect();
+                assert_eq!(warm.power, raw);
+                assert_eq!(warm.effective.len(), full.nodes[id].powers.len());
+                assert_eq!(warm.effective, first.effective);
+                assert_eq!(warm.participants, first.participants);
+                for &(actor, power) in &warm.effective {
+                    assert_eq!(
+                        money(power) / Money::TWO,
+                        full.nodes[id].powers[branch.countries.at(actor).tag()]
+                    );
+                }
+            }
+            let mut paid = branch.clone();
+            let budgets = paid.prepare_monthly_budgets().0;
+            paid.settle_prepared_monthly_finances(date, &budgets, vec![]);
+            for tag in ["AAA", "BBB"] {
+                let actual = paid
+                    .country(tag)
+                    .unwrap()
+                    .finances
+                    .last_settlement()
+                    .unwrap()
+                    .trade;
+                for batch in [&serial, &prepared] {
+                    assert_eq!(
+                        batch.settled_income(&branch, tag, branch.trade_collectors(tag)),
+                        actual
+                    );
+                }
+                assert_eq!(ledger.income(&branch, tag), actual);
+                assert_eq!(branch.trade_income(tag), actual);
+                assert_eq!(full.income[tag], actual);
+            }
+            assert_eq!(
+                branch
+                    .country_modifier_breakdown("AAA", ModifierKey::Discipline)
+                    .unwrap()
+                    .entries,
+                discipline
+            );
+            if on {
+                assert!(full.income["BBB"] < opening.income["BBB"]);
+                results.push(full.income["BBB"]);
+            } else {
+                assert_eq!(full.income, opening.income);
+            }
+        }
+    }
+    assert_ne!(results[0], results[1]);
+}
+
 #[test]
 fn inland_orders_reprice_home_and_match_committed_income() {
     use MerchantAssignment::{Collect, Steer};
@@ -917,6 +1646,214 @@ fn merchant_policy_arrival_and_recall_match_the_authoritative_income() {
         assert_eq!(projected, world.trade_projection().income["AAA"]);
         assert_eq!(ledger.income(&world, "AAA"), projected);
     }
+}
+
+fn transferred_market(recipient: &str) -> World {
+    let mut world = merchant_world();
+    let mut truce = crate::Truce::new(
+        ["AAA".into(), recipient.into()],
+        coast::date().checked_add_months(12).unwrap(),
+    );
+    truce.trade = Some(crate::TradeObligation {
+        recipient: recipient.into(),
+        share_permille: 1000,
+        steer: false,
+    });
+    world.war_state.truces.push(truce);
+    world
+}
+
+#[test]
+#[should_panic(expected = "no entry found for key")]
+fn price_rejects_an_unregistered_treaty_recipient() {
+    let world = transferred_market("XXX");
+    ledger::Batch::new(&world).price(&world, world.trade_graph().position["remote"]);
+}
+
+#[test]
+fn price_tracks_the_zeroed_payer_and_the_new_treaty_recipient() {
+    let world = transferred_market("BBB");
+    // remote 仅有 AAA 的省份，BBB 不在原省权、派驻或舰队中。
+    let batch = ledger::Batch::new(&world);
+    let price = batch.price(&world, world.trade_graph().position["remote"]);
+    let a = world.countries.offset("AAA").unwrap();
+    let b = world.countries.offset("BBB").unwrap();
+    assert_eq!(price.participants, [a, b]);
+    assert_eq!(
+        price.effective,
+        [(b, world.province_trade_power(5).unwrap().weight)]
+    );
+    assert_eq!(price.power, price.effective);
+}
+
+#[test]
+fn price_keeps_a_merchant_without_power_or_positive_bonus() {
+    let mut world = two_collection_markets();
+    // 派驻后港口仅余 BBB 的土地，AAA 在这里没有省权和商队奖励。
+    let mut nodes = world.trade_graph().nodes().clone();
+    nodes
+        .get_mut("port")
+        .unwrap()
+        .members
+        .retain(|id| *id % 2 == 0);
+    world = world.with_trade_graph(TradeGraph::new(nodes).unwrap());
+    let a = world.countries.offset("AAA").unwrap();
+    let b = world.countries.offset("BBB").unwrap();
+    for bonus in [Money::ZERO, -Money::ONE] {
+        let mut rules = world.economy_rules().clone();
+        rules.merchant_power = bonus;
+        world = world.with_economy_rules(rules);
+        let batch = ledger::Batch::new(&world);
+        let price = batch.price(&world, world.trade_graph().position["port"]);
+        assert_eq!(price.participants, [a, b]);
+        assert!(price.bonuses.is_empty());
+        assert_eq!(price.effective.len(), 1);
+        assert_eq!(price.effective[0].0, b);
+    }
+}
+
+#[test]
+fn merchant_rates_use_the_current_roster_and_fall_back_outside_the_power_table() {
+    let mut world = two_collection_markets();
+    let mut rules = world.economy_rules().clone();
+    rules.merchant_power = Money::ONE;
+    rules.base_modifiers.insert(
+        ModifierKey::GlobalOwnTradePower,
+        crate::ModifierValue::Permille(500),
+    );
+    world = world.with_economy_rules(rules);
+    let mut ledger = TradeLedger::default();
+    let check = |w: &World, tag: &str, ledger: &TradeLedger| {
+        let full = w.trade_projection();
+        let batch = ledger::Batch::new(w);
+        let price = batch.price(w, w.trade_graph().position["port"]);
+        let direct = w.trade_merchants(|id| id == "port");
+        let expected: Vec<_> = direct["port"]
+            .iter()
+            .map(|(&t, &v)| (w.countries.offset(t).unwrap(), v))
+            .collect();
+        assert_eq!(price.bonuses, expected);
+        for country in [tag, "BBB"] {
+            assert_eq!(ledger.income(w, country), full.income[country]);
+        }
+    };
+    check(&world, "AAA", &ledger);
+    // 负倍率不能提前截零。BBB 的本埠加成把倍率拉回正值，AAA 仍需登记。
+    let mut reduced = world.economy_rules().clone();
+    reduced.base_modifiers.insert(
+        ModifierKey::GlobalTradePower,
+        crate::ModifierValue::Permille(-1250),
+    );
+    let low = world.clone().with_economy_rules(reduced);
+    let batch = ledger::Batch::new(&low);
+    let price = batch.price(&low, low.trade_graph().position["port"]);
+    assert_eq!(price.bonuses, [(low.countries.offset("BBB").unwrap(), 500)]);
+    assert_eq!(price.participants.len(), 2);
+    check(&low, "AAA", &TradeLedger::default());
+
+    // 改号后派驻顺序反转，额外插入的国家还改变了 BBB 的行号。
+    world
+        .countries
+        .insert("AAB".into(), crate::Country::new("AAB"));
+    world
+        .countries
+        .insert("ZZZ".into(), crate::Country::new("ZZZ"));
+    world
+        .change_tag_atomic("AAA", "ZZZ", coast::date())
+        .unwrap();
+    ledger.sync(&world);
+    check(&world, "ZZZ", &ledger);
+
+    // 先只有 BBB 在表内，再让两名商人都只能走表外回退。
+    let mut nodes = world.trade_graph().nodes().clone();
+    nodes
+        .get_mut("port")
+        .unwrap()
+        .members
+        .retain(|id| *id % 2 == 0);
+    for empty in [false, true] {
+        if empty {
+            nodes.get_mut("port").unwrap().members.clear();
+        }
+        let branch = world
+            .clone()
+            .with_trade_graph(TradeGraph::new(nodes.clone()).unwrap());
+        check(&branch, "ZZZ", &TradeLedger::default());
+        let batch = ledger::Batch::new(&branch);
+        let price = batch.price(&branch, branch.trade_graph().position["port"]);
+        assert_eq!(price.power.len(), usize::from(!empty));
+        assert_eq!(price.bonuses.len(), 2);
+        assert_eq!(
+            price.participants,
+            [
+                branch.countries.offset("BBB").unwrap(),
+                branch.countries.offset("ZZZ").unwrap()
+            ]
+        );
+    }
+}
+
+#[test]
+fn transferred_power_does_not_transfer_the_merchants_rate() {
+    let mut w = merchant_world();
+    let mut rules = w.economy_rules().clone();
+    for (tag, rate) in [("AAA", 250), ("BBB", -250)] {
+        rules.opening_modifiers.insert(
+            tag.into(),
+            vec![(
+                ModifierKey::GlobalTradePower,
+                crate::ModifierSource::BaseRule,
+                crate::ModifierValue::Permille(rate),
+            )],
+        );
+    }
+    w = w
+        .with_economy_rules(rules)
+        .with_diplomacy_rules(crate::DiplomacyRules {
+            colony_trade_transfer_permille: 1000,
+            ..Default::default()
+        });
+    // source 两国各有一省，均为异地收集，无主港或商队加成。
+    for tag in ["AAA", "BBB"] {
+        w.set_merchant(tag, "source".into(), Some(MerchantAssignment::Collect))
+            .unwrap();
+    }
+    let a = w.countries.offset("AAA").unwrap();
+    let b = w.countries.offset("BBB").unwrap();
+    let own_a = w.province_trade_power(2).unwrap().weight * 1250 / 1000;
+    let own_b = w.province_trade_power(6).unwrap().weight * 750 / 1000;
+    let check = |w: &World, transferred: bool| {
+        let batch = ledger::Batch::new(w);
+        let price = batch.price(w, w.trade_graph().position["source"]);
+        let (left, right) = if transferred {
+            assert_eq!(price.power, [(b, own_a + own_b)]);
+            (0, own_a + own_b)
+        } else {
+            assert_eq!(price.power, [(a, own_a), (b, own_b)]);
+            (own_a, own_b)
+        };
+        // 商人基础 1.579 先转双倍千分值 3158，再乘各自倍率并向零截断。
+        assert_eq!(price.participants, [a, b]);
+        assert_eq!(price.bonuses, [(a, 3947), (b, 2368)]);
+        assert_eq!(price.effective, [(a, left + 3947), (b, right + 2368)]);
+        let direct = w.trade_merchants(|id| id == "source");
+        let full = w.trade_projection();
+        for (tag, bonus, power) in [("AAA", 3947, left), ("BBB", 2368, right)] {
+            assert_eq!(direct["source"][tag], bonus);
+            assert_eq!(
+                full.nodes["source"].powers[tag],
+                money(power + bonus) / Money::TWO
+            );
+            assert_eq!(
+                batch.settled_income(w, tag, w.trade_collectors(tag)),
+                full.income[tag]
+            );
+        }
+    };
+    check(&w, false);
+    let mut relations = crate::DiplomacyState::default();
+    relations.add_subject("BBB", "AAA", crate::SubjectKind::Colony);
+    check(&w.with_diplomacy(relations), true);
 }
 
 #[test]
@@ -1213,6 +2150,413 @@ fn trade_income_follows_another_countrys_privilege_merchant_and_land_changes() {
     world.transfer_debug_province(8, "AAA", true, date, None);
     ledger.sync(&world);
     assert!(read(&ledger, &world) > competing);
+}
+
+#[test]
+fn trade_autonomy_keeps_explicit_zero_and_folds_mixed_entries_once() {
+    use crate::{LocalYieldSource, ModifierEntry, ModifierScope, ModifierSource, ModifierValue};
+    let world = merchant_world();
+    let key = ModifierKey::MinLocalAutonomy;
+    let entry = |scope, value| ModifierEntry {
+        scope,
+        source: ModifierSource::BaseRule,
+        value: ModifierValue::Flat(value),
+    };
+    let floor = |base: &ModifierAccumulator, local| {
+        world.autonomy_floor_with(2, world.province(2).unwrap(), || {
+            (
+                super::super::LocalModifiers {
+                    modifiers: local,
+                    administration: None,
+                },
+                Some(base),
+            )
+        })
+    };
+    let mut base = ModifierAccumulator::new(key);
+    base.push(entry(ModifierScope::Country, Money::from(10)));
+    let mut zero = ModifierAccumulator::new(key);
+    zero.push(ModifierEntry {
+        scope: ModifierScope::Province,
+        source: ModifierSource::LocalYield {
+            source: LocalYieldSource::NonCore,
+        },
+        value: ModifierValue::Flat(Money::ZERO),
+    });
+    assert_eq!(floor(&base, ModifierAccumulator::new(key)), 85_000);
+    assert_eq!(floor(&base, zero), 10_000);
+
+    // 两条相同的地方来源单独相加会溢出。合并后先计入国家负值，最终抵消。
+    let mut base = ModifierAccumulator::new(key);
+    base.push(entry(ModifierScope::Country, -Money::MAX));
+    let mut local = ModifierAccumulator::new(key);
+    for _ in 0..2 {
+        local.push(entry(ModifierScope::Province, Money::MAX));
+    }
+    local.push(ModifierEntry {
+        scope: ModifierScope::Province,
+        source: ModifierSource::Building {
+            id: "offset".into(),
+        },
+        value: ModifierValue::Flat(-Money::MAX),
+    });
+    assert_eq!(floor(&base, local.clone()), 75_000);
+    // 反过来，未合并就单独结算底稿也会溢出。
+    assert_eq!(floor(&local, base), 75_000);
+}
+
+#[test]
+fn trade_autonomy_reuses_only_the_current_administrative_declaration() {
+    use crate::{LocalYieldSource, ModifierValue, politics::CoreGrade};
+    let mut world = merchant_world().with_trade_company_rules(crate::TradeCompanyRules::default());
+    let mut rules = world.economy_rules().clone();
+    let key = ModifierKey::MinLocalAutonomy;
+    rules.local_yields.insert(
+        LocalYieldSource::FullCore,
+        [(key, ModifierValue::Flat(Money::from(40)))].into(),
+    );
+    world = world.with_economy_rules(rules.clone());
+    world.provinces.get_mut(&6).unwrap().local_autonomy_milli = 15_000;
+
+    let check = |w: &World, a, b| {
+        let (_, power) = w.trade_province_inputs::<false, true>(
+            "source",
+            &mut BTreeMap::new(),
+            None,
+            &RegionCache::new(w),
+            None,
+        );
+        for (owner, id, expected) in [("AAA", 2, a), ("BBB", 6, b)] {
+            let detail = w.province_trade_power(id).unwrap();
+            assert_eq!(detail.effective_autonomy_milli, expected);
+            assert_eq!(power[owner], detail.weight);
+        }
+    };
+
+    // 同一节点两国都没有核心。未声明时用行政下限，显式零时各取本省存量。
+    check(&world, 75_000, 75_000);
+    rules.local_yields.insert(
+        LocalYieldSource::NonCore,
+        [(key, ModifierValue::Flat(Money::ZERO))].into(),
+    );
+    world = world.with_economy_rules(rules);
+    check(&world, 0, 15_000);
+    world
+        .provinces
+        .get_mut(&2)
+        .unwrap()
+        .set_core_grade("AAA", Some(CoreGrade::Full));
+    check(&world, 40_000, 15_000);
+    world
+        .provinces
+        .get_mut(&2)
+        .unwrap()
+        .set_core_grade("AAA", None);
+    check(&world, 0, 15_000);
+}
+
+#[test]
+fn trade_member_rechecks_city_after_same_day_colony_changes() {
+    // 空白世界将普通省权的自治系数设为零，这里采用默认规则以区分两种自治下限。
+    let mut world = confluence().with_trade_company_rules(crate::TradeCompanyRules::default());
+    let mut rules = world.economy_rules().clone();
+    rules.base_modifiers.insert(
+        ModifierKey::MinLocalAutonomy,
+        crate::ModifierValue::Flat(Money::from(5)),
+    );
+    rules
+        .local_yields
+        .entry(crate::LocalYieldSource::FullCore)
+        .or_default()
+        .insert(
+            ModifierKey::MinLocalAutonomy,
+            crate::ModifierValue::Flat(Money::from(90)),
+        );
+    world = world.with_economy_rules(rules);
+
+    let check = |w: &World, expected| {
+        let detail = w.province_trade_power(2).unwrap();
+        assert_eq!(detail.effective_autonomy_milli, expected);
+        let (_, power) = w.trade_province_inputs::<true, true>(
+            "west",
+            &mut BTreeMap::new(),
+            None,
+            &RegionCache::new(w),
+            None,
+        );
+        assert_eq!(power["AAA"], detail.weight);
+        detail.weight
+    };
+    let city = check(&world, 95_000);
+    world.colonies.active_colonies.insert(
+        2,
+        crate::ColonyProgress {
+            owner: "AAA".into(),
+            population: 100,
+            started_on: coast::date(),
+            native_uprising_cooldown: None,
+            trade_good_revealed: false,
+        },
+    );
+    assert!(check(&world, 80_000) > city);
+    world.colonies.active_colonies.remove(&2);
+    assert_eq!(check(&world, 95_000), city);
+}
+
+#[test]
+fn trade_timed_rows_follow_each_province_and_same_day_writes() {
+    use crate::{
+        ModifierValue,
+        script::{
+            EffectStmt, ModifierDef, ScopeContext, ScopeTarget, ScriptCatalog, TimedModifier,
+        },
+    };
+    let mut catalog = ScriptCatalog::default();
+    for (id, flat, rate) in [
+        ("zero", 0, 0),
+        ("west_port", 1000, 250),
+        ("dock", 500, -100),
+    ] {
+        catalog.modifiers.insert(
+            id.into(),
+            ModifierDef {
+                id: id.into(),
+                values: [
+                    (
+                        ModifierKey::GoodsProducedFlat,
+                        ModifierValue::Flat(Money::new(flat, 3)),
+                    ),
+                    (
+                        ModifierKey::ProvinceTradePowerModifier,
+                        ModifierValue::Permille(rate),
+                    ),
+                ]
+                .into(),
+                power_values: vec![],
+                unsupported_keys: vec![],
+                invalid_keys: vec![],
+            },
+        );
+    }
+    let mut world = confluence().with_script_catalog(catalog);
+    let mut ledger = TradeLedger::default();
+    let scope = ScopeContext::new(ScopeTarget::Province(2));
+    let date = coast::date().checked_add_days(32).unwrap();
+    let check = |w: &World, ledger: &TradeLedger, quantity: Money, rate: i64| {
+        // 同一节点有两个省主，3 号省没有本地加成。逐省明细仍独立查行。
+        let (local, power) = w.trade_province_inputs::<true, true>(
+            "west",
+            &mut BTreeMap::new(),
+            None,
+            &RegionCache::new(w),
+            None,
+        );
+        assert_eq!(local, quantity * Money::from(12));
+        assert_eq!(
+            local,
+            w.goods_output(2).unwrap().node_value + w.goods_output(3).unwrap().node_value
+        );
+        assert_eq!(w.province_trade_power(2).unwrap().local_permille, rate);
+        for (tag, id) in [("AAA", 2), ("BBB", 3)] {
+            assert_eq!(power[tag], w.province_trade_power(id).unwrap().weight);
+        }
+        let full = w.trade_projection();
+        for tag in ["AAA", "BBB"] {
+            assert_eq!(ledger.income(w, tag), full.income[tag]);
+            assert_eq!(w.trade_income(tag), full.income[tag]);
+        }
+        full.income["AAA"]
+    };
+    // 先读省权，再单独补货值。
+    ledger.node_power(&world, "west");
+    let opening = check(&world, &ledger, Money::from(5), 0);
+    let add = |id: &str| EffectStmt::AddModifier {
+        id: id.into(),
+        duration: None,
+        hidden: false,
+    };
+    assert!(
+        world
+            .script_change(&scope, &add("undefined"), date, None)
+            .is_err()
+    );
+    assert!(!world.script_state.province_modifiers.contains_key(&2));
+    // 缺定义的旧条目和显式零都不能截断同一行后面的有效来源。
+    world.script_state.province_modifiers.insert(
+        2,
+        vec![TimedModifier {
+            id: "undefined".into(),
+            expires_on: None,
+            hidden: false,
+        }],
+    );
+    for (effect, quantity, rate) in [
+        (add("zero"), 50, 0),
+        (add("west_port"), 60, 250),
+        (add("dock"), 65, 150),
+        (EffectStmt::RemoveModifier("west_port".into()), 55, -100),
+        (EffectStmt::RemoveModifier("dock".into()), 50, 0),
+        (EffectStmt::RemoveModifier("zero".into()), 50, 0),
+        (EffectStmt::RemoveModifier("undefined".into()), 50, 0),
+    ] {
+        let previous = world.change_log().revision;
+        world.script_change(&scope, &effect, date, None).unwrap();
+        if matches!(&effect, EffectStmt::AddModifier {id,..} if id == "dock") {
+            let key = ModifierKey::GoodsProducedFlat;
+            let mut values = crate::ModifierAccumulator::new(key);
+            world.collect_timed_province_modifiers_with(
+                2,
+                key,
+                &mut values,
+                Some(world.timed_province_row(2)),
+            );
+            let sources: Vec<_> = values
+                .entries()
+                .iter()
+                .filter_map(|e| match &e.source {
+                    crate::ModifierSource::TimedModifier { id } => Some(id.as_str()),
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(sources, ["zero", "west_port", "dock"]);
+        }
+        let direct = ledger.income(&world, "AAA");
+        ledger.local_committed(&world, previous, &["west"], &[], &[]);
+        let current = check(&world, &ledger, Money::new(quantity, 1), rate);
+        assert_eq!(direct, current);
+        if quantity == 50 {
+            assert_eq!(current, opening);
+        } else if rate > 0 {
+            assert!(current > opening);
+        }
+    }
+    assert!(!world.script_state.province_modifiers.contains_key(&2));
+}
+
+#[test]
+fn trade_tolerance_reuses_only_national_inputs_and_tracks_local_removal() {
+    use crate::{
+        Faith, ModifierValue, ReligionRules,
+        script::{ModifierDef, ScriptCatalog, TimedModifier},
+    };
+    let mut catalog = ScriptCatalog::default();
+    let key = ModifierKey::ToleranceOwn;
+    catalog.modifiers.insert(
+        "local".into(),
+        ModifierDef {
+            id: "local".into(),
+            values: [(key, ModifierValue::Flat(Money::new(-3255, 3)))].into(),
+            power_values: vec![],
+            unsupported_keys: vec![],
+            invalid_keys: vec![],
+        },
+    );
+    let mut world = merchant_world().with_script_catalog(catalog);
+    let mut economy = world.economy_rules().clone();
+    economy.base_modifiers.insert(
+        ModifierKey::ToleranceOfHeathensCapacity,
+        ModifierValue::Flat(Money::new(-5, 1)),
+    );
+    world = world
+        .with_economy_rules(economy)
+        .with_religion_rules(ReligionRules {
+            base_tolerance: [0, 0, 2],
+            intolerance_goods_permille: 100,
+            faiths: ["own", "other"]
+                .map(|name| {
+                    (
+                        name.into(),
+                        Faith {
+                            group: name.into(),
+                            ..Default::default()
+                        },
+                    )
+                })
+                .into(),
+            ..Default::default()
+        });
+    world.countries.get_mut("AAA").unwrap().religion = Some("own".into());
+    for id in 1..=5 {
+        let faith = if id == 4 { "other" } else { "own" };
+        world.provinces.get_mut(&id).unwrap().religion = Some(faith.into());
+    }
+    world
+        .rebels
+        .tolerance_penalty_until
+        .insert("AAA".into(), coast::date());
+    world.script_state.province_modifiers.insert(
+        1,
+        vec![TimedModifier {
+            id: "local".into(),
+            expires_on: None,
+            hidden: false,
+        }],
+    );
+    assert_eq!(world.province_tolerance(1), Some(Money::new(-4255, 3)));
+    assert_eq!(world.province_tolerance(2), Some(-Money::ONE));
+    assert_eq!(world.province_tolerance(4), Some(Money::new(-5, 1)));
+
+    // 与逐省完整明细对照。两种首访次序都要覆盖，跨节点重复取同一国家。
+    let check = |world: &World| {
+        let regions = RegionCache::new(world);
+        for first in ["home", "source"] {
+            let mut bases = BTreeMap::new();
+            for node in [first, "home", "source", "branch_b", "home", "branch_b"] {
+                let expected: Money = world.trade_graph().nodes()[node]
+                    .members
+                    .iter()
+                    .map(|&id| world.goods_output(id).unwrap().node_value)
+                    .sum();
+                let (local, _) = world
+                    .trade_province_inputs::<true, false>(node, &mut bases, None, &regions, None);
+                assert_eq!(local, expected, "{node}");
+            }
+        }
+    };
+    check(&world);
+    let mut ledger = TradeLedger::default();
+    let before = ledger.income(&world, "AAA");
+    let previous = world.change_log().revision;
+    world.script_state.province_modifiers.remove(&1);
+    ledger.local_committed(&world, previous, &["home"], &[], &[]);
+    check(&world);
+    let after = ledger.income(&world, "AAA");
+    assert!(after > before);
+    assert_eq!(after, world.trade_projection().income["AAA"]);
+}
+
+#[test]
+fn trade_tolerance_combines_entries_before_decimal_addition() {
+    use crate::{ModifierEntry, ModifierScope, ModifierSource, ModifierValue};
+    let key = ModifierKey::ToleranceOwn;
+    let mut economy = crate::EconomyRules::default();
+    economy
+        .base_modifiers
+        .insert(key, ModifierValue::Flat(-Money::MAX));
+    let world = merchant_world()
+        .with_economy_rules(economy)
+        .with_religion_rules(crate::ReligionRules {
+            base_tolerance: [0; 3],
+            ..Default::default()
+        });
+    let account = ledger::Account::default();
+    let mut local = ModifierAccumulator::new(key);
+    // 单独累加两个地方项会溢出；国家项必须在它们之前参与运算。
+    for _ in 0..2 {
+        local.push(ModifierEntry {
+            scope: ModifierScope::Province,
+            source: ModifierSource::BaseRule,
+            value: ModifierValue::Flat(Money::MAX),
+        });
+    }
+    assert_eq!(
+        account.tolerance_flat(&world, "AAA", key, || local),
+        Money::MAX
+    );
+    assert_eq!(
+        account.tolerance_flat(&world, "AAA", key, || ModifierAccumulator::new(key)),
+        -Money::MAX
+    );
 }
 
 #[test]
@@ -1619,11 +2963,11 @@ fn income_nodes_follow_every_upstream_edge_but_skip_unrelated_branches() {
     )
     .unwrap();
     assert_eq!(
-        upstream_trade_nodes(&graph, ["home"].into()),
+        upstream_trade_nodes(&graph, ["home", "home", "missing"], |_, _| true),
         ["source", "crossing", "home"]
     );
     assert_eq!(
-        upstream_trade_nodes(&graph, ["home", "other_market"].into()),
+        upstream_trade_nodes(&graph, ["home", "other_market"], |_, _| true),
         ["other_source", "other_market", "source", "crossing", "home"]
     );
 }
@@ -1857,4 +3201,32 @@ fn economic_policy_opens_overseas_routes_and_applies_to_settlers_until_repeal() 
         assert_eq!(c.population, population);
         assert_eq!(c.native_uprising_cooldown.is_some(), raid);
     }
+}
+
+#[test]
+fn borrowed_and_retained_node_power_keep_signed_totals_ties_and_missing_tags() {
+    let check = |rows, tag: &str, expected| {
+        let power = TradeNodePower::new(rows);
+        assert_eq!(power.for_country(tag), expected);
+        assert_eq!(power.into_owned().for_country(tag), expected);
+    };
+    check(BTreeMap::new(), "A", None);
+    check(BTreeMap::from([("A", -1), ("B", 1)]), "A", None);
+    let tied = BTreeMap::from([("A", 2), ("AB", 2), ("B", -1)]);
+    check(tied.clone(), "A", Some((666, false)));
+    check(tied.clone(), "AB", Some((666, true)));
+    check(tied.clone(), "B", Some((-333, false)));
+    check(tied, "missing", Some((0, false)));
+    check(
+        BTreeMap::from([("A", -1), ("B", -2)]),
+        "A",
+        Some((333, true)),
+    );
+    check(
+        BTreeMap::from([("A", i128::MAX)]),
+        "missing",
+        Some((0, false)),
+    );
+    let large = i128::from(i64::MAX);
+    check(BTreeMap::from([("A", large), ("B", 1 - large)]), "A", None);
 }

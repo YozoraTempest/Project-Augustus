@@ -12,12 +12,20 @@ impl World {
             * u64::from(self.military_rules.war_costs.assault_width.unwrap_or(5))
     }
 
-    pub(super) fn assault_infantry(&self, tag: &str, id: u32) -> u64 {
+    fn assault_infantry(&self, tag: &str, id: u32) -> u64 {
+        self.assault_infantry_from(tag, id, self.army_rows().values())
+    }
+
+    pub(super) fn assault_infantry_from<'a>(
+        &self,
+        tag: &str,
+        id: u32,
+        armies: impl Iterator<Item = &'a Army>,
+    ) -> u64 {
         let Some(controller) = self.provinces[&id].controller.as_deref() else {
             return 0;
         };
-        self.army_rows()
-            .values()
+        armies
             .filter(|a| a.country == tag && self.can_besiege(a, id, controller))
             .flat_map(|a| &a.regiments)
             .filter(|r| r.kind == UnitKind::Infantry && r.morale != 0)
@@ -79,7 +87,13 @@ impl World {
 
     // 每三日重掷。按军号与团序分配进攻宽度，守方可反击宽度外的步兵。
     // 公开参数未给出原版内部战损式，沿用本项目野战骰基数，每日合计后扣守军。
-    pub(super) fn resolve_assault(&mut self, id: u32, tag: &str, mut phase: Assault) -> bool {
+    pub(super) fn resolve_assault(
+        &mut self,
+        id: u32,
+        tag: &str,
+        mut phase: Assault,
+        armies: &ArmiesByProvince,
+    ) -> bool {
         if phase.remaining == 0 {
             phase.attack = self.military.siege_random.dice();
             phase.defense = self.military.siege_random.dice();
@@ -87,8 +101,17 @@ impl World {
         }
         phase.remaining -= 1;
         let rules = &self.military_rules.war_costs;
-        let pips = self.siege_general_pips(id, &phase.controller, &[tag]);
-        let ability = self.siege_context(Some(tag), id, 0).siege_ability_permille;
+        let besiegers = armies
+            .at(self, id)
+            .filter(|a| a.country == tag && self.can_besiege(a, id, &phase.controller));
+        let pips = besiegers
+            .clone()
+            .filter_map(|a| self.army_general(a.id()))
+            .map(|general| i32::from(general.siege))
+            .max()
+            .unwrap_or_default();
+        let policy = self.siege_policy(Some(tag), self.trade_graph.province_node(id));
+        let ability = self.siege_ability(Some(tag), id, policy, armies.at(self, id));
         let defense = self
             .province_modifier_breakdown(id, ModifierKey::Defensiveness)
             .unwrap()
@@ -104,11 +127,8 @@ impl World {
         let mut width = self.assault_width(id);
         let mut damage = Money::ZERO;
         let mut losses = Vec::new();
-        for (&key, a) in self
-            .army_rows()
-            .iter()
-            .filter(|(_, a)| a.country == tag && self.can_besiege(a, id, &phase.controller))
-        {
+        for a in besiegers {
+            let key = a.id();
             for (slot, r) in a.regiments.iter().enumerate() {
                 if r.kind != UnitKind::Infantry || r.strength == 0 || r.morale == 0 {
                     continue;
@@ -139,7 +159,7 @@ impl World {
                 self.end_mercenary(key);
             }
         }
-        let keep = self.assault_infantry(tag, id) > 0;
+        let keep = self.assault_infantry_from(tag, id, armies.at(self, id)) > 0;
         let p = self.provinces.get_mut(&id).unwrap();
         let g = p.garrison.as_mut().unwrap();
         *g = g.saturating_sub(men_lost(damage));

@@ -311,6 +311,30 @@ fn culture_promotion_respects_slot_cap_and_removes_tax_penalty() {
     assert!(w.province_unrest(1, date()).unwrap() > unrest);
 }
 
+fn assert_ordered_charters(w: &mut World, day: GameDate) {
+    let mut events = EventSink::for_commit();
+    let mut sim = Simulation::new(day.previous_day().unwrap());
+    sim.advance_days_with_events(w, 1, Some("BBB"), Some(&mut events));
+    let granted: Vec<_> = events
+        .drain()
+        .filter_map(|e| match e.kind {
+            EventKind::EstatePrivilegeGranted {
+                country,
+                privilege_id,
+                ..
+            } => Some((country, privilege_id)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        granted,
+        [
+            ("AAA".into(), "abbey_charter".into()),
+            ("AAA".into(), "town_charter".into()),
+        ]
+    );
+}
+
 #[test]
 fn monthly_estate_ai_commits_only_safe_grants_in_order() {
     let mut rules = guilds().estate_rules().clone();
@@ -386,30 +410,79 @@ fn monthly_estate_ai_commits_only_safe_grants_in_order() {
     short.execute(offer("extra_land"), day).unwrap();
     assert_eq!(land(&short), 14_000);
 
-    let mut events = EventSink::for_commit();
-    let mut sim = Simulation::new(day.previous_day().unwrap());
-    sim.advance_days_with_events(&mut w, 1, Some("BBB"), Some(&mut events));
-    let granted: Vec<_> = events
-        .drain()
-        .filter_map(|e| match e.kind {
-            EventKind::EstatePrivilegeGranted {
-                country,
-                privilege_id,
-                ..
-            } => Some((country, privilege_id)),
-            _ => None,
-        })
-        .collect();
-    assert_eq!(
-        granted,
-        [
-            ("AAA".into(), "abbey_charter".into()),
-            ("AAA".into(), "town_charter".into()),
-        ]
-    );
+    assert_ordered_charters(&mut w, day);
     assert_eq!(land(&w), 15_000);
     assert_eq!(w.estate_influence_milli("AAA", "abbey", day), Some(60_000));
     assert_eq!(w.estates().countries["BBB"].crown_land_milli, 40_000);
+}
+
+#[test]
+fn estate_grant_rechecks_the_mission_slot_before_scoring_the_next_estate() {
+    let mut catalog = MissionCatalog::default();
+    for (id, generic, potential) in [
+        ("common", true, T::Always(true)),
+        (
+            "local",
+            false,
+            T::HasEstatePrivilege("abbey_charter".into()),
+        ),
+    ] {
+        catalog.series.push(MissionSeriesDef {
+            id: id.into(),
+            slot: 1,
+            generic,
+            ai: false,
+            has_country_shield: false,
+            potential,
+            mission_ids: vec![id.into()],
+        });
+        catalog.missions.insert(
+            id.into(),
+            MissionDef {
+                id: id.into(),
+                series_id: id.into(),
+                slot: 1,
+                position: 1,
+                art_key: String::new(),
+                required_missions: vec![],
+                provinces_to_highlight: None,
+                trigger: T::Always(false),
+                effect: vec![],
+            },
+        );
+    }
+    let mut rules = guilds().estate_rules().clone();
+    rules.crown_land.interactions.clear();
+    rules.crown_land.min_distributed_crownland_milli = 40_000;
+    let abbey = rules.privileges.get_mut("abbey_charter").unwrap();
+    abbey.is_valid = T::HasMission("common".into());
+    abbey.ai_will_do.base_milli = 10_000;
+    // The local series displaces the generic mission after the first grant.
+    // Its mission is still locked, but membership alone doubles the score.
+    let town = rules.privileges.get_mut("town_charter").unwrap();
+    town.ai_will_do.base_milli = 5_000;
+    town.ai_will_do.modifiers.push(script::Factor {
+        trigger: T::HasMission("local".into()),
+        factor_milli: 2_000,
+    });
+    let mut world = realm()
+        .with_mission_catalog(catalog)
+        .with_estates(rules, Default::default());
+    let day = GameDate::new(1450, 2, 1).unwrap();
+    assert_eq!(
+        world.country_mission_tree("AAA", day)[0].mission_id,
+        "common"
+    );
+    assert_ordered_charters(&mut world, day);
+    assert_eq!(
+        world.country_mission_tree("AAA", day)[0].mission_id,
+        "local"
+    );
+    assert_eq!(
+        world.country_mission_tree("BBB", day)[0].mission_id,
+        "common"
+    );
+    assert_eq!(land(&world), 20_000);
 }
 
 #[test]

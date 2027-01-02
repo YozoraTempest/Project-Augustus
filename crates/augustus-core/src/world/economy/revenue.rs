@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
-use std::cell::OnceCell;
+use super::super::politics::{Garrisons, UnrestBatch};
+use std::cell::{OnceCell, RefCell};
 
 use super::{
     AnnualBudget, ModifierAccumulator, ModifierKey, Money, Province, ProvinceKind, RegionCache,
@@ -14,6 +15,7 @@ pub(super) struct Revenue<'a> {
     tag: Option<&'a str>,
     regions: Option<&'a RegionCache>,
     month: Option<&'a super::LandMonth>,
+    unrest: Option<RefCell<UnrestBatch<'a>>>,
     tax: OnceCell<Money>,
     production: OnceCell<Money>,
     bases: [OnceCell<ModifierAccumulator>; 11],
@@ -30,10 +32,22 @@ impl<'a> Revenue<'a> {
             tag,
             regions,
             month: None,
+            unrest: None,
             tax: OnceCell::new(),
             production: OnceCell::new(),
             bases: Default::default(),
         }
+    }
+
+    // 单国预算仅在动乱实际参与税率时收集国家来源，仍按省直接读取驻军。
+    pub(super) fn with_unrest(mut self) -> Self {
+        self.unrest = Some(RefCell::new(UnrestBatch::default()));
+        self
+    }
+
+    pub(super) fn with_garrisons(mut self, armies: &'a Garrisons) -> Self {
+        self.unrest = Some(RefCell::new(UnrestBatch::new(armies)));
+        self
     }
 
     pub(super) fn for_month(mut self, month: Option<&'a super::LandMonth>) -> Self {
@@ -77,6 +91,14 @@ impl<'a> Revenue<'a> {
         ) {
             return base;
         }
+        // 只传入惰性读取，动乱来源为空或税率为零时不触发任何归集。
+        let unrest = self.unrest.as_ref().map(|batch| {
+            move |date| {
+                world
+                    .unrest_breakdown(id, date, Some(&mut batch.borrow_mut()))
+                    .map(|v| v.flat_total)
+            }
+        });
         world.add_local_modifiers(
             id,
             province,
@@ -92,8 +114,10 @@ impl<'a> Revenue<'a> {
                 })
             },
             super::super::LocalContext {
+                unrest: unrest.as_ref().map(|read| read as &dyn Fn(_) -> _),
                 regions: self.regions,
                 production_month: self.month,
+                ..Default::default()
             },
         )
     }

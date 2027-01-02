@@ -155,15 +155,14 @@ impl World {
                 }
             }
         };
-        for (subject, tie) in &self.diplomacy.subjects {
-            if tie.overlord == tag {
-                add(subject, tie.script_type_id());
-            }
+        let Some(subjects) = self.diplomacy.subjects_of(tag) else {
+            return;
+        };
+        for subject in &subjects.ordinary {
+            add(subject, self.diplomacy.subjects[subject].script_type_id());
         }
-        for (subject, owner) in &self.diplomacy.tributary_overlords {
-            if owner == tag {
-                add(subject, "tributary_state");
-            }
+        for subject in &subjects.tributaries {
+            add(subject, "tributary_state");
         }
     }
 }

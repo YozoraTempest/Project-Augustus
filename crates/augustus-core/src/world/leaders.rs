@@ -55,7 +55,8 @@ impl World {
             let tag = &leader.country;
             if leader.is_naval() {
                 naval.push(id);
-            } else if let Some(army) = self.largest_uncommanded_army(tag) {
+            } else if let Some(army) = self.largest_uncommanded_army(tag, self.army_rows().values())
+            {
                 self.military.armies.get_mut(&army).unwrap().general = Some(id);
                 self.change_log.army(D::MILITARY, army, tag);
             }
@@ -191,9 +192,12 @@ impl World {
         }
     }
 
-    fn largest_uncommanded_army(&self, country: &str) -> Option<u32> {
-        self.army_rows()
-            .values()
+    fn largest_uncommanded_army<'a>(
+        &self,
+        country: &str,
+        armies: impl Iterator<Item = &'a crate::Army>,
+    ) -> Option<u32> {
+        armies
             .filter(|army| army.country == country && army.general.is_none() && army.strength() > 0)
             .filter(|army| {
                 self.quote_general_assignment(country, army.id(), None)
@@ -203,9 +207,16 @@ impl World {
             .map(|army| army.id())
     }
 
-    pub(super) fn commission_wartime_general(&mut self, country: &str, date: GameDate) {
-        let Some(army_id) = self.largest_uncommanded_army(country) else {
-            return;
+    /// 返回本次征将是否可能运行了跨国脚本。指派已有将领不触发征将钩子。
+    pub(super) fn commission_wartime_general(
+        &mut self,
+        country: &str,
+        date: GameDate,
+        army_ids: &[u32],
+    ) -> bool {
+        let armies = army_ids.iter().map(|id| &self.army_rows()[id]);
+        let Some(army_id) = self.largest_uncommanded_army(country, armies) else {
+            return false;
         };
         let available = |world: &World| {
             world
@@ -240,19 +251,26 @@ impl World {
                 })
                 .map(|(&id, _)| id)
         };
-        if available(self).is_none()
+        let mut candidate = available(self);
+        let mut scripted = false;
+        if candidate.is_none()
             && !self.generals().iter().any(|(&id, leader)| {
                 !leader.is_admiral && leader.country == country && !self.is_mercenary_general(id)
             })
         {
-            let _ = self.execute(
-                crate::Command::RecruitGeneral {
-                    country: country.to_owned(),
-                },
-                date,
-            );
+            let has_hook = self.has_hook(crate::script::OnAction::LeaderRecruited);
+            scripted = self
+                .execute(
+                    crate::Command::RecruitGeneral {
+                        country: country.to_owned(),
+                    },
+                    date,
+                )
+                .is_ok()
+                && has_hook;
+            candidate = available(self);
         }
-        if let Some(general) = available(self) {
+        if let Some(general) = candidate {
             let _ = self.execute(
                 crate::Command::AssignGeneral {
                     country: country.to_owned(),
@@ -262,6 +280,7 @@ impl World {
                 date,
             );
         }
+        scripted
     }
 
     pub fn generals(&self) -> &std::collections::BTreeMap<u32, Leader> {
@@ -481,22 +500,18 @@ impl World {
         }
     }
     pub(super) fn direct_admirals(&mut self, humans: &[&str], date: GameDate) {
-        let tags: BTreeSet<_> = self
-            .fleets()
-            .values()
-            .filter(|f| !humans.contains(&f.country.as_str()) && f.admiral.is_none())
-            .map(|f| f.country.clone())
-            .collect();
-        for country in tags {
-            let Some((&fleet_id, _)) = self
-                .fleets()
-                .iter()
-                .filter(|&(&id, f)| {
-                    f.country == country
-                        && f.admiral.is_none()
-                        && self.quote_admiral_assignment(&country, id, None).is_ok()
-                })
-                .max_by_key(|(_, f)| f.ships.len())
+        // 按国归集空缺舰号，国家和舰队均沿用原编号顺序。轮到本国时再检查港口和交战。
+        let mut pending = BTreeMap::<String, Vec<u32>>::new();
+        for (&id, fleet) in self.fleets() {
+            if fleet.admiral.is_none() && !humans.contains(&fleet.country.as_str()) {
+                pending.entry(fleet.country.clone()).or_default().push(id);
+            }
+        }
+        while let Some((country, ids)) = pending.pop_first() {
+            let Some(fleet_id) = ids
+                .into_iter()
+                .filter(|&id| self.quote_admiral_assignment(&country, id, None).is_ok())
+                .max_by_key(|id| self.fleets()[id].ships.len())
             else {
                 continue;
             };
@@ -506,12 +521,26 @@ impl World {
                 .any(|l| l.country == country && l.is_admiral)
                 && self.wars_of(&country).next().is_some()
             {
-                let _ = self.execute(
+                let recruited = self.execute(
                     Command::RecruitAdmiral {
                         country: country.clone(),
                     },
                     date,
                 );
+                // 招募可触发跨国脚本。保持本轮国家名单不变，只重取尚未处理国家的空缺。
+                // AssignAdmiral 只改变本国舰队的指派和视野，不会改变后续国家的名单。
+                if recruited.is_ok() && !pending.is_empty() {
+                    for ids in pending.values_mut() {
+                        ids.clear();
+                    }
+                    for (&id, fleet) in self.fleets() {
+                        if fleet.admiral.is_none()
+                            && let Some(ids) = pending.get_mut(&fleet.country)
+                        {
+                            ids.push(id);
+                        }
+                    }
+                }
             }
             let fleet = &self.fleets()[&fleet_id];
             let best = self

@@ -2,10 +2,25 @@
 
 use super::{ModifierKey, World};
 
+// 复用原来的一个字节，同一键可以由多类时代规则共同提供。
+pub(super) mod age {
+    pub const GOLDEN: u8 = 1;
+    pub const ABILITY: u8 = 1 << 1;
+    pub const AUTHORITY: u8 = 1 << 2;
+    pub const TARGET: u8 = 1 << 3;
+    pub const DISASTER: u8 = 1 << 4;
+}
+
+pub(super) mod political {
+    pub const GENERAL: u8 = 1;
+    pub const EXHAUSTION: u8 = 1 << 1;
+    pub const OVEREXTENSION: u8 = 1 << 2;
+}
+
 /// 按修正键查找需要访问的规则表。只登记规则能提供哪些键，数值仍取自本次查询。
 #[derive(Debug, Clone, Copy, Default)]
 pub(super) struct Sources {
-    pub age: bool,
+    pub age: u8,
     pub league: bool,
     pub campaign: bool,
     pub institution: bool,
@@ -13,7 +28,11 @@ pub(super) struct Sources {
     pub center_area: bool,
     pub center_country: bool,
     pub idea: bool,
-    pub politics: bool,
+    pub tradition: bool,
+    pub advisor: bool,
+    pub ruler_trait: bool,
+    pub timed: bool,
+    pub politics: u8,
     pub economy: bool,
     pub under_siege: bool,
     pub occupied: bool,
@@ -48,6 +67,17 @@ impl World {
             }
             mark(&mut entries[i]);
         };
+        // 特质和限时修正来自不同目录。只登记能输出的键，不索引在任者或生效期。
+        for def in self.script_catalog.ruler_personalities.entries.values() {
+            for &key in def.modifiers.keys() {
+                include(key, |s| s.ruler_trait = true);
+            }
+        }
+        for def in self.script_catalog.modifiers.values() {
+            for &key in def.values.keys() {
+                include(key, |s| s.timed = true);
+            }
+        }
         for &key in self
             .economy_rules
             .league_leader
@@ -61,27 +91,35 @@ impl World {
                 include(key, |s| s.campaign = true)
             }
         }
-        let age = &self.age_rules;
-        for &(key, _) in age
-            .golden_era_modifiers
+        let rules = &self.age_rules;
+        for &(key, _) in &rules.golden_era_modifiers {
+            include(key, |s| s.age |= age::GOLDEN);
+        }
+        for &(key, _) in rules
+            .definitions
             .iter()
-            .chain(&age.absolutism_modifiers)
-            .chain(&self.revolution.zeal_modifiers)
-            .chain(&self.revolution.target_modifiers)
-            .chain(
-                age.definitions
-                    .iter()
-                    .flat_map(|a| &a.abilities)
-                    .flat_map(|a| &a.modifiers),
-            )
-            .chain(
-                self.disaster_rules
-                    .definitions
-                    .iter()
-                    .flat_map(|d| &d.modifiers),
-            )
+            .flat_map(|a| &a.abilities)
+            .flat_map(|a| &a.modifiers)
         {
-            include(key, |s| s.age = true);
+            include(key, |s| s.age |= age::ABILITY);
+        }
+        for &(key, _) in rules
+            .absolutism_modifiers
+            .iter()
+            .chain(&self.revolution.zeal_modifiers)
+        {
+            include(key, |s| s.age |= age::AUTHORITY);
+        }
+        for &(key, _) in &self.revolution.target_modifiers {
+            include(key, |s| s.age |= age::TARGET);
+        }
+        for &(key, _) in self
+            .disaster_rules
+            .definitions
+            .iter()
+            .flat_map(|d| &d.modifiers)
+        {
+            include(key, |s| s.age |= age::DISASTER);
         }
         for &(key, _) in self
             .institution_rules
@@ -90,17 +128,6 @@ impl World {
             .flat_map(|d| &d.bonus)
         {
             include(key, |s| s.institution = true);
-        }
-        if let Some(selector) = &self.idea_selector {
-            for n in selector.definitions().values() {
-                for e in n
-                    .traditions
-                    .iter()
-                    .chain(n.ideas.iter().chain([&n.ambition]).flat_map(|i| &i.effects))
-                {
-                    include(e.key, |s| s.idea = true)
-                }
-            }
         }
         for tier in &self.institution_rules.trade_center_tiers {
             for (key, _) in tier.province.iter().filter_map(|m| m.effect) {
@@ -132,20 +159,35 @@ impl World {
                 include(key, |s| s.subject_overlord = true);
             }
         }
+        if let Some(catalog) = &self.advisors.catalog {
+            for key in catalog.modifier_keys() {
+                include(key, |s| s.advisor = true);
+            }
+        }
         let ideas = &self.idea_rules;
-        for effect in ideas.national.values().flat_map(|n| &n.traditions).chain(
-            ideas
-                .national
-                .values()
-                .flat_map(|n| n.ideas.iter().chain([&n.ambition]))
-                .chain(
-                    ideas
-                        .groups
-                        .values()
-                        .flat_map(|g| g.ideas.iter().chain([&g.bonus])),
-                )
-                .flat_map(|idea| &idea.effects),
-        ) {
+        let selected = self
+            .idea_selector
+            .iter()
+            .flat_map(|s| s.definitions().values());
+        for national in ideas.national.values().chain(selected) {
+            for effect in &national.traditions {
+                include(effect.key, |s| s.tradition = true);
+            }
+            for effect in national
+                .ideas
+                .iter()
+                .chain([&national.ambition])
+                .flat_map(|i| &i.effects)
+            {
+                include(effect.key, |s| s.idea = true);
+            }
+        }
+        for effect in ideas
+            .groups
+            .values()
+            .flat_map(|g| g.ideas.iter().chain([&g.bonus]))
+            .flat_map(|i| &i.effects)
+        {
             include(effect.key, |s| s.idea = true);
         }
         let rules = &self.economy_rules;
@@ -173,7 +215,6 @@ impl World {
         }
         for key in [GlobalAutonomy, GlobalUnrest].into_iter().chain(
             [
-                &rules.overextension_modifiers,
                 &rules.prestige_modifiers,
                 &rules.legitimacy_modifiers,
                 &rules.stability_modifiers,
@@ -185,7 +226,7 @@ impl World {
             .into_iter()
             .flat_map(|m| m.keys().copied()),
         ) {
-            include(key, |s| s.politics = true);
+            include(key, |s| s.politics |= political::GENERAL);
         }
         if rules.siege_goods_permille.is_some()
             || rules.devastation_goods_permille.is_some()
@@ -194,7 +235,10 @@ impl World {
             include(GoodsProducedModifier, |s| s.land_goods = true);
         }
         for &key in rules.war_exhaustion_permille.keys() {
-            include(key, |s| s.politics = true);
+            include(key, |s| s.politics |= political::EXHAUSTION);
+        }
+        for &key in rules.overextension_modifiers.keys() {
+            include(key, |s| s.politics |= political::OVEREXTENSION);
         }
         for &key in rules.prosperity_modifiers.keys() {
             include(key, |s| s.prosperity = true);
@@ -259,3 +303,7 @@ impl World {
         entries
     }
 }
+
+#[cfg(test)]
+#[path = "../../tests/unit/world/sources.rs"]
+mod tests;

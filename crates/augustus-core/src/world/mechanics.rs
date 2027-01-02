@@ -1692,78 +1692,25 @@ impl World {
         })
     }
 
-    /// 该机制键是否可能由当前政体生效层中的机制修正产生；不做分配，仅用于热路径预筛。
-    fn referenced_mechanic_modifier_matches(&self, tag: &str, key: ModifierKey) -> bool {
-        let rules = &self.script_catalog.government_rules;
-        let Some(government) = self
-            .country(tag)
-            .and_then(|country| country.government.as_ref())
-        else {
-            return false;
-        };
-        let Some(government_def) = rules.government(&government.kind) else {
-            return false;
-        };
-        let matches = |reform_id: &str| -> bool {
-            let Some(reform) = rules.reform(reform_id) else {
-                return false;
-            };
-            reform
-                .government_abilities
-                .iter()
-                .chain(
-                    reform
-                        .conditionals
-                        .iter()
-                        .flat_map(|conditional| conditional.government_abilities.iter()),
-                )
-                .any(|ability| {
-                    rules.mechanic(ability).is_some_and(|mechanic| {
-                        mechanic.powers.iter().any(|power| {
-                            !mechanic.is_ambiguous_power(&power.id)
-                                && power.modifiers.iter().any(|modifier| {
-                                    modifier
-                                        .values
-                                        .iter()
-                                        .any(|(modifier_key, _)| *modifier_key == key)
-                                })
-                        })
-                    })
-                })
-        };
-        if rules.default_reform.as_deref().is_some_and(&matches) {
-            return true;
-        }
-        if government_def.basic_reform.as_deref().is_some_and(&matches) {
-            return true;
-        }
-        if government.legacy.as_deref().is_some_and(&matches) {
-            return true;
-        }
-        for (index, slot) in government.slots.iter().enumerate() {
-            if index == 0 && government.legacy.is_some() {
-                continue;
-            }
-            if slot.as_deref().is_some_and(&matches) {
-                return true;
-            }
-        }
-        false
-    }
-
     /// 将已资格且能结算的机制窗口修正加入国家修正收集；只读旧余额，不反调月增。
-    pub(crate) fn collect_mechanic_modifiers(
+    pub(super) fn collect_mechanic_modifiers(
         &self,
-        tag: &str,
+        input: &super::ModifierCountry<'_>,
         key: ModifierKey,
         out: &mut ModifierAccumulator,
     ) {
-        if !self.script_index.mechanic_keys.contains(&key) {
+        let Some(reforms) = self.script_index.mechanic_reforms.get(&key) else {
             return;
-        }
-        let rules = &self.script_catalog.government_rules;
-        // 绝大多数机制没有该键的修正窗口；先做无分配资格声明预筛，避免每国每键重复扫描与求值。
-        if !self.referenced_mechanic_modifier_matches(tag, key) {
+        };
+        let rules = self.government_rules();
+        let tag = input.tag;
+        let Some(government) = input.get().and_then(|country| country.government.as_ref()) else {
+            return;
+        };
+        let Some(definition) = rules.government(&government.kind) else {
+            return;
+        };
+        if !government.references_any_reform(rules, definition, reforms) {
             return;
         }
         let date = self.government_eval_date();

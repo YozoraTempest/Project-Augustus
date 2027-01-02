@@ -33,6 +33,11 @@ impl<K, Scope, Source, F> ModifierAccumulator<K, Scope, Source, F> {
         }
     }
 
+    /// Contributions in insertion order, before sorting and folding.
+    pub fn entries(&self) -> &[ModifierEntry<Scope, Source, F>] {
+        &self.entries
+    }
+
     pub fn push(&mut self, entry: ModifierEntry<Scope, Source, F>) {
         self.entries.push(entry);
     }

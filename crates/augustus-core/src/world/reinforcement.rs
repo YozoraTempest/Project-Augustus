@@ -6,7 +6,7 @@ use std::collections::BTreeMap;
 
 use crate::{
     Army, GameDate, Money, REGIMENT_STRENGTH, UnitKind,
-    compute::{BatchSize, propose_then_resolve},
+    compute::{BatchSize, per_owner},
 };
 
 use super::supply::{next_supply_date, province_at, scoped_regiment_loss};
@@ -103,14 +103,7 @@ impl World {
         annual_income: Money,
         operating_balance: Money,
     ) -> Money {
-        if tag == crate::REBEL_TAG
-            || self.military_rules.extra_land_reinforce_cost.is_zero()
-            || self.military_rules.land_maintenance_factor.is_zero()
-            || self.monthly_reinforcement_men(tag, Money::ONE) == 0
-        {
-            return Money::ZERO;
-        }
-        let Some(next) = next_supply_date(date) else {
+        let Some(next) = self.reinforcement_forecast_date(tag, date) else {
             return Money::ZERO;
         };
         let treasury = self.forecast_settled_treasury(tag, next, annual_income, operating_balance);
@@ -181,6 +174,64 @@ impl World {
         on: Option<GameDate>,
         available: impl FnOnce() -> (Money, u64),
     ) -> CountryReinforcement {
+        let demands = self.reinforcement_demands(tag, on);
+        let (treasury, manpower) = if demands.iter().any(|army| !army.regiments.is_empty()) {
+            available()
+        } else {
+            (Money::ZERO, 0)
+        };
+        let sailors = if demands
+            .iter()
+            .flat_map(|a| &a.regiments)
+            .any(|r| r.class == RegimentClass::Marine)
+        {
+            if on.is_some() {
+                self.sailors_before_reinforcement(tag)
+            } else {
+                self.sailors(tag).0
+            }
+        } else {
+            0
+        };
+        self.resolve_reinforcement(treasury, manpower, sailors, demands, on.is_some())
+    }
+
+    fn reinforcement_forecast_date(&self, tag: &str, date: GameDate) -> Option<GameDate> {
+        if tag == crate::REBEL_TAG
+            || self.military_rules.extra_land_reinforce_cost.is_zero()
+            || self.military_rules.land_maintenance_factor.is_zero()
+            || self.monthly_reinforcement_men(tag, Money::ONE) == 0
+        {
+            return None;
+        }
+        next_supply_date(date)
+    }
+
+    // 逐团补足全部需求的费用上界。沿用预测的移动、战斗、损耗、速度与截断，
+    // 不假设有任何收入。兵源、雇佣储备和偿债后的实际国库只能限制分配数量。
+    pub(super) fn reinforcement_cost_ceiling(&self, tag: &str, date: GameDate) -> Option<Money> {
+        let Some(next) = self.reinforcement_forecast_date(tag, date) else {
+            return Some(Money::ZERO);
+        };
+        let mut total = Money::ZERO;
+        for army in self.reinforcement_demands(tag, Some(next)) {
+            let company = self.mercenary_pool(army.id).is_some();
+            for r in army.regiments {
+                let factor = self.reinforcement_factor(r.class, company);
+                let extra = self
+                    .military_rules
+                    .extra_land_reinforce_cost
+                    .checked_mul(factor)?;
+                let price = self
+                    .regiment_cost(r.kind, r.class)
+                    .checked_reinforcements(extra)?;
+                total = total.checked_add(price.checked_price(r.wanted)?.max(Money::ZERO))?;
+            }
+        }
+        Some(total)
+    }
+
+    fn reinforcement_demands(&self, tag: &str, on: Option<GameDate>) -> Vec<ArmyDemand> {
         let targets: Vec<_> = self
             .military
             .armies
@@ -188,7 +239,7 @@ impl World {
             .filter(|army| army.country == tag && army.battle_id().is_none() && !army.retreating)
             .collect();
         let supply = on.map(|on| self.reinforcement_supply_load(tag, &targets, on));
-        propose_then_resolve(
+        per_owner(
             &targets,
             16,
             BatchSize::Ordinary,
@@ -199,28 +250,6 @@ impl World {
                     .as_ref()
                     .and_then(|loads| loads.get(&province).copied());
                 self.reinforcement_demand(tag, army, province, overload.zip(on))
-            },
-            |demands| {
-                let (treasury, manpower) = if demands.iter().any(|army| !army.regiments.is_empty())
-                {
-                    available()
-                } else {
-                    (Money::ZERO, 0)
-                };
-                let sailors = if demands
-                    .iter()
-                    .flat_map(|a| &a.regiments)
-                    .any(|r| r.class == RegimentClass::Marine)
-                {
-                    if on.is_some() {
-                        self.sailors_before_reinforcement(tag)
-                    } else {
-                        self.sailors(tag).0
-                    }
-                } else {
-                    0
-                };
-                self.resolve_reinforcement(treasury, manpower, sailors, demands, on.is_some())
             },
         )
     }
@@ -285,6 +314,17 @@ impl World {
         }
     }
 
+    fn reinforcement_factor(&self, class: RegimentClass, company: bool) -> Money {
+        if company {
+            (Money::ONE + self.script_catalog.mercenaries.rules.reinforce).max(Money::ZERO)
+        } else {
+            Money::new(
+                (1000 + self.regiment_effects(class).reinforce_cost).max(0),
+                3,
+            )
+        }
+    }
+
     // 军队按编号、团按表内顺序竞争同一国库和人力；每次分配会改变后续可用额度。
     fn resolve_reinforcement(
         &self,
@@ -329,11 +369,11 @@ impl World {
             } in army.regiments
             {
                 use super::revolution::guard::orders::Resources;
+                let factor = self.reinforcement_factor(class, company.is_some());
+                let price = self
+                    .regiment_cost(kind, class)
+                    .reinforcements(self.military_rules.extra_land_reinforce_cost * factor);
                 if let Some(reserve) = company.as_mut() {
-                    let factor = (Money::ONE + rules.reinforce).max(Money::ZERO);
-                    let price = self
-                        .regiment_cost(kind, class)
-                        .reinforcements(self.military_rules.extra_land_reinforce_cost * factor);
                     let grant = price.quote(
                         wanted,
                         strength,
@@ -354,13 +394,6 @@ impl World {
                     }
                     continue;
                 }
-                let price = self.regiment_cost(kind, class).reinforcements(
-                    self.military_rules.extra_land_reinforce_cost
-                        * Money::new(
-                            (1000 + self.regiment_effects(class).reinforce_cost).max(0),
-                            3,
-                        ),
-                );
                 // 按实际到账人数计价，人力不足时反求可补人数。人力按团向上取整。
                 let usage = (1000 + self.regiment_effects(class).manpower_usage).max(0) as u64;
                 let marine = class == RegimentClass::Marine;

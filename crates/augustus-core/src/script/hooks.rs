@@ -233,7 +233,15 @@ impl Runner<'_> {
                 HookAction::RandomEvents(table) => {
                     // 只有第一张随机表仍保证与事务前的只读账本一致。
                     let prices = ledger.filter(|_| position == 0);
-                    let weights: Vec<_> = self.eval().with_trade_ledger(prices, |eval| {
+                    let weights: Vec<_> = {
+                        // 仅求权期间世界不变。下一张表必须看到本次命中产生的效果。
+                        let activity = crate::script::cache::TradeActivity::default();
+                        let owners = Default::default();
+                        let income = IncomeCache::for_weights(prices, &activity, &owners);
+                        let eval = Evaluator {
+                            income: Some(&income),
+                            ..self.eval()
+                        };
                         table
                             .iter()
                             .map(|(weight, id)| {
@@ -250,7 +258,7 @@ impl Runner<'_> {
                                 }
                             })
                             .collect()
-                    });
+                    };
                     if let Some(i) = self.weighted(&weights)
                         && table[i].1 != "0"
                         && let Some(d) = catalog.events.get(&table[i].1)

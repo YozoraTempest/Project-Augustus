@@ -3,7 +3,7 @@
 use super::*;
 use crate::script::{EffectStmt, ScriptCatalog};
 use crate::world::trade::test_fixtures::{age_rules, military_rules};
-use crate::{Country, Faith, Province, ProvinceKind, SavedGame, Simulation};
+use crate::{Country, Faith, FaithSwitchState, Province, ProvinceKind, SavedGame, Simulation};
 
 #[test]
 fn piety_actions_use_script_rewards_and_keep_independent_cooldowns_across_saves() {

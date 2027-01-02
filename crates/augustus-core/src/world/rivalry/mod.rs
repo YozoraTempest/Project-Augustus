@@ -6,7 +6,7 @@ use crate::{
     identity::CountryInstance as Id,
 };
 use serde::{Deserialize, Serialize};
-use std::{collections::BTreeMap, sync::Arc};
+use std::{cmp::Ordering, collections::BTreeMap, sync::Arc};
 mod projection;
 mod selection;
 #[cfg(test)]
@@ -15,6 +15,51 @@ mod tests;
 mod treaty;
 pub use projection::{Kind, Source};
 pub use treaty::{Term, Treaty};
+
+// 与 CountryInstance 派生的顺序一致。标签可复用，世代必须参与同一次查找。
+trait AccountKey {
+    fn parts(&self) -> (&str, u64);
+}
+
+impl AccountKey for Id {
+    fn parts(&self) -> (&str, u64) {
+        (&self.tag, self.generation)
+    }
+}
+
+impl AccountKey for (&str, u64) {
+    fn parts(&self) -> (&str, u64) {
+        *self
+    }
+}
+
+impl<'a> std::borrow::Borrow<dyn AccountKey + 'a> for Id {
+    #[inline]
+    fn borrow(&self) -> &(dyn AccountKey + 'a) {
+        self
+    }
+}
+
+impl PartialEq for dyn AccountKey + '_ {
+    fn eq(&self, other: &Self) -> bool {
+        self.parts() == other.parts()
+    }
+}
+
+impl Eq for dyn AccountKey + '_ {}
+
+impl PartialOrd for dyn AccountKey + '_ {
+    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+impl Ord for dyn AccountKey + '_ {
+    #[inline]
+    fn cmp(&self, other: &Self) -> Ordering {
+        self.parts().cmp(&other.parts())
+    }
+}
 
 #[derive(Debug, Default, Clone, Serialize)]
 pub struct Rules {
@@ -144,7 +189,9 @@ impl World {
         if self.rivalry.accounts.is_empty() {
             return None;
         }
-        self.rivalry.accounts.get(&self.country_instance(a))
+        self.rivalry
+            .accounts
+            .get(&(a, self.country_generation(a)) as &dyn AccountKey)
     }
     fn account_mut(&mut self, a: &str) -> &mut Account {
         let id = self.country_instance(a);

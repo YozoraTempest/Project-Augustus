@@ -1,5 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-only
-use std::collections::{BTreeMap, BTreeSet};
+use std::{
+    borrow::Borrow,
+    collections::{BTreeMap, BTreeSet},
+};
 
 use serde::{Deserialize, Serialize};
 
@@ -185,23 +188,19 @@ pub struct TradeProjection {
 }
 
 /// Power of each country at a single trade node, with the shared denominator and leader.
-pub(crate) struct TradeNodePower {
-    power: BTreeMap<String, i128>,
+pub(crate) struct TradeNodePower<K> {
+    power: BTreeMap<K, i128>,
     total: i128,
-    leader: Option<String>,
+    leader: Option<K>,
 }
 
-impl TradeNodePower {
-    pub(crate) fn new(power: BTreeMap<&str, i128>) -> Self {
+impl<'a> TradeNodePower<&'a str> {
+    pub(crate) fn new(power: BTreeMap<&'a str, i128>) -> Self {
         let total = power.values().sum();
         let leader = power
             .iter()
             .max_by_key(|(_, value)| *value)
-            .map(|(&tag, _)| tag.to_owned());
-        let power = power
-            .into_iter()
-            .map(|(tag, value)| (tag.to_owned(), value))
-            .collect();
+            .map(|(&tag, _)| tag);
         Self {
             power,
             total,
@@ -209,11 +208,26 @@ impl TradeNodePower {
         }
     }
 
+    /// Only the script query cache keeps results beyond the current world borrow.
+    pub(crate) fn into_owned(self) -> TradeNodePower<String> {
+        TradeNodePower {
+            power: self
+                .power
+                .into_iter()
+                .map(|(tag, value)| (tag.to_owned(), value))
+                .collect(),
+            total: self.total,
+            leader: self.leader.map(str::to_owned),
+        }
+    }
+}
+
+impl<K: Ord + Borrow<str>> TradeNodePower<K> {
     pub(crate) fn for_country(&self, tag: &str) -> Option<(i64, bool)> {
         let power = self.power.get(tag).copied().unwrap_or_default();
         Some((
             i64::try_from((power * 1000).checked_div(self.total)?).ok()?,
-            self.leader.as_deref() == Some(tag),
+            self.leader.as_ref().map(Borrow::<str>::borrow) == Some(tag),
         ))
     }
 }

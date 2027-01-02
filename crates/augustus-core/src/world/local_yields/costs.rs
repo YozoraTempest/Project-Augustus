@@ -28,7 +28,13 @@ impl World {
                 .any(|war| war.side_of(owner) == Some(crate::WarSide::Defender))
     }
 
-    pub(super) fn collect_local_costs(&self, id: u32, key: Key, out: &mut ModifierAccumulator) {
+    pub(super) fn collect_local_costs(
+        &self,
+        id: u32,
+        key: Key,
+        out: &mut ModifierAccumulator,
+        unrest: Option<&dyn Fn(crate::GameDate) -> Option<Money>>,
+    ) {
         let rules = &self.economy_rules.local_yields;
         let read = |source| rules.get(&source).and_then(|row| row.get(&key)).copied();
         let mut add = |source, value| {
@@ -86,9 +92,10 @@ impl World {
                 if let Some(ModifierValue::Permille(rate)) = read(Source::Unrest)
                     && rate != 0
                     && self.is_city(id)
-                    && let Some(unrest) = self
-                        .modifier_date
-                        .and_then(|date| self.province_unrest(id, date))
+                    && let Some(unrest) = self.modifier_date.and_then(|date| match unrest {
+                        Some(read) => read(date),
+                        None => self.province_unrest(id, date),
+                    })
                     && unrest > Money::ZERO
                 {
                     add(

@@ -5,6 +5,7 @@ use crate::{
     EventSink, GameDate, ModifierAccumulator, ModifierEntry, ModifierKey, ModifierScope,
     ModifierSource, ModifierValue, Money, World,
     events::emit,
+    revolution_types::EffectiveAuthority,
     script::{Evaluator, ScopeContext, TriggerExpr},
 };
 
@@ -369,8 +370,11 @@ impl World {
         &self,
         tag: &str,
         key: ModifierKey,
+        sources: u8,
         out: &mut ModifierAccumulator,
     ) {
+        use super::sources::age;
+
         let mut add = |values: &[(ModifierKey, ModifierValue)],
                        scale: u32,
                        source: &dyn Fn() -> ModifierSource| {
@@ -397,13 +401,16 @@ impl World {
                 });
             }
         };
-        if let Some(state) = self.ages.countries.get(tag) {
-            if state.golden_age_until.is_some() {
+        if sources & (age::GOLDEN | age::ABILITY) != 0
+            && let Some(state) = self.ages.countries.get(tag)
+        {
+            if sources & age::GOLDEN != 0 && state.golden_age_until.is_some() {
                 add(&self.age_rules.golden_era_modifiers, 100_000, &|| {
                     ModifierSource::GoldenEra
                 });
             }
-            if !state.abilities.is_empty()
+            if sources & age::ABILITY != 0
+                && !state.abilities.is_empty()
                 && let Some(age) = self.current_age_def()
             {
                 for a in &age.abilities {
@@ -415,31 +422,35 @@ impl World {
                 }
             }
         }
-        if let Some(points) = self.revolutionary_zeal(tag) {
-            add(&self.revolution.zeal_modifiers, points.0 as u32, &|| {
-                ModifierSource::TimedModifier {
+        // with_revolution 可重设热忱定义。仍以当前两表判断，热忱能压制专制度。
+        let zeal = &self.revolution.zeal_modifiers;
+        let absolutism = &self.age_rules.absolutism_modifiers;
+        if zeal.iter().chain(absolutism).any(|(k, _)| *k == key) {
+            let (mode, points) = self.effective_authority(tag);
+            let scale = points.0 as u32;
+            match mode {
+                EffectiveAuthority::Zeal => add(zeal, scale, &|| ModifierSource::TimedModifier {
                     id: "revolutionary_zeal".into(),
+                }),
+                EffectiveAuthority::Absolutism if scale > 0 => {
+                    add(absolutism, scale, &|| ModifierSource::Absolutism {
+                        permille: scale / 100,
+                    });
                 }
-            });
-        } else if let Some(country) = self.country(tag)
-            && country.absolutism_milli > 0
-            && self.is_absolutism_active()
-        {
-            let scale = country.absolutism_milli;
-            add(&self.age_rules.absolutism_modifiers, scale, &|| {
-                ModifierSource::Absolutism {
-                    permille: scale / 100,
-                }
-            });
+                _ => {}
+            }
         }
-        if self.revolution_enabled() && self.is_revolution_target(tag) {
+        if sources & age::TARGET != 0 && self.revolution_enabled() && self.is_revolution_target(tag)
+        {
             add(&self.revolution.target_modifiers, 100000, &|| {
                 ModifierSource::TimedModifier {
                     id: "revolution_target".into(),
                 }
             });
         }
-        if let Some(def) = self.active_disaster_def(tag) {
+        if sources & age::DISASTER != 0
+            && let Some(def) = self.active_disaster_def(tag)
+        {
             add(&def.modifiers, 100_000, &|| ModifierSource::Disaster {
                 id: def.id.clone(),
             });

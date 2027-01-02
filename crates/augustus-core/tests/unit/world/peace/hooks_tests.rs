@@ -80,6 +80,46 @@ fn war() -> World {
 }
 
 #[test]
+fn controlled_demands_follow_same_day_occupation_and_match_the_full_sheet() {
+    let mut w = war();
+    let check = |w: &World, expected: &[u32]| {
+        let sheet = w.peace_sheet("AAA", "BBB", date()).unwrap();
+        let costs = w.controlled_demands("AAA", "BBB", date()).unwrap();
+        assert_eq!(
+            costs.iter().map(|row| row.province).collect::<Vec<_>>(),
+            expected
+        );
+        assert_eq!(
+            costs,
+            sheet
+                .provinces
+                .into_iter()
+                .filter(|row| row.controlled_by_offerer)
+                .collect::<Vec<_>>()
+        );
+        let white = w.quote_peace("AAA", "BBB", &[], date()).unwrap();
+        assert_eq!(white.score_milli, sheet.score.total_milli);
+        assert_eq!(white, sheet.white_peace);
+        assert_eq!(white.ducats, Money::ZERO);
+        assert!(white.ae_impacts.is_empty());
+    };
+    check(&w, &[2, 3]);
+    w.set_province_controller(2, "CCC");
+    check(&w, &[3]);
+    w.set_province_controller(3, "BBB");
+    check(&w, &[]);
+    w.set_province_controller(2, "AAA");
+    w.set_province_controller(3, "AAA");
+    check(&w, &[2, 3]);
+    w.make_peace("AAA", "BBB", &[2], date()).unwrap();
+    assert_eq!(w.province(2).unwrap().owner.as_deref(), Some("AAA"));
+    assert_eq!(
+        w.quote_peace("AAA", "BBB", &[], date()),
+        Err(PeaceError::NotAtWar)
+    );
+}
+
+#[test]
 fn war_hooks_bind_both_signers_and_skip_white_peace() {
     let mut w = war();
     let mut white = w.clone();
@@ -243,6 +283,60 @@ fn unknown_owner_condition_neither_blocks_cession_nor_pays_the_else_arm() {
         }]));
     w.make_peace("AAA", "BBB", &[2], date()).unwrap();
     assert!(!w.script_state.province_flags[&2].contains("fallback"));
+}
+
+#[test]
+fn peace_prices_match_battle_details_for_both_sides_and_separate_exits() {
+    let mut w = war();
+    for (id, tag) in [(2, "BBB"), (3, "BBB"), (4, "CCC"), (5, "CCC")] {
+        w.set_province_controller(id, tag);
+    }
+    let war = w.war_state.active.get_mut(&1).unwrap();
+    war.capital_score_milli = 400;
+    // 第三国只在第一场以败方出现，第二场只列为参战者，末场不参与。
+    for (province, milli, loser, participant) in [
+        (4, 30000, "CCC", "AAA"),
+        (5, 20000, "BBB", "CCC"),
+        (3, -18000, "AAA", "BBB"),
+    ] {
+        war.record_battle(BattleScore::new(
+            province,
+            date(),
+            milli,
+            loser.into(),
+            50,
+            [participant.into()].into(),
+        ));
+    }
+    for (from, to, sign) in [("AAA", "BBB", 1_i64), ("BBB", "AAA", -1)] {
+        let full = w.war_score(from, 1).unwrap();
+        assert_eq!(full.battle_unclamped_milli, sign * 32000);
+        assert_eq!(full.goal_milli, sign * 400);
+        assert_eq!(
+            full.battles.iter().map(|b| b.province).collect::<Vec<_>>(),
+            [4, 5, 3]
+        );
+        assert_eq!(
+            w.quote_peace(from, to, &[], date()).unwrap().score_milli,
+            full.total_milli
+        );
+    }
+    for (from, to, sign) in [("AAA", "CCC", 1_i64), ("CCC", "AAA", -1)] {
+        let sheet = w.peace_treaty_sheet(from, to, date()).unwrap();
+        assert_eq!(sheet.score.goal_milli, 0);
+        assert_eq!(sheet.score.battle_unclamped_milli, sign * 50000);
+        assert_eq!(sheet.score.battle_milli, clamp_battle_milli(sign * 50000));
+        assert_eq!(
+            sheet
+                .score
+                .battles
+                .iter()
+                .map(|b| (b.loser.as_str(), b.milli))
+                .collect::<Vec<_>>(),
+            [("CCC", sign * 30000), ("BBB", sign * 20000)]
+        );
+        assert_eq!(sheet.white_peace.score_milli, sheet.score.total_milli);
+    }
 }
 
 #[test]

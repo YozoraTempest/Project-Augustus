@@ -3,6 +3,7 @@
 use super::World;
 use crate::{
     CommandError, DirtyDomains as D, GameDate, ModifierKey, MonarchPowerKind, Money,
+    compute::{BatchSize, per_owner},
     rebel::*,
     script::{Evaluator, ScopeContext, ScopeTarget},
 };
@@ -131,11 +132,13 @@ impl World {
             self.provinces[&id].owner.as_deref(),
         );
     }
-    pub(super) fn suppression_milli(&self, id: u32) -> u32 {
+    pub(super) fn suppression_milli<'a>(
+        &self,
+        id: u32,
+        armies: impl Iterator<Item = &'a crate::Army>,
+    ) -> u32 {
         let owner = self.provinces[&id].owner.as_deref();
-        let strength = self
-            .army_rows()
-            .values()
+        let strength = armies
             .filter(|a| {
                 a.province == id
                     && Some(a.country.as_str()) == owner
@@ -250,17 +253,9 @@ impl World {
             ..Default::default()
         })
     }
-    fn refresh_factions(&mut self, date: GameDate) {
-        let decay = if date.month() == 1 { 87 } else { 83 };
-        self.rebels.separatism_milli.retain(|_, n| {
-            *n = n.saturating_sub(decay);
-            *n > 0
-        });
-        for f in self.rebels.factions.values_mut() {
-            f.provinces.clear();
-            f.total_unrest_milli = 0;
-        }
-        let mut groups = BTreeMap::new();
+    // 按省主共用国家修正，仍从权威省表筛选。新派系编号必须按省号首次出现的顺序分配。
+    fn faction_groups(&self, date: GameDate) -> BTreeMap<u32, (RebelFaction, u64)> {
+        let mut by_owner = BTreeMap::<_, Vec<_>>::new();
         for (&id, p) in self.provinces.iter() {
             let Some(owner) = p.owner.as_deref() else {
                 continue;
@@ -271,19 +266,49 @@ impl World {
             {
                 continue;
             }
-            let Some(unrest) = self.province_unrest(id, date).filter(|n| *n > Money::ZERO) else {
-                continue;
-            };
-            if let Some(f) = self.dominant_faction(id, owner, date) {
-                groups.insert(
-                    id,
-                    (
-                        f,
-                        u64::try_from((unrest * Money::from(1000)).round()).unwrap_or_default(),
-                    ),
-                );
-            }
+            by_owner.entry(owner).or_default().push(id);
         }
+        let owners: Vec<_> = by_owner.into_iter().collect();
+        let garrisons = super::politics::Garrisons::default();
+        per_owner(
+            &owners,
+            2,
+            BatchSize::Ordinary,
+            |(_, ids)| ids.len(),
+            |(owner, ids)| {
+                let mut batch = super::politics::UnrestBatch::new(&garrisons);
+                ids.iter()
+                    .filter_map(|&id| {
+                        let unrest = self
+                            .unrest_breakdown(id, date, Some(&mut batch))?
+                            .flat_total;
+                        if unrest <= Money::ZERO {
+                            return None;
+                        }
+                        let faction = self.dominant_faction(id, owner, date)?;
+                        let amount =
+                            u64::try_from((unrest * Money::from(1000)).round()).unwrap_or_default();
+                        Some((id, (faction, amount)))
+                    })
+                    .collect::<Vec<_>>()
+            },
+        )
+        .into_iter()
+        .flatten()
+        .collect()
+    }
+
+    fn refresh_factions(&mut self, date: GameDate) {
+        let decay = if date.month() == 1 { 87 } else { 83 };
+        self.rebels.separatism_milli.retain(|_, n| {
+            *n = n.saturating_sub(decay);
+            *n > 0
+        });
+        for f in self.rebels.factions.values_mut() {
+            f.provinces.clear();
+            f.total_unrest_milli = 0;
+        }
+        let groups = self.faction_groups(date);
         for (p, (f, n)) in groups {
             let id = self.faction_for(f);
             let faction = self.rebels.factions.get_mut(&id).unwrap();

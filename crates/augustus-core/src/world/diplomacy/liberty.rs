@@ -48,6 +48,13 @@ impl World {
         for army in self.all_armies() {
             *countries.entry(army.country.as_str()).or_default() += i128::from(army.strength());
         }
+        self.subject_strengths_from_totals(&countries)
+    }
+
+    pub(in crate::world) fn subject_strengths_from_totals<'a, Tag: From<&'a str> + Ord>(
+        &'a self,
+        countries: &BTreeMap<&str, i128>,
+    ) -> SubjectArmyStrengths<Tag> {
         let strength = |tag: &str| countries.get(tag).copied().unwrap_or_default();
         let mut groups = BTreeMap::<_, i128>::new();
         for (subject, tie) in &self.diplomacy.subjects {
@@ -69,7 +76,7 @@ impl World {
                     Some(1) => strength(subject),
                     class => groups[&(overlord, class)],
                 };
-                (subject.as_str(), (subjects, strength(overlord)))
+                (Tag::from(subject.as_str()), (subjects, strength(overlord)))
             })
             .collect()
     }

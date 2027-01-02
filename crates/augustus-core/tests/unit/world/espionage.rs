@@ -732,7 +732,19 @@ fn sabotage_changes_actual_recovery_and_ai_ignores_foreign_networks_and_humans()
     let incoming = w
         .quote_covert("BBB", "AAA", K::SlanderMerchants, S::None, day(1))
         .unwrap();
+    let trade = |w: &World| {
+        w.country_modifier_breakdown("AAA", crate::ModifierKey::GlobalTradePower)
+            .unwrap()
+    };
+    let before_trade = trade(&w);
+    assert!(w.script_catalog().modifiers.is_empty());
     w.execute_covert("BBB", &incoming, day(1), None).unwrap();
+    let after_trade = trade(&w);
+    assert_eq!(
+        after_trade.permille_total,
+        before_trade.permille_total - 100
+    );
+    assert_eq!(after_trade.entries.len(), before_trade.entries.len() + 1);
     assert_eq!(ai(&w), choice);
     assert!(w.plan_covert_ai("AAA", day(1), Some(&["AAA"])).is_none());
     assert!(w.plan_covert_ai("AAA", day(1), None).is_none());
@@ -905,8 +917,7 @@ fn wartime_intelligence_tracks_participation_without_sharing_ordinary_sight() {
     assert_eq!(fog.seats()[&view].states, ordinary);
 }
 
-#[test]
-fn trade_conflict_requires_a_merchant_and_excludes_conquest_terms() {
+fn trade_conflict_world() -> World {
     let graph = crate::TradeGraph::new(BTreeMap::from([(
         "market".into(),
         crate::TradeNode {
@@ -915,7 +926,73 @@ fn trade_conflict_requires_a_merchant_and_excludes_conquest_terms() {
         },
     )]))
     .unwrap();
-    let mut w = frontier().with_trade_graph(graph);
+    frontier().with_trade_graph(graph)
+}
+
+#[test]
+fn covert_ai_prices_trade_conflicts_after_discounts_and_rechecks_same_day_changes() {
+    let mut w = trade_conflict_world();
+    w.country_mut("AAA")
+        .unwrap()
+        .merchants
+        .insert("market".into(), crate::MerchantAssignment::Collect);
+    let rules = SpyRules {
+        trade_conflict_cost_milli: 10_001,
+        ..w.espionage.rules
+    };
+    w = w.with_spy_rules(rules);
+    let key = NetworkKey::new("AAA", "BBB");
+    w.spend_spy_network(&key, 95_000).unwrap();
+    let plan = |w: &World| w.plan_covert_ai("AAA", day(1), Some(&["BBB"]));
+    let quote = |w: &World| {
+        w.quote_covert(
+            "AAA",
+            "BBB",
+            K::JustifyTradeConflict,
+            S::Node("market".into()),
+            day(1),
+        )
+    };
+    let discount = |w: &mut World, rate| {
+        w.set_covert_privileges(
+            "AAA",
+            CovertPrivileges {
+                action_cost_permille: rate,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    };
+    assert_eq!(quote(&w), Err(SpyError::InsufficientBalance));
+    let blocked = w.clone().with_spy_rules(SpyRules {
+        trade_actor_permille: 1000,
+        ..rules
+    });
+    assert_eq!(quote(&blocked), Err(SpyError::Unavailable));
+    discount(&mut w, -500);
+    let old = plan(&w).unwrap();
+    assert_eq!(old, quote(&w).unwrap());
+    assert_eq!(old.quote().network_milli, 5000);
+    discount(&mut w, 0);
+    assert!(plan(&w).is_none());
+    assert_eq!(
+        w.execute_covert("AAA", &old, day(1), None),
+        Err(SpyError::Stale)
+    );
+    assert_eq!(w.spy_network(&key).balance_milli, 5000);
+    discount(&mut w, -500);
+    let order = plan(&w).unwrap();
+    w.execute_covert("AAA", &order, day(1), None).unwrap();
+    assert_eq!(w.spy_network(&key).balance_milli, 0);
+    assert_eq!(
+        w.covert_war_goals("AAA", "BBB", day(1)),
+        [crate::espionage::CovertWarGoal::BlockadePorts]
+    );
+}
+
+#[test]
+fn trade_conflict_requires_a_merchant_and_excludes_conquest_terms() {
+    let mut w = trade_conflict_world();
     let node = || S::Node("market".into());
     assert!(
         w.quote_covert("AAA", "BBB", K::JustifyTradeConflict, node(), day(1))
