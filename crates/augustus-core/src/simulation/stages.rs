@@ -11,6 +11,7 @@ use crate::{
     economy::AnnualBudget,
 };
 
+use super::timing::stage;
 use super::{AiControl, EventSink, GameDate, PeaceAiDecision, WarAiDecision, World};
 
 /// 日结系统的稳定编号。编号段对应日初、账本、行军、战争、决策五个阶段。
@@ -372,6 +373,7 @@ pub(super) fn run_day(
     for step in plan {
         let system = match step {
             Step::Prepare(jobs) => {
+                let _stage = stage(|d| &mut d.prepare);
                 let parallel_at = if world.country_tags().nth(31).is_some() {
                     2
                 } else {
@@ -502,10 +504,14 @@ pub(super) fn run_day(
                 world.term_elections(date);
                 let tags =
                     humans.map_or_else(Vec::new, |_| domestic_batch(world, date, opening_date));
-                let ledger = world.settle_scripts(date, &tags, humans, sink.as_deref_mut());
+                let ledger = {
+                    let _stage = stage(|d| &mut d.script);
+                    world.settle_scripts(date, &tags, humans, sink.as_deref_mut())
+                };
                 if let Some(humans) = humans
                     && !tags.is_empty()
                 {
+                    let _stage = stage(|d| &mut d.domestic);
                     peace.extend(world.direct_domestic_batch(
                         &tags,
                         humans,
@@ -518,16 +524,20 @@ pub(super) fn run_day(
             }
             Rebels => world.settle_rebels(date, monthly, humans, sink.as_deref_mut()),
             Disasters => world.settle_disasters(date, humans, sink.as_deref_mut()),
-            PeaceAi => peace.extend(world.direct_peace_ai(
-                humans.unwrap(),
-                date,
-                opening_date,
-                sink.as_deref_mut(),
-            )),
+            PeaceAi => {
+                let _stage = stage(|d| &mut d.peace);
+                peace.extend(world.direct_peace_ai(
+                    humans.unwrap(),
+                    date,
+                    opening_date,
+                    sink.as_deref_mut(),
+                ));
+            }
             MobilizeAfterPeaceAi => {
                 peace.extend(world.mobilize_war_economies(humans.unwrap(), date))
             }
             WarAi => {
+                let _stage = stage(|d| &mut d.war);
                 war = world.direct_war_ai_observed(humans.unwrap(), date, sink.as_deref_mut());
             }
             NavalAi => world.direct_naval_ai(humans.unwrap(), date),

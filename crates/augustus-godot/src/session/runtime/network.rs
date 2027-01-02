@@ -433,6 +433,7 @@ impl Runtime {
             sender,
             published,
             stop,
+            metrics: None,
             worker: Some(worker),
         })
     }
@@ -667,6 +668,7 @@ impl Worker<'_> {
             pending: Pending::default(),
             failure: None,
             events: EventSink::for_commit(),
+            metrics: None,
             debug_cursor: 0,
             manual_step: false,
         };

@@ -131,7 +131,7 @@ fn calibrated_blocks<T: Sync, U: Send>(
     } else {
         fixed
     };
-    let mut groups: Vec<_> = pool.install(|| {
+    let mut groups: Vec<_> = timing::install(pool, || {
         blocks
             .into_par_iter()
             .map(|block| {
