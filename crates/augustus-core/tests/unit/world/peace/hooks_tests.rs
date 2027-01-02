@@ -80,6 +80,37 @@ fn war() -> World {
 }
 
 #[test]
+fn white_peace_skips_unused_loan_amount_after_validating_terms() {
+    let market = |loan_size_per_dev| {
+        war().with_economy_rules(crate::EconomyRules {
+            loan_size_per_dev,
+            min_loan_size: Money::ONE,
+            ..Default::default()
+        })
+    };
+    let normal = market(Money::from(10));
+    let extreme = market(Money::MAX);
+    let quote = |w: &World, provinces: &[u32], loans| {
+        w.quote_peace_with_ducats("AAA", "BBB", provinces, loans, date())
+    };
+    let white = quote(&extreme, &[], 0).unwrap();
+    assert!(white.white_peace && white.accepted);
+    assert_eq!(white.ducats, Money::ZERO);
+    assert_eq!(
+        white,
+        normal.quote_peace("AAA", "BBB", &[], date()).unwrap()
+    );
+    // BBB 的两个省各有四点发展度。
+    assert_eq!(quote(&normal, &[], 1).unwrap().ducats, Money::from(80));
+    let over = extreme.diplomacy_rules().peace.max_ducats_loans + 1;
+    assert_eq!(quote(&extreme, &[1], over), Err(PeaceError::NotCession));
+    assert_eq!(
+        quote(&extreme, &[], over),
+        Err(PeaceError::InvalidDucatsLoans { ducats_loans: over })
+    );
+}
+
+#[test]
 fn controlled_demands_follow_same_day_occupation_and_match_the_full_sheet() {
     let mut w = war();
     let check = |w: &World, expected: &[u32]| {
