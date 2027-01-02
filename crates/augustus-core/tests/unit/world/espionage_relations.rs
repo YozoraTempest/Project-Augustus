@@ -206,6 +206,34 @@ fn covert_effects_publish_the_same_land_changes_as_the_command() {
         serde_json::to_value(wrapped.capture_espionage()).unwrap(),
         serde_json::to_value(direct.capture_espionage()).unwrap()
     );
+    let mut catalog = opening.script_catalog().clone();
+    let script = catalog
+        .diplomatic_action_scripts
+        .get_mut("fabricate_claim")
+        .unwrap();
+    script
+        .effect
+        .push(E::InvalidGovernmentEffect("late".into()));
+    let mut failed = opening.clone().with_script_catalog(catalog.clone());
+    assert_eq!(
+        failed.execute_covert("AAA", &order, day(1), None),
+        Err(SpyError::Script)
+    );
+    assert_eq!(failed.spy_network(&key), opening.spy_network(&key));
+    assert_eq!(failed.province(3).unwrap().owner.as_deref(), Some("CCC"));
+    assert!(!failed.diplomacy().has_claim("AAA", 2));
+
+    let script = catalog
+        .diplomatic_action_scripts
+        .get_mut("fabricate_claim")
+        .unwrap();
+    script.effect = vec![cede(3, "DDD"), cede(6, "DDD"), cede(6, "CCC")];
+    let mut regained = opening.clone().with_script_catalog(catalog);
+    regained
+        .execute_covert("AAA", &order, day(1), None)
+        .unwrap();
+    assert_eq!(regained.province(3).unwrap().owner.as_deref(), Some("DDD"));
+    assert_eq!(regained.spy_network(&key), opening.spy_network(&key));
 }
 
 #[test]
